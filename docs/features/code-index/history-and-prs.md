@@ -17,17 +17,30 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 ## The PR plane
 
-| Table                     | Holds                                                                                                              | Filled by                                                                       |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker; `loom code backfill-prs` for the first months     |
-| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)     |
-| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously) |
-| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                 |
+| Table                     | Holds                                                                                                              | Filled by                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token) |
+| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                 |
+| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)             |
+| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                             |
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
-so "what changed on 2.4" reads the 2.4 namespace. `loom code backfill-prs` loads
-`LOOM_CODE_PR_BACKFILL_MONTHS` (12) of history for a new repository
+so "what changed on 2.4" reads the 2.4 namespace. A Forgejo entry's first sync starts
+at the oldest day of `LOOM_CODE_PR_BACKFILL_MONTHS` (12) and reads forward. A GitHub
+entry's sync reads the newest PRs since its cursor, so after the syncs each pass walks a
+GitHub entry with a token back through that window, a day at a time from where the last
+walk stopped. The walk reads at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an
+hour across all entries, each counted as it is read, which leaves most of a token's 5,000
+requests an hour to the syncs, and sends a token's search requests (one per 100 PRs of a
+day) at most one every 2.5 seconds, under GitHub's 30 a minute. It does not read a day's
+PRs the ledger already holds, so the days the sync filled cost their searches only, and
+when the hour's share, the pass budget or a GitHub error stops the walk inside a day, it
+keeps the PRs it read and the next pass reads the rest. A rate limit stops the walk on
+that token until the next pass, a day GitHub fails is read again an hour later, and a
+namespace being erased is not walked. A GitHub entry without a token is not walked:
+`loom code backfill-prs` runs the same walk on the anonymous limits, resuming at its
+cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
 ### History stays inside the indexed head
@@ -152,7 +165,10 @@ Arguments are in the [operations reference](../../reference/operations.md#code).
 
 `code.history` lists the merged PRs that most recently touched a symbol (`name` or
 `symbol_id`), a `path`, or given PR `numbers`: number, title, author, labels, and up to
-`reviews_per_pr` (default 3, `0` = none) human review comments on that file.
+`reviews_per_pr` (default 3, `0` = none) human review comments on that file. For a symbol
+or a path, `limit` (default 5, at most 50) and `offset` (at most 10,000) page back through
+the PRs of its files (every file that defines a name), newest first; a `numbers` lookup
+answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it.
 
@@ -195,9 +211,10 @@ rows, those with something to check first. It serves whole rows, `check` rows fi
 then constraints. `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` defaults to `0` (unlimited);
 a positive setting or request token budget trims whole rows to fit. Each row
 carries the pre-edit block's line for it with its value cut at the line length (source,
-`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. When
-a served row has a code state the section's `note` says what it was compared with: the
-repository as Loom indexed it, not the caller's checkout. Each
+`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. The
+line shows a code state that is not `fresh`; `code_state` holds the state of every row.
+When a served row has a code state, `fresh` too, the section's `note` says what it was
+compared with: the repository as Loom indexed it, not the caller's checkout. Each
 changed file read is one `memory.for_file` read: four ClickHouse reads (files match, code
 links, their memories, the linked rows; a file with many links slices the last), each
 keeping up to 50 rows with up to `LOOM_MEMORY_FOR_FILE_WHOLE_TOKENS` × 48 bytes of value.
@@ -445,7 +462,7 @@ tracker-only parts as missing.
   (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it, and is not retired in
   a namespace whose history inside the head yields 20,000 co-change pairs or more.
 - **Anonymous GitHub access** covers public repositories at the public rate limit; review
-  comments and the issue mirror need a token.
+  comments, the issue mirror and the history-window walk need a token.
 - **Open PRs are not indexed code.** `code.pr_check` sees an open PR's title and files,
   not its body or its symbols.
 - **Heuristic verdicts.** `code.pr_check` is uncalibrated by design; `code.blame_range`

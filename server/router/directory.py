@@ -132,14 +132,13 @@ class Cell:
 
     def holds(self, presented: str) -> bool:
         """Whether `presented` (a credential's SHA-256) is this cell's, current or next."""
-        hashes = (self.credential_sha256, self.credential_next_sha256)
-        return holds(presented, [h for h in hashes if h])
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
 
 
-def holds(presented: str, hashes: Iterable[str]) -> bool:
-    """Whether `presented` (a credential's SHA-256) is one of `hashes` (each set), in
-    constant time each."""
-    return any(hmac.compare_digest(presented, h) for h in hashes)
+def holds(presented: str, hashes: Iterable[str | None]) -> bool:
+    """Whether `presented` (a credential's SHA-256) is one of `hashes`, in constant time
+    each; an unset hash (no rotation pending) matches nothing."""
+    return any(h and hmac.compare_digest(presented, h) for h in hashes)
 
 
 class Refusal(RuntimeError):
@@ -356,8 +355,7 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
             timeout=_ADMINISTRATION_READ_S,
         )
         if row is None or not holds(
-            presented,
-            [value for value in (row["credential_sha256"], row["credential_next_sha256"]) if value],
+            presented, (row["credential_sha256"], row["credential_next_sha256"])
         ):
             return None
         cell_admin.ready_host(row)
@@ -733,8 +731,9 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
         )
     if (held["deployment_id"], held["host"]) != (reg.deployment_id, reg.host):
         return f"cell {cell!r} is registered with another deployment id or host"
-    hashes = [h for h in (held["credential_sha256"], held["credential_next_sha256"]) if h]
-    if not holds(reg.credential_sha256, hashes):
+    if not holds(
+        reg.credential_sha256, (held["credential_sha256"], held["credential_next_sha256"])
+    ):
         return f"that credential hash is not cell {cell!r}'s: rotate it with `loom cell credential`"
     if (held["bucket"], held["bucket_prefix"]) != (reg.bucket, reg.bucket_prefix):
         return (
@@ -945,6 +944,35 @@ async def first_cell_named(cell_name: str) -> Cell | None:
     async with _reading(), _connection() as conn:
         row = await conn.fetchrow(f"{_CELL} WHERE is_first AND cell = $1", cell_name)
     return _cell(row) if row else None
+
+
+@dataclass(frozen=True)
+class Capacity:
+    """One cell's placement limits, its credential hashes and when the statement read them."""
+
+    cell: str
+    deployment_id: str
+    placed: int
+    placements_max: int | None
+    closed: bool
+    credential_sha256: str
+    credential_next_sha256: str | None
+    observed_at: datetime
+
+    def holds(self, presented: str) -> bool:
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
+
+
+async def capacity(cell_name: str) -> Capacity | None:
+    """One named cell's placement limits, reading no fingerprint."""
+    async with _reading(), _connection() as conn:
+        row = await conn.fetchrow(
+            "SELECT cell, deployment_id, placed, placements_max, closed, credential_sha256, "
+            "credential_next_sha256, statement_timestamp() AS observed_at "
+            "FROM loom_router.cells WHERE cell = $1",
+            cell_name,
+        )
+    return Capacity(**dict(row)) if row else None
 
 
 async def place(
@@ -1511,14 +1539,12 @@ def _later_configuration_refusal(
     pending: dict[str, Any] | None,
 ) -> str:
     """A later cell's pair keeps registration's bound, so a prepare rerun's body can
-    carry it, and, until the cell serves, one configured-org set; checked before the
-    placements read, as `loom cell update` checks it first. A first cell has neither."""
+    carry it, and the configured-org set it registered; checked before the placements
+    read, as `loom cell update` checks it first. A first cell has neither."""
     if row.is_first:
         return ""
     if json_exceeds((current, pending), MAX_PAIR_BYTES):
         return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
-    if row.state == "serving":
-        return ""
     held = (expected.values["current_fp"], expected.values["next_fp"])
     return fingerprints.org_change_refusal([*held, current, pending])
 

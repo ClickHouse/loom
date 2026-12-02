@@ -10768,6 +10768,12 @@ pub struct CodeHistoryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub offset: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub reviews_per_pr: Option<Integer>,
 }
 impl Default for CodeHistoryInput {
@@ -10788,6 +10794,7 @@ impl CodeHistoryInput {
             path: None,
             numbers: None,
             limit: None,
+            offset: None,
             reviews_per_pr: None,
         }
     }
@@ -10829,6 +10836,10 @@ impl CodeHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
+        self.offset = Some(offset.into());
         self
     }
     pub fn reviews_per_pr(mut self, reviews_per_pr: impl Into<Integer>) -> Self {
@@ -34738,6 +34749,16 @@ pub struct MemoryForFileHit {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryForFilePrintedRow {
+    pub namespace: String,
+    pub memory_key: String,
+    pub line: String,
+    #[serde(default = "default_1599")]
+    pub binding: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryForFileOutput {
     pub path: String,
     pub total: Integer,
@@ -34748,6 +34769,8 @@ pub struct MemoryForFileOutput {
     pub tokens_estimate: Integer,
     #[serde(default = "default_1598")]
     pub truncated: bool,
+    #[serde(default = "default_1600")]
+    pub printed: Vec<MemoryForFilePrintedRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34854,61 +34877,61 @@ impl MemoryForFileInput {
 #[non_exhaustive]
 pub struct MemoryGetByIdOutput {
     pub found: bool,
-    #[serde(default = "default_1599")]
-    pub memory_id: String,
-    #[serde(default = "default_1600")]
-    pub namespace: String,
     #[serde(default = "default_1601")]
-    pub agent: String,
+    pub memory_id: String,
     #[serde(default = "default_1602")]
-    pub user_id: String,
+    pub namespace: String,
     #[serde(default = "default_1603")]
-    pub session_id: String,
+    pub agent: String,
     #[serde(default = "default_1604")]
-    pub memory_key: String,
+    pub user_id: String,
     #[serde(default = "default_1605")]
-    pub memory_type: Option<String>,
+    pub session_id: String,
     #[serde(default = "default_1606")]
-    pub value: Value,
+    pub memory_key: String,
     #[serde(default = "default_1607")]
-    pub confidence: Option<f64>,
+    pub memory_type: Option<String>,
     #[serde(default = "default_1608")]
-    pub version: Option<Integer>,
+    pub value: Value,
     #[serde(default = "default_1609")]
-    pub created_at: Option<String>,
+    pub confidence: Option<f64>,
     #[serde(default = "default_1610")]
-    pub expires_at: Option<String>,
+    pub version: Option<Integer>,
     #[serde(default = "default_1611")]
-    pub valid_at: Option<String>,
+    pub created_at: Option<String>,
     #[serde(default = "default_1612")]
-    pub valid_to: Option<String>,
+    pub expires_at: Option<String>,
     #[serde(default = "default_1613")]
-    pub pinned: bool,
+    pub valid_at: Option<String>,
     #[serde(default = "default_1614")]
-    pub content_sha256: String,
+    pub valid_to: Option<String>,
     #[serde(default = "default_1615")]
-    pub verified_by: String,
+    pub pinned: bool,
     #[serde(default = "default_1616")]
-    pub verified_at: Option<String>,
+    pub content_sha256: String,
     #[serde(default = "default_1617")]
-    pub verification: String,
+    pub verified_by: String,
     #[serde(default = "default_1618")]
-    pub sensitivity: String,
+    pub verified_at: Option<String>,
     #[serde(default = "default_1619")]
-    pub actor: String,
+    pub verification: String,
     #[serde(default = "default_1620")]
-    pub source_class: String,
+    pub sensitivity: String,
     #[serde(default = "default_1621")]
-    pub lock_mode: String,
+    pub actor: String,
     #[serde(default = "default_1622")]
-    pub lock_reason: String,
+    pub source_class: String,
     #[serde(default = "default_1623")]
-    pub lock_until: Option<String>,
+    pub lock_mode: String,
     #[serde(default = "default_1624")]
-    pub locked_by: String,
+    pub lock_reason: String,
     #[serde(default = "default_1625")]
-    pub on_expire: String,
+    pub lock_until: Option<String>,
     #[serde(default = "default_1626")]
+    pub locked_by: String,
+    #[serde(default = "default_1627")]
+    pub on_expire: String,
+    #[serde(default = "default_1628")]
     pub expire_reason: String,
 }
 
@@ -34984,41 +35007,41 @@ pub struct MemoryHealthTopRow {
     pub memory_type: String,
     pub recall_count: Integer,
     pub used_count: Integer,
-    #[serde(default = "default_1629")]
+    #[serde(default = "default_1631")]
     pub harm_count: Integer,
-    #[serde(default = "default_1630")]
+    #[serde(default = "default_1632")]
     pub last_recalled_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryHealthStaleness {
-    #[serde(default = "default_1632")]
-    pub by_age: std::collections::HashMap<String, Integer>,
-    #[serde(default = "default_1633")]
-    pub with_validity_end: Integer,
     #[serde(default = "default_1634")]
-    pub with_validity_end_share: f64,
+    pub by_age: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_1635")]
-    pub with_expiry: Integer,
+    pub with_validity_end: Integer,
     #[serde(default = "default_1636")]
-    pub expiring_7d: Integer,
+    pub with_validity_end_share: f64,
     #[serde(default = "default_1637")]
-    pub pinned: Integer,
+    pub with_expiry: Integer,
     #[serde(default = "default_1638")]
-    pub days_since_reinforced_p50: Integer,
+    pub expiring_7d: Integer,
     #[serde(default = "default_1639")]
+    pub pinned: Integer,
+    #[serde(default = "default_1640")]
+    pub days_since_reinforced_p50: Integer,
+    #[serde(default = "default_1641")]
     pub days_since_reinforced_p90: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryHealthFootprint {
-    #[serde(default = "default_1641")]
-    pub value_chars: Integer,
-    #[serde(default = "default_1642")]
-    pub value_tokens_est: Integer,
     #[serde(default = "default_1643")]
+    pub value_chars: Integer,
+    #[serde(default = "default_1644")]
+    pub value_tokens_est: Integer,
+    #[serde(default = "default_1645")]
     pub tokens_per_row_est: f64,
 }
 
@@ -35028,19 +35051,19 @@ pub struct MemoryHealthOutput {
     pub live: Integer,
     pub recalled_ever: Integer,
     pub used_ever: Integer,
-    #[serde(default = "default_1627")]
+    #[serde(default = "default_1629")]
     pub harmed_ever: Integer,
     pub silent: Integer,
     pub silent_older: Integer,
     pub silent_share: f64,
     pub silent_after_days: Integer,
-    #[serde(default = "default_1628")]
+    #[serde(default = "default_1630")]
     pub by_type: Vec<MemoryHealthTypeRow>,
-    #[serde(default = "default_1631")]
+    #[serde(default = "default_1633")]
     pub top_recalled: Vec<MemoryHealthTopRow>,
-    #[serde(default = "default_1640")]
+    #[serde(default = "default_1642")]
     pub staleness: MemoryHealthStaleness,
-    #[serde(default = "default_1644")]
+    #[serde(default = "default_1646")]
     pub footprint: MemoryHealthFootprint,
 }
 
@@ -35160,51 +35183,51 @@ impl MemoryHealthInput {
 pub struct MemoryHistoryRow {
     pub memory_id: String,
     pub version: Integer,
-    #[serde(default = "default_1645")]
+    #[serde(default = "default_1647")]
     pub version_text: String,
-    #[serde(default = "default_1646")]
+    #[serde(default = "default_1648")]
     pub value: Value,
     pub confidence: f64,
-    #[serde(default = "default_1647")]
+    #[serde(default = "default_1649")]
     pub source_trace: String,
-    #[serde(default = "default_1648")]
+    #[serde(default = "default_1650")]
     pub pinned: bool,
     pub created_at: String,
-    #[serde(default = "default_1649")]
-    pub expires_at: Option<String>,
-    #[serde(default = "default_1650")]
-    pub tombstoned_at: Option<String>,
     #[serde(default = "default_1651")]
-    pub redacted_at: Option<String>,
+    pub expires_at: Option<String>,
     #[serde(default = "default_1652")]
-    pub redaction_reason: String,
+    pub tombstoned_at: Option<String>,
     #[serde(default = "default_1653")]
-    pub content_sha256: String,
+    pub redacted_at: Option<String>,
     #[serde(default = "default_1654")]
-    pub actor: String,
+    pub redaction_reason: String,
     #[serde(default = "default_1655")]
-    pub source_class: String,
+    pub content_sha256: String,
     #[serde(default = "default_1656")]
-    pub agent: String,
+    pub actor: String,
     #[serde(default = "default_1657")]
-    pub written_at: Option<String>,
+    pub source_class: String,
     #[serde(default = "default_1658")]
-    pub status: String,
+    pub agent: String,
     #[serde(default = "default_1659")]
-    pub conflict_with: Vec<String>,
+    pub written_at: Option<String>,
     #[serde(default = "default_1660")]
-    pub tags: Vec<String>,
+    pub status: String,
     #[serde(default = "default_1661")]
-    pub verified_at: Option<String>,
+    pub conflict_with: Vec<String>,
     #[serde(default = "default_1662")]
-    pub verified_by: String,
+    pub tags: Vec<String>,
     #[serde(default = "default_1663")]
-    pub verified_sha256: String,
+    pub verified_at: Option<String>,
     #[serde(default = "default_1664")]
-    pub lock_mode: String,
+    pub verified_by: String,
     #[serde(default = "default_1665")]
-    pub lock_reason: String,
+    pub verified_sha256: String,
     #[serde(default = "default_1666")]
+    pub lock_mode: String,
+    #[serde(default = "default_1667")]
+    pub lock_reason: String,
+    #[serde(default = "default_1668")]
     pub lock_until: Option<String>,
 }
 
@@ -35314,13 +35337,13 @@ impl MemoryHistoryInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryImportTotals {
-    #[serde(default = "default_1667")]
-    pub written: Integer,
-    #[serde(default = "default_1668")]
-    pub held: Integer,
     #[serde(default = "default_1669")]
-    pub skipped: Integer,
+    pub written: Integer,
     #[serde(default = "default_1670")]
+    pub held: Integer,
+    #[serde(default = "default_1671")]
+    pub skipped: Integer,
+    #[serde(default = "default_1672")]
     pub refused: Integer,
 }
 
@@ -35403,11 +35426,11 @@ pub struct MemoryImportResult {
     pub index: Integer,
     pub key: String,
     pub outcome: MemoryImportResultOutcome,
-    #[serde(default = "default_1671")]
-    pub reason: MemoryImportResultReason,
-    #[serde(default = "default_1672")]
-    pub held_by: String,
     #[serde(default = "default_1673")]
+    pub reason: MemoryImportResultReason,
+    #[serde(default = "default_1674")]
+    pub held_by: String,
+    #[serde(default = "default_1675")]
     pub note: MemoryImportResultNote,
 }
 
@@ -35416,7 +35439,7 @@ pub struct MemoryImportResult {
 pub struct MemoryImportOutput {
     pub totals: MemoryImportTotals,
     pub results: Vec<MemoryImportResult>,
-    #[serde(default = "default_1674")]
+    #[serde(default = "default_1676")]
     pub dry_run: bool,
 }
 
@@ -35609,9 +35632,9 @@ pub struct MemoryImportCuratedRow {
     pub section_heading: String,
     pub bytes_written: Integer,
     pub verdict: String,
-    #[serde(default = "default_1675")]
+    #[serde(default = "default_1677")]
     pub rejection_reason: String,
-    #[serde(default = "default_1676")]
+    #[serde(default = "default_1678")]
     pub pinned_blocker_id: Option<String>,
 }
 
@@ -35703,21 +35726,21 @@ impl MemoryImportCuratedInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryImportEvidenceOutput {
-    #[serde(default = "default_1677")]
-    pub chunks_written: Integer,
-    #[serde(default = "default_1678")]
-    pub links_written: Integer,
     #[serde(default = "default_1679")]
-    pub digests_written: Integer,
+    pub chunks_written: Integer,
     #[serde(default = "default_1680")]
-    pub embedding_model: String,
+    pub links_written: Integer,
     #[serde(default = "default_1681")]
-    pub embedding_dim: Integer,
+    pub digests_written: Integer,
     #[serde(default = "default_1682")]
-    pub edited: Vec<String>,
+    pub embedding_model: String,
     #[serde(default = "default_1683")]
-    pub skipped: Integer,
+    pub embedding_dim: Integer,
     #[serde(default = "default_1684")]
+    pub edited: Vec<String>,
+    #[serde(default = "default_1685")]
+    pub skipped: Integer,
+    #[serde(default = "default_1686")]
     pub unchecked: Integer,
 }
 
@@ -36054,7 +36077,7 @@ pub struct InspectRow {
     pub memory_key: String,
     pub memory_id: String,
     pub version: Integer,
-    #[serde(default = "default_1694")]
+    #[serde(default = "default_1696")]
     pub content_sha256: String,
     pub memory_type: String,
     pub status: String,
@@ -36065,9 +36088,9 @@ pub struct InspectRow {
     pub actor: String,
     pub updated_at: String,
     pub sensitivity: String,
-    #[serde(default = "default_1695")]
+    #[serde(default = "default_1697")]
     pub versions: Integer,
-    #[serde(default = "default_1696")]
+    #[serde(default = "default_1698")]
     pub excerpt: String,
 }
 
@@ -36075,27 +36098,27 @@ pub struct InspectRow {
 #[non_exhaustive]
 pub struct InspectView {
     pub definition: String,
-    #[serde(default = "default_1685")]
-    pub refs: Vec<String>,
-    #[serde(default = "default_1686")]
-    pub live_rows: Integer,
     #[serde(default = "default_1687")]
-    pub by_type: Vec<InspectCount>,
+    pub refs: Vec<String>,
     #[serde(default = "default_1688")]
-    pub by_status: Vec<InspectCount>,
+    pub live_rows: Integer,
     #[serde(default = "default_1689")]
-    pub by_source_class: Vec<InspectCount>,
+    pub by_type: Vec<InspectCount>,
     #[serde(default = "default_1690")]
-    pub top_tags: Vec<InspectCount>,
+    pub by_status: Vec<InspectCount>,
     #[serde(default = "default_1691")]
-    pub categories: Vec<InspectCount>,
+    pub by_source_class: Vec<InspectCount>,
     #[serde(default = "default_1692")]
-    pub first_updated_at: Option<String>,
+    pub top_tags: Vec<InspectCount>,
     #[serde(default = "default_1693")]
+    pub categories: Vec<InspectCount>,
+    #[serde(default = "default_1694")]
+    pub first_updated_at: Option<String>,
+    #[serde(default = "default_1695")]
     pub last_updated_at: Option<String>,
-    #[serde(default = "default_1697")]
+    #[serde(default = "default_1699")]
     pub newest: Vec<InspectRow>,
-    #[serde(default = "default_1698")]
+    #[serde(default = "default_1700")]
     pub complete: bool,
 }
 
@@ -36111,32 +36134,32 @@ pub struct InspectCall {
 #[non_exhaustive]
 pub struct InspectActivity {
     pub window_seconds: Integer,
-    #[serde(default = "default_1699")]
-    pub calls: Vec<InspectCall>,
-    #[serde(default = "default_1700")]
-    pub first_at: Option<String>,
     #[serde(default = "default_1701")]
-    pub last_at: Option<String>,
+    pub calls: Vec<InspectCall>,
     #[serde(default = "default_1702")]
+    pub first_at: Option<String>,
+    #[serde(default = "default_1703")]
+    pub last_at: Option<String>,
+    #[serde(default = "default_1704")]
     pub gap: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InspectSettings {
-    #[serde(default = "default_1703")]
-    pub guide_revision: Integer,
-    #[serde(default = "default_1704")]
-    pub guide_summary: String,
     #[serde(default = "default_1705")]
-    pub categories_registered: Integer,
+    pub guide_revision: Integer,
     #[serde(default = "default_1706")]
-    pub extraction_policy: Option<String>,
+    pub guide_summary: String,
     #[serde(default = "default_1707")]
-    pub extraction_policy_unavailable: String,
+    pub categories_registered: Integer,
     #[serde(default = "default_1708")]
-    pub extraction_instructions: String,
+    pub extraction_policy: Option<String>,
     #[serde(default = "default_1709")]
+    pub extraction_policy_unavailable: String,
+    #[serde(default = "default_1710")]
+    pub extraction_instructions: String,
+    #[serde(default = "default_1711")]
     pub extraction_instructions_refs: Vec<String>,
 }
 
@@ -36152,7 +36175,7 @@ pub struct MemoryInspectOutput {
     pub others: InspectView,
     pub activity: InspectActivity,
     pub settings: InspectSettings,
-    #[serde(default = "default_1710")]
+    #[serde(default = "default_1712")]
     pub skipped: Vec<String>,
 }
 
@@ -36246,7 +36269,7 @@ pub struct MemoryKeyRef {
 #[non_exhaustive]
 pub struct MemoryKeysOutput {
     pub keys: Vec<MemoryKeyRef>,
-    #[serde(default = "default_1711")]
+    #[serde(default = "default_1713")]
     pub truncated: bool,
 }
 
@@ -36349,9 +36372,9 @@ pub struct LineageCandidate {
     pub decided_at: String,
     pub decided_by: String,
     pub match_confidence: LineageCandidateMatchConfidence,
-    #[serde(default = "default_1720")]
+    #[serde(default = "default_1722")]
     pub seeded_from_thread_id: String,
-    #[serde(default = "default_1721")]
+    #[serde(default = "default_1723")]
     pub seeded_from_msg_id: String,
 }
 
@@ -36369,25 +36392,25 @@ pub struct LineageAuditEvent {
 pub struct MemoryLineageOutput {
     pub found: bool,
     pub memory_key: String,
-    #[serde(default = "default_1712")]
-    pub promotion_event: String,
-    #[serde(default = "default_1713")]
-    pub promoted_by: String,
     #[serde(default = "default_1714")]
-    pub promoted_at: Option<String>,
+    pub promotion_event: String,
     #[serde(default = "default_1715")]
-    pub rationale: String,
+    pub promoted_by: String,
     #[serde(default = "default_1716")]
-    pub source_trace: String,
+    pub promoted_at: Option<String>,
     #[serde(default = "default_1717")]
-    pub source_resource_id: String,
+    pub rationale: String,
     #[serde(default = "default_1718")]
-    pub mechanism: MemoryLineageOutputMechanism,
+    pub source_trace: String,
     #[serde(default = "default_1719")]
+    pub source_resource_id: String,
+    #[serde(default = "default_1720")]
+    pub mechanism: MemoryLineageOutputMechanism,
+    #[serde(default = "default_1721")]
     pub supporters: Vec<LineageSupporter>,
-    #[serde(default = "default_1722")]
+    #[serde(default = "default_1724")]
     pub candidate: Option<LineageCandidate>,
-    #[serde(default = "default_1723")]
+    #[serde(default = "default_1725")]
     pub audit_chain: Vec<LineageAuditEvent>,
 }
 
@@ -36516,11 +36539,11 @@ pub struct MemoryLinkOutput {
     pub from_key: String,
     pub to_key: String,
     pub relation: String,
-    #[serde(default = "default_1724")]
-    pub confidence: f64,
-    #[serde(default = "default_1725")]
-    pub conflict_opened: bool,
     #[serde(default = "default_1726")]
+    pub confidence: f64,
+    #[serde(default = "default_1727")]
+    pub conflict_opened: bool,
+    #[serde(default = "default_1728")]
     pub relation_defaulted: bool,
 }
 
@@ -36834,17 +36857,17 @@ pub struct MemoryListEntry {
 pub struct MemoryListOutput {
     pub entries: Vec<MemoryListEntry>,
     pub truncated: bool,
-    #[serde(default = "default_1727")]
-    pub total: Integer,
-    #[serde(default = "default_1728")]
-    pub today: Integer,
     #[serde(default = "default_1729")]
-    pub namespace_version: String,
+    pub total: Integer,
     #[serde(default = "default_1730")]
-    pub unchanged: bool,
+    pub today: Integer,
     #[serde(default = "default_1731")]
-    pub hidden: Integer,
+    pub namespace_version: String,
     #[serde(default = "default_1732")]
+    pub unchanged: bool,
+    #[serde(default = "default_1733")]
+    pub hidden: Integer,
+    #[serde(default = "default_1734")]
     pub hidden_hint: String,
 }
 
@@ -37230,19 +37253,19 @@ impl MemoryListInput {
 #[non_exhaustive]
 pub struct MemoryLockOutput {
     pub locked: bool,
-    #[serde(default = "default_1733")]
-    pub reason: String,
-    #[serde(default = "default_1734")]
-    pub memory_id: String,
     #[serde(default = "default_1735")]
-    pub version: Option<Integer>,
+    pub reason: String,
     #[serde(default = "default_1736")]
-    pub lock_mode: String,
+    pub memory_id: String,
     #[serde(default = "default_1737")]
-    pub lock_until: Option<String>,
+    pub version: Option<Integer>,
     #[serde(default = "default_1738")]
-    pub locked_by: String,
+    pub lock_mode: String,
     #[serde(default = "default_1739")]
+    pub lock_until: Option<String>,
+    #[serde(default = "default_1740")]
+    pub locked_by: String,
+    #[serde(default = "default_1741")]
     pub previous_mode: String,
 }
 
@@ -37401,21 +37424,21 @@ pub struct MemoryMoveOutput {
     pub from_key: String,
     pub to_key: String,
     pub redirected: bool,
-    #[serde(default = "default_1740")]
-    pub memory_id: String,
-    #[serde(default = "default_1741")]
-    pub version: Integer,
     #[serde(default = "default_1742")]
-    pub content_sha256: String,
+    pub memory_id: String,
     #[serde(default = "default_1743")]
-    pub advisories: Vec<String>,
+    pub version: Integer,
     #[serde(default = "default_1744")]
-    pub dry_run: bool,
+    pub content_sha256: String,
     #[serde(default = "default_1745")]
-    pub memory_type: String,
+    pub advisories: Vec<String>,
     #[serde(default = "default_1746")]
-    pub value_preview: String,
+    pub dry_run: bool,
     #[serde(default = "default_1747")]
+    pub memory_type: String,
+    #[serde(default = "default_1748")]
+    pub value_preview: String,
+    #[serde(default = "default_1749")]
     pub sensitivity: String,
 }
 
@@ -37627,7 +37650,7 @@ impl MemoryMoveInput {
 pub struct MemoryOutcomeOutput {
     pub recorded: bool,
     pub evidence_count_after: Integer,
-    #[serde(default = "default_1748")]
+    #[serde(default = "default_1750")]
     pub quarantined: bool,
 }
 
@@ -37870,13 +37893,13 @@ impl MemoryOutcomeRunInput {
 #[non_exhaustive]
 pub struct OutlineSession {
     pub session_id: String,
-    #[serde(default = "default_1750")]
-    pub date: String,
-    #[serde(default = "default_1751")]
-    pub headline: String,
     #[serde(default = "default_1752")]
-    pub key_facts: Integer,
+    pub date: String,
     #[serde(default = "default_1753")]
+    pub headline: String,
+    #[serde(default = "default_1754")]
+    pub key_facts: Integer,
+    #[serde(default = "default_1755")]
     pub rows: Integer,
 }
 
@@ -37884,7 +37907,7 @@ pub struct OutlineSession {
 #[non_exhaustive]
 pub struct OutlineHub {
     pub entity: String,
-    #[serde(default = "default_1756")]
+    #[serde(default = "default_1758")]
     pub degree: Integer,
 }
 
@@ -37892,28 +37915,28 @@ pub struct OutlineHub {
 #[non_exhaustive]
 pub struct OutlineCommunity {
     pub community_id: Integer,
-    #[serde(default = "default_1758")]
-    pub label: String,
-    #[serde(default = "default_1759")]
-    pub size: Integer,
     #[serde(default = "default_1760")]
+    pub label: String,
+    #[serde(default = "default_1761")]
+    pub size: Integer,
+    #[serde(default = "default_1762")]
     pub computed_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryOutlineOutput {
-    #[serde(default = "default_1749")]
+    #[serde(default = "default_1751")]
     pub rows_by_type: std::collections::HashMap<String, Integer>,
-    #[serde(default = "default_1754")]
+    #[serde(default = "default_1756")]
     pub sessions: Vec<OutlineSession>,
-    #[serde(default = "default_1755")]
-    pub sessions_total: Integer,
     #[serde(default = "default_1757")]
+    pub sessions_total: Integer,
+    #[serde(default = "default_1759")]
     pub hubs: Vec<OutlineHub>,
-    #[serde(default = "default_1761")]
+    #[serde(default = "default_1763")]
     pub communities: Vec<OutlineCommunity>,
-    #[serde(default = "default_1762")]
+    #[serde(default = "default_1764")]
     pub profile_chars: Integer,
 }
 
@@ -38065,7 +38088,7 @@ pub struct OwnerUsageRow {
     pub recalls: Integer,
     pub used: Integer,
     pub harm: Integer,
-    #[serde(default = "default_1763")]
+    #[serde(default = "default_1765")]
     pub last_recalled: Option<String>,
 }
 
@@ -38552,7 +38575,7 @@ pub struct MemoryPromoteOutput {
     pub shared_memory_key: String,
     pub promotion_event: String,
     pub reversible_until: String,
-    #[serde(default = "default_1764")]
+    #[serde(default = "default_1766")]
     pub ignored_args: Vec<String>,
 }
 
@@ -38721,18 +38744,18 @@ impl MemoryPromoteInput {
 pub struct MemoryProposalDecision {
     pub memory_key: String,
     pub decided: bool,
-    #[serde(default = "default_1766")]
+    #[serde(default = "default_1768")]
     pub status: String,
-    #[serde(default = "default_1767")]
+    #[serde(default = "default_1769")]
     pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposalDecideOutput {
-    #[serde(default = "default_1765")]
+    #[serde(default = "default_1767")]
     pub decided: Integer,
-    #[serde(default = "default_1768")]
+    #[serde(default = "default_1770")]
     pub results: Vec<MemoryProposalDecision>,
 }
 
@@ -38833,33 +38856,33 @@ pub enum MemoryProposalReady {
 pub struct MemoryProposal {
     pub memory_key: String,
     pub memory_id: String,
-    #[serde(default = "default_1769")]
-    pub content_sha256: String,
-    #[serde(default = "default_1770")]
-    pub agent: String,
     #[serde(default = "default_1771")]
-    pub memory_type: String,
+    pub content_sha256: String,
     #[serde(default = "default_1772")]
-    pub value_preview: String,
+    pub agent: String,
     #[serde(default = "default_1773")]
-    pub sensitivity: String,
+    pub memory_type: String,
     #[serde(default = "default_1774")]
-    pub tags: Vec<String>,
+    pub value_preview: String,
     #[serde(default = "default_1775")]
-    pub created_at: String,
+    pub sensitivity: String,
     #[serde(default = "default_1776")]
-    pub graded_passes: Integer,
+    pub tags: Vec<String>,
     #[serde(default = "default_1777")]
-    pub graded_fails: Integer,
+    pub created_at: String,
     #[serde(default = "default_1778")]
-    pub last_graded_at: String,
+    pub graded_passes: Integer,
     #[serde(default = "default_1779")]
-    pub used_count: Integer,
+    pub graded_fails: Integer,
     #[serde(default = "default_1780")]
-    pub harm_count: Integer,
+    pub last_graded_at: String,
     #[serde(default = "default_1781")]
-    pub ready: MemoryProposalReady,
+    pub used_count: Integer,
     #[serde(default = "default_1782")]
+    pub harm_count: Integer,
+    #[serde(default = "default_1783")]
+    pub ready: MemoryProposalReady,
+    #[serde(default = "default_1784")]
     pub conflict_with: Vec<String>,
 }
 
@@ -38875,24 +38898,24 @@ pub enum ProposalPolicyMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProposalPolicy {
-    #[serde(default = "default_1785")]
-    pub mode: ProposalPolicyMode,
-    #[serde(default = "default_1786")]
-    pub min_passes: Integer,
     #[serde(default = "default_1787")]
-    pub max_fails: Integer,
+    pub mode: ProposalPolicyMode,
     #[serde(default = "default_1788")]
+    pub min_passes: Integer,
+    #[serde(default = "default_1789")]
+    pub max_fails: Integer,
+    #[serde(default = "default_1790")]
     pub reject_after_fails: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposalsOutput {
-    #[serde(default = "default_1783")]
+    #[serde(default = "default_1785")]
     pub proposals: Vec<MemoryProposal>,
-    #[serde(default = "default_1784")]
+    #[serde(default = "default_1786")]
     pub total: Integer,
-    #[serde(default = "default_1789")]
+    #[serde(default = "default_1791")]
     pub policy: ProposalPolicy,
 }
 
@@ -39010,19 +39033,19 @@ impl MemoryProposalsInput {
 pub struct MemoryProvenanceLink {
     pub direction: String,
     pub memory_key: String,
-    #[serde(default = "default_1803")]
-    pub relation: String,
-    #[serde(default = "default_1804")]
-    pub label: String,
     #[serde(default = "default_1805")]
-    pub explanation: String,
+    pub relation: String,
     #[serde(default = "default_1806")]
-    pub evidence: Vec<String>,
+    pub label: String,
     #[serde(default = "default_1807")]
-    pub confidence: f64,
+    pub explanation: String,
     #[serde(default = "default_1808")]
-    pub author: String,
+    pub evidence: Vec<String>,
     #[serde(default = "default_1809")]
+    pub confidence: f64,
+    #[serde(default = "default_1810")]
+    pub author: String,
+    #[serde(default = "default_1811")]
     pub run_id: String,
 }
 
@@ -39030,33 +39053,33 @@ pub struct MemoryProvenanceLink {
 #[non_exhaustive]
 pub struct MemoryProvenanceOutput {
     pub found: bool,
-    #[serde(default = "default_1790")]
-    pub source_trace: String,
-    #[serde(default = "default_1791")]
-    pub source_kind: String,
     #[serde(default = "default_1792")]
-    pub actor: String,
+    pub source_trace: String,
     #[serde(default = "default_1793")]
-    pub source_class: String,
+    pub source_kind: String,
     #[serde(default = "default_1794")]
-    pub source_label: String,
+    pub actor: String,
     #[serde(default = "default_1795")]
-    pub thread_id: String,
+    pub source_class: String,
     #[serde(default = "default_1796")]
-    pub thread_exists: bool,
+    pub source_label: String,
     #[serde(default = "default_1797")]
-    pub thread_title: String,
+    pub thread_id: String,
     #[serde(default = "default_1798")]
-    pub agent: String,
+    pub thread_exists: bool,
     #[serde(default = "default_1799")]
-    pub session_id: String,
+    pub thread_title: String,
     #[serde(default = "default_1800")]
-    pub run_id: String,
+    pub agent: String,
     #[serde(default = "default_1801")]
-    pub written_at: String,
+    pub session_id: String,
     #[serde(default = "default_1802")]
+    pub run_id: String,
+    #[serde(default = "default_1803")]
+    pub written_at: String,
+    #[serde(default = "default_1804")]
     pub source_resource_id: String,
-    #[serde(default = "default_1810")]
+    #[serde(default = "default_1812")]
     pub links: Vec<MemoryProvenanceLink>,
 }
 
@@ -39151,17 +39174,17 @@ impl MemoryProvenanceInput {
 pub struct RecallTurn {
     pub evidence_id: String,
     pub session_id: String,
-    #[serde(default = "default_1811")]
-    pub role: String,
-    #[serde(default = "default_1812")]
-    pub actor: String,
     #[serde(default = "default_1813")]
-    pub observed_at: String,
+    pub role: String,
     #[serde(default = "default_1814")]
-    pub content: String,
+    pub actor: String,
     #[serde(default = "default_1815")]
-    pub truncated: bool,
+    pub observed_at: String,
     #[serde(default = "default_1816")]
+    pub content: String,
+    #[serde(default = "default_1817")]
+    pub truncated: bool,
+    #[serde(default = "default_1818")]
     pub matched_tokens: Integer,
 }
 
@@ -39178,21 +39201,21 @@ pub enum MemoryRecallOutputOrder {
 #[non_exhaustive]
 pub struct MemoryRecallOutput {
     pub turns: Vec<RecallTurn>,
-    #[serde(default = "default_1817")]
-    pub total_matched: Integer,
-    #[serde(default = "default_1818")]
-    pub returned: Integer,
     #[serde(default = "default_1819")]
-    pub has_more: bool,
+    pub total_matched: Integer,
     #[serde(default = "default_1820")]
-    pub next_cursor: String,
+    pub returned: Integer,
     #[serde(default = "default_1821")]
-    pub next_offset: Integer,
+    pub has_more: bool,
     #[serde(default = "default_1822")]
-    pub order: MemoryRecallOutputOrder,
+    pub next_cursor: String,
     #[serde(default = "default_1823")]
-    pub query_tokens: Vec<String>,
+    pub next_offset: Integer,
     #[serde(default = "default_1824")]
+    pub order: MemoryRecallOutputOrder,
+    #[serde(default = "default_1825")]
+    pub query_tokens: Vec<String>,
+    #[serde(default = "default_1826")]
     pub tokens_returned: Integer,
 }
 
@@ -39474,19 +39497,19 @@ pub struct MemoryRecordConflictRow {
     pub schema_name: String,
     pub memory_key: String,
     pub field_name: String,
-    #[serde(default = "default_1825")]
+    #[serde(default = "default_1827")]
     pub prior_value: Value,
-    #[serde(default = "default_1826")]
+    #[serde(default = "default_1828")]
     pub incoming_value: Value,
     pub prior_record_id: String,
     pub incoming_record_id: String,
-    #[serde(default = "default_1827")]
-    pub prior_memory_id: String,
-    #[serde(default = "default_1828")]
-    pub incoming_memory_id: String,
     #[serde(default = "default_1829")]
-    pub detected_at: Option<String>,
+    pub prior_memory_id: String,
     #[serde(default = "default_1830")]
+    pub incoming_memory_id: String,
+    #[serde(default = "default_1831")]
+    pub detected_at: Option<String>,
+    #[serde(default = "default_1832")]
     pub resolved_at: Option<String>,
 }
 
@@ -39494,7 +39517,7 @@ pub struct MemoryRecordConflictRow {
 #[non_exhaustive]
 pub struct MemoryRecordConflictsOutput {
     pub rows: Vec<MemoryRecordConflictRow>,
-    #[serde(default = "default_1831")]
+    #[serde(default = "default_1833")]
     pub truncated: bool,
 }
 
@@ -39604,19 +39627,19 @@ pub enum MemoryRecordRowStatus {
 #[non_exhaustive]
 pub struct MemoryRecordRow {
     pub record_id: String,
-    #[serde(default = "default_1832")]
-    pub memory_key: String,
-    #[serde(default = "default_1833")]
-    pub memory_id: String,
     #[serde(default = "default_1834")]
-    pub record: std::collections::HashMap<String, Value>,
+    pub memory_key: String,
     #[serde(default = "default_1835")]
-    pub field_states: std::collections::HashMap<String, String>,
+    pub memory_id: String,
     #[serde(default = "default_1836")]
-    pub status: MemoryRecordRowStatus,
+    pub record: std::collections::HashMap<String, Value>,
     #[serde(default = "default_1837")]
-    pub valid_at: Option<String>,
+    pub field_states: std::collections::HashMap<String, String>,
     #[serde(default = "default_1838")]
+    pub status: MemoryRecordRowStatus,
+    #[serde(default = "default_1839")]
+    pub valid_at: Option<String>,
+    #[serde(default = "default_1840")]
     pub valid_to: Option<String>,
 }
 
@@ -39683,7 +39706,7 @@ impl MemoryRecordHistoryInput {
 #[non_exhaustive]
 pub struct MemoryRecordQueryOutput {
     pub rows: Vec<MemoryRecordRow>,
-    #[serde(default = "default_1839")]
+    #[serde(default = "default_1841")]
     pub truncated: bool,
 }
 
@@ -39907,15 +39930,15 @@ pub enum MemoryRecordWriteOutputKeySource {
 pub struct MemoryRecordWriteOutput {
     pub record_id: String,
     pub field_count: Integer,
-    #[serde(default = "default_1840")]
-    pub memory_key: String,
-    #[serde(default = "default_1841")]
-    pub key_source: MemoryRecordWriteOutputKeySource,
     #[serde(default = "default_1842")]
-    pub fold: std::collections::HashMap<String, Value>,
+    pub memory_key: String,
     #[serde(default = "default_1843")]
-    pub superseded_record_id: String,
+    pub key_source: MemoryRecordWriteOutputKeySource,
     #[serde(default = "default_1844")]
+    pub fold: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_1845")]
+    pub superseded_record_id: String,
+    #[serde(default = "default_1846")]
     pub conflicts: Integer,
 }
 
@@ -40158,13 +40181,13 @@ impl MemoryRecordWriteInput {
 #[non_exhaustive]
 pub struct MemoryRedactOutput {
     pub redacted: bool,
-    #[serde(default = "default_1845")]
-    pub refused_head: bool,
-    #[serde(default = "default_1846")]
-    pub redacted_at: Option<String>,
     #[serde(default = "default_1847")]
-    pub cache_rows_deleted: Integer,
+    pub refused_head: bool,
     #[serde(default = "default_1848")]
+    pub redacted_at: Option<String>,
+    #[serde(default = "default_1849")]
+    pub cache_rows_deleted: Integer,
+    #[serde(default = "default_1850")]
     pub precedent_rows_deleted: Integer,
 }
 
@@ -40324,7 +40347,7 @@ impl MemoryReindexInput {
 #[non_exhaustive]
 pub struct MemoryRejectOutput {
     pub rejected: bool,
-    #[serde(default = "default_1849")]
+    #[serde(default = "default_1851")]
     pub rejected_at: Option<String>,
 }
 
@@ -40440,7 +40463,7 @@ pub struct MemoryRelatedHit {
 pub struct MemoryRelatedOutput {
     pub results: Vec<MemoryRelatedHit>,
     pub source_entities: Vec<String>,
-    #[serde(default = "default_1850")]
+    #[serde(default = "default_1852")]
     pub reason: String,
 }
 
@@ -40555,13 +40578,13 @@ impl MemoryRelatedInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryResolveOrphanDuplicatesOutput {
-    #[serde(default = "default_1851")]
-    pub candidates: Integer,
-    #[serde(default = "default_1852")]
-    pub reactivated: Integer,
     #[serde(default = "default_1853")]
-    pub dry_run: bool,
+    pub candidates: Integer,
     #[serde(default = "default_1854")]
+    pub reactivated: Integer,
+    #[serde(default = "default_1855")]
+    pub dry_run: bool,
+    #[serde(default = "default_1856")]
     pub memory_ids: Vec<String>,
 }
 
@@ -40638,15 +40661,15 @@ impl MemoryResolveOrphanDuplicatesInput {
 #[non_exhaustive]
 pub struct MemoryRestoreOutput {
     pub restored: bool,
-    #[serde(default = "default_1855")]
-    pub memory_id: Option<String>,
-    #[serde(default = "default_1856")]
-    pub version: Option<Integer>,
     #[serde(default = "default_1857")]
-    pub expired: bool,
+    pub memory_id: Option<String>,
     #[serde(default = "default_1858")]
-    pub redacted: bool,
+    pub version: Option<Integer>,
     #[serde(default = "default_1859")]
+    pub expired: bool,
+    #[serde(default = "default_1860")]
+    pub redacted: bool,
+    #[serde(default = "default_1861")]
     pub from_status: String,
 }
 
@@ -40766,13 +40789,13 @@ pub struct SearchTraceHit {
     pub content_excerpt: String,
     pub distance: f64,
     pub similarity: f64,
-    #[serde(default = "default_1860")]
+    #[serde(default = "default_1862")]
     pub entity_boost: f64,
     pub rank_score: f64,
     pub rank: Integer,
-    #[serde(default = "default_1861")]
+    #[serde(default = "default_1863")]
     pub source: String,
-    #[serde(default = "default_1862")]
+    #[serde(default = "default_1864")]
     pub parent_memory_key: String,
 }
 
@@ -40782,11 +40805,11 @@ pub struct MemorySearchTraceOutput {
     pub results: Vec<SearchTraceHit>,
     pub embedding_model: String,
     pub entity_filter: Vec<String>,
-    #[serde(default = "default_1863")]
-    pub query_spellings: std::collections::HashMap<String, String>,
-    #[serde(default = "default_1864")]
-    pub query_spellings_skipped: bool,
     #[serde(default = "default_1865")]
+    pub query_spellings: std::collections::HashMap<String, String>,
+    #[serde(default = "default_1866")]
+    pub query_spellings_skipped: bool,
+    #[serde(default = "default_1867")]
     pub stale_dropped: Integer,
 }
 
@@ -41967,7 +41990,7 @@ pub struct SearchTraceLogRow {
     pub embedding_model: String,
     pub latency_ms: Integer,
     pub run_id: String,
-    #[serde(default = "default_1866")]
+    #[serde(default = "default_1868")]
     pub operation: String,
 }
 
@@ -42076,71 +42099,71 @@ pub struct RefusedFact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetFromMessagesOutput {
-    #[serde(default = "default_1867")]
-    pub written: Vec<BulkSetResult>,
-    #[serde(default = "default_1868")]
-    pub refused: Vec<RefusedFact>,
     #[serde(default = "default_1869")]
-    pub tokens_in: Integer,
+    pub written: Vec<BulkSetResult>,
     #[serde(default = "default_1870")]
-    pub tokens_out: Integer,
+    pub refused: Vec<RefusedFact>,
     #[serde(default = "default_1871")]
-    pub llm_provider: String,
+    pub tokens_in: Integer,
     #[serde(default = "default_1872")]
-    pub llm_model: String,
+    pub tokens_out: Integer,
     #[serde(default = "default_1873")]
-    pub segments: Integer,
+    pub llm_provider: String,
     #[serde(default = "default_1874")]
-    pub foresight: Integer,
+    pub llm_model: String,
     #[serde(default = "default_1875")]
-    pub forgotten: Integer,
+    pub segments: Integer,
     #[serde(default = "default_1876")]
-    pub forgotten_keys: Vec<String>,
+    pub foresight: Integer,
     #[serde(default = "default_1877")]
-    pub forget_requests: Integer,
+    pub forgotten: Integer,
     #[serde(default = "default_1878")]
-    pub about_other: Integer,
+    pub forgotten_keys: Vec<String>,
     #[serde(default = "default_1879")]
-    pub premise_facts: Integer,
+    pub forget_requests: Integer,
     #[serde(default = "default_1880")]
-    pub learning_candidates: Integer,
+    pub about_other: Integer,
     #[serde(default = "default_1881")]
-    pub ignored_args: Vec<String>,
+    pub premise_facts: Integer,
     #[serde(default = "default_1882")]
-    pub segmenter: String,
+    pub learning_candidates: Integer,
     #[serde(default = "default_1883")]
-    pub cached_tokens_in: Integer,
+    pub ignored_args: Vec<String>,
     #[serde(default = "default_1884")]
-    pub ontology_warnings: Vec<String>,
+    pub segmenter: String,
     #[serde(default = "default_1885")]
-    pub evidence_ids: Vec<String>,
+    pub cached_tokens_in: Integer,
     #[serde(default = "default_1886")]
-    pub belief_source_links: Integer,
+    pub ontology_warnings: Vec<String>,
     #[serde(default = "default_1887")]
-    pub pipeline_errors: Vec<String>,
+    pub evidence_ids: Vec<String>,
     #[serde(default = "default_1888")]
-    pub value_updates_linked: Integer,
+    pub belief_source_links: Integer,
     #[serde(default = "default_1889")]
-    pub stubbed_fields: Vec<String>,
+    pub pipeline_errors: Vec<String>,
     #[serde(default = "default_1890")]
-    pub degraded: Vec<String>,
+    pub value_updates_linked: Integer,
     #[serde(default = "default_1891")]
-    pub deferred: bool,
+    pub stubbed_fields: Vec<String>,
     #[serde(default = "default_1892")]
-    pub queue_id: String,
+    pub degraded: Vec<String>,
     #[serde(default = "default_1893")]
-    pub deferred_by: String,
+    pub deferred: bool,
     #[serde(default = "default_1894")]
-    pub stage_ms: std::collections::HashMap<String, f64>,
+    pub queue_id: String,
     #[serde(default = "default_1895")]
-    pub observation_date_source: String,
+    pub deferred_by: String,
     #[serde(default = "default_1896")]
-    pub under_operator_policy: bool,
+    pub stage_ms: std::collections::HashMap<String, f64>,
     #[serde(default = "default_1897")]
-    pub extract_prompt_keys: Vec<String>,
+    pub observation_date_source: String,
     #[serde(default = "default_1898")]
-    pub llm_cache_hits: Integer,
+    pub under_operator_policy: bool,
     #[serde(default = "default_1899")]
+    pub extract_prompt_keys: Vec<String>,
+    #[serde(default = "default_1900")]
+    pub llm_cache_hits: Integer,
+    #[serde(default = "default_1901")]
     pub llm_cache_misses: Integer,
 }
 
@@ -42595,22 +42618,22 @@ pub enum StackEntrySection {
 #[non_exhaustive]
 pub struct StackEntry {
     pub section: StackEntrySection,
-    #[serde(default = "default_1900")]
-    pub memory_key: String,
-    #[serde(default = "default_1901")]
-    pub memory_type: String,
     #[serde(default = "default_1902")]
+    pub memory_key: String,
+    #[serde(default = "default_1903")]
+    pub memory_type: String,
+    #[serde(default = "default_1904")]
     pub value: String,
     pub tokens: Integer,
-    #[serde(default = "default_1903")]
-    pub pinned: bool,
-    #[serde(default = "default_1904")]
-    pub recall_count: Integer,
     #[serde(default = "default_1905")]
-    pub last_recalled_at: Option<String>,
+    pub pinned: bool,
     #[serde(default = "default_1906")]
-    pub actor: String,
+    pub recall_count: Integer,
     #[serde(default = "default_1907")]
+    pub last_recalled_at: Option<String>,
+    #[serde(default = "default_1908")]
+    pub actor: String,
+    #[serde(default = "default_1909")]
     pub namespace: String,
 }
 
@@ -42795,14 +42818,14 @@ impl MemoryStackInput {
 pub struct MemoryStatus {
     pub memory_id: String,
     pub status: String,
-    #[serde(default = "default_1908")]
+    #[serde(default = "default_1910")]
     pub superseded_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryStatusesOutput {
-    #[serde(default = "default_1909")]
+    #[serde(default = "default_1911")]
     pub rows: Vec<MemoryStatus>,
 }
 
@@ -42851,23 +42874,23 @@ impl MemoryStatusesInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySweepExpiredOutput {
-    #[serde(default = "default_1910")]
-    pub scanned: Integer,
-    #[serde(default = "default_1911")]
-    pub tombstoned: Integer,
     #[serde(default = "default_1912")]
-    pub demoted: Integer,
+    pub scanned: Integer,
     #[serde(default = "default_1913")]
-    pub anonymized: Integer,
+    pub tombstoned: Integer,
     #[serde(default = "default_1914")]
-    pub locked_skipped: Integer,
+    pub demoted: Integer,
     #[serde(default = "default_1915")]
-    pub moved_skipped: Integer,
+    pub anonymized: Integer,
     #[serde(default = "default_1916")]
-    pub dry_run: bool,
+    pub locked_skipped: Integer,
     #[serde(default = "default_1917")]
-    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    pub moved_skipped: Integer,
     #[serde(default = "default_1918")]
+    pub dry_run: bool,
+    #[serde(default = "default_1919")]
+    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_1920")]
     pub failures: Vec<String>,
 }
 
@@ -42944,10 +42967,10 @@ pub struct MemoryTimelineEntry {
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
-    #[serde(default = "default_1919")]
+    #[serde(default = "default_1921")]
     pub valid_at: Option<String>,
     pub created_at: String,
-    #[serde(default = "default_1920")]
+    #[serde(default = "default_1922")]
     pub namespace: String,
 }
 
@@ -42955,7 +42978,7 @@ pub struct MemoryTimelineEntry {
 #[non_exhaustive]
 pub struct MemoryTimelineOutput {
     pub events: Vec<MemoryTimelineEntry>,
-    #[serde(default = "default_1921")]
+    #[serde(default = "default_1923")]
     pub total_matching: Integer,
 }
 
@@ -43147,9 +43170,9 @@ impl MemoryTimelineInput {
 pub struct MemoryTouchResult {
     pub memory_key: String,
     pub touched: bool,
-    #[serde(default = "default_1924")]
+    #[serde(default = "default_1926")]
     pub version: Option<Integer>,
-    #[serde(default = "default_1925")]
+    #[serde(default = "default_1927")]
     pub expires_at: Option<String>,
 }
 
@@ -43157,13 +43180,13 @@ pub struct MemoryTouchResult {
 #[non_exhaustive]
 pub struct MemoryTouchOutput {
     pub touched: bool,
-    #[serde(default = "default_1922")]
+    #[serde(default = "default_1924")]
     pub version: Option<Integer>,
-    #[serde(default = "default_1923")]
+    #[serde(default = "default_1925")]
     pub expires_at: Option<String>,
-    #[serde(default = "default_1926")]
+    #[serde(default = "default_1928")]
     pub results: Vec<MemoryTouchResult>,
-    #[serde(default = "default_1927")]
+    #[serde(default = "default_1929")]
     pub touched_count: Integer,
 }
 
@@ -43343,15 +43366,15 @@ impl MemoryTouchInput {
 #[non_exhaustive]
 pub struct MemoryUnlockOutput {
     pub unlocked: bool,
-    #[serde(default = "default_1928")]
-    pub reason: String,
-    #[serde(default = "default_1929")]
-    pub memory_id: String,
     #[serde(default = "default_1930")]
-    pub version: Option<Integer>,
+    pub reason: String,
     #[serde(default = "default_1931")]
-    pub previous_mode: String,
+    pub memory_id: String,
     #[serde(default = "default_1932")]
+    pub version: Option<Integer>,
+    #[serde(default = "default_1933")]
+    pub previous_mode: String,
+    #[serde(default = "default_1934")]
     pub unlocked_by: String,
 }
 
@@ -43456,11 +43479,11 @@ impl MemoryUnlockInput {
 #[non_exhaustive]
 pub struct MemoryUnpinOutput {
     pub unpinned: bool,
-    #[serde(default = "default_1933")]
-    pub reason: String,
-    #[serde(default = "default_1934")]
-    pub memory_id: String,
     #[serde(default = "default_1935")]
+    pub reason: String,
+    #[serde(default = "default_1936")]
+    pub memory_id: String,
+    #[serde(default = "default_1937")]
     pub version: Option<Integer>,
 }
 
@@ -43554,15 +43577,15 @@ impl MemoryUnpinInput {
 #[non_exhaustive]
 pub struct MemoryUpdateCandidate {
     pub memory_id: String,
-    #[serde(default = "default_1941")]
-    pub agent: String,
-    #[serde(default = "default_1942")]
-    pub user_id: String,
     #[serde(default = "default_1943")]
-    pub session_id: String,
+    pub agent: String,
     #[serde(default = "default_1944")]
-    pub version: Integer,
+    pub user_id: String,
     #[serde(default = "default_1945")]
+    pub session_id: String,
+    #[serde(default = "default_1946")]
+    pub version: Integer,
+    #[serde(default = "default_1947")]
     pub status: String,
 }
 
@@ -43570,23 +43593,23 @@ pub struct MemoryUpdateCandidate {
 #[non_exhaustive]
 pub struct MemoryUpdateOutput {
     pub updated: bool,
-    #[serde(default = "default_1936")]
-    pub memory_id: String,
-    #[serde(default = "default_1937")]
-    pub memory_key: String,
     #[serde(default = "default_1938")]
-    pub new_version: Integer,
+    pub memory_id: String,
     #[serde(default = "default_1939")]
-    pub content_sha256: String,
+    pub memory_key: String,
     #[serde(default = "default_1940")]
+    pub new_version: Integer,
+    #[serde(default = "default_1941")]
+    pub content_sha256: String,
+    #[serde(default = "default_1942")]
     pub reason: String,
-    #[serde(default = "default_1946")]
-    pub candidates: Vec<MemoryUpdateCandidate>,
-    #[serde(default = "default_1947")]
-    pub conflict_verdict: String,
     #[serde(default = "default_1948")]
-    pub conflict_peers: Integer,
+    pub candidates: Vec<MemoryUpdateCandidate>,
     #[serde(default = "default_1949")]
+    pub conflict_verdict: String,
+    #[serde(default = "default_1950")]
+    pub conflict_peers: Integer,
+    #[serde(default = "default_1951")]
     pub duplicate_of: String,
 }
 
@@ -43795,15 +43818,15 @@ impl MemoryUpdateInput {
 #[non_exhaustive]
 pub struct MemoryUpdateByIdOutput {
     pub updated: bool,
-    #[serde(default = "default_1950")]
-    pub new_version: Integer,
-    #[serde(default = "default_1951")]
-    pub content_sha256: String,
     #[serde(default = "default_1952")]
-    pub conflict_verdict: String,
+    pub new_version: Integer,
     #[serde(default = "default_1953")]
-    pub conflict_peers: Integer,
+    pub content_sha256: String,
     #[serde(default = "default_1954")]
+    pub conflict_verdict: String,
+    #[serde(default = "default_1955")]
+    pub conflict_peers: Integer,
+    #[serde(default = "default_1956")]
     pub duplicate_of: String,
 }
 
@@ -43931,23 +43954,23 @@ impl MemoryUpdateByIdInput {
 #[non_exhaustive]
 pub struct MemoryVerifyOutput {
     pub found: bool,
-    #[serde(default = "default_1955")]
-    pub changed: bool,
-    #[serde(default = "default_1956")]
-    pub memory_id: String,
     #[serde(default = "default_1957")]
-    pub memory_key: String,
+    pub changed: bool,
     #[serde(default = "default_1958")]
-    pub namespace: String,
+    pub memory_id: String,
     #[serde(default = "default_1959")]
-    pub verified_by: String,
+    pub memory_key: String,
     #[serde(default = "default_1960")]
-    pub verified_at: Option<String>,
+    pub namespace: String,
     #[serde(default = "default_1961")]
-    pub verification: String,
+    pub verified_by: String,
     #[serde(default = "default_1962")]
-    pub version: Integer,
+    pub verified_at: Option<String>,
     #[serde(default = "default_1963")]
+    pub verification: String,
+    #[serde(default = "default_1964")]
+    pub version: Integer,
+    #[serde(default = "default_1965")]
     pub content_sha256: String,
 }
 
@@ -44152,13 +44175,13 @@ pub struct SchemaFieldOutput {
     #[serde(rename = "type")]
     pub r#type: String,
     pub required: bool,
-    #[serde(default = "default_1966")]
-    pub identity: bool,
-    #[serde(default = "default_1967")]
-    pub enum_values: Vec<String>,
     #[serde(default = "default_1968")]
-    pub constraints: std::collections::HashMap<String, Value>,
+    pub identity: bool,
     #[serde(default = "default_1969")]
+    pub enum_values: Vec<String>,
+    #[serde(default = "default_1970")]
+    pub constraints: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_1971")]
     pub description: String,
 }
 
@@ -44167,11 +44190,11 @@ pub struct SchemaFieldOutput {
 pub struct MemorySchemaSummary {
     pub schema_id: String,
     pub name: String,
-    #[serde(default = "default_1964")]
+    #[serde(default = "default_1966")]
     pub description: String,
-    #[serde(default = "default_1965")]
+    #[serde(default = "default_1967")]
     pub status: String,
-    #[serde(default = "default_1970")]
+    #[serde(default = "default_1972")]
     pub fields: Vec<SchemaFieldOutput>,
 }
 
@@ -44586,13 +44609,13 @@ impl MemorySchemaRegisterInput {
 #[non_exhaustive]
 pub struct MentorPlane {
     pub plane: String,
-    #[serde(default = "default_1972")]
-    pub calls: Integer,
-    #[serde(default = "default_1973")]
-    pub available: Option<bool>,
     #[serde(default = "default_1974")]
-    pub when: String,
+    pub calls: Integer,
     #[serde(default = "default_1975")]
+    pub available: Option<bool>,
+    #[serde(default = "default_1976")]
+    pub when: String,
+    #[serde(default = "default_1977")]
     pub mentored: bool,
 }
 
@@ -44602,11 +44625,11 @@ pub struct MentorHint {
     pub code: String,
     pub severity: String,
     pub text: String,
-    #[serde(default = "default_1977")]
-    pub ops: Vec<String>,
-    #[serde(default = "default_1978")]
-    pub evidence: std::collections::HashMap<String, Value>,
     #[serde(default = "default_1979")]
+    pub ops: Vec<String>,
+    #[serde(default = "default_1980")]
+    pub evidence: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_1981")]
     pub plane: Option<String>,
 }
 
@@ -44614,9 +44637,9 @@ pub struct MentorHint {
 #[non_exhaustive]
 pub struct MentorAdoption {
     pub code: String,
-    #[serde(default = "default_1981")]
+    #[serde(default = "default_1983")]
     pub shown_sessions: Integer,
-    #[serde(default = "default_1982")]
+    #[serde(default = "default_1984")]
     pub followed_sessions: Integer,
 }
 
@@ -44652,7 +44675,7 @@ pub enum UsageRungSource {
 #[non_exhaustive]
 pub struct UsageRung {
     pub rung: UsageRungRung,
-    #[serde(default = "default_1984")]
+    #[serde(default = "default_1986")]
     pub count: Option<Integer>,
     pub source: UsageRungSource,
     pub meaning: String,
@@ -44667,27 +44690,27 @@ pub struct MentorBriefOutput {
     pub window_seconds: Integer,
     pub computed_at: String,
     pub sessions: Integer,
-    #[serde(default = "default_1971")]
+    #[serde(default = "default_1973")]
     pub usage: std::collections::HashMap<String, Integer>,
-    #[serde(default = "default_1976")]
+    #[serde(default = "default_1978")]
     pub planes: Vec<MentorPlane>,
-    #[serde(default = "default_1980")]
+    #[serde(default = "default_1982")]
     pub hints: Vec<MentorHint>,
-    #[serde(default = "default_1983")]
-    pub adoption: Vec<MentorAdoption>,
     #[serde(default = "default_1985")]
-    pub usage_evidence: Vec<UsageRung>,
-    #[serde(default = "default_1986")]
-    pub ledger_from: Option<String>,
+    pub adoption: Vec<MentorAdoption>,
     #[serde(default = "default_1987")]
-    pub ledger_retention_days: Option<Integer>,
+    pub usage_evidence: Vec<UsageRung>,
     #[serde(default = "default_1988")]
-    pub agents: Vec<String>,
+    pub ledger_from: Option<String>,
     #[serde(default = "default_1989")]
-    pub agent_defaulted: bool,
+    pub ledger_retention_days: Option<Integer>,
     #[serde(default = "default_1990")]
-    pub skipped: Vec<String>,
+    pub agents: Vec<String>,
     #[serde(default = "default_1991")]
+    pub agent_defaulted: bool,
+    #[serde(default = "default_1992")]
+    pub skipped: Vec<String>,
+    #[serde(default = "default_1993")]
     pub healthy: bool,
 }
 
@@ -44836,33 +44859,33 @@ impl MentorGuideInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceAuditSummary {
-    #[serde(default = "default_1992")]
-    pub live_rows: Integer,
-    #[serde(default = "default_1993")]
-    pub live_bytes: Integer,
     #[serde(default = "default_1994")]
-    pub excerpt_bytes: Integer,
+    pub live_rows: Integer,
     #[serde(default = "default_1995")]
-    pub version_rows: Integer,
+    pub live_bytes: Integer,
     #[serde(default = "default_1996")]
-    pub version_bytes: Integer,
+    pub excerpt_bytes: Integer,
     #[serde(default = "default_1997")]
-    pub unembedded_rows: Integer,
+    pub version_rows: Integer,
     #[serde(default = "default_1998")]
-    pub gets: Integer,
+    pub version_bytes: Integer,
     #[serde(default = "default_1999")]
-    pub searches: Integer,
+    pub unembedded_rows: Integer,
     #[serde(default = "default_2000")]
-    pub sets: Integer,
+    pub gets: Integer,
     #[serde(default = "default_2001")]
-    pub get_search_ratio: f64,
+    pub searches: Integer,
     #[serde(default = "default_2002")]
-    pub inspector_calls: Integer,
+    pub sets: Integer,
     #[serde(default = "default_2003")]
-    pub typed_gets: Integer,
+    pub get_search_ratio: f64,
     #[serde(default = "default_2004")]
-    pub written_in_window: Integer,
+    pub inspector_calls: Integer,
     #[serde(default = "default_2005")]
+    pub typed_gets: Integer,
+    #[serde(default = "default_2006")]
+    pub written_in_window: Integer,
+    #[serde(default = "default_2007")]
     pub ledger_calls: Integer,
 }
 
@@ -44894,25 +44917,25 @@ pub struct NamespaceAuditFinding {
     pub kind: NamespaceAuditFindingKind,
     pub rule_version: Integer,
     pub source_op: String,
-    #[serde(default = "default_2006")]
+    #[serde(default = "default_2008")]
     pub window_seconds: Option<Integer>,
-    #[serde(default = "default_2007")]
+    #[serde(default = "default_2009")]
     pub population: Option<Integer>,
     pub sample_limit: Integer,
     pub samples_complete: bool,
-    #[serde(default = "default_2008")]
-    pub evidence: Vec<FindingEvidence>,
-    #[serde(default = "default_2009")]
-    pub exceptions: String,
     #[serde(default = "default_2010")]
+    pub evidence: Vec<FindingEvidence>,
+    #[serde(default = "default_2011")]
+    pub exceptions: String,
+    #[serde(default = "default_2012")]
     pub uncertainty: String,
     pub code: String,
     pub severity: NamespaceAuditFindingSeverity,
     pub count: Integer,
     pub share: f64,
-    #[serde(default = "default_2011")]
+    #[serde(default = "default_2013")]
     pub bytes: Integer,
-    #[serde(default = "default_2012")]
+    #[serde(default = "default_2014")]
     pub samples: Vec<std::collections::HashMap<String, Value>>,
     pub detail: String,
     pub remedy: String,
@@ -44927,7 +44950,7 @@ pub struct NamespaceAuditOutput {
     pub window_seconds: Integer,
     pub summary: NamespaceAuditSummary,
     pub findings: Vec<NamespaceAuditFinding>,
-    #[serde(default = "default_2013")]
+    #[serde(default = "default_2015")]
     pub skipped: Vec<String>,
     pub coverage: ReportCoverage,
     pub healthy: bool,
@@ -45018,29 +45041,29 @@ pub enum BrowseEntryMyStatus {
 #[non_exhaustive]
 pub struct BrowseEntry {
     pub namespace: String,
-    #[serde(default = "default_2014")]
+    #[serde(default = "default_2016")]
     pub kind: String,
     pub description: String,
     pub owner_email: String,
     pub member_count: Integer,
-    #[serde(default = "default_2015")]
+    #[serde(default = "default_2017")]
     pub requires_approval: bool,
     pub created_at: String,
-    #[serde(default = "default_2016")]
-    pub join_policy: String,
-    #[serde(default = "default_2017")]
-    pub visibility: String,
     #[serde(default = "default_2018")]
-    pub my_status: BrowseEntryMyStatus,
+    pub join_policy: String,
     #[serde(default = "default_2019")]
-    pub my_role: String,
+    pub visibility: String,
     #[serde(default = "default_2020")]
-    pub repo: String,
+    pub my_status: BrowseEntryMyStatus,
     #[serde(default = "default_2021")]
-    pub branch: String,
+    pub my_role: String,
     #[serde(default = "default_2022")]
-    pub guide_revision: Integer,
+    pub repo: String,
     #[serde(default = "default_2023")]
+    pub branch: String,
+    #[serde(default = "default_2024")]
+    pub guide_revision: Integer,
+    #[serde(default = "default_2025")]
     pub guide_summary: String,
 }
 
@@ -45144,9 +45167,9 @@ pub enum NamespaceCancelRequestOutputClearedRole {
 pub struct NamespaceCancelRequestOutput {
     pub cancelled: bool,
     pub namespace: String,
-    #[serde(default = "default_2024")]
+    #[serde(default = "default_2026")]
     pub cleared_role: Option<NamespaceCancelRequestOutputClearedRole>,
-    #[serde(default = "default_2025")]
+    #[serde(default = "default_2027")]
     pub cancelled_at: Option<String>,
 }
 
@@ -45218,7 +45241,7 @@ pub struct NamespaceDeleteOutput {
     pub deleted: bool,
     pub namespace: String,
     pub updated_at: String,
-    #[serde(default = "default_2026")]
+    #[serde(default = "default_2028")]
     pub sources_retired: Vec<String>,
 }
 
@@ -45287,67 +45310,67 @@ pub enum NamespaceGetOutputClassification {
 pub struct NamespaceGetOutput {
     pub found: bool,
     pub namespace: String,
-    #[serde(default = "default_2027")]
-    pub kind: Option<String>,
-    #[serde(default = "default_2028")]
-    pub owner_email: Option<String>,
     #[serde(default = "default_2029")]
-    pub description: Option<String>,
+    pub kind: Option<String>,
     #[serde(default = "default_2030")]
-    pub tags: Option<Vec<String>>,
+    pub owner_email: Option<String>,
     #[serde(default = "default_2031")]
-    pub active: Option<bool>,
+    pub description: Option<String>,
     #[serde(default = "default_2032")]
-    pub conversation_logging_enabled: Option<bool>,
+    pub tags: Option<Vec<String>>,
     #[serde(default = "default_2033")]
-    pub capture_generation_io: Option<bool>,
+    pub active: Option<bool>,
     #[serde(default = "default_2034")]
-    pub coverage_sweep: Option<bool>,
+    pub conversation_logging_enabled: Option<bool>,
     #[serde(default = "default_2035")]
-    pub consolidation_enabled: Option<bool>,
+    pub capture_generation_io: Option<bool>,
     #[serde(default = "default_2036")]
-    pub daily_cost_cap_usd: Option<f64>,
+    pub coverage_sweep: Option<bool>,
     #[serde(default = "default_2037")]
-    pub daily_user_cost_cap_usd: Option<f64>,
+    pub consolidation_enabled: Option<bool>,
     #[serde(default = "default_2038")]
-    pub budget_alert_inbox: Option<String>,
+    pub daily_cost_cap_usd: Option<f64>,
     #[serde(default = "default_2039")]
-    pub conflict_threshold: Option<f64>,
+    pub daily_user_cost_cap_usd: Option<f64>,
     #[serde(default = "default_2040")]
-    pub retention_days: Option<Integer>,
+    pub budget_alert_inbox: Option<String>,
     #[serde(default = "default_2041")]
-    pub warm_days: Option<Integer>,
+    pub conflict_threshold: Option<f64>,
     #[serde(default = "default_2042")]
-    pub visibility: Option<NamespaceGetOutputVisibility>,
+    pub retention_days: Option<Integer>,
     #[serde(default = "default_2043")]
-    pub requires_approval: Option<bool>,
+    pub warm_days: Option<Integer>,
     #[serde(default = "default_2044")]
-    pub join_policy: Option<String>,
+    pub visibility: Option<NamespaceGetOutputVisibility>,
     #[serde(default = "default_2045")]
-    pub effective_join_policy: Option<String>,
+    pub requires_approval: Option<bool>,
     #[serde(default = "default_2046")]
-    pub retrieval_defaults: Option<std::collections::HashMap<String, Value>>,
+    pub join_policy: Option<String>,
     #[serde(default = "default_2047")]
-    pub rerank_endpoint: Option<String>,
+    pub effective_join_policy: Option<String>,
     #[serde(default = "default_2048")]
-    pub classify_endpoint: Option<String>,
+    pub retrieval_defaults: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2049")]
-    pub default_conflict_policy: Option<String>,
+    pub rerank_endpoint: Option<String>,
     #[serde(default = "default_2050")]
-    pub proposal_policy: Option<ProposalPolicy>,
+    pub classify_endpoint: Option<String>,
     #[serde(default = "default_2051")]
-    pub code_change_policy: Option<NamespaceGetOutputCodeChangePolicy>,
+    pub default_conflict_policy: Option<String>,
     #[serde(default = "default_2052")]
-    pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
+    pub proposal_policy: Option<ProposalPolicy>,
     #[serde(default = "default_2053")]
-    pub classification: Option<NamespaceGetOutputClassification>,
+    pub code_change_policy: Option<NamespaceGetOutputCodeChangePolicy>,
     #[serde(default = "default_2054")]
-    pub guide_revision: Option<Integer>,
+    pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_2055")]
-    pub guide_summary: Option<String>,
+    pub classification: Option<NamespaceGetOutputClassification>,
     #[serde(default = "default_2056")]
-    pub created_at: Option<String>,
+    pub guide_revision: Option<Integer>,
     #[serde(default = "default_2057")]
+    pub guide_summary: Option<String>,
+    #[serde(default = "default_2058")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_2059")]
     pub updated_at: Option<String>,
 }
 
@@ -45400,17 +45423,17 @@ impl NamespaceGetInput {
 #[non_exhaustive]
 pub struct NamespaceGuideGetOutput {
     pub found: bool,
-    #[serde(default = "default_2058")]
-    pub revision: Integer,
-    #[serde(default = "default_2059")]
-    pub content: String,
     #[serde(default = "default_2060")]
-    pub summary: String,
+    pub revision: Integer,
     #[serde(default = "default_2061")]
-    pub note: String,
+    pub content: String,
     #[serde(default = "default_2062")]
-    pub updated_by: String,
+    pub summary: String,
     #[serde(default = "default_2063")]
+    pub note: String,
+    #[serde(default = "default_2064")]
+    pub updated_by: String,
+    #[serde(default = "default_2065")]
     pub updated_at: Option<String>,
 }
 
@@ -45547,17 +45570,17 @@ impl NamespaceGuideHistoryInput {
 #[non_exhaustive]
 pub struct NamespaceGuideSetOutputNamespaceGuideGetOutput {
     pub found: bool,
-    #[serde(default = "default_2065")]
-    pub revision: Integer,
-    #[serde(default = "default_2066")]
-    pub content: String,
     #[serde(default = "default_2067")]
-    pub summary: String,
+    pub revision: Integer,
     #[serde(default = "default_2068")]
-    pub note: String,
+    pub content: String,
     #[serde(default = "default_2069")]
-    pub updated_by: String,
+    pub summary: String,
     #[serde(default = "default_2070")]
+    pub note: String,
+    #[serde(default = "default_2071")]
+    pub updated_by: String,
+    #[serde(default = "default_2072")]
     pub updated_at: Option<String>,
 }
 
@@ -45565,10 +45588,10 @@ pub struct NamespaceGuideSetOutputNamespaceGuideGetOutput {
 #[non_exhaustive]
 pub struct NamespaceGuideSetOutput {
     pub written: bool,
-    #[serde(default = "default_2064")]
+    #[serde(default = "default_2066")]
     pub conflict: bool,
     pub revision: Integer,
-    #[serde(default = "default_2071")]
+    #[serde(default = "default_2073")]
     pub current: Option<NamespaceGuideSetOutputNamespaceGuideGetOutput>,
 }
 
@@ -45689,7 +45712,7 @@ pub struct InventorySection {
     #[serde(deserialize_with = "required_nullable")]
     pub latest_at: Option<String>,
     pub complete: bool,
-    #[serde(default = "default_2072")]
+    #[serde(default = "default_2074")]
     pub reason: String,
 }
 
@@ -45719,10 +45742,10 @@ pub struct InventoryPopulation {
     pub population: InventoryPopulationPopulation,
     #[serde(deserialize_with = "required_nullable")]
     pub total: Option<Integer>,
-    #[serde(default = "default_2073")]
+    #[serde(default = "default_2075")]
     pub top: Vec<InventoryIdentity>,
     pub complete: bool,
-    #[serde(default = "default_2074")]
+    #[serde(default = "default_2076")]
     pub reason: String,
 }
 
@@ -45888,11 +45911,11 @@ pub struct NamespaceJoinOutput {
     pub joined: bool,
     pub namespace: String,
     pub role: NamespaceJoinOutputRole,
-    #[serde(default = "default_2075")]
-    pub status: String,
-    #[serde(default = "default_2076")]
-    pub requested_role: Option<NamespaceJoinOutputRequestedRole>,
     #[serde(default = "default_2077")]
+    pub status: String,
+    #[serde(default = "default_2078")]
+    pub requested_role: Option<NamespaceJoinOutputRequestedRole>,
+    #[serde(default = "default_2079")]
     pub pending_admins: Vec<String>,
     pub joined_at: String,
 }
@@ -45984,7 +46007,7 @@ impl NamespaceJoinInput {
 pub struct NamespaceLeaveOutput {
     pub left: bool,
     pub namespace: String,
-    #[serde(default = "default_2078")]
+    #[serde(default = "default_2080")]
     pub left_at: Option<String>,
 }
 
@@ -46061,27 +46084,27 @@ pub enum NamespaceEntryVisibility {
 #[non_exhaustive]
 pub struct NamespaceEntry {
     pub namespace: String,
-    #[serde(default = "default_2079")]
+    #[serde(default = "default_2081")]
     pub kind: String,
     pub owner_email: String,
     pub description: String,
     pub tags: Vec<String>,
     pub active: bool,
-    #[serde(default = "default_2080")]
-    pub consolidation_enabled: bool,
-    #[serde(default = "default_2081")]
-    pub daily_cost_cap_usd: f64,
     #[serde(default = "default_2082")]
-    pub daily_user_cost_cap_usd: f64,
+    pub consolidation_enabled: bool,
     #[serde(default = "default_2083")]
-    pub budget_alert_inbox: String,
+    pub daily_cost_cap_usd: f64,
     #[serde(default = "default_2084")]
-    pub conflict_threshold: Option<f64>,
+    pub daily_user_cost_cap_usd: f64,
     #[serde(default = "default_2085")]
-    pub retention_days: Integer,
+    pub budget_alert_inbox: String,
     #[serde(default = "default_2086")]
-    pub warm_days: Integer,
+    pub conflict_threshold: Option<f64>,
     #[serde(default = "default_2087")]
+    pub retention_days: Integer,
+    #[serde(default = "default_2088")]
+    pub warm_days: Integer,
+    #[serde(default = "default_2089")]
     pub visibility: NamespaceEntryVisibility,
     pub created_at: String,
     pub updated_at: String,
@@ -46236,27 +46259,27 @@ pub enum MineEntryVisibility {
 pub struct MineEntry {
     pub namespace: String,
     pub role: String,
-    #[serde(default = "default_2088")]
-    pub status: String,
-    #[serde(default = "default_2089")]
-    pub pending_role: Option<String>,
     #[serde(default = "default_2090")]
-    pub pending_since: Option<String>,
+    pub status: String,
     #[serde(default = "default_2091")]
-    pub pending_admins: Vec<String>,
+    pub pending_role: Option<String>,
     #[serde(default = "default_2092")]
-    pub visibility: MineEntryVisibility,
+    pub pending_since: Option<String>,
     #[serde(default = "default_2093")]
-    pub kind: String,
+    pub pending_admins: Vec<String>,
     #[serde(default = "default_2094")]
-    pub title: String,
+    pub visibility: MineEntryVisibility,
     #[serde(default = "default_2095")]
-    pub description: String,
+    pub kind: String,
     #[serde(default = "default_2096")]
-    pub joined_at: Option<String>,
+    pub title: String,
     #[serde(default = "default_2097")]
-    pub is_new: bool,
+    pub description: String,
     #[serde(default = "default_2098")]
+    pub joined_at: Option<String>,
+    #[serde(default = "default_2099")]
+    pub is_new: bool,
+    #[serde(default = "default_2100")]
     pub inherited: bool,
 }
 
@@ -46322,7 +46345,7 @@ pub struct OntologyEntry {
     pub name: String,
     pub status: String,
     pub description: String,
-    #[serde(default = "default_2099")]
+    #[serde(default = "default_2101")]
     pub cardinality: String,
     pub created_by: String,
     pub updated_at: String,
@@ -46515,7 +46538,7 @@ pub struct NamespaceRegisterOutput {
     pub registered: bool,
     pub namespace: String,
     pub updated_at: String,
-    #[serde(default = "default_2100")]
+    #[serde(default = "default_2102")]
     pub visibility: NamespaceRegisterOutputVisibility,
 }
 
@@ -47595,7 +47618,7 @@ impl NamespaceRegisterOntologyInput {
 #[non_exhaustive]
 pub struct NamespaceRestoreOutput {
     pub restored: bool,
-    #[serde(default = "default_2101")]
+    #[serde(default = "default_2103")]
     pub publication_pending: bool,
     pub target_namespace: String,
     pub snapshot_id: String,
@@ -48482,15 +48505,15 @@ pub struct NamespaceRollbackOutput {
     pub version_at: Integer,
     pub reinstate: Integer,
     pub remove: Integer,
-    #[serde(default = "default_2102")]
-    pub skipped_no_head: Integer,
-    #[serde(default = "default_2103")]
-    pub skipped_already_gone: Integer,
     #[serde(default = "default_2104")]
-    pub truncated: bool,
+    pub skipped_no_head: Integer,
     #[serde(default = "default_2105")]
-    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    pub skipped_already_gone: Integer,
     #[serde(default = "default_2106")]
+    pub truncated: bool,
+    #[serde(default = "default_2107")]
+    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2108")]
     pub applied_at: Option<String>,
 }
 
@@ -48669,101 +48692,101 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub confidence: f64,
     pub source_trace: String,
     pub pinned: bool,
-    #[serde(default = "default_2107")]
-    pub expires_at: Option<String>,
-    #[serde(default = "default_2108")]
-    pub entities: Vec<String>,
     #[serde(default = "default_2109")]
-    pub version: Integer,
+    pub expires_at: Option<String>,
     #[serde(default = "default_2110")]
-    pub content_sha256: String,
+    pub entities: Vec<String>,
     #[serde(default = "default_2111")]
-    pub actor: String,
+    pub version: Integer,
     #[serde(default = "default_2112")]
-    pub source_class: String,
+    pub content_sha256: String,
     #[serde(default = "default_2113")]
-    pub source_resource_id: String,
+    pub actor: String,
     #[serde(default = "default_2114")]
-    pub verified_by: String,
+    pub source_class: String,
     #[serde(default = "default_2115")]
-    pub verified_at: Option<String>,
+    pub source_resource_id: String,
     #[serde(default = "default_2116")]
-    pub verified_sha256: String,
+    pub verified_by: String,
     #[serde(default = "default_2117")]
-    pub grounding: String,
+    pub verified_at: Option<String>,
     #[serde(default = "default_2118")]
-    pub evidence: String,
+    pub verified_sha256: String,
     #[serde(default = "default_2119")]
-    pub tags: Vec<String>,
+    pub grounding: String,
     #[serde(default = "default_2120")]
-    pub valid_at: Option<String>,
+    pub evidence: String,
     #[serde(default = "default_2121")]
-    pub valid_to: Option<String>,
+    pub tags: Vec<String>,
     #[serde(default = "default_2122")]
-    pub created_at: Option<String>,
+    pub valid_at: Option<String>,
     #[serde(default = "default_2123")]
-    pub updated_at: Option<String>,
+    pub valid_to: Option<String>,
     #[serde(default = "default_2124")]
-    pub value_json: String,
+    pub created_at: Option<String>,
     #[serde(default = "default_2125")]
-    pub status: NamespaceSnapshotOutputSnapshotMemoryRowStatus,
+    pub updated_at: Option<String>,
     #[serde(default = "default_2126")]
-    pub requires_review: Option<bool>,
+    pub value_json: String,
     #[serde(default = "default_2127")]
-    pub conflict_with: Vec<String>,
+    pub status: NamespaceSnapshotOutputSnapshotMemoryRowStatus,
     #[serde(default = "default_2128")]
-    pub duplicate_of: String,
+    pub requires_review: Option<bool>,
     #[serde(default = "default_2129")]
-    pub evidence_count: Integer,
+    pub conflict_with: Vec<String>,
     #[serde(default = "default_2130")]
-    pub recall_count: Integer,
+    pub duplicate_of: String,
     #[serde(default = "default_2131")]
-    pub last_recalled_at: Option<String>,
+    pub evidence_count: Integer,
     #[serde(default = "default_2132")]
-    pub cross_promoted_from_memory_id: String,
+    pub recall_count: Integer,
     #[serde(default = "default_2133")]
-    pub cross_promoted_from_namespace: String,
+    pub last_recalled_at: Option<String>,
     #[serde(default = "default_2134")]
-    pub superseded_by: String,
+    pub cross_promoted_from_memory_id: String,
     #[serde(default = "default_2135")]
-    pub rejection_reason: String,
+    pub cross_promoted_from_namespace: String,
     #[serde(default = "default_2136")]
-    pub temporal_anchor: Option<String>,
+    pub superseded_by: String,
     #[serde(default = "default_2137")]
-    pub temporal_confidence: f64,
+    pub rejection_reason: String,
     #[serde(default = "default_2138")]
-    pub invalid_at: Option<String>,
+    pub temporal_anchor: Option<String>,
     #[serde(default = "default_2139")]
-    pub char_limit: Option<Integer>,
+    pub temporal_confidence: f64,
     #[serde(default = "default_2140")]
-    pub reinforcement_count: Integer,
+    pub invalid_at: Option<String>,
     #[serde(default = "default_2141")]
-    pub last_reinforced_at: Option<String>,
+    pub char_limit: Option<Integer>,
     #[serde(default = "default_2142")]
-    pub mentioned_at: Option<String>,
+    pub reinforcement_count: Integer,
     #[serde(default = "default_2143")]
-    pub sensitivity: String,
+    pub last_reinforced_at: Option<String>,
     #[serde(default = "default_2144")]
-    pub redacted_at: Option<String>,
+    pub mentioned_at: Option<String>,
     #[serde(default = "default_2145")]
-    pub redaction_reason: String,
+    pub sensitivity: String,
     #[serde(default = "default_2146")]
-    pub lock_mode: String,
+    pub redacted_at: Option<String>,
     #[serde(default = "default_2147")]
-    pub lock_reason: String,
+    pub redaction_reason: String,
     #[serde(default = "default_2148")]
-    pub lock_until: Option<String>,
+    pub lock_mode: String,
     #[serde(default = "default_2149")]
-    pub locked_by: String,
+    pub lock_reason: String,
     #[serde(default = "default_2150")]
-    pub locked_at: Option<String>,
+    pub lock_until: Option<String>,
     #[serde(default = "default_2151")]
-    pub on_expire: String,
+    pub locked_by: String,
     #[serde(default = "default_2152")]
-    pub expire_reason: String,
+    pub locked_at: Option<String>,
     #[serde(default = "default_2153")]
-    pub files: Vec<String>,
+    pub on_expire: String,
     #[serde(default = "default_2154")]
+    pub expire_reason: String,
+    #[serde(default = "default_2155")]
+    pub files: Vec<String>,
+    #[serde(default = "default_2156")]
     pub concepts: Vec<String>,
 }
 
@@ -48772,11 +48795,11 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
 pub struct NamespaceSnapshotOutputSnapshotTypeRow {
     pub memory_type: String,
     pub retention_days: Integer,
-    #[serde(default = "default_2155")]
-    pub dedup_threshold: Option<f64>,
-    #[serde(default = "default_2156")]
-    pub hot_quota: Integer,
     #[serde(default = "default_2157")]
+    pub dedup_threshold: Option<f64>,
+    #[serde(default = "default_2158")]
+    pub hot_quota: Integer,
+    #[serde(default = "default_2159")]
     pub conflict_policy: String,
 }
 
@@ -48991,7 +49014,7 @@ pub struct TaxonomyCommunity {
     pub community_id: Integer,
     pub label: String,
     pub size: Integer,
-    #[serde(default = "default_2158")]
+    #[serde(default = "default_2160")]
     pub top_entities: Vec<String>,
 }
 
@@ -49002,9 +49025,9 @@ pub struct NamespaceTaxonomyOutput {
     pub entities: Vec<TaxonomyEntry>,
     pub memory_count: Integer,
     pub memory_types: Vec<TaxonomyEntry>,
-    #[serde(default = "default_2159")]
+    #[serde(default = "default_2161")]
     pub communities: Vec<TaxonomyCommunity>,
-    #[serde(default = "default_2160")]
+    #[serde(default = "default_2162")]
     pub communities_computed_at: String,
 }
 
@@ -49104,15 +49127,15 @@ pub enum TuneProposalTarget {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TuneEvidence {
-    #[serde(default = "default_2162")]
-    pub finding_codes: Vec<String>,
-    #[serde(default = "default_2163")]
-    pub supporting_count: Integer,
     #[serde(default = "default_2164")]
-    pub supporting: Vec<FindingEvidence>,
+    pub finding_codes: Vec<String>,
     #[serde(default = "default_2165")]
-    pub counter_count: Option<Integer>,
+    pub supporting_count: Integer,
     #[serde(default = "default_2166")]
+    pub supporting: Vec<FindingEvidence>,
+    #[serde(default = "default_2167")]
+    pub counter_count: Option<Integer>,
+    #[serde(default = "default_2168")]
     pub documents: Vec<String>,
 }
 
@@ -49138,10 +49161,10 @@ pub enum TuneApplyVia {
 #[non_exhaustive]
 pub struct TuneApply {
     pub op: String,
-    #[serde(default = "default_2170")]
+    #[serde(default = "default_2172")]
     pub via: TuneApplyVia,
     pub args: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2171")]
+    #[serde(default = "default_2173")]
     pub args_complete: bool,
     pub required_role: String,
     pub guard: String,
@@ -49160,7 +49183,7 @@ pub struct ChunkStats {
     pub sections: Integer,
     pub sections_cut: Integer,
     pub max_input_tokens: Integer,
-    #[serde(default = "default_2173")]
+    #[serde(default = "default_2175")]
     pub over_input_limit: Option<Integer>,
 }
 
@@ -49180,25 +49203,25 @@ pub struct TuneProposal {
     pub title: String,
     pub rationale: String,
     pub current: String,
-    #[serde(default = "default_2161")]
+    #[serde(default = "default_2163")]
     pub current_revision: Option<Integer>,
     pub proposed: String,
     pub evidence: TuneEvidence,
-    #[serde(default = "default_2167")]
-    pub affected_agents: Vec<String>,
-    #[serde(default = "default_2168")]
-    pub affected_agents_total: Option<Integer>,
     #[serde(default = "default_2169")]
+    pub affected_agents: Vec<String>,
+    #[serde(default = "default_2170")]
+    pub affected_agents_total: Option<Integer>,
+    #[serde(default = "default_2171")]
     pub effect: TuneProposalEffect,
     pub historical: String,
     pub apply: TuneApply,
-    #[serde(default = "default_2172")]
-    pub apply_also: Vec<TuneApply>,
     #[serde(default = "default_2174")]
-    pub preview: Option<ChunkingPreview>,
-    #[serde(default = "default_2175")]
-    pub limits: String,
+    pub apply_also: Vec<TuneApply>,
     #[serde(default = "default_2176")]
+    pub preview: Option<ChunkingPreview>,
+    #[serde(default = "default_2177")]
+    pub limits: String,
+    #[serde(default = "default_2178")]
     pub refs: Vec<String>,
 }
 
@@ -49206,13 +49229,13 @@ pub struct TuneProposal {
 #[non_exhaustive]
 pub struct ChunkingSample {
     pub cap: Integer,
-    #[serde(default = "default_2182")]
+    #[serde(default = "default_2184")]
     pub population: Option<Integer>,
     pub documents: Integer,
     pub unread: Integer,
     pub load_cap: Integer,
     pub embedder_model: String,
-    #[serde(default = "default_2183")]
+    #[serde(default = "default_2185")]
     pub input_token_limit: Option<Integer>,
     pub current: ChunkStats,
 }
@@ -49223,21 +49246,21 @@ pub struct NamespaceTuneOutput {
     pub org: String,
     pub namespace: String,
     pub computed_at: String,
-    #[serde(default = "default_2177")]
-    pub proposals: Vec<TuneProposal>,
-    #[serde(default = "default_2178")]
-    pub guide_revision: Option<Integer>,
     #[serde(default = "default_2179")]
-    pub categories_registered: Option<Integer>,
+    pub proposals: Vec<TuneProposal>,
     #[serde(default = "default_2180")]
-    pub extraction_policy: Option<String>,
+    pub guide_revision: Option<Integer>,
     #[serde(default = "default_2181")]
+    pub categories_registered: Option<Integer>,
+    #[serde(default = "default_2182")]
+    pub extraction_policy: Option<String>,
+    #[serde(default = "default_2183")]
     pub extraction_policy_unavailable: String,
-    #[serde(default = "default_2184")]
-    pub chunking: Option<ChunkingSample>,
-    #[serde(default = "default_2185")]
-    pub skipped: Vec<String>,
     #[serde(default = "default_2186")]
+    pub chunking: Option<ChunkingSample>,
+    #[serde(default = "default_2187")]
+    pub skipped: Vec<String>,
+    #[serde(default = "default_2188")]
     pub model_used: bool,
 }
 
@@ -49358,25 +49381,25 @@ pub struct NamespaceValidateFinding {
     pub kind: NamespaceValidateFindingKind,
     pub rule_version: Integer,
     pub source_op: String,
-    #[serde(default = "default_2187")]
+    #[serde(default = "default_2189")]
     pub window_seconds: Option<Integer>,
-    #[serde(default = "default_2188")]
+    #[serde(default = "default_2190")]
     pub population: Option<Integer>,
     pub sample_limit: Integer,
     pub samples_complete: bool,
-    #[serde(default = "default_2189")]
-    pub evidence: Vec<FindingEvidence>,
-    #[serde(default = "default_2190")]
-    pub exceptions: String,
     #[serde(default = "default_2191")]
+    pub evidence: Vec<FindingEvidence>,
+    #[serde(default = "default_2192")]
+    pub exceptions: String,
+    #[serde(default = "default_2193")]
     pub uncertainty: String,
     pub check: String,
     pub severity: NamespaceValidateFindingSeverity,
     pub count: Integer,
-    #[serde(default = "default_2192")]
+    #[serde(default = "default_2194")]
     pub samples: Vec<std::collections::HashMap<String, Value>>,
     pub detail: String,
-    #[serde(default = "default_2193")]
+    #[serde(default = "default_2195")]
     pub totals: std::collections::HashMap<String, Integer>,
 }
 
@@ -49390,9 +49413,9 @@ pub struct NamespaceValidateOutput {
     pub warnings: Integer,
     pub infos: Integer,
     pub findings: Vec<NamespaceValidateFinding>,
-    #[serde(default = "default_2194")]
+    #[serde(default = "default_2196")]
     pub skipped: Vec<String>,
-    #[serde(default = "default_2195")]
+    #[serde(default = "default_2197")]
     pub keys_scoped: Integer,
     pub coverage: ReportCoverage,
     pub checked_at: String,
@@ -49512,9 +49535,9 @@ impl NamespaceValidateInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ObserveCrystallizeOutput {
-    #[serde(default = "default_2196")]
+    #[serde(default = "default_2198")]
     pub enqueued: Integer,
-    #[serde(default = "default_2197")]
+    #[serde(default = "default_2199")]
     pub session_id: String,
 }
 
@@ -49611,23 +49634,23 @@ impl ObserveCrystallizeInput {
 #[non_exhaustive]
 pub struct ObserveRecordOutput {
     pub memory_key: String,
-    #[serde(default = "default_2198")]
-    pub memory_id: String,
-    #[serde(default = "default_2199")]
-    pub kind: String,
     #[serde(default = "default_2200")]
-    pub tags: Vec<String>,
+    pub memory_id: String,
     #[serde(default = "default_2201")]
-    pub file_paths: Vec<String>,
+    pub kind: String,
     #[serde(default = "default_2202")]
-    pub content_sha256: String,
+    pub tags: Vec<String>,
     #[serde(default = "default_2203")]
-    pub tool_name: String,
+    pub file_paths: Vec<String>,
     #[serde(default = "default_2204")]
-    pub has_error: bool,
+    pub content_sha256: String,
     #[serde(default = "default_2205")]
-    pub narrative_chars: Integer,
+    pub tool_name: String,
     #[serde(default = "default_2206")]
+    pub has_error: bool,
+    #[serde(default = "default_2207")]
+    pub narrative_chars: Integer,
+    #[serde(default = "default_2208")]
     pub skipped_reason: String,
 }
 
@@ -49826,26 +49849,26 @@ pub struct ProjectionFailureRow {
     pub failure_id: String,
     pub org: String,
     pub namespace: String,
-    #[serde(default = "default_2207")]
+    #[serde(default = "default_2209")]
     pub agent: String,
     pub projection: String,
-    #[serde(default = "default_2208")]
-    pub source_operation: String,
-    #[serde(default = "default_2209")]
-    pub source_resource_id: String,
     #[serde(default = "default_2210")]
-    pub memory_keys: Vec<String>,
+    pub source_operation: String,
     #[serde(default = "default_2211")]
-    pub error_type: String,
+    pub source_resource_id: String,
     #[serde(default = "default_2212")]
-    pub error_message: String,
+    pub memory_keys: Vec<String>,
     #[serde(default = "default_2213")]
-    pub payload: std::collections::HashMap<String, Value>,
+    pub error_type: String,
     #[serde(default = "default_2214")]
-    pub status: String,
+    pub error_message: String,
     #[serde(default = "default_2215")]
-    pub created_at: Option<String>,
+    pub payload: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2216")]
+    pub status: String,
+    #[serde(default = "default_2217")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_2218")]
     pub resolved_at: Option<String>,
 }
 
@@ -49999,22 +50022,22 @@ pub struct ProjectionFailureRetryRow {
     pub projection: String,
     pub retried: bool,
     pub resolved: bool,
-    #[serde(default = "default_2217")]
-    pub abandoned: bool,
-    #[serde(default = "default_2218")]
-    pub reason: String,
     #[serde(default = "default_2219")]
+    pub abandoned: bool,
+    #[serde(default = "default_2220")]
+    pub reason: String,
+    #[serde(default = "default_2221")]
     pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProjectionFailureRetryOutput {
-    #[serde(default = "default_2220")]
+    #[serde(default = "default_2222")]
     pub results: Vec<ProjectionFailureRetryRow>,
     pub retried: Integer,
     pub resolved: Integer,
-    #[serde(default = "default_2221")]
+    #[serde(default = "default_2223")]
     pub abandoned: Integer,
 }
 
@@ -50096,15 +50119,15 @@ impl ProjectionFailureRetryInput {
 pub struct OrgModelCallsOutput {
     pub org: String,
     pub enabled: bool,
-    #[serde(default = "default_2222")]
-    pub reason: String,
-    #[serde(default = "default_2223")]
-    pub updated_by: String,
     #[serde(default = "default_2224")]
-    pub updated_at: Option<String>,
+    pub reason: String,
     #[serde(default = "default_2225")]
-    pub locked: bool,
+    pub updated_by: String,
     #[serde(default = "default_2226")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_2227")]
+    pub locked: bool,
+    #[serde(default = "default_2228")]
     pub locked_by: String,
 }
 
@@ -50443,7 +50466,7 @@ impl PolicyDecisionsInput {
 #[non_exhaustive]
 pub struct PolicyDeleteOutput {
     pub removed: bool,
-    #[serde(default = "default_2227")]
+    #[serde(default = "default_2229")]
     pub widening: bool,
 }
 
@@ -50509,12 +50532,12 @@ pub struct PolicyRuleOut {
     pub condition: std::collections::HashMap<String, Value>,
     pub description: String,
     pub enabled: bool,
-    #[serde(default = "default_2228")]
+    #[serde(default = "default_2230")]
     pub mode: String,
     pub created_by: String,
-    #[serde(default = "default_2229")]
+    #[serde(default = "default_2231")]
     pub created_at: Option<String>,
-    #[serde(default = "default_2230")]
+    #[serde(default = "default_2232")]
     pub updated_at: Option<String>,
 }
 
@@ -50586,9 +50609,9 @@ impl PolicyListInput {
 pub struct PolicySetOutput {
     pub rule: PolicyRuleOut,
     pub leaf_count: Integer,
-    #[serde(default = "default_2231")]
+    #[serde(default = "default_2233")]
     pub widening: bool,
-    #[serde(default = "default_2232")]
+    #[serde(default = "default_2234")]
     pub change: Vec<String>,
 }
 
@@ -50858,37 +50881,37 @@ pub struct ProcedureEvolveOutput {
     pub revision: Integer,
     pub changed: bool,
     pub template: bool,
-    #[serde(default = "default_2233")]
-    pub folded_runs: Integer,
-    #[serde(default = "default_2234")]
-    pub gate: ProcedureEvolveOutputGate,
     #[serde(default = "default_2235")]
-    pub gate_mode: String,
+    pub folded_runs: Integer,
     #[serde(default = "default_2236")]
-    pub gate_llr: f64,
+    pub gate: ProcedureEvolveOutputGate,
     #[serde(default = "default_2237")]
-    pub gate_before: std::collections::HashMap<String, Integer>,
+    pub gate_mode: String,
     #[serde(default = "default_2238")]
-    pub gate_after: std::collections::HashMap<String, Integer>,
+    pub gate_llr: f64,
     #[serde(default = "default_2239")]
-    pub gate_cost_before: std::collections::HashMap<String, f64>,
+    pub gate_before: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2240")]
-    pub gate_cost_after: std::collections::HashMap<String, f64>,
+    pub gate_after: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2241")]
-    pub gate_reason: String,
+    pub gate_cost_before: std::collections::HashMap<String, f64>,
     #[serde(default = "default_2242")]
-    pub dead_end_steps: Vec<String>,
+    pub gate_cost_after: std::collections::HashMap<String, f64>,
     #[serde(default = "default_2243")]
-    pub fail_prone_steps: Vec<String>,
+    pub gate_reason: String,
     #[serde(default = "default_2244")]
-    pub fail_prone_transitions: Vec<String>,
+    pub dead_end_steps: Vec<String>,
     #[serde(default = "default_2245")]
-    pub run_stats: std::collections::HashMap<String, Integer>,
+    pub fail_prone_steps: Vec<String>,
     #[serde(default = "default_2246")]
-    pub strikes: Integer,
+    pub fail_prone_transitions: Vec<String>,
     #[serde(default = "default_2247")]
-    pub quarantined: bool,
+    pub run_stats: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2248")]
+    pub strikes: Integer,
+    #[serde(default = "default_2249")]
+    pub quarantined: bool,
+    #[serde(default = "default_2250")]
     pub retention: std::collections::HashMap<String, f64>,
 }
 
@@ -51111,9 +51134,9 @@ pub struct ProcedureForkOutput {
     pub memory_key: String,
     pub version: Integer,
     pub name: String,
-    #[serde(default = "default_2249")]
+    #[serde(default = "default_2251")]
     pub steps: Vec<String>,
-    #[serde(default = "default_2250")]
+    #[serde(default = "default_2252")]
     pub forked_from: std::collections::HashMap<String, Value>,
 }
 
@@ -51373,32 +51396,32 @@ pub enum ProcedureLocateOutputStatus {
 #[non_exhaustive]
 pub struct ProcedureLocateOutput {
     pub memory_key: String,
-    #[serde(default = "default_2251")]
+    #[serde(default = "default_2253")]
     pub name: String,
-    #[serde(default = "default_2252")]
+    #[serde(default = "default_2254")]
     pub status: ProcedureLocateOutputStatus,
     pub matched: bool,
-    #[serde(default = "default_2253")]
-    pub active: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2254")]
-    pub hops: Vec<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_2255")]
-    pub entry_nodes: Vec<String>,
+    pub active: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2256")]
-    pub dominant_next: Vec<String>,
+    pub hops: Vec<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_2257")]
-    pub revisits: std::collections::HashMap<String, Integer>,
+    pub entry_nodes: Vec<String>,
     #[serde(default = "default_2258")]
-    pub looping: bool,
+    pub dominant_next: Vec<String>,
     #[serde(default = "default_2259")]
-    pub exits: Vec<String>,
+    pub revisits: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2260")]
-    pub failure_notes: Vec<std::collections::HashMap<String, Value>>,
+    pub looping: bool,
     #[serde(default = "default_2261")]
-    pub rendered: String,
+    pub exits: Vec<String>,
     #[serde(default = "default_2262")]
-    pub run_stats: std::collections::HashMap<String, Integer>,
+    pub failure_notes: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2263")]
+    pub rendered: String,
+    #[serde(default = "default_2264")]
+    pub run_stats: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_2265")]
     pub for_agent: std::collections::HashMap<String, Integer>,
 }
 
@@ -51553,43 +51576,43 @@ pub struct ProcedureMatch {
     pub name: String,
     pub situation: String,
     pub steps: Vec<String>,
-    #[serde(default = "default_2264")]
+    #[serde(default = "default_2266")]
     pub tags: Vec<String>,
-    #[serde(default = "default_2265")]
+    #[serde(default = "default_2267")]
     pub metadata: std::collections::HashMap<String, Value>,
     pub similarity: f64,
     pub memory_key: String,
     pub namespace: String,
-    #[serde(default = "default_2266")]
-    pub graph: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2267")]
-    pub template: bool,
     #[serde(default = "default_2268")]
-    pub run_stats: std::collections::HashMap<String, Integer>,
+    pub graph: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2269")]
-    pub status: ProcedureMatchStatus,
+    pub template: bool,
     #[serde(default = "default_2270")]
-    pub quarantined: Option<std::collections::HashMap<String, Value>>,
+    pub run_stats: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2271")]
-    pub fail_prone_steps: Vec<String>,
+    pub status: ProcedureMatchStatus,
     #[serde(default = "default_2272")]
-    pub revision: Integer,
+    pub quarantined: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2273")]
-    pub rejected_revisions: Vec<std::collections::HashMap<String, Value>>,
+    pub fail_prone_steps: Vec<String>,
     #[serde(default = "default_2274")]
-    pub tool_overlap: f64,
+    pub revision: Integer,
     #[serde(default = "default_2275")]
-    pub score: f64,
+    pub rejected_revisions: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2276")]
-    pub utility: f64,
+    pub tool_overlap: f64,
     #[serde(default = "default_2277")]
-    pub goal_similarity: Option<f64>,
+    pub score: f64,
     #[serde(default = "default_2278")]
-    pub for_agent: std::collections::HashMap<String, Integer>,
+    pub utility: f64,
     #[serde(default = "default_2279")]
+    pub goal_similarity: Option<f64>,
+    #[serde(default = "default_2280")]
+    pub for_agent: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_2281")]
     pub run_stats_by_agent:
         std::collections::HashMap<String, std::collections::HashMap<String, Integer>>,
-    #[serde(default = "default_2280")]
+    #[serde(default = "default_2282")]
     pub actor: String,
 }
 
@@ -51597,11 +51620,11 @@ pub struct ProcedureMatch {
 #[non_exhaustive]
 pub struct ProcedureMatchOutput {
     pub matches: Vec<ProcedureMatch>,
-    #[serde(default = "default_2281")]
-    pub matched: Integer,
-    #[serde(default = "default_2282")]
-    pub procedure_key: String,
     #[serde(default = "default_2283")]
+    pub matched: Integer,
+    #[serde(default = "default_2284")]
+    pub procedure_key: String,
+    #[serde(default = "default_2285")]
     pub score: f64,
 }
 
@@ -51993,9 +52016,9 @@ pub struct ProcedureReviseOutput {
     pub revision: Integer,
     pub prior_revision: Integer,
     pub digest: String,
-    #[serde(default = "default_2284")]
+    #[serde(default = "default_2286")]
     pub steps: Vec<String>,
-    #[serde(default = "default_2285")]
+    #[serde(default = "default_2287")]
     pub outcome: ProcedureReviseOutputOutcome,
 }
 
@@ -52107,14 +52130,14 @@ pub struct ProfileActivityEntry {
     pub agent: String,
     pub last_activated_at: String,
     pub event_count: Integer,
-    #[serde(default = "default_2286")]
+    #[serde(default = "default_2288")]
     pub operations: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProfileActivityOutput {
-    #[serde(default = "default_2287")]
+    #[serde(default = "default_2289")]
     pub entries: Vec<ProfileActivityEntry>,
 }
 
@@ -52222,17 +52245,17 @@ impl ProfileActivityInput {
 #[non_exhaustive]
 pub struct ProfileMutationOutput {
     pub version: Integer,
-    #[serde(default = "default_2288")]
-    pub memory_id: String,
-    #[serde(default = "default_2289")]
-    pub content_sha256: String,
     #[serde(default = "default_2290")]
-    pub namespace: String,
+    pub memory_id: String,
     #[serde(default = "default_2291")]
-    pub label: String,
+    pub content_sha256: String,
     #[serde(default = "default_2292")]
-    pub char_limit: Option<Integer>,
+    pub namespace: String,
     #[serde(default = "default_2293")]
+    pub label: String,
+    #[serde(default = "default_2294")]
+    pub char_limit: Option<Integer>,
+    #[serde(default = "default_2295")]
     pub value_length: Integer,
 }
 
@@ -52341,7 +52364,7 @@ pub struct ProfileRenderOutput {
     pub rendered: String,
     pub section_count: Integer,
     pub total_chars: Integer,
-    #[serde(default = "default_2294")]
+    #[serde(default = "default_2296")]
     pub labels: Vec<String>,
 }
 
@@ -52726,17 +52749,17 @@ pub enum ProfileStructuredOutputStatus {
 #[non_exhaustive]
 pub struct ProfileStructuredOutput {
     pub status: ProfileStructuredOutputStatus,
-    #[serde(default = "default_2295")]
-    pub profile: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2296")]
-    pub built_at: Option<String>,
     #[serde(default = "default_2297")]
-    pub memory_id: String,
+    pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2298")]
-    pub version: Integer,
+    pub built_at: Option<String>,
     #[serde(default = "default_2299")]
-    pub version_text: String,
+    pub memory_id: String,
     #[serde(default = "default_2300")]
+    pub version: Integer,
+    #[serde(default = "default_2301")]
+    pub version_text: String,
+    #[serde(default = "default_2302")]
     pub schema_sha256: String,
 }
 
@@ -52853,13 +52876,13 @@ impl ProfileStructuredInput {
 #[non_exhaustive]
 pub struct ProfileSchemaOutput {
     pub found: bool,
-    #[serde(default = "default_2301")]
-    pub json_schema: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2302")]
-    pub schema_sha256: String,
     #[serde(default = "default_2303")]
-    pub updated_by: String,
+    pub json_schema: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2304")]
+    pub schema_sha256: String,
+    #[serde(default = "default_2305")]
+    pub updated_by: String,
+    #[serde(default = "default_2306")]
     pub updated_at: Option<String>,
 }
 
@@ -53012,10 +53035,10 @@ pub enum RunBeginOutputStatus {
 #[non_exhaustive]
 pub struct RunBeginOutput {
     pub run_id: String,
-    #[serde(default = "default_2305")]
+    #[serde(default = "default_2307")]
     pub status: RunBeginOutputStatus,
     pub started_at: String,
-    #[serde(default = "default_2306")]
+    #[serde(default = "default_2308")]
     pub next: String,
 }
 
@@ -53223,29 +53246,29 @@ pub struct RunCompleteOutput {
     pub run_id: String,
     pub status: RunCompleteOutputStatus,
     pub duration_ms: Integer,
-    #[serde(default = "default_2307")]
-    pub used_applied: Integer,
-    #[serde(default = "default_2308")]
-    pub evidence_applied: Integer,
     #[serde(default = "default_2309")]
-    pub harm_applied: Integer,
+    pub used_applied: Integer,
     #[serde(default = "default_2310")]
-    pub memories_written: Vec<String>,
+    pub evidence_applied: Integer,
     #[serde(default = "default_2311")]
-    pub recalled: Integer,
+    pub harm_applied: Integer,
     #[serde(default = "default_2312")]
-    pub observations: Integer,
+    pub memories_written: Vec<String>,
     #[serde(default = "default_2313")]
-    pub procedure_runs_recorded: Integer,
+    pub recalled: Integer,
     #[serde(default = "default_2314")]
-    pub reflection_key: String,
+    pub observations: Integer,
     #[serde(default = "default_2315")]
-    pub retain: String,
+    pub procedure_runs_recorded: Integer,
     #[serde(default = "default_2316")]
-    pub retained: Integer,
+    pub reflection_key: String,
     #[serde(default = "default_2317")]
-    pub demoted: Integer,
+    pub retain: String,
     #[serde(default = "default_2318")]
+    pub retained: Integer,
+    #[serde(default = "default_2319")]
+    pub demoted: Integer,
+    #[serde(default = "default_2320")]
     pub expiring: Integer,
 }
 
@@ -53766,25 +53789,25 @@ pub enum RunGetOutputOverBudgetItem {
 #[non_exhaustive]
 pub struct RunGetOutput {
     pub found: bool,
-    #[serde(default = "default_2319")]
-    pub run: Option<RunRow>,
-    #[serde(default = "default_2320")]
-    pub recalled: Integer,
     #[serde(default = "default_2321")]
-    pub recalled_keys: Vec<String>,
+    pub run: Option<RunRow>,
     #[serde(default = "default_2322")]
-    pub memories_written: Vec<String>,
+    pub recalled: Integer,
     #[serde(default = "default_2323")]
-    pub observations: Integer,
+    pub recalled_keys: Vec<String>,
     #[serde(default = "default_2324")]
-    pub turns: Integer,
+    pub memories_written: Vec<String>,
     #[serde(default = "default_2325")]
-    pub unpriced_turns: Integer,
+    pub observations: Integer,
     #[serde(default = "default_2326")]
-    pub cost_usd: f64,
+    pub turns: Integer,
     #[serde(default = "default_2327")]
-    pub elapsed_seconds: Integer,
+    pub unpriced_turns: Integer,
     #[serde(default = "default_2328")]
+    pub cost_usd: f64,
+    #[serde(default = "default_2329")]
+    pub elapsed_seconds: Integer,
+    #[serde(default = "default_2330")]
     pub over_budget: Vec<RunGetOutputOverBudgetItem>,
 }
 
@@ -53851,17 +53874,17 @@ pub struct RunGradeProposal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunGradeOutput {
-    #[serde(default = "default_2329")]
-    pub graded: Integer,
-    #[serde(default = "default_2330")]
-    pub run_ids: Vec<String>,
     #[serde(default = "default_2331")]
-    pub skipped_active: Integer,
+    pub graded: Integer,
     #[serde(default = "default_2332")]
-    pub unchanged: Integer,
+    pub run_ids: Vec<String>,
     #[serde(default = "default_2333")]
-    pub memories_counted: Integer,
+    pub skipped_active: Integer,
     #[serde(default = "default_2334")]
+    pub unchanged: Integer,
+    #[serde(default = "default_2335")]
+    pub memories_counted: Integer,
+    #[serde(default = "default_2336")]
     pub proposals_decided: Vec<RunGradeProposal>,
 }
 
@@ -53976,7 +53999,7 @@ impl RunGradeInput {
 #[non_exhaustive]
 pub struct RunListOutput {
     pub runs: Vec<RunRow>,
-    #[serde(default = "default_2335")]
+    #[serde(default = "default_2337")]
     pub total: Option<Integer>,
 }
 
@@ -54253,39 +54276,39 @@ pub struct LiveSearchHit {
     pub title: String,
     pub url: String,
     pub provider: LiveSearchHitProvider,
-    #[serde(default = "default_2338")]
+    #[serde(default = "default_2340")]
     pub content: String,
-    #[serde(default = "default_2339")]
+    #[serde(default = "default_2341")]
     pub live: LiveSearchHitLive,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSearchResults {
-    #[serde(default = "default_2337")]
+    #[serde(default = "default_2339")]
     pub live: LiveSearchResultsLive,
-    #[serde(default = "default_2340")]
+    #[serde(default = "default_2342")]
     pub results: Vec<LiveSearchHit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchOutput {
-    #[serde(default = "default_2336")]
+    #[serde(default = "default_2338")]
     pub tracker: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2341")]
-    pub live: Option<LiveSearchResults>,
-    #[serde(default = "default_2342")]
-    pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2343")]
-    pub knowledge: std::collections::HashMap<String, Value>,
+    pub live: Option<LiveSearchResults>,
     #[serde(default = "default_2344")]
-    pub profile: std::collections::HashMap<String, Value>,
+    pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2345")]
-    pub conversations: std::collections::HashMap<String, Value>,
+    pub knowledge: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2346")]
-    pub withheld: Option<std::collections::HashMap<String, Value>>,
+    pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2347")]
+    pub conversations: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2348")]
+    pub withheld: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2349")]
     pub namespaces_skipped: Vec<String>,
 }
 
@@ -54478,7 +54501,7 @@ impl SearchInput {
 pub struct SessionBriefDeleteOutput {
     pub deleted: bool,
     pub brief_key: String,
-    #[serde(default = "default_2348")]
+    #[serde(default = "default_2350")]
     pub revision: Integer,
 }
 
@@ -54571,67 +54594,67 @@ impl SessionBriefDeleteInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefDecision {
-    #[serde(default = "default_2357")]
+    #[serde(default = "default_2359")]
     pub what: String,
-    #[serde(default = "default_2358")]
+    #[serde(default = "default_2360")]
     pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefDeadEnd {
-    #[serde(default = "default_2360")]
+    #[serde(default = "default_2362")]
     pub tried: String,
-    #[serde(default = "default_2361")]
+    #[serde(default = "default_2363")]
     pub why_not: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefDone {
-    #[serde(default = "default_2363")]
+    #[serde(default = "default_2365")]
     pub what: String,
-    #[serde(rename = "ref", default = "default_2364")]
+    #[serde(rename = "ref", default = "default_2366")]
     pub r#ref: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefFile {
-    #[serde(default = "default_2368")]
+    #[serde(default = "default_2370")]
     pub path: String,
-    #[serde(default = "default_2369")]
+    #[serde(default = "default_2371")]
     pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefSections {
-    #[serde(default = "default_2354")]
-    pub goal: String,
-    #[serde(default = "default_2355")]
-    pub status: String,
     #[serde(default = "default_2356")]
+    pub goal: String,
+    #[serde(default = "default_2357")]
+    pub status: String,
+    #[serde(default = "default_2358")]
     pub verification: String,
-    #[serde(default = "default_2359")]
+    #[serde(default = "default_2361")]
     pub decisions: Vec<BriefDecision>,
-    #[serde(default = "default_2362")]
+    #[serde(default = "default_2364")]
     pub dead_ends: Vec<BriefDeadEnd>,
-    #[serde(default = "default_2365")]
-    pub done: Vec<BriefDone>,
-    #[serde(default = "default_2366")]
-    pub open_questions: Vec<String>,
     #[serde(default = "default_2367")]
+    pub done: Vec<BriefDone>,
+    #[serde(default = "default_2368")]
+    pub open_questions: Vec<String>,
+    #[serde(default = "default_2369")]
     pub next_steps: Vec<String>,
-    #[serde(default = "default_2370")]
-    pub files: Vec<BriefFile>,
-    #[serde(default = "default_2371")]
-    pub constraints: Vec<String>,
     #[serde(default = "default_2372")]
-    pub pointers: Vec<String>,
+    pub files: Vec<BriefFile>,
     #[serde(default = "default_2373")]
-    pub client_summary: String,
+    pub constraints: Vec<String>,
     #[serde(default = "default_2374")]
+    pub pointers: Vec<String>,
+    #[serde(default = "default_2375")]
+    pub client_summary: String,
+    #[serde(default = "default_2376")]
     pub client_summary_at: String,
 }
 
@@ -54639,45 +54662,45 @@ pub struct BriefSections {
 #[non_exhaustive]
 pub struct SessionBriefGetOutput {
     pub found: bool,
-    #[serde(default = "default_2349")]
-    pub brief_key: String,
-    #[serde(default = "default_2350")]
-    pub revision: Integer,
     #[serde(default = "default_2351")]
-    pub snapshot_id: String,
+    pub brief_key: String,
     #[serde(default = "default_2352")]
-    pub snapshot_key: String,
+    pub revision: Integer,
     #[serde(default = "default_2353")]
+    pub snapshot_id: String,
+    #[serde(default = "default_2354")]
+    pub snapshot_key: String,
+    #[serde(default = "default_2355")]
     pub rendered: String,
-    #[serde(default = "default_2375")]
-    pub sections: Option<BriefSections>,
-    #[serde(default = "default_2376")]
-    pub project: String,
     #[serde(default = "default_2377")]
-    pub branch: String,
+    pub sections: Option<BriefSections>,
     #[serde(default = "default_2378")]
-    pub head_sha: String,
+    pub project: String,
     #[serde(default = "default_2379")]
-    pub author: String,
+    pub branch: String,
     #[serde(default = "default_2380")]
-    pub trigger: String,
+    pub head_sha: String,
     #[serde(default = "default_2381")]
-    pub actor: String,
+    pub author: String,
     #[serde(default = "default_2382")]
-    pub source_sessions: Vec<String>,
+    pub trigger: String,
     #[serde(default = "default_2383")]
-    pub updated_at: Option<String>,
+    pub actor: String,
     #[serde(default = "default_2384")]
-    pub age_seconds: Integer,
+    pub source_sessions: Vec<String>,
     #[serde(default = "default_2385")]
-    pub revisions: Integer,
+    pub updated_at: Option<String>,
     #[serde(default = "default_2386")]
-    pub events_total: Integer,
+    pub age_seconds: Integer,
     #[serde(default = "default_2387")]
-    pub source_chars: Integer,
+    pub revisions: Integer,
     #[serde(default = "default_2388")]
-    pub brief_chars: Integer,
+    pub events_total: Integer,
     #[serde(default = "default_2389")]
+    pub source_chars: Integer,
+    #[serde(default = "default_2390")]
+    pub brief_chars: Integer,
+    #[serde(default = "default_2391")]
     pub deleted: bool,
 }
 
@@ -54852,34 +54875,34 @@ impl SessionBriefGetInput {
 pub struct SessionBriefSummary {
     pub brief_key: String,
     pub revision: Integer,
-    #[serde(default = "default_2390")]
-    pub project: String,
-    #[serde(default = "default_2391")]
-    pub branch: String,
     #[serde(default = "default_2392")]
-    pub agent: String,
+    pub project: String,
     #[serde(default = "default_2393")]
-    pub goal: String,
+    pub branch: String,
     #[serde(default = "default_2394")]
-    pub status: String,
+    pub agent: String,
     #[serde(default = "default_2395")]
-    pub author: String,
+    pub goal: String,
     #[serde(default = "default_2396")]
-    pub actor: String,
+    pub status: String,
     #[serde(default = "default_2397")]
-    pub updated_at: Option<String>,
+    pub author: String,
     #[serde(default = "default_2398")]
-    pub age_seconds: Integer,
+    pub actor: String,
     #[serde(default = "default_2399")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_2400")]
+    pub age_seconds: Integer,
+    #[serde(default = "default_2401")]
     pub brief_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SessionBriefListOutput {
-    #[serde(default = "default_2400")]
+    #[serde(default = "default_2402")]
     pub briefs: Vec<SessionBriefSummary>,
-    #[serde(default = "default_2401")]
+    #[serde(default = "default_2403")]
     pub rendered: String,
 }
 
@@ -55019,25 +55042,25 @@ impl SessionBriefListInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SessionBriefStats {
-    #[serde(default = "default_2405")]
-    pub events_in: Integer,
-    #[serde(default = "default_2406")]
-    pub windows: Integer,
     #[serde(default = "default_2407")]
-    pub events_total: Integer,
+    pub events_in: Integer,
     #[serde(default = "default_2408")]
-    pub source_chars: Integer,
+    pub windows: Integer,
     #[serde(default = "default_2409")]
-    pub brief_chars: Integer,
+    pub events_total: Integer,
     #[serde(default = "default_2410")]
-    pub compression_ratio: f64,
+    pub source_chars: Integer,
     #[serde(default = "default_2411")]
-    pub dropped_ungrounded: Integer,
+    pub brief_chars: Integer,
     #[serde(default = "default_2412")]
-    pub tokens_in: Integer,
+    pub compression_ratio: f64,
     #[serde(default = "default_2413")]
-    pub tokens_out: Integer,
+    pub dropped_ungrounded: Integer,
     #[serde(default = "default_2414")]
+    pub tokens_in: Integer,
+    #[serde(default = "default_2415")]
+    pub tokens_out: Integer,
+    #[serde(default = "default_2416")]
     pub llm_model: String,
 }
 
@@ -55047,13 +55070,13 @@ pub struct SessionBriefSaveOutput {
     pub brief_key: String,
     pub revision: Integer,
     pub changed: bool,
-    #[serde(default = "default_2402")]
-    pub author: String,
-    #[serde(default = "default_2403")]
-    pub reason: String,
     #[serde(default = "default_2404")]
+    pub author: String,
+    #[serde(default = "default_2405")]
+    pub reason: String,
+    #[serde(default = "default_2406")]
     pub rendered: String,
-    #[serde(default = "default_2415")]
+    #[serde(default = "default_2417")]
     pub stats: SessionBriefStats,
 }
 
@@ -55798,39 +55821,39 @@ pub struct TaskPayload {
     pub priority: Integer,
     pub disclosure: TaskPayloadDisclosure,
     pub status: TaskPayloadStatus,
-    #[serde(default = "default_2416")]
-    pub reason: String,
-    #[serde(default = "default_2417")]
-    pub blocked_on: String,
     #[serde(default = "default_2418")]
-    pub not_before: Option<String>,
+    pub reason: String,
     #[serde(default = "default_2419")]
-    pub resume_at: Option<String>,
+    pub blocked_on: String,
     #[serde(default = "default_2420")]
-    pub deadline: Option<String>,
+    pub not_before: Option<String>,
     #[serde(default = "default_2421")]
+    pub resume_at: Option<String>,
+    #[serde(default = "default_2422")]
+    pub deadline: Option<String>,
+    #[serde(default = "default_2423")]
     pub defer_count: Integer,
     pub title: String,
-    #[serde(default = "default_2422")]
+    #[serde(default = "default_2424")]
     pub brief: std::collections::HashMap<String, Value>,
     pub from_agent: String,
-    #[serde(default = "default_2423")]
-    pub from_subject: String,
-    #[serde(default = "default_2424")]
-    pub origin: String,
     #[serde(default = "default_2425")]
-    pub parent_task_id: Option<String>,
+    pub from_subject: String,
     #[serde(default = "default_2426")]
-    pub owner: String,
+    pub origin: String,
     #[serde(default = "default_2427")]
-    pub attempt: Integer,
+    pub parent_task_id: Option<String>,
     #[serde(default = "default_2428")]
-    pub fence: Integer,
+    pub owner: String,
     #[serde(default = "default_2429")]
-    pub lease_until: Option<String>,
+    pub attempt: Integer,
     #[serde(default = "default_2430")]
-    pub outcome: std::collections::HashMap<String, Value>,
+    pub fence: Integer,
     #[serde(default = "default_2431")]
+    pub lease_until: Option<String>,
+    #[serde(default = "default_2432")]
+    pub outcome: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2433")]
     pub last_actor: String,
     pub created_at: String,
     pub updated_at: String,
@@ -55841,7 +55864,7 @@ pub struct TaskPayload {
 #[non_exhaustive]
 pub struct TaskOutput {
     pub task: TaskPayload,
-    #[serde(default = "default_2432")]
+    #[serde(default = "default_2434")]
     pub seq: Integer,
 }
 
@@ -56242,10 +56265,10 @@ impl TaskCompleteInput {
 pub struct InboxCount {
     pub inbox: String,
     pub status: String,
-    #[serde(default = "default_2433")]
+    #[serde(default = "default_2435")]
     pub blocked_on: String,
     pub n: Integer,
-    #[serde(default = "default_2434")]
+    #[serde(default = "default_2436")]
     pub oldest: Option<String>,
 }
 
@@ -56332,7 +56355,7 @@ pub struct TaskCreateOutput {
     pub task: TaskPayload,
     pub created: bool,
     pub seq: Integer,
-    #[serde(default = "default_2435")]
+    #[serde(default = "default_2437")]
     pub next: String,
 }
 
@@ -56671,7 +56694,7 @@ impl TaskFailInput {
 #[non_exhaustive]
 pub struct TaskGetOutput {
     pub found: bool,
-    #[serde(default = "default_2436")]
+    #[serde(default = "default_2438")]
     pub task: Option<TaskPayload>,
 }
 
@@ -56805,23 +56828,23 @@ pub struct TaskEventPayload {
     pub task_id: String,
     pub inbox: String,
     pub event: String,
-    #[serde(default = "default_2437")]
-    pub from_status: String,
-    #[serde(default = "default_2438")]
-    pub to_status: String,
     #[serde(default = "default_2439")]
-    pub actor: String,
+    pub from_status: String,
     #[serde(default = "default_2440")]
-    pub agent: String,
+    pub to_status: String,
     #[serde(default = "default_2441")]
-    pub fence: Integer,
+    pub actor: String,
     #[serde(default = "default_2442")]
-    pub version: Integer,
+    pub agent: String,
     #[serde(default = "default_2443")]
-    pub reason: String,
+    pub fence: Integer,
     #[serde(default = "default_2444")]
-    pub patch: std::collections::HashMap<String, Value>,
+    pub version: Integer,
     #[serde(default = "default_2445")]
+    pub reason: String,
+    #[serde(default = "default_2446")]
+    pub patch: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2447")]
     pub note: String,
     pub ts: String,
 }
@@ -57161,7 +57184,7 @@ pub struct TaskPullOutput {
     pub tasks: Vec<TaskPayload>,
     pub waited_ms: Integer,
     pub backend: String,
-    #[serde(default = "default_2446")]
+    #[serde(default = "default_2448")]
     pub note: String,
 }
 
@@ -57557,7 +57580,7 @@ impl TaskUnblockInput {
 pub struct TaskUpdateOutput {
     pub task: TaskPayload,
     pub seq: Integer,
-    #[serde(default = "default_2447")]
+    #[serde(default = "default_2449")]
     pub conflict: bool,
 }
 
@@ -57920,19 +57943,19 @@ impl TaskReasonInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerAnswerOutput {
-    #[serde(default = "default_2448")]
-    pub intent: String,
-    #[serde(default = "default_2449")]
-    pub anchors: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2450")]
-    pub sections: Vec<std::collections::HashMap<String, Value>>,
+    pub intent: String,
     #[serde(default = "default_2451")]
-    pub searched: Vec<String>,
+    pub anchors: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2452")]
-    pub lines: Vec<String>,
+    pub sections: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2453")]
-    pub restricted: bool,
+    pub searched: Vec<String>,
     #[serde(default = "default_2454")]
+    pub lines: Vec<String>,
+    #[serde(default = "default_2455")]
+    pub restricted: bool,
+    #[serde(default = "default_2456")]
     pub verdict: String,
 }
 
@@ -58028,17 +58051,17 @@ impl TrackerAnswerInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerBindingOutput {
-    #[serde(default = "default_2455")]
-    pub tracker_namespace: String,
-    #[serde(default = "default_2456")]
-    pub tracker_namespaces: Vec<String>,
     #[serde(default = "default_2457")]
-    pub restricted: bool,
+    pub tracker_namespace: String,
     #[serde(default = "default_2458")]
-    pub kind: String,
+    pub tracker_namespaces: Vec<String>,
     #[serde(default = "default_2459")]
-    pub authorized: bool,
+    pub restricted: bool,
     #[serde(default = "default_2460")]
+    pub kind: String,
+    #[serde(default = "default_2461")]
+    pub authorized: bool,
+    #[serde(default = "default_2462")]
     pub templates: Vec<String>,
 }
 
@@ -58091,13 +58114,13 @@ impl TrackerBindingInput {
 #[non_exhaustive]
 pub struct TrackerComponentOutput {
     pub component: String,
-    #[serde(default = "default_2461")]
-    pub risk: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2462")]
-    pub open_issues: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2463")]
-    pub known: bool,
+    pub risk: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2464")]
+    pub open_issues: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2465")]
+    pub known: bool,
+    #[serde(default = "default_2466")]
     pub tracker_unavailable: bool,
 }
 
@@ -58158,9 +58181,9 @@ impl TrackerComponentInput {
 #[non_exhaustive]
 pub struct TrackerContractOutput {
     pub database: String,
-    #[serde(default = "default_2465")]
+    #[serde(default = "default_2467")]
     pub tables: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2466")]
+    #[serde(default = "default_2468")]
     pub templates: std::collections::HashMap<String, String>,
 }
 
@@ -58213,66 +58236,66 @@ impl TrackerContractInput {
 #[non_exhaustive]
 pub struct TrackerLegStatus {
     pub name: String,
-    #[serde(default = "default_2477")]
-    pub status: String,
-    #[serde(default = "default_2478")]
-    pub reason: String,
     #[serde(default = "default_2479")]
-    pub message: String,
+    pub status: String,
     #[serde(default = "default_2480")]
-    pub retried: bool,
+    pub reason: String,
     #[serde(default = "default_2481")]
-    pub ms: Integer,
+    pub message: String,
     #[serde(default = "default_2482")]
-    pub cause: String,
+    pub retried: bool,
     #[serde(default = "default_2483")]
+    pub ms: Integer,
+    #[serde(default = "default_2484")]
+    pub cause: String,
+    #[serde(default = "default_2485")]
     pub namespace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerDuplicateCheckOutput {
-    #[serde(default = "default_2467")]
-    pub verdict: String,
-    #[serde(default = "default_2468")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2469")]
-    pub undecided: bool,
+    pub verdict: String,
     #[serde(default = "default_2470")]
-    pub epistemic: String,
+    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2471")]
-    pub thresholds: std::collections::HashMap<String, f64>,
+    pub undecided: bool,
     #[serde(default = "default_2472")]
-    pub judge: std::collections::HashMap<String, Value>,
+    pub epistemic: String,
     #[serde(default = "default_2473")]
-    pub fit_at: String,
+    pub thresholds: std::collections::HashMap<String, f64>,
     #[serde(default = "default_2474")]
-    pub fit: std::collections::HashMap<String, Value>,
+    pub judge: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2475")]
-    pub query: std::collections::HashMap<String, Value>,
+    pub fit_at: String,
     #[serde(default = "default_2476")]
+    pub fit: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2477")]
+    pub query: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2478")]
     pub legs: std::collections::HashMap<String, String>,
-    #[serde(default = "default_2484")]
-    pub leg_status: Vec<TrackerLegStatus>,
-    #[serde(default = "default_2485")]
-    pub tracker_unavailable: bool,
     #[serde(default = "default_2486")]
-    pub namespaces: Vec<String>,
+    pub leg_status: Vec<TrackerLegStatus>,
     #[serde(default = "default_2487")]
-    pub by_namespace: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
+    pub tracker_unavailable: bool,
     #[serde(default = "default_2488")]
-    pub closest: Vec<std::collections::HashMap<String, Value>>,
+    pub namespaces: Vec<String>,
     #[serde(default = "default_2489")]
-    pub needs: Vec<std::collections::HashMap<String, String>>,
+    pub by_namespace: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2490")]
-    pub closest_note: String,
+    pub closest: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2491")]
-    pub nearest: Vec<std::collections::HashMap<String, Value>>,
+    pub needs: Vec<std::collections::HashMap<String, String>>,
     #[serde(default = "default_2492")]
-    pub rerank: std::collections::HashMap<String, Value>,
+    pub closest_note: String,
     #[serde(default = "default_2493")]
-    pub answer: String,
+    pub nearest: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2494")]
+    pub rerank: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2495")]
+    pub answer: String,
+    #[serde(default = "default_2496")]
     pub related_prs: Vec<std::collections::HashMap<String, Value>>,
 }
 
@@ -58479,17 +58502,17 @@ impl TrackerDuplicateCheckInput {
 #[non_exhaustive]
 pub struct TrackerFlakyOutput {
     pub test_name: String,
-    #[serde(default = "default_2495")]
-    pub known_flaky: bool,
-    #[serde(default = "default_2496")]
-    pub open_issues: Integer,
     #[serde(default = "default_2497")]
-    pub issues: Vec<std::collections::HashMap<String, Value>>,
+    pub known_flaky: bool,
     #[serde(default = "default_2498")]
-    pub verdict: String,
+    pub open_issues: Integer,
     #[serde(default = "default_2499")]
-    pub tracker_unavailable: bool,
+    pub issues: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2500")]
+    pub verdict: String,
+    #[serde(default = "default_2501")]
+    pub tracker_unavailable: bool,
+    #[serde(default = "default_2502")]
     pub signal: Option<std::collections::HashMap<String, Value>>,
 }
 
@@ -58572,9 +58595,9 @@ impl TrackerFlakyInput {
 #[non_exhaustive]
 pub struct TrackerItemOutput {
     pub items: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2501")]
+    #[serde(default = "default_2503")]
     pub unknown: Vec<Integer>,
-    #[serde(default = "default_2502")]
+    #[serde(default = "default_2504")]
     pub tracker_unavailable: bool,
 }
 
@@ -58623,19 +58646,19 @@ impl TrackerItemInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerLinksOutput {
-    #[serde(default = "default_2503")]
-    pub subject: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2504")]
-    pub verdict: String,
     #[serde(default = "default_2505")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
+    pub subject: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2506")]
-    pub epistemic: String,
+    pub verdict: String,
     #[serde(default = "default_2507")]
-    pub record: std::collections::HashMap<String, Value>,
+    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2508")]
-    pub computed_at: String,
+    pub epistemic: String,
     #[serde(default = "default_2509")]
+    pub record: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2510")]
+    pub computed_at: String,
+    #[serde(default = "default_2511")]
     pub tracker_unavailable: bool,
 }
 
@@ -58733,11 +58756,11 @@ impl TrackerLinksInput {
 pub struct TrackerReleaseOutput {
     pub version: String,
     pub blockers: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2510")]
-    pub active_blockers: Integer,
-    #[serde(default = "default_2511")]
-    pub health: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2512")]
+    pub active_blockers: Integer,
+    #[serde(default = "default_2513")]
+    pub health: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2514")]
     pub tracker_unavailable: bool,
 }
 
@@ -58786,17 +58809,17 @@ impl TrackerReleaseInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSimilarOutput {
-    #[serde(default = "default_2513")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2514")]
-    pub query: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2515")]
-    pub legs: std::collections::HashMap<String, String>,
+    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2516")]
-    pub epistemic: String,
+    pub query: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2517")]
-    pub tracker_unavailable: bool,
+    pub legs: std::collections::HashMap<String, String>,
     #[serde(default = "default_2518")]
+    pub epistemic: String,
+    #[serde(default = "default_2519")]
+    pub tracker_unavailable: bool,
+    #[serde(default = "default_2520")]
     pub namespaces: Vec<String>,
 }
 
@@ -58917,19 +58940,19 @@ pub struct TrackerSourceAddOutput {
     pub name: String,
     pub host: String,
     pub database: String,
-    #[serde(default = "default_2519")]
-    pub namespaces: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2520")]
-    pub contract: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2521")]
-    pub roles: Vec<String>,
+    pub namespaces: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2522")]
-    pub my_role: String,
+    pub contract: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2523")]
-    pub dry_run: bool,
+    pub roles: Vec<String>,
     #[serde(default = "default_2524")]
-    pub written: bool,
+    pub my_role: String,
     #[serde(default = "default_2525")]
+    pub dry_run: bool,
+    #[serde(default = "default_2526")]
+    pub written: bool,
+    #[serde(default = "default_2527")]
     pub view_templates: std::collections::HashMap<String, String>,
 }
 
@@ -59092,13 +59115,13 @@ impl TrackerSourceAddInput {
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
     pub name: String,
-    #[serde(default = "default_2526")]
-    pub database: String,
-    #[serde(default = "default_2527")]
-    pub reachable: bool,
     #[serde(default = "default_2528")]
-    pub contract: std::collections::HashMap<String, Value>,
+    pub database: String,
     #[serde(default = "default_2529")]
+    pub reachable: bool,
+    #[serde(default = "default_2530")]
+    pub contract: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2531")]
     pub view_templates: std::collections::HashMap<String, String>,
 }
 
@@ -59138,11 +59161,11 @@ impl TrackerSourceCheckInput {
 pub struct TrackerSourceInspectOutput {
     pub host: String,
     pub database: String,
-    #[serde(default = "default_2530")]
-    pub tables: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2531")]
-    pub roles: Vec<String>,
     #[serde(default = "default_2532")]
+    pub tables: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2533")]
+    pub roles: Vec<String>,
+    #[serde(default = "default_2534")]
     pub proposal: std::collections::HashMap<String, Value>,
 }
 
@@ -59271,9 +59294,9 @@ impl TrackerSourceInspectInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceListOutput {
-    #[serde(default = "default_2533")]
+    #[serde(default = "default_2535")]
     pub sources: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2534")]
+    #[serde(default = "default_2536")]
     pub self_service: bool,
 }
 
@@ -59326,9 +59349,9 @@ impl TrackerSourceListInput {
 #[non_exhaustive]
 pub struct TrackerSourceRemoveOutput {
     pub name: String,
-    #[serde(default = "default_2535")]
+    #[serde(default = "default_2537")]
     pub deactivated: bool,
-    #[serde(default = "default_2536")]
+    #[serde(default = "default_2538")]
     pub namespaces_retired: Vec<String>,
 }
 
@@ -59369,9 +59392,9 @@ impl TrackerSourceRemoveInput {
 #[non_exhaustive]
 pub struct TrackerSourceRotateOutput {
     pub name: String,
-    #[serde(default = "default_2537")]
+    #[serde(default = "default_2539")]
     pub contract: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2538")]
+    #[serde(default = "default_2540")]
     pub rotated_at: String,
 }
 
@@ -59418,11 +59441,11 @@ impl TrackerSourceRotateInput {
 #[non_exhaustive]
 pub struct TrackerSourceSetMappingOutput {
     pub name: String,
-    #[serde(default = "default_2539")]
-    pub contract: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2540")]
-    pub dry_run: bool,
     #[serde(default = "default_2541")]
+    pub contract: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2542")]
+    pub dry_run: bool,
+    #[serde(default = "default_2543")]
     pub written: bool,
 }
 
@@ -59489,45 +59512,45 @@ impl TrackerSourceSetMappingInput {
 #[non_exhaustive]
 pub struct TrackerTestSignalOutput {
     pub test_name: String,
-    #[serde(default = "default_2542")]
-    pub verdict: String,
-    #[serde(default = "default_2543")]
-    pub why: Vec<String>,
     #[serde(default = "default_2544")]
-    pub lower_bound: f64,
+    pub verdict: String,
     #[serde(default = "default_2545")]
-    pub window_days: Integer,
+    pub why: Vec<String>,
     #[serde(default = "default_2546")]
-    pub since: String,
+    pub lower_bound: f64,
     #[serde(default = "default_2547")]
-    pub features: std::collections::HashMap<String, Value>,
+    pub window_days: Integer,
     #[serde(default = "default_2548")]
-    pub infra: std::collections::HashMap<String, Value>,
+    pub since: String,
     #[serde(default = "default_2549")]
-    pub churn: std::collections::HashMap<String, Value>,
+    pub features: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2550")]
-    pub thresholds: std::collections::HashMap<String, Value>,
+    pub infra: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2551")]
-    pub source: String,
+    pub churn: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2552")]
-    pub timings_ms: std::collections::HashMap<String, Integer>,
+    pub thresholds: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2553")]
-    pub tracker_unavailable: bool,
+    pub source: String,
     #[serde(default = "default_2554")]
-    pub rollup: std::collections::HashMap<String, Value>,
+    pub timings_ms: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2555")]
-    pub streak: std::collections::HashMap<String, Value>,
+    pub tracker_unavailable: bool,
     #[serde(default = "default_2556")]
-    pub smells: std::collections::HashMap<String, Value>,
+    pub rollup: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2557")]
-    pub prior: std::collections::HashMap<String, Value>,
+    pub streak: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2558")]
-    pub unavailable_reason: String,
+    pub smells: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2559")]
-    pub candidates: Vec<std::collections::HashMap<String, Value>>,
+    pub prior: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2560")]
-    pub candidate_matches: Integer,
+    pub unavailable_reason: String,
     #[serde(default = "default_2561")]
+    pub candidates: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2562")]
+    pub candidate_matches: Integer,
+    #[serde(default = "default_2563")]
     pub resolved_from: String,
 }
 
@@ -59631,9 +59654,9 @@ impl TrackerTestSignalInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UiVitalsOutput {
-    #[serde(default = "default_2562")]
+    #[serde(default = "default_2564")]
     pub recorded: bool,
-    #[serde(default = "default_2563")]
+    #[serde(default = "default_2565")]
     pub route: String,
 }
 
@@ -59817,7 +59840,7 @@ pub struct WebhookDelivery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WebhookDeliveriesOutput {
-    #[serde(default = "default_2564")]
+    #[serde(default = "default_2566")]
     pub deliveries: Vec<WebhookDelivery>,
 }
 
@@ -59939,14 +59962,14 @@ pub struct WebhookInfo {
     pub secret_ref: String,
     pub events: Vec<WebhookInfoEventsItem>,
     pub created_at: String,
-    #[serde(default = "default_2565")]
+    #[serde(default = "default_2567")]
     pub secret_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WebhookListOutput {
-    #[serde(default = "default_2566")]
+    #[serde(default = "default_2568")]
     pub webhooks: Vec<WebhookInfo>,
 }
 
@@ -60128,7 +60151,7 @@ pub struct WorkingMemoryMutationOutput {
     pub version: Integer,
     pub char_limit: Integer,
     pub value_length: Integer,
-    #[serde(default = "default_2567")]
+    #[serde(default = "default_2569")]
     pub fill_ratio: f64,
 }
 
@@ -60352,15 +60375,15 @@ impl WorkingMemoryDeleteInput {
 pub struct WorkingMemoryGetOutput {
     pub found: bool,
     pub block_key: String,
-    #[serde(default = "default_2568")]
-    pub content: String,
-    #[serde(default = "default_2569")]
-    pub char_limit: Integer,
     #[serde(default = "default_2570")]
-    pub version: Integer,
+    pub content: String,
     #[serde(default = "default_2571")]
-    pub updated_at: Option<String>,
+    pub char_limit: Integer,
     #[serde(default = "default_2572")]
+    pub version: Integer,
+    #[serde(default = "default_2573")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_2574")]
     pub fill_ratio: f64,
 }
 
@@ -60471,7 +60494,7 @@ pub struct WorkingMemoryBlock {
     pub content: String,
     pub char_limit: Integer,
     pub version: Integer,
-    #[serde(default = "default_2573")]
+    #[serde(default = "default_2575")]
     pub updated_at: Option<String>,
 }
 
@@ -60479,7 +60502,7 @@ pub struct WorkingMemoryBlock {
 #[non_exhaustive]
 pub struct WorkingMemoryRenderOutput {
     pub rendered: String,
-    #[serde(default = "default_2574")]
+    #[serde(default = "default_2576")]
     pub blocks: Vec<WorkingMemoryBlock>,
     pub block_count: Integer,
     pub total_chars: Integer,
@@ -65654,11 +65677,11 @@ fn default_1597() -> Integer {
 fn default_1598() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1599() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1599() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
-fn default_1600() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1600() -> Vec<MemoryForFilePrintedRow> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1601() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -65672,22 +65695,22 @@ fn default_1603() -> String {
 fn default_1604() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1605() -> Option<String> {
+fn default_1605() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1606() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1607() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1606() -> Value {
+fn default_1608() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1607() -> Option<f64> {
+fn default_1609() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1608() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1609() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1610() -> Option<String> {
+fn default_1610() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_1611() -> Option<String> {
@@ -65696,26 +65719,26 @@ fn default_1611() -> Option<String> {
 fn default_1612() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1613() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_1614() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1615() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1616() -> Option<String> {
+fn default_1613() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1617() -> String {
-    serde_json::from_str("\"none\"").expect("schema default")
+fn default_1614() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_1618() -> String {
+fn default_1615() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_1616() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1617() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1618() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1619() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+    serde_json::from_str("\"none\"").expect("schema default")
 }
 fn default_1620() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -65726,47 +65749,47 @@ fn default_1621() -> String {
 fn default_1622() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1623() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_1623() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1624() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1625() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1625() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1626() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1627() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1627() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1628() -> Vec<MemoryHealthTypeRow> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1628() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1629() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1630() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1631() -> Vec<MemoryHealthTopRow> {
+fn default_1630() -> Vec<MemoryHealthTypeRow> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1632() -> std::collections::HashMap<String, Integer> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_1633() -> Integer {
+fn default_1631() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1634() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
+fn default_1632() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_1633() -> Vec<MemoryHealthTopRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1634() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_1635() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1636() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1636() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_1637() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -65777,48 +65800,48 @@ fn default_1638() -> Integer {
 fn default_1639() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1640() -> MemoryHealthStaleness {
-    serde_json::from_str("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0}").expect("schema default")
+fn default_1640() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1641() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1642() -> Integer {
+fn default_1642() -> MemoryHealthStaleness {
+    serde_json::from_str("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0}").expect("schema default")
+}
+fn default_1643() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1643() -> f64 {
+fn default_1644() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1645() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
-fn default_1644() -> MemoryHealthFootprint {
+fn default_1646() -> MemoryHealthFootprint {
     serde_json::from_str("{\"value_chars\":0,\"value_tokens_est\":0,\"tokens_per_row_est\":0.0}")
         .expect("schema default")
-}
-fn default_1645() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1646() -> Value {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_1647() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1648() -> bool {
+fn default_1648() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_1649() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1650() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_1649() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1650() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_1651() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1652() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1652() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_1653() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1653() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1654() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -65829,26 +65852,26 @@ fn default_1655() -> String {
 fn default_1656() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1657() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_1657() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1658() -> String {
-    serde_json::from_str("\"active\"").expect("schema default")
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1659() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1660() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1661() -> Option<String> {
+fn default_1659() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1662() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1660() -> String {
+    serde_json::from_str("\"active\"").expect("schema default")
 }
-fn default_1663() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1661() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1662() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1663() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1664() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -65856,14 +65879,14 @@ fn default_1664() -> String {
 fn default_1665() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1666() -> Option<String> {
+fn default_1666() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1667() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1668() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_1667() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1668() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1669() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -65871,59 +65894,59 @@ fn default_1669() -> Integer {
 fn default_1670() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1671() -> MemoryImportResultReason {
+fn default_1671() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1672() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1673() -> MemoryImportResultReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1672() -> String {
+fn default_1674() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1673() -> MemoryImportResultNote {
+fn default_1675() -> MemoryImportResultNote {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1674() -> bool {
+fn default_1676() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1675() -> String {
+fn default_1677() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1676() -> Option<String> {
+fn default_1678() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_1677() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1678() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1679() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1680() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1680() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1681() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1682() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1682() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1683() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1684() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1685() -> Vec<String> {
+fn default_1684() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_1685() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1686() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1687() -> Vec<InspectCount> {
+fn default_1687() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1688() -> Vec<InspectCount> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1688() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1689() -> Vec<InspectCount> {
     serde_json::from_str("[]").expect("schema default")
@@ -65934,41 +65957,41 @@ fn default_1690() -> Vec<InspectCount> {
 fn default_1691() -> Vec<InspectCount> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1692() -> Option<String> {
+fn default_1692() -> Vec<InspectCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1693() -> Vec<InspectCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1694() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1693() -> Option<String> {
+fn default_1695() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_1694() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1695() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1696() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1697() -> Vec<InspectRow> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1697() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
-fn default_1698() -> bool {
-    serde_json::from_str("true").expect("schema default")
-}
-fn default_1699() -> Vec<InspectCall> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1700() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1701() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1702() -> String {
+fn default_1698() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1703() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1699() -> Vec<InspectRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1700() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_1701() -> Vec<InspectCall> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1702() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_1703() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1704() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -65976,201 +65999,201 @@ fn default_1704() -> String {
 fn default_1705() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1706() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1707() -> String {
+fn default_1706() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1708() -> String {
+fn default_1707() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1708() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_1709() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1710() -> String {
     serde_json::from_str("\"Each request that extracts memories from messages may send extraction instructions; no user, agent or session setting stores them.\"").expect("schema default")
 }
-fn default_1709() -> Vec<String> {
+fn default_1711() -> Vec<String> {
     serde_json::from_str("[\"memory.set_from_messages\",\"extraction_instructions\"]")
         .expect("schema default")
 }
-fn default_1710() -> Vec<String> {
+fn default_1712() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1711() -> bool {
+fn default_1713() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1712() -> String {
+fn default_1714() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1713() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1714() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_1715() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1716() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1716() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1717() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1718() -> MemoryLineageOutputMechanism {
+fn default_1718() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1719() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1720() -> MemoryLineageOutputMechanism {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
-fn default_1719() -> Vec<LineageSupporter> {
+fn default_1721() -> Vec<LineageSupporter> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1720() -> String {
+fn default_1722() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1721() -> String {
+fn default_1723() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1722() -> Option<LineageCandidate> {
+fn default_1724() -> Option<LineageCandidate> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1723() -> Vec<LineageAuditEvent> {
+fn default_1725() -> Vec<LineageAuditEvent> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1724() -> f64 {
+fn default_1726() -> f64 {
     serde_json::from_str("1.0").expect("schema default")
 }
-fn default_1725() -> bool {
+fn default_1727() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1726() -> bool {
+fn default_1728() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1727() -> Integer {
+fn default_1729() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1728() -> Integer {
+fn default_1730() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1729() -> String {
+fn default_1731() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1730() -> bool {
+fn default_1732() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1731() -> Integer {
+fn default_1733() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_1732() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1733() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1734() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1735() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
+fn default_1735() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1736() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1737() -> Option<String> {
+fn default_1737() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_1738() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1739() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1739() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1740() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1741() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1741() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1742() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1743() -> Vec<String> {
+fn default_1743() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1744() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1745() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1744() -> bool {
+fn default_1746() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_1745() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1746() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1747() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1748() -> bool {
+fn default_1748() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1749() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1750() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1749() -> std::collections::HashMap<String, Integer> {
+fn default_1751() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1750() -> String {
+fn default_1752() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1751() -> String {
+fn default_1753() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1752() -> Integer {
+fn default_1754() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_1753() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1754() -> Vec<OutlineSession> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1755() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1756() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1757() -> Vec<OutlineHub> {
+fn default_1756() -> Vec<OutlineSession> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1758() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1759() -> Integer {
+fn default_1757() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_1758() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1759() -> Vec<OutlineHub> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1760() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1761() -> Vec<OutlineCommunity> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1762() -> Integer {
+fn default_1761() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1763() -> Option<String> {
+fn default_1762() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1763() -> Vec<OutlineCommunity> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1764() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1765() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1764() -> Vec<String> {
+fn default_1766() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1765() -> Integer {
+fn default_1767() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1766() -> String {
+fn default_1768() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1767() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1768() -> Vec<MemoryProposalDecision> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1769() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1770() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1770() -> Vec<MemoryProposalDecision> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1771() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66181,62 +66204,62 @@ fn default_1772() -> String {
 fn default_1773() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1774() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1774() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1775() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1776() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1776() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
-fn default_1777() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1778() -> String {
+fn default_1777() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1778() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1779() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1780() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1781() -> MemoryProposalReady {
+fn default_1780() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1782() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1783() -> Vec<MemoryProposal> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1784() -> Integer {
+fn default_1781() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1785() -> ProposalPolicyMode {
-    serde_json::from_str("\"manual\"").expect("schema default")
+fn default_1782() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1783() -> MemoryProposalReady {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1784() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1785() -> Vec<MemoryProposal> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1786() -> Integer {
-    serde_json::from_str("2").expect("schema default")
-}
-fn default_1787() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_1787() -> ProposalPolicyMode {
+    serde_json::from_str("\"manual\"").expect("schema default")
 }
 fn default_1788() -> Integer {
+    serde_json::from_str("2").expect("schema default")
+}
+fn default_1789() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1789() -> ProposalPolicy {
+fn default_1790() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1791() -> ProposalPolicy {
     serde_json::from_str(
         "{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0}",
     )
     .expect("schema default")
-}
-fn default_1790() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1791() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1792() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66250,14 +66273,14 @@ fn default_1794() -> String {
 fn default_1795() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1796() -> bool {
-    serde_json::from_str("false").expect("schema default")
+fn default_1796() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1797() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1798() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1798() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_1799() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66280,26 +66303,26 @@ fn default_1804() -> String {
 fn default_1805() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1806() -> Vec<String> {
+fn default_1806() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1807() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1808() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1807() -> f64 {
+fn default_1809() -> f64 {
     serde_json::from_str("1.0").expect("schema default")
 }
-fn default_1808() -> String {
+fn default_1810() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1809() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1810() -> Vec<MemoryProvenanceLink> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1811() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1812() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1812() -> Vec<MemoryProvenanceLink> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1813() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66307,197 +66330,197 @@ fn default_1813() -> String {
 fn default_1814() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1815() -> bool {
+fn default_1815() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1816() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1817() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_1816() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1817() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1818() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1819() -> bool {
+fn default_1819() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1820() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1821() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1820() -> String {
+fn default_1822() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1821() -> Integer {
+fn default_1823() -> Integer {
     serde_json::from_str("-1").expect("schema default")
 }
-fn default_1822() -> MemoryRecallOutputOrder {
+fn default_1824() -> MemoryRecallOutputOrder {
     serde_json::from_str("\"recent\"").expect("schema default")
 }
-fn default_1823() -> Vec<String> {
+fn default_1825() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1824() -> Integer {
+fn default_1826() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1825() -> Value {
+fn default_1827() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1826() -> Value {
+fn default_1828() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1827() -> String {
+fn default_1829() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1828() -> String {
+fn default_1830() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1829() -> Option<String> {
+fn default_1831() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1830() -> Option<String> {
+fn default_1832() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1831() -> bool {
+fn default_1833() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1832() -> String {
+fn default_1834() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1833() -> String {
+fn default_1835() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1834() -> std::collections::HashMap<String, Value> {
+fn default_1836() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1835() -> std::collections::HashMap<String, String> {
+fn default_1837() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1836() -> MemoryRecordRowStatus {
+fn default_1838() -> MemoryRecordRowStatus {
     serde_json::from_str("\"active\"").expect("schema default")
 }
-fn default_1837() -> Option<String> {
+fn default_1839() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1838() -> Option<String> {
+fn default_1840() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1839() -> bool {
+fn default_1841() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1840() -> String {
+fn default_1842() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1841() -> MemoryRecordWriteOutputKeySource {
+fn default_1843() -> MemoryRecordWriteOutputKeySource {
     serde_json::from_str("\"anonymous\"").expect("schema default")
 }
-fn default_1842() -> std::collections::HashMap<String, Value> {
+fn default_1844() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1843() -> String {
+fn default_1845() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1844() -> Integer {
+fn default_1846() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1845() -> bool {
+fn default_1847() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1846() -> Option<String> {
+fn default_1848() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1847() -> Integer {
+fn default_1849() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1848() -> Integer {
+fn default_1850() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1849() -> Option<String> {
+fn default_1851() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1850() -> String {
+fn default_1852() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1851() -> Integer {
+fn default_1853() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1852() -> Integer {
+fn default_1854() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1853() -> bool {
+fn default_1855() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1854() -> Vec<String> {
+fn default_1856() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1855() -> Option<String> {
+fn default_1857() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1856() -> Option<Integer> {
+fn default_1858() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1857() -> bool {
+fn default_1859() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1858() -> bool {
+fn default_1860() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_1859() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1860() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_1861() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1862() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_1863() -> String {
     serde_json::from_str("\"fact\"").expect("schema default")
 }
-fn default_1862() -> String {
+fn default_1864() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1863() -> std::collections::HashMap<String, String> {
+fn default_1865() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1864() -> bool {
+fn default_1866() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1865() -> Integer {
+fn default_1867() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1866() -> String {
+fn default_1868() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1867() -> Vec<BulkSetResult> {
+fn default_1869() -> Vec<BulkSetResult> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1868() -> Vec<RefusedFact> {
+fn default_1870() -> Vec<RefusedFact> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1869() -> Integer {
+fn default_1871() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1870() -> Integer {
+fn default_1872() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1871() -> String {
+fn default_1873() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1872() -> String {
+fn default_1874() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1873() -> Integer {
-    serde_json::from_str("1").expect("schema default")
-}
-fn default_1874() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1875() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+    serde_json::from_str("1").expect("schema default")
 }
-fn default_1876() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1876() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1877() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1878() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1878() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1879() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -66505,23 +66528,23 @@ fn default_1879() -> Integer {
 fn default_1880() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1881() -> Vec<String> {
+fn default_1881() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1882() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1883() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1882() -> String {
+fn default_1884() -> String {
     serde_json::from_str("\"whole\"").expect("schema default")
 }
-fn default_1883() -> Integer {
+fn default_1885() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1884() -> Vec<String> {
+fn default_1886() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_1885() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1886() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1887() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -66532,71 +66555,71 @@ fn default_1888() -> Integer {
 fn default_1889() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1890() -> Vec<String> {
+fn default_1890() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1891() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1891() -> bool {
+fn default_1892() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1893() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1892() -> String {
+fn default_1894() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1893() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1894() -> std::collections::HashMap<String, f64> {
-    serde_json::from_str("{}").expect("schema default")
 }
 fn default_1895() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1896() -> bool {
+fn default_1896() -> std::collections::HashMap<String, f64> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_1897() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1898() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1897() -> Vec<String> {
+fn default_1899() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1898() -> Integer {
+fn default_1900() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1899() -> Integer {
+fn default_1901() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_1900() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1901() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1902() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1903() -> bool {
+fn default_1903() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1904() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1905() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1904() -> Integer {
+fn default_1906() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1905() -> Option<String> {
+fn default_1907() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_1906() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1907() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1908() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1909() -> Vec<MemoryStatus> {
+fn default_1909() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1910() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1911() -> Vec<MemoryStatus> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_1910() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1911() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1912() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -66610,29 +66633,29 @@ fn default_1914() -> Integer {
 fn default_1915() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1916() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_1917() -> Vec<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1918() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1919() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_1920() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1921() -> Integer {
+fn default_1916() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1922() -> Option<Integer> {
+fn default_1917() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_1918() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_1919() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1920() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1921() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1923() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_1922() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1923() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1924() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
@@ -66640,26 +66663,26 @@ fn default_1924() -> Option<Integer> {
 fn default_1925() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1926() -> Vec<MemoryTouchResult> {
+fn default_1926() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_1927() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_1928() -> Vec<MemoryTouchResult> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1927() -> Integer {
+fn default_1929() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1928() -> String {
+fn default_1930() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1929() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1930() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_1931() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1932() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1932() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1933() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66667,23 +66690,23 @@ fn default_1933() -> String {
 fn default_1934() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1935() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
+fn default_1935() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1936() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1937() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1937() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_1938() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1938() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1939() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1940() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1940() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1941() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66694,20 +66717,20 @@ fn default_1942() -> String {
 fn default_1943() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1944() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1944() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1945() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1946() -> Vec<MemoryUpdateCandidate> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_1946() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1947() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1948() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1948() -> Vec<MemoryUpdateCandidate> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_1949() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66718,23 +66741,23 @@ fn default_1950() -> Integer {
 fn default_1951() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1952() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_1953() -> Integer {
+fn default_1952() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_1953() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1954() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1955() -> bool {
-    serde_json::from_str("false").expect("schema default")
+fn default_1955() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1956() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1957() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1957() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_1958() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -66742,107 +66765,107 @@ fn default_1958() -> String {
 fn default_1959() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1960() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_1960() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1961() -> String {
-    serde_json::from_str("\"none\"").expect("schema default")
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1962() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_1962() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_1963() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+    serde_json::from_str("\"none\"").expect("schema default")
 }
-fn default_1964() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_1964() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_1965() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1966() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_1967() -> String {
     serde_json::from_str("\"active\"").expect("schema default")
 }
-fn default_1966() -> bool {
+fn default_1968() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_1967() -> Vec<String> {
+fn default_1969() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1968() -> std::collections::HashMap<String, Value> {
+fn default_1970() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1969() -> String {
+fn default_1971() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1970() -> Vec<SchemaFieldOutput> {
+fn default_1972() -> Vec<SchemaFieldOutput> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1971() -> std::collections::HashMap<String, Integer> {
+fn default_1973() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1972() -> Integer {
+fn default_1974() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1973() -> Option<bool> {
+fn default_1975() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1974() -> String {
+fn default_1976() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1975() -> bool {
+fn default_1977() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_1976() -> Vec<MentorPlane> {
+fn default_1978() -> Vec<MentorPlane> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1977() -> Vec<String> {
+fn default_1979() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1978() -> std::collections::HashMap<String, Value> {
+fn default_1980() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_1979() -> Option<String> {
+fn default_1981() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1980() -> Vec<MentorHint> {
+fn default_1982() -> Vec<MentorHint> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1981() -> Integer {
+fn default_1983() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1982() -> Integer {
+fn default_1984() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_1983() -> Vec<MentorAdoption> {
+fn default_1985() -> Vec<MentorAdoption> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1984() -> Option<Integer> {
+fn default_1986() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1985() -> Vec<UsageRung> {
+fn default_1987() -> Vec<UsageRung> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1986() -> Option<String> {
+fn default_1988() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_1987() -> Option<Integer> {
+fn default_1989() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_1988() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_1989() -> bool {
-    serde_json::from_str("false").expect("schema default")
 }
 fn default_1990() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_1991() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_1992() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_1993() -> bool {
     serde_json::from_str("true").expect("schema default")
-}
-fn default_1992() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_1993() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_1994() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -66865,14 +66888,14 @@ fn default_1999() -> Integer {
 fn default_2000() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2001() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
+fn default_2001() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2002() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2003() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_2003() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_2004() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -66880,85 +66903,85 @@ fn default_2004() -> Integer {
 fn default_2005() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2006() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2007() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2008() -> Vec<FindingEvidence> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2009() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2010() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2011() -> Integer {
+fn default_2006() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2012() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2007() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2008() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2009() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2010() -> Vec<FindingEvidence> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2013() -> Vec<String> {
+fn default_2011() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2012() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2013() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2014() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2014() -> String {
-    serde_json::from_str("\"memory\"").expect("schema default")
-}
-fn default_2015() -> bool {
-    serde_json::from_str("false").expect("schema default")
+fn default_2015() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2016() -> String {
+    serde_json::from_str("\"memory\"").expect("schema default")
+}
+fn default_2017() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2018() -> String {
     serde_json::from_str("\"approval\"").expect("schema default")
 }
-fn default_2017() -> String {
+fn default_2019() -> String {
     serde_json::from_str("\"public\"").expect("schema default")
 }
-fn default_2018() -> BrowseEntryMyStatus {
+fn default_2020() -> BrowseEntryMyStatus {
     serde_json::from_str("\"none\"").expect("schema default")
-}
-fn default_2019() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2020() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2021() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2022() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_2022() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2023() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2024() -> Option<NamespaceCancelRequestOutputClearedRole> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2024() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
-fn default_2025() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2025() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2026() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2026() -> Option<NamespaceCancelRequestOutputClearedRole> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2027() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2028() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2028() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2029() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2030() -> Option<Vec<String>> {
+fn default_2030() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2031() -> Option<bool> {
+fn default_2031() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2032() -> Option<bool> {
+fn default_2032() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_2033() -> Option<bool> {
@@ -66970,80 +66993,80 @@ fn default_2034() -> Option<bool> {
 fn default_2035() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2036() -> Option<f64> {
+fn default_2036() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2037() -> Option<f64> {
+fn default_2037() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2038() -> Option<String> {
+fn default_2038() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_2039() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2040() -> Option<Integer> {
+fn default_2040() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2041() -> Option<Integer> {
+fn default_2041() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2042() -> Option<NamespaceGetOutputVisibility> {
+fn default_2042() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2043() -> Option<bool> {
+fn default_2043() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2044() -> Option<String> {
+fn default_2044() -> Option<NamespaceGetOutputVisibility> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2045() -> Option<String> {
+fn default_2045() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2046() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2046() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_2047() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2048() -> Option<String> {
+fn default_2048() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_2049() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2050() -> Option<ProposalPolicy> {
+fn default_2050() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2051() -> Option<NamespaceGetOutputCodeChangePolicy> {
+fn default_2051() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2052() -> Option<Vec<std::collections::HashMap<String, Value>>> {
+fn default_2052() -> Option<ProposalPolicy> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2053() -> Option<NamespaceGetOutputClassification> {
+fn default_2053() -> Option<NamespaceGetOutputCodeChangePolicy> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2054() -> Option<Integer> {
+fn default_2054() -> Option<Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2055() -> Option<String> {
+fn default_2055() -> Option<NamespaceGetOutputClassification> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2056() -> Option<String> {
+fn default_2056() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_2057() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2058() -> Integer {
+fn default_2058() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2059() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2060() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2059() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2060() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2061() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67051,20 +67074,20 @@ fn default_2061() -> String {
 fn default_2062() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2063() -> Option<String> {
+fn default_2063() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2064() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2065() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2064() -> bool {
+fn default_2066() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2065() -> Integer {
+fn default_2067() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2066() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2067() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2068() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67072,131 +67095,131 @@ fn default_2068() -> String {
 fn default_2069() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2070() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2071() -> Option<NamespaceGuideSetOutputNamespaceGuideGetOutput> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2072() -> String {
+fn default_2070() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2073() -> Vec<InventoryIdentity> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2071() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2072() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2073() -> Option<NamespaceGuideSetOutputNamespaceGuideGetOutput> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2074() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2075() -> String {
-    serde_json::from_str("\"active\"").expect("schema default")
-}
-fn default_2076() -> Option<NamespaceJoinOutputRequestedRole> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2077() -> Vec<String> {
+fn default_2075() -> Vec<InventoryIdentity> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2078() -> Option<String> {
+fn default_2076() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2077() -> String {
+    serde_json::from_str("\"active\"").expect("schema default")
+}
+fn default_2078() -> Option<NamespaceJoinOutputRequestedRole> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2079() -> String {
+fn default_2079() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2080() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2081() -> String {
     serde_json::from_str("\"memory\"").expect("schema default")
 }
-fn default_2080() -> bool {
+fn default_2082() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2081() -> f64 {
+fn default_2083() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
-fn default_2082() -> f64 {
+fn default_2084() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
-fn default_2083() -> String {
+fn default_2085() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2084() -> Option<f64> {
+fn default_2086() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2085() -> Integer {
+fn default_2087() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2086() -> Integer {
+fn default_2088() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2087() -> NamespaceEntryVisibility {
+fn default_2089() -> NamespaceEntryVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
-fn default_2088() -> String {
+fn default_2090() -> String {
     serde_json::from_str("\"active\"").expect("schema default")
 }
-fn default_2089() -> Option<String> {
+fn default_2091() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2090() -> Option<String> {
+fn default_2092() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2091() -> Vec<String> {
+fn default_2093() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2092() -> MineEntryVisibility {
+fn default_2094() -> MineEntryVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
-}
-fn default_2093() -> String {
-    serde_json::from_str("\"memory\"").expect("schema default")
-}
-fn default_2094() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2095() -> String {
+    serde_json::from_str("\"memory\"").expect("schema default")
+}
+fn default_2096() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2096() -> Option<String> {
+fn default_2097() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2098() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2097() -> bool {
+fn default_2099() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2098() -> bool {
+fn default_2100() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2099() -> String {
+fn default_2101() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2100() -> NamespaceRegisterOutputVisibility {
+fn default_2102() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
-fn default_2101() -> bool {
+fn default_2103() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2102() -> Integer {
+fn default_2104() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2103() -> Integer {
+fn default_2105() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2104() -> bool {
+fn default_2106() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2105() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2107() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2106() -> Option<String> {
+fn default_2108() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2107() -> Option<String> {
+fn default_2109() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2108() -> Vec<String> {
+fn default_2110() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2109() -> Integer {
+fn default_2111() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2110() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2111() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2112() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67207,26 +67230,26 @@ fn default_2113() -> String {
 fn default_2114() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2115() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2115() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2116() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2117() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2117() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2118() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2119() -> Vec<String> {
+fn default_2119() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2120() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2121() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_2120() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2121() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_2122() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -67234,35 +67257,35 @@ fn default_2122() -> Option<String> {
 fn default_2123() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2124() -> String {
+fn default_2124() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2125() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2126() -> String {
     serde_json::from_str("\"{}\"").expect("schema default")
 }
-fn default_2125() -> NamespaceSnapshotOutputSnapshotMemoryRowStatus {
+fn default_2127() -> NamespaceSnapshotOutputSnapshotMemoryRowStatus {
     serde_json::from_str("\"active\"").expect("schema default")
 }
-fn default_2126() -> Option<bool> {
+fn default_2128() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2127() -> Vec<String> {
+fn default_2129() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2128() -> String {
+fn default_2130() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2129() -> Integer {
+fn default_2131() -> Integer {
     serde_json::from_str("1").expect("schema default")
 }
-fn default_2130() -> Integer {
+fn default_2132() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2131() -> Option<String> {
+fn default_2133() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_2132() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2133() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2134() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67270,29 +67293,29 @@ fn default_2134() -> String {
 fn default_2135() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2136() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2136() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2137() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
+fn default_2137() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2138() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2139() -> Option<Integer> {
+fn default_2139() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_2140() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2140() -> Integer {
+fn default_2141() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2142() -> Integer {
     serde_json::from_str("1").expect("schema default")
 }
-fn default_2141() -> Option<String> {
+fn default_2143() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_2142() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2143() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2144() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -67300,14 +67323,14 @@ fn default_2144() -> Option<String> {
 fn default_2145() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2146() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2146() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2147() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2148() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2148() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2149() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67318,173 +67341,173 @@ fn default_2150() -> Option<String> {
 fn default_2151() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2152() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2153() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2154() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2155() -> Option<f64> {
+fn default_2152() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2156() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2157() -> String {
+fn default_2153() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2158() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2159() -> Vec<TaxonomyCommunity> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2160() -> String {
+fn default_2154() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2161() -> Option<Integer> {
+fn default_2155() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2156() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2157() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2162() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2163() -> Integer {
+fn default_2158() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2164() -> Vec<FindingEvidence> {
+fn default_2159() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2160() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2165() -> Option<Integer> {
+fn default_2161() -> Vec<TaxonomyCommunity> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2162() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2163() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2166() -> Vec<String> {
+fn default_2164() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2167() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2168() -> Option<Integer> {
+fn default_2165() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2169() -> TuneProposalEffect {
+fn default_2166() -> Vec<FindingEvidence> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2167() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2168() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2169() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2170() -> Option<Integer> {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2171() -> TuneProposalEffect {
     serde_json::from_str("\"future\"").expect("schema default")
 }
-fn default_2170() -> TuneApplyVia {
+fn default_2172() -> TuneApplyVia {
     serde_json::from_str("\"op\"").expect("schema default")
 }
-fn default_2171() -> bool {
+fn default_2173() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_2172() -> Vec<TuneApply> {
+fn default_2174() -> Vec<TuneApply> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2173() -> Option<Integer> {
+fn default_2175() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2174() -> Option<ChunkingPreview> {
+fn default_2176() -> Option<ChunkingPreview> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2175() -> String {
+fn default_2177() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2176() -> Vec<String> {
+fn default_2178() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2177() -> Vec<TuneProposal> {
+fn default_2179() -> Vec<TuneProposal> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2178() -> Option<Integer> {
+fn default_2180() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2179() -> Option<Integer> {
+fn default_2181() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2180() -> Option<String> {
+fn default_2182() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2181() -> String {
+fn default_2183() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2182() -> Option<Integer> {
+fn default_2184() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2183() -> Option<Integer> {
+fn default_2185() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2184() -> Option<ChunkingSample> {
+fn default_2186() -> Option<ChunkingSample> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2185() -> Vec<String> {
+fn default_2187() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2186() -> bool {
+fn default_2188() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2187() -> Option<Integer> {
+fn default_2189() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2188() -> Option<Integer> {
+fn default_2190() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2189() -> Vec<FindingEvidence> {
+fn default_2191() -> Vec<FindingEvidence> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2190() -> String {
+fn default_2192() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2191() -> String {
+fn default_2193() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2192() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2194() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2193() -> std::collections::HashMap<String, Integer> {
+fn default_2195() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2194() -> Vec<String> {
+fn default_2196() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2195() -> Integer {
+fn default_2197() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2196() -> Integer {
+fn default_2198() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2197() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2198() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2199() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2200() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2201() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2202() -> String {
+fn default_2200() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2203() -> String {
+fn default_2201() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2204() -> bool {
+fn default_2202() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2203() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2204() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2205() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2206() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2205() -> Integer {
+fn default_2207() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2206() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2207() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2208() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67492,245 +67515,245 @@ fn default_2208() -> String {
 fn default_2209() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2210() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2210() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2211() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2212() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2213() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2214() -> String {
-    serde_json::from_str("\"active\"").expect("schema default")
-}
-fn default_2215() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2216() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2217() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_2218() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2219() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2220() -> Vec<ProjectionFailureRetryRow> {
+fn default_2212() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2221() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2222() -> String {
+fn default_2213() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2223() -> String {
+fn default_2214() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2224() -> Option<String> {
+fn default_2215() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2216() -> String {
+    serde_json::from_str("\"active\"").expect("schema default")
+}
+fn default_2217() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2225() -> bool {
+fn default_2218() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2219() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2226() -> String {
+fn default_2220() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2221() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2222() -> Vec<ProjectionFailureRetryRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2223() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2224() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2225() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2226() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2227() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_2228() -> String {
-    serde_json::from_str("\"inherit\"").expect("schema default")
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2229() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2230() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2231() -> bool {
+fn default_2229() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2232() -> Vec<String> {
+fn default_2230() -> String {
+    serde_json::from_str("\"inherit\"").expect("schema default")
+}
+fn default_2231() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2232() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2233() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2234() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2233() -> Integer {
+fn default_2235() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2234() -> ProcedureEvolveOutputGate {
+fn default_2236() -> ProcedureEvolveOutputGate {
     serde_json::from_str("\"none\"").expect("schema default")
 }
-fn default_2235() -> String {
+fn default_2237() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2236() -> f64 {
+fn default_2238() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
-fn default_2237() -> std::collections::HashMap<String, Integer> {
+fn default_2239() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2238() -> std::collections::HashMap<String, Integer> {
+fn default_2240() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2239() -> std::collections::HashMap<String, f64> {
+fn default_2241() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2240() -> std::collections::HashMap<String, f64> {
+fn default_2242() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2241() -> String {
+fn default_2243() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2242() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2243() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2244() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2245() -> std::collections::HashMap<String, Integer> {
+fn default_2245() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2246() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2247() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2246() -> Integer {
+fn default_2248() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2247() -> bool {
+fn default_2249() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2248() -> std::collections::HashMap<String, f64> {
+fn default_2250() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2249() -> Vec<String> {
+fn default_2251() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2250() -> std::collections::HashMap<String, Value> {
+fn default_2252() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2251() -> String {
+fn default_2253() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2252() -> ProcedureLocateOutputStatus {
+fn default_2254() -> ProcedureLocateOutputStatus {
     serde_json::from_str("\"authored\"").expect("schema default")
 }
-fn default_2253() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2255() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2254() -> Vec<Vec<std::collections::HashMap<String, Value>>> {
+fn default_2256() -> Vec<Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2255() -> Vec<String> {
+fn default_2257() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2256() -> Vec<String> {
+fn default_2258() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2257() -> std::collections::HashMap<String, Integer> {
+fn default_2259() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2258() -> bool {
+fn default_2260() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2259() -> Vec<String> {
+fn default_2261() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2260() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2262() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2261() -> String {
+fn default_2263() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2262() -> std::collections::HashMap<String, Integer> {
+fn default_2264() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2263() -> std::collections::HashMap<String, Integer> {
+fn default_2265() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2264() -> Vec<String> {
+fn default_2266() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2265() -> std::collections::HashMap<String, Value> {
+fn default_2267() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2266() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2268() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2267() -> bool {
+fn default_2269() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2268() -> std::collections::HashMap<String, Integer> {
+fn default_2270() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2269() -> ProcedureMatchStatus {
+fn default_2271() -> ProcedureMatchStatus {
     serde_json::from_str("\"authored\"").expect("schema default")
 }
-fn default_2270() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2272() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2271() -> Vec<String> {
+fn default_2273() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2272() -> Integer {
+fn default_2274() -> Integer {
     serde_json::from_str("1").expect("schema default")
 }
-fn default_2273() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2275() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_2274() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_2275() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_2276() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
-fn default_2277() -> Option<f64> {
+fn default_2277() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_2278() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_2279() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2278() -> std::collections::HashMap<String, Integer> {
+fn default_2280() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2279() -> std::collections::HashMap<String, std::collections::HashMap<String, Integer>> {
+fn default_2281() -> std::collections::HashMap<String, std::collections::HashMap<String, Integer>> {
     serde_json::from_str("{}").expect("schema default")
-}
-fn default_2280() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2281() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_2282() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2283() -> f64 {
+fn default_2283() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2284() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2285() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
-}
-fn default_2284() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2285() -> ProcedureReviseOutputOutcome {
-    serde_json::from_str("\"opened\"").expect("schema default")
 }
 fn default_2286() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2287() -> Vec<ProfileActivityEntry> {
+fn default_2287() -> ProcedureReviseOutputOutcome {
+    serde_json::from_str("\"opened\"").expect("schema default")
+}
+fn default_2288() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2288() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2289() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2289() -> Vec<ProfileActivityEntry> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2290() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67738,161 +67761,161 @@ fn default_2290() -> String {
 fn default_2291() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2292() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2293() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2294() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2295() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2296() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2297() -> String {
+fn default_2292() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2298() -> Integer {
+fn default_2293() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2294() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2295() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_2296() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2297() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2298() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2299() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2300() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2300() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
-fn default_2301() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
+fn default_2301() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2302() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2303() -> String {
+fn default_2303() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2304() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2304() -> Option<String> {
+fn default_2305() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2306() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2305() -> RunBeginOutputStatus {
+fn default_2307() -> RunBeginOutputStatus {
     serde_json::from_str("\"active\"").expect("schema default")
 }
-fn default_2306() -> String {
+fn default_2308() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2307() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2308() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_2309() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2310() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2310() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2311() -> Integer {
-    serde_json::from_str("-1").expect("schema default")
-}
-fn default_2312() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_2312() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2313() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_2314() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2314() -> String {
+fn default_2315() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2316() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2315() -> String {
+fn default_2317() -> String {
     serde_json::from_str("\"keep\"").expect("schema default")
-}
-fn default_2316() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2317() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_2318() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2319() -> Option<RunRow> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2319() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2320() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2321() -> Option<RunRow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2322() -> Integer {
     serde_json::from_str("-1").expect("schema default")
 }
-fn default_2321() -> Vec<String> {
+fn default_2323() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2322() -> Vec<String> {
+fn default_2324() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_2323() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2324() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_2325() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2326() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
+fn default_2326() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2327() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2328() -> Vec<RunGetOutputOverBudgetItem> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2328() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_2329() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2330() -> Vec<String> {
+fn default_2330() -> Vec<RunGetOutputOverBudgetItem> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_2331() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2332() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_2332() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2333() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2334() -> Vec<RunGradeProposal> {
+fn default_2334() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2335() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2336() -> Vec<RunGradeProposal> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2335() -> Option<Integer> {
+fn default_2337() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2336() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2338() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2337() -> LiveSearchResultsLive {
+fn default_2339() -> LiveSearchResultsLive {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_2338() -> String {
+fn default_2340() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2339() -> LiveSearchHitLive {
+fn default_2341() -> LiveSearchHitLive {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_2340() -> Vec<LiveSearchHit> {
+fn default_2342() -> Vec<LiveSearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2341() -> Option<LiveSearchResults> {
+fn default_2343() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_2342() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2343() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
 }
 fn default_2344() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
@@ -67900,17 +67923,17 @@ fn default_2344() -> std::collections::HashMap<String, Value> {
 fn default_2345() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2346() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2346() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2347() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2348() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2347() -> Vec<String> {
+fn default_2349() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_2348() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2349() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2350() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -67918,8 +67941,8 @@ fn default_2350() -> Integer {
 fn default_2351() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2352() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2352() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2353() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -67939,62 +67962,62 @@ fn default_2357() -> String {
 fn default_2358() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2359() -> Vec<BriefDecision> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2359() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2360() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2361() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2362() -> Vec<BriefDeadEnd> {
+fn default_2361() -> Vec<BriefDecision> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_2362() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2363() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2364() -> String {
+fn default_2364() -> Vec<BriefDeadEnd> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2365() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2365() -> Vec<BriefDone> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2366() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2367() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2368() -> String {
+fn default_2366() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2369() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2370() -> Vec<BriefFile> {
+fn default_2367() -> Vec<BriefDone> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2371() -> Vec<String> {
+fn default_2368() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2372() -> Vec<String> {
+fn default_2369() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2373() -> String {
+fn default_2370() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2374() -> String {
+fn default_2371() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2375() -> Option<BriefSections> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2372() -> Vec<BriefFile> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2373() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2374() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2375() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2376() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2377() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2377() -> Option<BriefSections> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2378() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -68008,17 +68031,17 @@ fn default_2380() -> String {
 fn default_2381() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2382() -> Vec<String> {
+fn default_2382() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2383() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2384() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2383() -> Option<String> {
+fn default_2385() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_2384() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2385() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_2386() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -68029,14 +68052,14 @@ fn default_2387() -> Integer {
 fn default_2388() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2389() -> bool {
+fn default_2389() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2390() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2391() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_2390() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2391() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2392() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -68053,23 +68076,23 @@ fn default_2395() -> String {
 fn default_2396() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2397() -> Option<String> {
+fn default_2397() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2398() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2399() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2398() -> Integer {
+fn default_2400() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2399() -> Integer {
+fn default_2401() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2400() -> Vec<SessionBriefSummary> {
+fn default_2402() -> Vec<SessionBriefSummary> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_2401() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2402() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2403() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -68077,11 +68100,11 @@ fn default_2403() -> String {
 fn default_2404() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2405() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_2405() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2406() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_2406() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2407() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -68092,92 +68115,92 @@ fn default_2408() -> Integer {
 fn default_2409() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2410() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
+fn default_2410() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2411() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2412() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_2412() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_2413() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2414() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2414() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
-fn default_2415() -> SessionBriefStats {
-    serde_json::from_str("{\"events_in\":0,\"windows\":0,\"events_total\":0,\"source_chars\":0,\"brief_chars\":0,\"compression_ratio\":0.0,\"dropped_ungrounded\":0,\"tokens_in\":0,\"tokens_out\":0,\"llm_model\":\"\"}").expect("schema default")
+fn default_2415() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2416() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2417() -> String {
+fn default_2417() -> SessionBriefStats {
+    serde_json::from_str("{\"events_in\":0,\"windows\":0,\"events_total\":0,\"source_chars\":0,\"brief_chars\":0,\"compression_ratio\":0.0,\"dropped_ungrounded\":0,\"tokens_in\":0,\"tokens_out\":0,\"llm_model\":\"\"}").expect("schema default")
+}
+fn default_2418() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2418() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2419() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2419() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2420() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2421() -> Integer {
+fn default_2421() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2422() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2423() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2422() -> std::collections::HashMap<String, Value> {
+fn default_2424() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2423() -> String {
+fn default_2425() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2424() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2425() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_2426() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2427() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2428() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2429() -> Option<String> {
+fn default_2427() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2430() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2431() -> String {
+fn default_2428() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2432() -> Integer {
+fn default_2429() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_2430() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2431() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2432() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_2433() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2434() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_2434() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2435() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2436() -> Option<TaskPayload> {
+fn default_2436() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_2437() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2438() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2438() -> Option<TaskPayload> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_2439() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -68185,329 +68208,329 @@ fn default_2439() -> String {
 fn default_2440() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2441() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2442() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2443() -> String {
+fn default_2441() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2444() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
+fn default_2442() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2443() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2444() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_2445() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2446() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_2446() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
 }
-fn default_2447() -> bool {
-    serde_json::from_str("false").expect("schema default")
+fn default_2447() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2448() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2449() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2450() -> Vec<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2451() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2452() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2453() -> bool {
+fn default_2449() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2454() -> String {
-    serde_json::from_str("\"unknown\"").expect("schema default")
-}
-fn default_2455() -> String {
+fn default_2450() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2456() -> Vec<String> {
+fn default_2451() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2452() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2457() -> bool {
+fn default_2453() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2454() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2455() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2458() -> String {
-    serde_json::from_str("\"none\"").expect("schema default")
+fn default_2456() -> String {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_2457() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2458() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2459() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2460() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2461() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2462() -> Vec<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2463() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_2464() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_2465() -> Vec<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2466() -> std::collections::HashMap<String, String> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2467() -> String {
+fn default_2460() -> String {
     serde_json::from_str("\"none\"").expect("schema default")
 }
-fn default_2468() -> Vec<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2469() -> bool {
+fn default_2461() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2470() -> String {
+fn default_2462() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2463() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2464() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2465() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2466() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2467() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2468() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2469() -> String {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_2470() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2471() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2472() -> String {
     serde_json::from_str("\"calibrated\"").expect("schema default")
 }
-fn default_2471() -> std::collections::HashMap<String, f64> {
+fn default_2473() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
-}
-fn default_2472() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2473() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2474() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2475() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2476() -> std::collections::HashMap<String, String> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2477() -> String {
-    serde_json::from_str("\"ok\"").expect("schema default")
-}
-fn default_2478() -> String {
+fn default_2475() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2476() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2477() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2478() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_2479() -> String {
+    serde_json::from_str("\"ok\"").expect("schema default")
+}
+fn default_2480() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2480() -> bool {
+fn default_2481() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2482() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2481() -> Integer {
+fn default_2483() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2482() -> String {
+fn default_2484() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2483() -> String {
+fn default_2485() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2484() -> Vec<TrackerLegStatus> {
+fn default_2486() -> Vec<TrackerLegStatus> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2485() -> bool {
+fn default_2487() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2486() -> Vec<String> {
+fn default_2488() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2487() -> std::collections::HashMap<String, std::collections::HashMap<String, Value>> {
+fn default_2489() -> std::collections::HashMap<String, std::collections::HashMap<String, Value>> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2488() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2490() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2489() -> Vec<std::collections::HashMap<String, String>> {
+fn default_2491() -> Vec<std::collections::HashMap<String, String>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2490() -> String {
+fn default_2492() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2491() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2493() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2492() -> std::collections::HashMap<String, Value> {
+fn default_2494() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2493() -> String {
+fn default_2495() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2494() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2496() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2495() -> bool {
+fn default_2497() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2496() -> Integer {
+fn default_2498() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2497() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2499() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2498() -> String {
+fn default_2500() -> String {
     serde_json::from_str("\"no_flaky_signal\"").expect("schema default")
 }
-fn default_2499() -> bool {
+fn default_2501() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2500() -> Option<std::collections::HashMap<String, Value>> {
+fn default_2502() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2501() -> Vec<Integer> {
+fn default_2503() -> Vec<Integer> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2502() -> bool {
+fn default_2504() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2503() -> std::collections::HashMap<String, Value> {
+fn default_2505() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
-}
-fn default_2504() -> String {
-    serde_json::from_str("\"not_computed\"").expect("schema default")
-}
-fn default_2505() -> Vec<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2506() -> String {
-    serde_json::from_str("\"candidate\"").expect("schema default")
+    serde_json::from_str("\"not_computed\"").expect("schema default")
 }
-fn default_2507() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
+fn default_2507() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_2508() -> String {
+    serde_json::from_str("\"candidate\"").expect("schema default")
+}
+fn default_2509() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2510() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2509() -> bool {
+fn default_2511() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2510() -> Integer {
+fn default_2512() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_2511() -> std::collections::HashMap<String, Value> {
+fn default_2513() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2512() -> bool {
+fn default_2514() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2513() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2515() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2514() -> std::collections::HashMap<String, Value> {
+fn default_2516() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2515() -> std::collections::HashMap<String, String> {
+fn default_2517() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2516() -> String {
+fn default_2518() -> String {
     serde_json::from_str("\"lower_bound\"").expect("schema default")
 }
-fn default_2517() -> bool {
+fn default_2519() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2518() -> Vec<String> {
+fn default_2520() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2519() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2521() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2520() -> std::collections::HashMap<String, Value> {
+fn default_2522() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2521() -> Vec<String> {
+fn default_2523() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2522() -> String {
+fn default_2524() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2523() -> bool {
+fn default_2525() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2524() -> bool {
+fn default_2526() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_2525() -> std::collections::HashMap<String, String> {
+fn default_2527() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2526() -> String {
+fn default_2528() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2527() -> bool {
+fn default_2529() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_2528() -> std::collections::HashMap<String, Value> {
+fn default_2530() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2529() -> std::collections::HashMap<String, String> {
+fn default_2531() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2530() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2532() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2531() -> Vec<String> {
+fn default_2533() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2532() -> std::collections::HashMap<String, Value> {
+fn default_2534() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2533() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2535() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2534() -> bool {
+fn default_2536() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_2535() -> bool {
+fn default_2537() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_2536() -> Vec<String> {
+fn default_2538() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_2537() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2538() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2539() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2540() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_2541() -> bool {
-    serde_json::from_str("true").expect("schema default")
-}
-fn default_2542() -> String {
-    serde_json::from_str("\"no_signal\"").expect("schema default")
-}
-fn default_2543() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2544() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_2545() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_2546() -> String {
+fn default_2540() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2547() -> std::collections::HashMap<String, Value> {
+fn default_2541() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2548() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
+fn default_2542() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2543() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_2544() -> String {
+    serde_json::from_str("\"no_signal\"").expect("schema default")
+}
+fn default_2545() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2546() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_2547() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_2548() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_2549() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
@@ -68515,20 +68538,20 @@ fn default_2549() -> std::collections::HashMap<String, Value> {
 fn default_2550() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2551() -> String {
+fn default_2551() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2552() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2553() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2552() -> std::collections::HashMap<String, Integer> {
+fn default_2554() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2553() -> bool {
+fn default_2555() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_2554() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_2555() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
 }
 fn default_2556() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
@@ -68536,54 +68559,60 @@ fn default_2556() -> std::collections::HashMap<String, Value> {
 fn default_2557() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_2558() -> String {
+fn default_2558() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2559() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_2560() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2559() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_2561() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_2560() -> Integer {
+fn default_2562() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2561() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_2562() -> bool {
-    serde_json::from_str("true").expect("schema default")
 }
 fn default_2563() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2564() -> Vec<WebhookDelivery> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_2564() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
-fn default_2565() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_2566() -> Vec<WebhookInfo> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_2567() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_2568() -> String {
+fn default_2565() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_2569() -> Integer {
+fn default_2566() -> Vec<WebhookDelivery> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2567() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_2568() -> Vec<WebhookInfo> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_2569() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_2570() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_2571() -> Integer {
     serde_json::from_str("4096").expect("schema default")
 }
-fn default_2570() -> Integer {
+fn default_2572() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_2571() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_2572() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_2573() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_2574() -> Vec<WorkingMemoryBlock> {
+fn default_2574() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_2575() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_2576() -> Vec<WorkingMemoryBlock> {
     serde_json::from_str("[]").expect("schema default")
 }
