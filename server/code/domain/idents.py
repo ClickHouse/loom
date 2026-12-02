@@ -70,13 +70,14 @@ _PYTHON_FENCE_RE = re.compile(
 # `finally:` one-liner, a line of a dict literal (`key: load(path),`), an annotated
 # assignment and a dataclass field (`rows: list = load()`). A call in any of these is
 # read as one outside a block. A string always ends, at its quote or where its line or
-# the block does, so no opening quote is read twice.
+# the block does, so no opening quote is read twice. An escape takes exactly one
+# character, so each character of a string is matched one way only.
 _NOT_CODE_RE = re.compile(
     r"^[ \t]*(?:E[ \t]+)?[\w./-]+:[^\n]*"
     r'|""".*?(?:"""|\Z)'
     r"|'''.*?(?:'''|\Z)"
-    r'|"(?:\\.?|[^"\\\n])*(?:"|$)'
-    r"|'(?:\\.?|[^'\\\n])*(?:'|$)"
+    r'|"(?:\\.|[^"\\\n])*(?:"|\\?$)'
+    r"|'(?:\\.|[^'\\\n])*(?:'|\\?$)"
     r"|#[^\n]*",
     re.M | re.S,
 )
