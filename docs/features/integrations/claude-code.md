@@ -573,7 +573,8 @@ questions can receive the definition body within the existing 600-token server b
 pure location and signature questions receive pointers. Large definitions remain
 elided and need a focused read. Returned bodies are delimited as untrusted data.
 It skips explicit memory questions,
-local-only changes and self-contained requests. Ambiguous or empty typed answers do
+local-only changes, self-contained requests and a turn the host writes itself when a
+background command ends (one that opens with `<task-notification>`). Ambiguous or empty typed answers do
 not trigger another automatic lookup. Search pointers are sent only when
 the index labels its own answer low-risk (or, with `LOOM_PROMPT_PACK_MIN_CONF`
 set, from that confidence) and never when it abstains. Under either gate each unit of
@@ -660,6 +661,14 @@ in such a word or in a dotted name with no path, such as `Node.js:` or `ci.yml:`
 line of prose), with a labelled line of prose above the request, or with the labelled lines
 further down, is searched as written.
 
+A request that holds three or more Markdown heading lines (`#` to `######`, then text)
+outside fenced blocks is a filled-in form. The search text leaves out those lines and the
+`_No response_` lines of empty fields: a repository keeps the same headings in its issue
+template and in the code that writes a report for one, and the search ranks those first.
+What is left is searched when it has 12 characters and more than one word; otherwise the
+request is searched as written. The request the plugin sends with its lines keeps its
+headings.
+
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
 even if the answer is empty or abstains. A clear named definition, caller or impact
 question skips default recall and leaves that attempt available. Mixed requests for
@@ -669,7 +678,34 @@ Whether a prompt qualifies, names a definition or asks for saved memory is read 
 text as the code pointers' search: the inside of an `<issue>` block, or the request line's
 value of a prompt that opens as labelled lines. A request there that opens `Use only the
 provided source` gets neither recall nor pointers, and one that opens `Remember ...`
-qualifies for recall and gets no pointers. The memory search itself is sent the whole prompt.
+qualifies for recall and gets no pointers. A turn the host writes itself when a background
+command ends qualifies for neither. The memory search itself is sent the whole prompt.
+
+A recalled memory that is linked to a file of the checkout is added whole at the prompt
+only when the prompt names that file or definition, or asks for saved memory. A prompt
+names it by the path, the file name, or the last segment of the definition's name when
+that has four characters or more, in any letter case and not inside a longer identifier.
+Otherwise the prompt gets one line for the record, its key and the file, and the session
+counts the record as shown: `loom_memory_get` reads it whole by that key, and
+`loom_search` finds it.
+
+The file-context hook adds the record's own line after a local read of that file and
+before an edit of it: 220 characters at most under its key, among the file's other
+records in a block of 300 tokens. What that hook does not cover:
+
+- a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
+  no line, and neither does a read through a Loom code tool, whose answer can carry the
+  record as a linked lesson instead;
+- the hook looks up 40 files a session at most, and stops after three lookups the server
+  did not answer;
+- a subagent's read puts the line in the subagent's context.
+
+A record is shortened to that one line only in a checkout of a repository this Loom
+indexes, when the record is in the session's namespace or the repository's code
+namespace, is linked to code of that repository, and has six linked places at most. In
+a checkout with no remote, with `LOOM_FILE_CONTEXT=off`, and for a record no longer than
+the line, the prompt gets the record whole. Decisions and procedures are always added
+whole.
 
 The plugin's startup instructions name no tool to call first, and its `loom-code`
 skill can load automatically. The agent follows the repository's own instruction file
@@ -907,9 +943,9 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 
 | Event                                                         | Script                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Off switch                                                                                                                         |
 | ------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| SessionStart                                                  | `loom-session-start.mjs`    | one budgeted `context.pack` primer (working-memory note, pins, profile, memories, decisions, procedures, recent runs), one line naming an indexed checkout's code namespace and the repository's memory tag (left out in a new session whose MCP connection carries the checkout: the server then applies both), a line naming the project's saved session briefs, a task-inbox line (`task.counts`), a few lines naming the collections the token can read (`collection.list`), and a line for a checkout without [the instruction block](#the-instruction-block)                                                                                                                                                                                                 | `LOOM_INJECT_CONTEXT=false`, `LOOM_CODE_MAP=false`, `LOOM_TASK_INBOX_LINE=off`, `LOOM_COLLECTIONS_LINE=off`, `LOOM_SETUP_LINE=off` |
+| SessionStart                                                  | `loom-session-start.mjs`    | one budgeted `context.pack` primer (working-memory note, profile, the session's memory stack, recent runs with `LOOM_CONTEXT_RUNS`; and the memories, decisions and procedures a search for the project finds or, where a new or cleared conversation's prompts get the recall, the pinned and newest ones, listed), one line naming an indexed checkout's code namespace and the repository's memory tag (left out in a new session whose MCP connection carries the checkout: the server then applies both), a line naming the project's saved session briefs, a task-inbox line (`task.counts`), a few lines naming the collections the token can read (`collection.list`), and a line for a checkout without [the instruction block](#the-instruction-block)   | `LOOM_INJECT_CONTEXT=false`, `LOOM_CODE_MAP=false`, `LOOM_TASK_INBOX_LINE=off`, `LOOM_COLLECTIONS_LINE=off`, `LOOM_SETUP_LINE=off` |
 | UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | no request with `prompt_pack` off; at its default no prompt text unless this Loom holds the checkout's own repository ([what a prompt gets](#what-a-prompt-gets)); otherwise up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk (or it reaches `LOOM_PROMPT_PACK_MIN_CONF`) and then only the answer's places to edit, one pointer per place: a definition, a unit of a file the hook does not hold to definitions, a document or a test when the prompt names it or asks for documentation or tests, a Python migration or a release script only if named, and module-level code when it asks for tests; below them the test line for a pointer whose definition the prompt names ([the test gate](#the-test-gate)) | off unless `prompt_pack` or `LOOM_PROMPT_PACK=on`; `LOOM_PROMPT_CONTEXT=off`                                                       |
-| UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain: whole records, and none of code as it was before a commit the checkout already has                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`; `LOOM_PROMPT_CONTEXT=off`                                                     |
+| UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain: whole records, and none of code as it was before a commit the checkout already has; of a record linked to a file of the checkout that the prompt does not name, one line: its key and the file                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`; `LOOM_PROMPT_CONTEXT=off`                                                     |
 | UserPromptSubmit                                              | `loom-run.mjs`              | opens the session's run (`run.begin`, `run_id = cc-<session_id>`, goal = the first prompt); the prompt does not wait for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_RUN_LEDGER=off`                                                                                                              |
 | PreToolUse (Read, Grep; Bash for a command that runs `gh`)    | `loom-code-shunt.mjs`       | the code shunt and the tracker shunt ([next section](#the-code-shunt))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_CODE_SHUNT=off`, `LOOM_TRACKER_SHUNT=off`                                                                                    |
 | PostToolUse (Read, Grep, Bash)                                | `loom-file-context.mjs`     | what Loom knows about each file the call read (`memory.for_file`): your rules and the repository's shared rules and design decisions, on the read's result; once per file per session and agent context                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_FILE_CONTEXT=off`                                                                                                            |
@@ -1017,7 +1053,7 @@ frames of a pasted traceback and the names a prompt spells as code from that tex
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |
 | ---------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: where this Loom holds the checkout's own repository, each prompt is searched in its index and up to three pointers are added (`loom-prompt-pack.mjs`); elsewhere no prompt text is sent. `on`: each prompt is searched in whatever index Loom matched to the checkout. `off`: never. |
-| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: memory is asked once, on the first qualifying prompt of a session (`loom-prompt-recall.mjs`). `on`: every one. `off`: never.                                                                                                                                                        |
+| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: memory is asked once, on the first qualifying prompt of a session (`loom-prompt-recall.mjs`). `on`: every one. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows.                            |
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. Nothing is added to a prompt and its text goes to no lookup.                                                                                                                                                                      |
 
 A variable outranks its option. Codex and a hand-wired client have no install option

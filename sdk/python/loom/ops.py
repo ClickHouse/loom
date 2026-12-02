@@ -6514,6 +6514,7 @@ class CodeEditContextTarget(TypedDict, total=False):
     hierarchy: NotRequired[dict[str, list[dict[str, Any]]]]
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    picked_by: NotRequired[str]
 
 
 class CodeEditReadSource(TypedDict, total=False):
