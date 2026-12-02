@@ -1539,8 +1539,8 @@ def _later_configuration_refusal(
     pending: dict[str, Any] | None,
 ) -> str:
     """A later cell's pair keeps registration's bound, so a prepare rerun's body can
-    carry it, and one configured-org set (a later cell never serves); checked before the
-    placements read, as `loom cell update` checks it first. A first cell has neither."""
+    carry it, and the configured-org set it registered; checked before the placements
+    read, as `loom cell update` checks it first. A first cell has neither."""
     if row.is_first:
         return ""
     if json_exceeds((current, pending), MAX_PAIR_BYTES):
