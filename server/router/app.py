@@ -426,18 +426,17 @@ class Router:
             return _refused(503, e.reason, headers)
         finally:
             self._capacity_reading.discard(name)
-        if found is None or not found[0].holds(presented):
+        if found is None or not found.holds(presented):
             self._forget_credentials()
             return _refused(401, "the credential names no cell of this directory", headers)
-        row, observed_at = found
         return JSONResponse(
             {
-                "cell": row.cell,
-                "deployment_id": row.deployment_id,
-                "placed_orgs": row.placed,
-                "placements_max": row.placements_max,
-                "closed": row.closed,
-                "observed_at": observed_at.isoformat(),
+                "cell": found.cell,
+                "deployment_id": found.deployment_id,
+                "placed_orgs": found.placed,
+                "placements_max": found.placements_max,
+                "closed": found.closed,
+                "observed_at": found.observed_at.isoformat(),
             },
             headers=headers,
         )

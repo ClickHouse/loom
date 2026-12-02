@@ -947,19 +947,34 @@ async def first_cell_named(cell_name: str) -> Cell | None:
     return _cell(row) if row else None
 
 
-async def capacity(cell_name: str) -> tuple[Cell, datetime] | None:
-    """One named cell's placement limits and the database statement's observation time."""
+@dataclass(frozen=True)
+class Capacity:
+    """One cell's placement limits, its credential hashes and when the statement read them."""
+
+    cell: str
+    deployment_id: str
+    placed: int
+    placements_max: int | None
+    closed: bool
+    credential_sha256: str
+    credential_next_sha256: str | None
+    observed_at: datetime
+
+    def holds(self, presented: str) -> bool:
+        hashes = (self.credential_sha256, self.credential_next_sha256)
+        return holds(presented, [h for h in hashes if h])
+
+
+async def capacity(cell_name: str) -> Capacity | None:
+    """One named cell's placement limits, reading no fingerprint."""
     async with _reading(), _connection() as conn:
         row = await conn.fetchrow(
-            f"SELECT {_CELL_COLUMNS}, statement_timestamp() AS observed_at "
+            "SELECT cell, deployment_id, placed, placements_max, closed, credential_sha256, "
+            "credential_next_sha256, statement_timestamp() AS observed_at "
             "FROM loom_router.cells WHERE cell = $1",
             cell_name,
         )
-    if row is None:
-        return None
-    fields = dict(row)
-    observed_at = fields.pop("observed_at")
-    return _cell(fields), observed_at
+    return Capacity(**dict(row)) if row else None
 
 
 async def place(

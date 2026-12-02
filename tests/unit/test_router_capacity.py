@@ -59,7 +59,12 @@ class _Directory:
         self.reads.append((sql, name))
         if self.row_down:
             raise OSError("private directory address")
-        return {**dataclasses.asdict(self.row), "observed_at": OBSERVED} if self.row else None
+        if self.row is None:
+            return None
+        # The columns the statement selects, as the driver would return them.
+        selected = {f.name for f in dataclasses.fields(directory.Capacity)}
+        row = {**dataclasses.asdict(self.row), "observed_at": OBSERVED}
+        return {key: value for key, value in row.items() if key in selected}
 
 
 @pytest.fixture
@@ -104,6 +109,7 @@ def test_own_current_or_next_credential_reads_only_public_capacity(
     assert name == "eu-1" and "WHERE cell = $1" in statement
     assert "loom_router.placements" not in statement
     assert "UPDATE " not in statement and "FOR UPDATE" not in statement
+    assert "current_fp" not in statement and "next_fp" not in statement
 
 
 OPERATOR = "lco_" + "0" * 128
