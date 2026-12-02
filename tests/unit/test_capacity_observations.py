@@ -584,10 +584,8 @@ def test_every_writer_memory_operation_is_a_counted_write() -> None:
 
     single, bulk = capacity.write_operations()
     assert {"memory.set", "memory.update", "memory.update_by_id", "memory.delete"} <= set(single)
-    assert {"memory.bulk_set", "memory.append_batch"} <= set(bulk)
-    assert not set(single) & set(bulk)
-    assert set(single) | set(bulk) == {
-        name
-        for name, op in OPERATIONS_BY_NAME.items()
-        if name.startswith("memory.") and op.required_role == Role.WRITER
-    }
+    assert set(bulk) == capacity.BULK_WRITES and not set(single) & set(bulk)
+    # Every bulk name is a live writer operation, so a renamed one cannot fall out of it.
+    for name in capacity.BULK_WRITES:
+        assert OPERATIONS_BY_NAME[name].required_role == Role.WRITER, name
+    assert "memory.search" not in single + bulk

@@ -64,14 +64,17 @@ def _date(value: Any) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-# The memory writes one request can apply many of: their rate is reported apart.
+# The memory writes one request can apply to many rows: their rate is reported apart.
 BULK_WRITES = frozenset(
     {
         "memory.bulk_set",
         "memory.append_batch",
+        "memory.apply",
+        "memory.dedup_collapse",
         "memory.import",
         "memory.import_curated",
         "memory.import_evidence",
+        "memory.resolve_orphan_duplicates",
         "memory.set_from_messages",
     }
 )
@@ -130,7 +133,8 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
             "bulk_operations": bulk_ops,
             "committed_rows_per_second": None,
             "caveat": (
-                "Request telemetry can lag or lose events; a bulk request can write many rows."
+                "Request telemetry can lag or lose events; a bulk request can write many "
+                "rows, and a dry run (memory.apply's default) counts while writing none."
             ),
         }
     except Exception:  # noqa: BLE001 — unavailable telemetry is unknown, never zero

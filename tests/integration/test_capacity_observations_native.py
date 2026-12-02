@@ -63,18 +63,25 @@ async def test_capacity_statements_run_on_migrated_stores(
                     "operation": "",
                     "requests": 0,
                     "server_errors": 0,
+                    "client_errors": 0,
                     "ingested_hwm": mark,
                 },
             ]
-            for minute, operation, requests, errors in (
-                (until - timedelta(minutes=6), "memory.set", 100, 0),  # before the window
-                (until - timedelta(minutes=5), "memory.set", 10, 0),  # its first minute
-                (until - timedelta(minutes=1), "memory.set", 10, 3),  # its last, 3 failed
-                (until - timedelta(minutes=3), "memory.bulk_set", 4, 0),
-                (until - timedelta(minutes=2), "memory.update", 2, 0),  # a single write too
-                (until - timedelta(minutes=2), "memory.append_batch", 5, 0),  # bulk too
-                (until - timedelta(minutes=3), "memory.search", 50, 0),  # not a write
-                (until, "memory.set", 100, 0),  # the minute after the window
+            for minute, operation, requests, errors, client in (
+                (until - timedelta(minutes=6), "memory.set", 100, 0, 0),  # before the window
+                (
+                    until - timedelta(minutes=5),
+                    "memory.set",
+                    10,
+                    0,
+                    2,
+                ),  # its first minute, 2 refused
+                (until - timedelta(minutes=1), "memory.set", 10, 3, 0),  # its last, 3 failed
+                (until - timedelta(minutes=3), "memory.bulk_set", 4, 0, 0),
+                (until - timedelta(minutes=2), "memory.update", 2, 0, 0),  # a single write too
+                (until - timedelta(minutes=2), "memory.append_batch", 5, 0, 0),  # bulk too
+                (until - timedelta(minutes=3), "memory.search", 50, 0, 0),  # not a write
+                (until, "memory.set", 100, 0, 0),  # the minute after the window
             ):
                 sli.append(
                     {
@@ -83,6 +90,7 @@ async def test_capacity_statements_run_on_migrated_stores(
                         "operation": operation,
                         "requests": requests,
                         "server_errors": errors,
+                        "client_errors": client,
                         "ingested_hwm": mark,
                     }
                 )
@@ -92,7 +100,7 @@ async def test_capacity_statements_run_on_migrated_stores(
             assert rates["window_end"] == until and rates["window_start"] == until - timedelta(
                 minutes=5
             )
-            assert (rates["single_requests"], rates["bulk_requests"]) == (19, 9)
+            assert (rates["single_requests"], rates["bulk_requests"]) == (17, 9)
 
             heads = await capacity.live_heads("acme", "work", scope=WHOLE_NAMESPACE, ch=ch)
             assert heads is not None and heads["n"] == 0

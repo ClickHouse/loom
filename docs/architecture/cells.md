@@ -2324,9 +2324,10 @@ telemetry store. It reports successful requests to every `memory.*` operation th
 role runs, read from the operation registry, over the five whole minutes ending one minute
 before the minute of the rollup's ingest watermark, leaving out the minute still being
 ingested, with both endpoints, observation time and lag. Bulk requests (`memory.bulk_set`,
-`memory.append_batch`, the imports and `memory.set_from_messages`, which the answer lists)
-have a separate rate because one request can commit many rows. Committed rows per second
-remain unavailable. Telemetry can lose events; an absent rollup or a watermark older than
+`memory.append_batch`, `memory.apply`, the imports, the duplicate collapses and
+`memory.set_from_messages`, which the answer lists; a dry run counts too) have a separate
+rate because one request can commit many rows. Committed rows per second remain unavailable.
+Telemetry can lose events; an absent rollup or a watermark older than
 `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
 it does not change the five-minute rate window.
 
