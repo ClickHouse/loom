@@ -18,6 +18,7 @@ from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import source_push
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE, KINDS, ConnectedAccount
+from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import connected_accounts as account_store
 from server.knowledge.store import sources as source_store
@@ -25,10 +26,6 @@ from server.settings import settings
 
 Owner = tuple[str, str, str]
 Registration = tuple[str, str, str, str]
-
-
-class RestoreRefused(RuntimeError):
-    """A restore refusal: a fixed message that quotes no stored value, so it may be shown."""
 
 
 async def offline_refusal(ch: Any) -> str:

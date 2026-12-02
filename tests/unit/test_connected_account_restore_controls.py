@@ -11,6 +11,7 @@ import pytest
 from server.cli import restore as cli_restore
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import connected_restore
+from server.knowledge.domain.restore import RestoreRefused
 from tests.unit.test_connected_account_restore import (
     _RestoreWorld,
     _unrelated_restore_participants,
@@ -125,7 +126,8 @@ async def test_worker_history_holds_native_restore_before_any_retirement(world, 
     rows = dict(world.rows)
     fences = dict(world.fences)
 
-    with pytest.raises(RuntimeError, match="worker source history requires worker-aware restore"):
+    # The CLI and the script show a RestoreRefused's message; this one must be shown.
+    with pytest.raises(RestoreRefused, match="worker source history requires worker-aware restore"):
         await connected_restore.restore_all(apply=apply, ch=world)
 
     assert world.rows == rows and world.fences == fences
@@ -171,3 +173,12 @@ async def test_failed_final_residue_verification_holds_publication_and_remote_re
     assert result != 0 and not published
     assert not world.rows and not world.source_history
     assert world.retirement_rows and not world.revokes
+
+
+@pytest.mark.asyncio
+async def test_a_restore_against_another_target_is_a_shown_refusal() -> None:
+    from server.knowledge.app import crawl_restore
+
+    for restore in (connected_restore.restore_all, crawl_restore.restore_all):
+        with pytest.raises(RestoreRefused, match="restore_target_mismatch"):
+            await restore(apply=False, ch=object())

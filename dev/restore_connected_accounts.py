@@ -19,6 +19,7 @@ from server.cli._apply import add_apply_flags
 from server.cli._ch import reads, run_connected, writes
 from server.knowledge.app.connected_restore import restore_all
 from server.knowledge.app.crawl_restore import restore_all as restore_crawls
+from server.knowledge.domain.restore import RestoreRefused
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,9 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_connected(run, org_free=gate)
     except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
-        from server.knowledge.app.connected_restore import RestoreRefused
-
-        why = f": {e}" if isinstance(e, RestoreRefused) else ""  # a refusal is shown
+        why = f": {e}" if isinstance(e, RestoreRefused) else ""
         print(
             f"connected-account or crawl restore cleanup failed{why}; keep the deployment stopped",
             file=sys.stderr,

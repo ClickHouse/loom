@@ -15,6 +15,7 @@ from server.erasure.app import replay
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
+from server.knowledge.domain.restore import RestoreRefused
 from server.memory.store import pg_memory
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -305,9 +306,7 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
         assert not apply
         if raised == "refusal":
             # Connected restore's own refusal when a worker ran recently.
-            raise connected_restore.RestoreRefused(
-                await connected_restore.offline_refusal(_CH(live=1))
-            )
+            raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))
         if raised == "unavailable":
             from server.knowledge.app.connected_accounts import unavailable
 

@@ -31,6 +31,7 @@ from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
@@ -144,14 +145,14 @@ async def crawl_history(
     if len(rows) > maximum or any(
         row["org"] != org or row["credential_mode"] != "crawl" for row in rows
     ):
-        raise RuntimeError("crawl_history_unverified")
+        raise RestoreRefused("crawl_history_unverified")
     return [_source(row) for row in rows]
 
 
 async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
     """Every org with a crawl registration in raw history, retired ones included."""
     if maximum <= 0:
-        raise RuntimeError("crawl_restore_inventory_unverified")
+        raise RestoreRefused("crawl_restore_inventory_unverified")
     with own_write_reads():
         rows = await ch.query_all(
             f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
@@ -164,7 +165,7 @@ async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
         or orgs != sorted(set(orgs))
         or any(not isinstance(org, str) or not org or "\0" in org for org in orgs)
     ):
-        raise RuntimeError("crawl_restore_inventory_unverified")
+        raise RestoreRefused("crawl_restore_inventory_unverified")
     return orgs
 
 
@@ -777,7 +778,7 @@ async def connected_history(
         params={"owner": owner or ("", "", ""), "limit": maximum + 1},
     )
     if len(rows) > maximum:
-        raise RuntimeError("connected_restore_inventory_bound")
+        raise RestoreRefused("connected_restore_inventory_bound")
     return [
         KnowledgeSource(
             org=row["org"],

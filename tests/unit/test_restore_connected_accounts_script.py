@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from dev import restore_connected_accounts as script
-from server.knowledge.app.connected_restore import RestoreRefused
+from server.knowledge.domain.restore import RestoreRefused
 
 
 @pytest.mark.parametrize(

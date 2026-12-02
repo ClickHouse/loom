@@ -7,7 +7,8 @@ from typing import Any
 
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.connected_restore import RestoreRefused, offline_refusal
+from server.knowledge.app.connected_restore import offline_refusal
+from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.settings import settings

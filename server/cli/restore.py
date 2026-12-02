@@ -119,20 +119,27 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     return ""
 
 
+def _why(e: BaseException) -> str:
+    """A restore refusal as it reads; anything else as its type and Loom's own error code,
+    never its message, which can quote a stored value."""
+    from server.core.error_summary import error_summary
+    from server.core.errors import LoomServerError
+    from server.knowledge.domain.restore import RestoreRefused
+
+    if isinstance(e, RestoreRefused):
+        return str(e)
+    code = e.to_detail()["code"] if isinstance(e, LoomServerError) else ""
+    return f"{error_summary(e)} {code}".strip()
+
+
 async def _dry_run_private_sources(ch: Any) -> int:
     """The connected-account and crawl dry run: 0, or 1 with its failure on one line."""
     try:
         await _restore_private_sources(ch, apply=False)
     except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
-        from server.core.error_summary import error_summary
-        from server.core.errors import LoomServerError
-        from server.knowledge.app.connected_restore import RestoreRefused
-
-        # A restore refusal is shown; anything else prints its type and Loom's own error
-        # code, never its message.
-        code = e.to_detail()["code"] if isinstance(e, LoomServerError) else ""
-        why = str(e) if isinstance(e, RestoreRefused) else f"{error_summary(e)} {code}".strip()
-        print(f"loom reconcile: connected-account or crawl check failed: {why}", file=sys.stderr)
+        print(
+            f"loom reconcile: connected-account or crawl check failed: {_why(e)}", file=sys.stderr
+        )
         return 1
     return 0
 
@@ -209,9 +216,10 @@ async def reconcile(
     # retained provider authority, even when an unrelated erasure replay can retry.
     try:
         await _restore_private_sources(ch, apply=True)
-    except Exception:  # noqa: BLE001 — local cleanup must finish before any publication
+    except Exception as e:  # noqa: BLE001 — local cleanup must finish before any publication
         print(
-            "loom reconcile: connected-account or crawl cleanup failed; publication remains held",
+            f"loom reconcile: connected-account or crawl cleanup failed: {_why(e)}; "
+            "publication remains held",
             file=sys.stderr,
         )
         return 1
