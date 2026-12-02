@@ -23,6 +23,7 @@ from server.code.app.answers_entry import (
 )
 from server.code.store.index import CodeRepo, build_row
 from server.core.shielded import shielded
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -329,8 +330,9 @@ def _exact_cached(llm: Any, org: str, ns: str) -> Any:
 
 
 async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
-    """Store a memoizable answer, or a negative entry for an abstain."""
-    if res.partial:
+    """Store a memoizable answer, or a negative entry for an abstain. A partial answer,
+    or one served from a fallback (`degraded`), is not stored."""
+    if res.partial or degradations.current():
         return
     try:
         if res.abstain:

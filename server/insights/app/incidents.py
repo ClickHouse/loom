@@ -2,21 +2,27 @@
 
 A client that gets errors, or answers it cannot trust, asks here whether Loom is in an
 incident. The answer comes from what the server already keeps: its readiness checks,
-the outcome of the provider calls it made (`provider_health`), the workers' failure
-streaks (`loom.worker_status`) and the caller's org's request failures
+the outcome of the provider calls it made (`provider_health`), the failure streaks of
+the workers this deployment runs (`loom.worker_status`) and the org's request failures
 (`loom_telemetry.sli_minute`). Nothing names another org: a provider or worker incident
-carries an error's kind, never its text, and the request counts are the caller's org's.
-A source that cannot be read within a readiness check's bound
-(`readiness_check_timeout_s`) is named in the answer's `degraded`; the others still
-answer, so the op answers during a ClickHouse outage too.
+carries an error's kind, never its text, and the request counts are those of the org the
+call acts in, read only by a token over every namespace of it (the rollup keeps no
+namespace or user). Each ClickHouse source is read at most once per `_SOURCE_TTL_S` per
+process, so clients polling during an outage do not add load. A source that cannot be
+read within a readiness check's bound (`readiness_check_timeout_s`) is named in the
+answer's `degraded`, as long as that failure is cached; the others still answer, so the
+op answers during a ClickHouse outage too.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.errors import caller_text
 from server.insights.api.models_ops import OpsIncident, OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.store import ops as ops_store
 from server.observability import degradations, provider_health
@@ -24,16 +30,48 @@ from server.settings import settings
 
 # not a setting: the bound the output model documents
 MAX_INCIDENTS = 20
-# not a setting: a day holds the last pass of every worker that runs at least daily
-_WORKER_SCAN_HOURS = 24
+# A failure streak whose last pass is older is no current incident (the worker stopped,
+# or runs less often than this).
+# not a setting: what "current" means for a worker, documented with the op
+_WORKER_WINDOW_HOURS = 6
+# not a setting: polls within it share one read of each ClickHouse source
+_SOURCE_TTL_S = 5.0
+# The request-count entries are one per org polling; past this the cache starts over.
+# not a setting: a memory bound, not a behaviour
+_CACHE_MAX = 1024
+
+# (source, org) -> (read at, incidents, the read's failure or "")
+_cache: dict[tuple[str, str], tuple[float, list[OpsIncident], str]] = {}
 
 
 def _line(text: object) -> str:
     return " ".join(str(text).split())[:200]
 
 
+async def _cached(
+    source: str, org: str, read: Callable[[], Awaitable[list[OpsIncident]]]
+) -> list[OpsIncident]:
+    """`read()`'s incidents, or the ones it gave within `_SOURCE_TTL_S`. A failed read is
+    cached too, and named in `degraded` on every answer that serves it."""
+    now = time.monotonic()
+    hit = _cache.get((source, org))
+    if hit is None or now - hit[0] >= _SOURCE_TTL_S:
+        try:
+            async with asyncio.timeout(settings.readiness_check_timeout_s):
+                incidents, failure = await read(), ""
+        except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
+            incidents, failure = [], caller_text(e)
+        if len(_cache) >= _CACHE_MAX:
+            _cache.clear()
+        hit = _cache[(source, org)] = (now, incidents, failure)
+    if hit[2]:
+        degradations.note("ops.incidents", f"{source}_unread", hit[2], health=False)
+    return hit[1]
+
+
 async def _readiness() -> list[OpsIncident]:
-    """A failing readiness check: required ones stop this server taking traffic."""
+    """A failing readiness check: required ones stop this server taking traffic. The
+    checks cache their own answers."""
     from server.core import readiness
 
     try:
@@ -81,17 +119,16 @@ def _age_s(value: Any) -> float | None:
 
 
 async def _workers() -> list[OpsIncident]:
-    """A worker whose freshest pass left a failure streak at the supervisor's alert
-    threshold, from whichever process ran it."""
+    """A worker this deployment runs whose freshest pass left a failure streak at the
+    supervisor's alert threshold."""
+    from server.observability.instance import instance_label
     from server.workers import status_store
-    from server.workers.supervisor import _ALERT_THRESHOLD
+    from server.workers.registry import enabled_worker_names
+    from server.workers.supervisor import ALERT_THRESHOLD
 
-    try:
-        async with asyncio.timeout(settings.readiness_check_timeout_s):
-            rows = await status_store.failing_streaks(_ALERT_THRESHOLD, _WORKER_SCAN_HOURS)
-    except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
-        degradations.note("ops.incidents", "workers_unread", e, health=False)
-        return []
+    rows = await status_store.failing_streaks(
+        enabled_worker_names(), instance_label(), ALERT_THRESHOLD, _WORKER_WINDOW_HOURS
+    )
     out: list[OpsIncident] = []
     for r in rows:
         streak = int(r.get("consecutive_failures") or 0)
@@ -108,16 +145,23 @@ async def _workers() -> list[OpsIncident]:
     return out
 
 
+def _reads_org_calls() -> bool:
+    """Whether the caller may read the org's call counts: a token over every namespace
+    of its org that reads whole namespaces, since the rollup keeps no namespace or user;
+    with auth off, the install's caller. Fails closed: a token narrowed to some
+    namespaces or pinned to one user, or no token where one is required, reads none."""
+    from server.auth.context import current_auth
+    from server.identity.app.request_scope import request_narrowed
+
+    auth = current_auth()
+    if auth is None:
+        return not settings.auth_actually_required()
+    return "*" in auth.namespaces and not request_narrowed()
+
+
 async def _requests(org: str, minutes: int) -> list[OpsIncident]:
     """An SLO class of the org's calls whose server-side failures reach the share."""
-    if not org or org == "*":
-        return []  # no single org to read: an org-wide token that named none
-    try:
-        async with asyncio.timeout(settings.readiness_check_timeout_s):
-            rows = await ops_store.request_errors_by_class(org, minutes)
-    except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
-        degradations.note("ops.incidents", "requests_unread", e, health=False)
-        return []
+    rows = await ops_store.request_errors_by_class(org, minutes)
     out: list[OpsIncident] = []
     for r in rows:
         total, failed = int(r.get("requests") or 0), int(r.get("server_errors") or 0)
@@ -136,13 +180,25 @@ async def _requests(org: str, minutes: int) -> list[OpsIncident]:
     return out
 
 
+async def _no_incidents() -> list[OpsIncident]:
+    return []
+
+
 async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     """The current incidents, errors first."""
     minutes = settings.ops_incidents_window_minutes
-    ready, workers, requests = await asyncio.gather(
-        _readiness(), _workers(), _requests(input.org, minutes)
+    org = input.org
+    # No single org to read (an org-wide token that named none), or a token that may not
+    # read the whole org's counts: no request incidents.
+    requests = (
+        _cached("requests", org, lambda: _requests(org, minutes))
+        if org and org != "*" and _reads_org_calls()
+        else _no_incidents()
     )
-    incidents = [*ready, *_providers(minutes * 60.0), *workers, *requests]
+    ready, workers, calls = await asyncio.gather(
+        _readiness(), _cached("workers", "", _workers), requests
+    )
+    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(
         status="degraded" if incidents else "ok",

@@ -145,18 +145,22 @@ is degraded now, for a client that polls it rather than reading one answer's
 lists an incident. Each incident is `{kind, subject, severity, detail, age_s}`, errors
 first, at most 20:
 
-| `kind`      | Listed when                                                                                                                                                                                          | Severity                       |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `readiness` | a readiness check of this process fails                                                                                                                                                              | error when required, else warn |
-| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                             | warn                           |
-| `worker`    | a worker's last 3 or more passes in `loom.worker_status` failed in a row                                                                                                                             | warn                           |
-| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of the caller's org's calls of one SLO class failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20) | error                          |
+| `kind`      | Listed when                                                                                                                                                                                                                               | Severity                       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `readiness` | a readiness check of this process fails                                                                                                                                                                                                   | error when required, else warn |
+| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                  | warn                           |
+| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows labelled `deploy…` or unlabelled; an isolated or a bench server reads only its own label's) | warn                           |
+| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                              | error                          |
 
 Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
-minutes, and only for the token's own org: a token for every org reads none. The other
-kinds name a check, provider or worker and an error's kind, as `/v1/health` does. Each
-ClickHouse read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`; one that fails is named in the
-response's `degraded` and the other sources still answer.
+minutes and keeps no namespace or user. They are read for the org the call acts in, and
+only by a token over every namespace of that org that reads whole namespaces: a token
+narrowed to some namespaces or pinned to one user, and a `*` token that names no org,
+read none. The other kinds name a check, provider or worker and an error's kind, as
+`/v1/health` does. Each ClickHouse source is read at most once every 5 seconds per process,
+however many clients poll during an outage, and each read is cut at
+`LOOM_READINESS_CHECK_TIMEOUT_S`. A source that failed is named in the response's
+`degraded` while its failure is cached, and the other sources still answer.
 
 ### Smoke test
 

@@ -57,9 +57,6 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "triples_matched",
         "set_expansion_phrases",
         "top_k_ceiling",
-        # An output's or a section's own copy: the transport puts the request's
-        # notes back at the top (`mcp_op_result`).
-        "degraded",
         "pending_extraction",
         "derived_aggregate",
         # Per-hit bookkeeping the reader never acts on (otherwise a memory
@@ -105,11 +102,12 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     empty values dropped (except the KEEP_EMPTY collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
-    "broken"."""
+    "broken". A non-empty `degraded` is kept at the top only: a section's copy
+    repeats the request's notes, which the top one carries (`on_response`)."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         for k, v in payload.items():
-            if k in DIAGNOSTIC_KEYS:
+            if k in DIAGNOSTIC_KEYS or (k == "degraded" and not (top and v)):
                 continue
             lv = lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
@@ -274,8 +272,8 @@ def mcp_op_result(
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
         out = lean_code(op_name, out, arguments, followups=followups)
-    # The request's fallbacks at the top, after the lean pass dropped the copies an
-    # output or its sections carry (`DIAGNOSTIC_KEYS`).
+    # The request's fallbacks at the top, after the lean pass dropped the sections'
+    # copies (`lean`).
     out = on_response(_with_ignored_args(op_name, out, arguments))
     if hint is not None and isinstance(out, dict):
         if hint[1] not in str(out.get("rendered") or ""):

@@ -31,13 +31,26 @@ def test_begin_note_current_round_trip_and_bounds():
         "x: y",
     ]
     # bounded: at most 8 notes, reasons clipped, newlines flattened
-    for _i in range(20):
-        D.note("p", "e", "line1\nline2" + "z" * 400)
+    for i in range(20):
+        D.note("p", f"e{i}", "line1\nline2" + "z" * 400)
     cur = D.current()
     assert len(cur) == 8 and "\n" not in "".join(cur) and len(cur[-1]) < 220
     # current() is a copy
     cur.append("nope")
     assert len(D.current()) == 8
+
+
+def test_a_repeated_note_is_listed_once_and_the_cap_counts_distinct_notes():
+    """Two bounded reads of one request that both time out, or the two declined-call
+    reads, record the same entry: it is listed once and takes one place of the eight."""
+    D.begin()
+    for _ in range(10):
+        D.note("code_index", "declined_calls_uncounted", ConnectionError("x"), health=False)
+    for i in range(7):
+        D.note("p", f"e{i}", health=False)
+    assert D.current()[0] == "code_index: declined_calls_uncounted (ConnectionError)"
+    assert len(D.current()) == 8 and len(set(D.current())) == 8
+    assert D.current()[-1] == "p: e6"
 
 
 def test_notes_feed_provider_health():
@@ -218,6 +231,17 @@ def test_every_op_response_carries_the_requests_notes_on_both_transports():
     lean = mcp_op_result("memory.get", nested, {}, None)
     assert lean["degraded"] == ["memory.webhook: not_announced (z)"]
     assert lean["section"] == {"n": 1}
+    # A stored answer (an idempotent replay) keeps its own top-level list; an empty one
+    # is dropped.
+    from server.transport.lean_results import lean_result
+
+    stored = {"found": False, "degraded": ["rerank: input_order_kept (x)"], "section": nested}
+    assert lean_result(stored, {}) == {
+        "found": False,
+        "degraded": ["rerank: input_order_kept (x)"],
+        "section": {"found": False, "section": {"n": 1}},
+    }
+    assert "degraded" not in lean_result({"found": True, "degraded": []}, {})
 
 
 def test_loom_search_says_degraded_in_its_text_and_its_structured_result():

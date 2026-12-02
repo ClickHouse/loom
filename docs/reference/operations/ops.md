@@ -45,7 +45,7 @@ Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse 
 
 ## `ops.incidents`
 
-Whether Loom is degraded now: failing readiness checks, providers and workers, and the org's calls failing on the server.
+Whether Loom is degraded now, from its checks, providers, workers and calls.
 
 `POST /v1/ops.incidents` · MCP `loom_ops_incidents` · role `viewer` · read · not listed under the MCP `all` toolset
 

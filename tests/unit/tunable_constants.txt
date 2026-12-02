@@ -609,6 +609,6 @@ server/workers/status_store.py::_DETAIL_LIMIT
 server/workers/status_store.py::_ERROR_LIMIT
 server/workers/status_store.py::_NAMESPACE_LIMIT
 server/workers/supervisor.py::OVERDUE_SPREAD_SECONDS
-server/workers/supervisor.py::_ALERT_THRESHOLD
+server/workers/supervisor.py::ALERT_THRESHOLD
 server/workers/supervisor.py::_OUTCOME_ARGS_MAX
 server/workers/supervisor.py::_STALE_LEASE_RECHECK_SECONDS

@@ -105,11 +105,16 @@ async def share_edit_example_reads() -> AsyncIterator[None]:
 
 async def bounded[T](coro: Awaitable[T], fallback: T, seconds: float | None = None) -> T:
     """`coro`'s answer within `seconds` (`code_enrich_timeout_s` when None), else
-    `fallback`."""
+    `fallback`. A read that fails is named in `degraded`; one cut by the bound is not,
+    since callers pass what is left of their budget (often nothing) and a cut is the
+    budget working, like a token cut."""
     try:
         return await asyncio.wait_for(
             coro, timeout=settings.code_enrich_timeout_s if seconds is None else seconds
         )
+    except TimeoutError:
+        logger.debug("code enrich cut by its bound")
+        return fallback
     except Exception as e:  # noqa: BLE001 — enrichment degrades, never fails
         logger.debug("code enrich degraded: %s", e)
         degradations.note("code_index", "enrichment_skipped", e, health=False)

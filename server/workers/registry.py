@@ -617,6 +617,11 @@ def enabled_workers() -> list[WorkerSpec]:
     return [_spec_for(row) for row in _WORKERS if _is_enabled(row)]
 
 
+def enabled_worker_names() -> list[str]:
+    """The names of the enabled rows, in table order, without importing a worker."""
+    return [row.name for row in _WORKERS if _is_enabled(row)]
+
+
 def pass_deadline_seconds(name: str) -> float:
     """The deadline the supervisor enforces on a pass of worker `name`."""
     row = next(row for row in _WORKERS if row.name == name)

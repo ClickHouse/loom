@@ -389,14 +389,15 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg, a failed pick and a deadline-cut answer are
-    # transient: never replay
+    # a failed history read, a failed leg, a failed pick, a deadline-cut answer and one
+    # served from a fallback (`degraded`) are transient: never replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
         and not res.retrieval_work.get("pick_failed")
         and not out.partial
         and not res.epistemic
+        and not degradations.current()
     ):
         from server.code.app import search_memo as memo
 

@@ -3,12 +3,18 @@ and the org's request failures; an unread source is named in `degraded`, never a
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo, TokenError
 from server.core import readiness
-from server.insights.api.models_ops import OpsIncidentsInput
+from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
+from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
 from server.observability import degradations, provider_health
 from server.operations.base import Role
@@ -17,10 +23,26 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
 
 
+def _token(org: str = "acme", namespaces: tuple[str, ...] = ("*",), **kw: Any) -> AuthInfo:
+    return AuthInfo(
+        subject="viewer",
+        org=org,
+        namespaces=namespaces,
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        **kw,
+    )
+
+
+ORG_WIDE = _token()
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(readiness, "_CHECKS", {})
     monkeypatch.setattr(readiness, "_draining", False)
+    monkeypatch.setattr(incidents, "_cache", {})
+    monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")
     provider_health.reset()
     degradations.begin()
     yield
@@ -32,11 +54,19 @@ def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=()) -> RecordingCH:
     return ch.install(monkeypatch)
 
 
+async def _incidents(org: str = "acme", auth: AuthInfo | None = ORG_WIDE) -> OpsIncidentsOutput:
+    set_current_auth(auth)
+    try:
+        return await handle_ops_incidents(OpsIncidentsInput(org=org))
+    finally:
+        set_current_auth(None)
+
+
 @pytest.mark.asyncio
 async def test_a_healthy_deployment_answers_ok_with_no_incident(monkeypatch) -> None:
     ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 500, "server_errors": 3}])
 
-    out = await handle_ops_incidents(OpsIncidentsInput(org="acme"))
+    out = await _incidents()
 
     assert (out.status, out.incidents) == ("ok", [])
     assert out.window_minutes == settings.ops_incidents_window_minutes
@@ -72,7 +102,7 @@ async def test_each_source_lists_its_incident_errors_first(monkeypatch) -> None:
         ],
     )
 
-    out = await handle_ops_incidents(OpsIncidentsInput(org="acme"))
+    out = await _incidents()
 
     assert out.status == "degraded"
     got = [(i.kind, i.subject, i.severity) for i in out.incidents]
@@ -94,6 +124,28 @@ async def test_each_source_lists_its_incident_errors_first(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_worker_read_names_the_enabled_workers_and_this_deployments_labels(
+    monkeypatch,
+) -> None:
+    from server.workers.registry import enabled_worker_names
+    from server.workers.supervisor import ALERT_THRESHOLD
+
+    ch = _ch(monkeypatch)
+
+    await _incidents()
+    monkeypatch.setattr(incidents, "_cache", {})
+    monkeypatch.setenv("LOOM_INSTANCE_LABEL", "iso:wt:7864")
+    await _incidents()
+
+    deployment, isolated = (s.params for s in ch.statements("loom.worker_status"))
+    assert deployment["workers"] == enabled_worker_names() and deployment["workers"]
+    assert deployment["deployment"] is True  # every deploy… label, never an iso one
+    assert (isolated["deployment"], isolated["label"]) == (False, "iso:wt:7864")
+    assert deployment["min_failures"] == ALERT_THRESHOLD
+    assert deployment["hours"] == incidents._WORKER_WINDOW_HOURS
+
+
+@pytest.mark.asyncio
 async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypatch) -> None:
     provider_health.record_failure("classify", "caller_type_kept")
     _ch(monkeypatch)
@@ -107,7 +159,7 @@ async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypat
         },
     )
 
-    out = await handle_ops_incidents(OpsIncidentsInput(org="acme"))
+    out = await _incidents()
 
     assert out.incidents == []
 
@@ -120,7 +172,7 @@ async def test_an_unread_source_is_named_in_degraded_and_the_others_answer(monke
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down).install(monkeypatch)
 
-    out = await handle_ops_incidents(OpsIncidentsInput(org="acme"))
+    out = await _incidents()
 
     assert [(i.kind, i.subject) for i in out.incidents] == [("readiness", "migrations")]
     notes = degradations.current()
@@ -133,16 +185,132 @@ async def test_an_unread_source_is_named_in_degraded_and_the_others_answer(monke
 
 
 @pytest.mark.asyncio
-async def test_an_org_wide_token_that_names_no_org_reads_no_request_counts(monkeypatch) -> None:
-    ch = _ch(monkeypatch)
+async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still_named(
+    monkeypatch,
+) -> None:
+    def _down(sql, params):
+        raise server_error("Connection refused", code=210)
 
-    await handle_ops_incidents(OpsIncidentsInput(org="*"))
-    await handle_ops_incidents(OpsIncidentsInput())
+    ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", []).install(monkeypatch)
+
+    await _incidents()
+    degradations.begin()  # the next poll is another request
+    await _incidents()
+    await _incidents(org="other", auth=_token(org="other"))
+
+    assert len(ch.statements("loom.worker_status")) == 1
+    assert [s.params["org"] for s in ch.statements("sli_minute")] == ["acme", "other"]
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: workers_unread"]
+
+
+@pytest.mark.asyncio
+async def test_only_a_token_over_the_whole_org_reads_its_request_counts(monkeypatch) -> None:
+    """The rollup keeps no namespace or user: a narrowed or a pinned token, an org-wide
+    token that names no org, and no token where one is required read no counts."""
+    ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
+
+    narrowed = await _incidents(auth=_token(namespaces=("team",)))
+    pinned = await _incidents(auth=_token(read_scope="own_user", read_user_id="ada"))
+    await _incidents(org="*", auth=_token(org="*"))
+    await _incidents(org="", auth=_token(org="*"))
+    await _incidents(auth=None)
 
     assert ch.statements("sli_minute") == []
+    assert narrowed.incidents == pinned.incidents == []
+    whole = await _incidents()
+    assert [i.subject for i in whole.incidents] == ["code"]
 
 
 def test_any_viewer_polls_it_and_it_reads_no_namespace() -> None:
     op = OPERATIONS_BY_NAME["ops.incidents"]
     assert op.required_role == Role.VIEWER and op.read_only
     assert op.deployment_scoped and op.skip_namespace_authz
+
+
+@pytest.fixture
+def transports(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The real op's flags and role gate on both transports, with a handler that only
+    records the org it ran for."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.auth.bearer as bearer_mod
+    import server.transport.mcp as mcp
+    import server.transport.mcp_call as mcp_call
+    import server.transport.mcp_outcome as mcp_outcome
+    from server.transport import http as http_mod
+    from server.transport import mcp_tools
+
+    tokens = {"acme": _token(), "acme-team": _token(namespaces=("team",))}
+    ran: list[str] = []
+
+    async def _handler(inp: OpsIncidentsInput) -> OpsIncidentsOutput:
+        ran.append(inp.org)
+        return OpsIncidentsOutput(status="ok", window_minutes=15)
+
+    def _verify(token: str, *, secret: str | None = None) -> AuthInfo:
+        if token not in tokens:
+            raise TokenError("bad token")
+        return tokens[token]
+
+    async def _noop(*_a: Any, **_k: Any) -> None:
+        return None
+
+    op = replace(OPERATIONS_BY_NAME["ops.incidents"], handler=_handler)
+    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr(settings, "oauth_enabled", False)
+    monkeypatch.setattr(settings, "identity_provider", "", raising=False)
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))
+    monkeypatch.setattr("server.auth.jwt.verify_token", _verify)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_ops_incidents", op)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_tools, "_emit_mcp_event", lambda *a, **k: None)
+    http_app = FastAPI()
+    http_app.include_router(http_mod.build_router())
+    mcp_app = FastAPI()
+    mcp.attach(mcp_app)
+    return {"http": TestClient(http_app), "mcp": TestClient(mcp_app), "ran": ran}
+
+
+def _http(c: dict[str, Any], who: str, org: str) -> Any:
+    return c["http"].post(
+        "/v1/ops.incidents", json={"org": org}, headers={"Authorization": f"Bearer {who}"}
+    )
+
+
+def _mcp(c: dict[str, Any], who: str, org: str) -> dict[str, Any]:
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_ops_incidents", "arguments": {"org": org}},
+    }
+    r = c["mcp"].post("/mcp", json=body, headers={"Authorization": f"Bearer {who}"})
+    assert r.status_code == 200, r.text
+    return dict(r.json()["result"])
+
+
+def test_a_token_of_one_org_naming_another_is_refused_on_both_transports(
+    transports: dict[str, Any],
+) -> None:
+    r = _http(transports, "acme", "other")
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    out = _mcp(transports, "acme", "other")
+    assert out["isError"] is True and out["structuredContent"]["code"] == "ORG_MISMATCH"
+    assert transports["ran"] == []
+
+
+def test_a_viewer_of_the_org_polls_it_on_both_transports_narrowed_or_not(
+    transports: dict[str, Any],
+) -> None:
+    assert _http(transports, "acme", "acme").status_code == 200
+    assert _mcp(transports, "acme-team", "acme")["isError"] is False
+    assert transports["ran"] == ["acme", "acme"]

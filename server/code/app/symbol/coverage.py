@@ -16,6 +16,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import Envelope, scip_coverage_from_rows
 from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
+from server.core.errors import caller_text
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -149,7 +150,8 @@ async def _declined_calls_for(
     return unresolved, ambiguous
 
 
-_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool]] = TtlCache(3600.0)
+# (compiler tier, parser tier, the failed read's kind or "")
+_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(3600.0)
 
 
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
@@ -158,25 +160,26 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     compiler tier says so when a full index converted with its source was applied
     (`scip_ctor_calls`); the parser tier when the namespace's edge stage has converged on
     the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
-    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S."""
+    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S, named
+    in `degraded` on every answer that serves it."""
     hit = _CTOR_CACHE.get((org, ns))
-    if hit is not None:
-        return hit
-    ttl: float | None = None
-    try:
-        from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
-        from server.code.domain.extract.extractor_stamp import stage_stamps
+    if hit is None:
+        ttl: float | None = None
+        try:
+            from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+            from server.code.domain.extract.extractor_stamp import stage_stamps
 
-        state = await repo.all_state(org, ns)
-        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
-        edge_stamp = state_value(state, "extractor_stamp_edge")
-        ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
-        cov = (scip_ok, ts_ok)
-    except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
-        degradations.note("code_index", "constructor_coverage_unread", e, health=False)
-        cov, ttl = (False, False), PROBE_ERROR_TTL_S
-    _CTOR_CACHE.put((org, ns), cov, ttl_s=ttl)
-    return cov
+            state = await repo.all_state(org, ns)
+            scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
+            edge_stamp = state_value(state, "extractor_stamp_edge")
+            ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
+            hit = (scip_ok, ts_ok, "")
+        except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
+            hit, ttl = (False, False, caller_text(e)), PROBE_ERROR_TTL_S
+        _CTOR_CACHE.put((org, ns), hit, ttl_s=ttl)
+    if hit[2]:
+        degradations.note("code_index", "constructor_coverage_unread", hit[2], health=False)
+    return hit[0], hit[1]
 
 
 def _has_ctor_seed(rows: list[dict[str, Any]]) -> bool:

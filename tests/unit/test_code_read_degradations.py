@@ -40,15 +40,41 @@ async def test_an_uncounted_declined_call_is_noted_not_read_as_zero() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_enrichment_cut_by_its_bound_is_noted() -> None:
+async def test_a_failed_enrichment_is_noted_and_one_cut_by_its_bound_is_not() -> None:
+    """Callers pass what is left of their budget, often nothing: a cut is the budget
+    working, a failed read is a fallback."""
     from server.code.app.enrich import bounded
 
     async def _slow() -> list[int]:
         await asyncio.sleep(1)
         return [1]
 
+    async def _boom() -> list[int]:
+        raise ConnectionError("replica gone")
+
     assert await bounded(_slow(), [], seconds=0.001) == []
-    assert degradations.current() == ["code_index: enrichment_skipped (TimeoutError)"]
+    assert degradations.current() == []
+    assert await bounded(_boom(), []) == []
+    assert degradations.current() == ["code_index: enrichment_skipped (ConnectionError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -> None:
+    """The constructor-coverage probe keeps its lowered answer for PROBE_ERROR_TTL_S;
+    each answer served from it says so, not only the first."""
+    from server.code.app.symbol import coverage
+    from server.code.app.ttl_cache import clear_all
+
+    clear_all()
+    try:
+        assert await coverage._ctor_edge_coverage(_FailingRepo(), "o", "n") == (False, False)  # type: ignore[arg-type]
+        degradations.begin()  # the next request, served from the cache: no read
+        assert await coverage._ctor_edge_coverage(None, "o", "n") == (False, False)  # type: ignore[arg-type]
+        assert degradations.current() == [
+            "code_index: constructor_coverage_unread (ConnectionError)"
+        ]
+    finally:
+        clear_all()
 
 
 @pytest.mark.asyncio

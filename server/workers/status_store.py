@@ -594,9 +594,11 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
 
 
-# The workers whose freshest pass within the window, from whichever process ran it,
-# left a failure streak of at least {min_failures}: the class of its last error, never
-# its text or namespace, which can name an org.
+# The {workers} (a prefix of the key) whose freshest pass within the window, in this
+# process's deployment, left a failure streak of at least {min_failures}: the class of
+# its last error, never its text or namespace, which can name an org. The deployment's
+# processes are labelled `deploy…` (or carry no label); any other process (an isolated
+# or a bench server sharing the table) reads only its own label's rows.
 FAILING_STREAKS_SQL = f"""
 SELECT worker,
        argMax(failures, finished) AS consecutive_failures,
@@ -608,7 +610,11 @@ FROM (
            argMax(error_class, version) AS error_class,
            argMax(pass_finished, version) AS finished
     FROM {TABLE}
-    WHERE pass_started > now() - toIntervalHour({{hours:UInt32}})
+    WHERE worker IN {{workers:Array(String)}}
+      AND pass_started > now() - toIntervalHour({{hours:UInt32}})
+      AND if({{deployment:Bool}},
+             instance_label = '' OR startsWith(instance_label, 'deploy'),
+             instance_label = {{label:String}})
     GROUP BY worker, instance_label
 )
 GROUP BY worker
@@ -618,14 +624,28 @@ LIMIT 50
 """
 
 
-async def failing_streaks(min_failures: int, hours: int, *, ch: Any = None) -> list[dict[str, Any]]:
-    """`FAILING_STREAKS_SQL` rows. Raises what the read raises."""
+def is_deployment_label(label: str) -> bool:
+    """Whether a process labelled `label` is the deployment's (`deploy:<role>[:<colour>]`,
+    or no label), not an isolated or a bench server sharing its tables."""
+    return not label or label.startswith("deploy")
+
+
+async def failing_streaks(
+    workers: list[str], label: str, min_failures: int, hours: int, *, ch: Any = None
+) -> list[dict[str, Any]]:
+    """`FAILING_STREAKS_SQL` rows for `workers` in the deployment of a process labelled
+    `label`. Raises what the read raises."""
+    if not workers:
+        return []
     client = ch if ch is not None else _client()
-    return list(
-        await client.query_all(
-            FAILING_STREAKS_SQL, {"min_failures": int(min_failures), "hours": int(hours)}
-        )
-    )
+    params = {
+        "workers": list(workers),
+        "deployment": is_deployment_label(label),
+        "label": label,
+        "min_failures": int(min_failures),
+        "hours": int(hours),
+    }
+    return list(await client.query_all(FAILING_STREAKS_SQL, params))
 
 
 # --------------------------------------------------------------------------- merge

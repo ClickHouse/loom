@@ -18467,13 +18467,13 @@ class OpsHealthCheck(TypedDict, total=False):
 
 
 class OpsIncidentsInput(TypedDict, total=False):
-    "Whether Loom is degraded now: failing readiness checks, providers and workers, and"
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
 
     org: NotRequired[str]
 
 
 class OpsIncidentsBody(TypedDict, total=False):
-    "Whether Loom is degraded now: failing readiness checks, providers and workers, and"
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
 
     org: NotRequired[str]
 

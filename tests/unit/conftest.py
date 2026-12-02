@@ -931,6 +931,18 @@ def _cost_accumulator_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _degradation_notes_left_as_found() -> Iterator[None]:
+    """Start every test with no degradation note list, and put back what was there:
+    a sync test that calls `degradations.begin()` or `note()` binds the main thread's
+    list, and every later test's responses would then carry its notes."""
+    from server.observability.degradations import _notes
+
+    token = _notes.set(None)
+    yield
+    _notes.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 

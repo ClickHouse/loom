@@ -127,6 +127,11 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # ops.incidents: the deployment's failing workers and the org's request failures.
+    from server.insights.store import ops as ops_store
+
+    await status_store.failing_streaks(["embedding_worker"], "deploy:web:blue", 3, 6, ch=ch)
+    await ops_store.request_errors_by_class(ORG, 15, ch=ch)
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 

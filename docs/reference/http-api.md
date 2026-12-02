@@ -304,13 +304,18 @@ A response served from a fallback or a partial read names it in `degraded`, a li
 `code_index: calls_tests_dropped (DatabaseError)` (`server/observability/degradations.py`).
 The transport adds the request's entries to every op's response, over HTTP and MCP, and
 leaves the key out when nothing degraded: an answer without `degraded` was served in full.
-The HTTP status stays 200. An entry names the error's kind; its text is in the server log.
+The HTTP status stays 200. An entry names a Loom error's code and message, or another
+error's kind only; the full text is in the server log.
 
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
-  follow, each once. A request records at most 8.
+  follow. An entry is listed once, and a request records at most 8.
+- A code enrichment cut by its time budget (`LOOM_CODE_ENRICH_TIMEOUT_S`, or what is left
+  of the request's) is the budget working, not a fallback, and is not listed.
 - Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
-  sections; `loom_search` also ends its text with a `Degraded:` line.
+  sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
+  replay answers the `degraded` its first answer carried, on either transport.
+- `code.search` and `code.ask` do not cache an answer served from a fallback for a later call.
 - Whether Loom is degraded now, rather than one answer, is
   [`ops.incidents`](./operations/ops.md#opsincidents)
   ([incidents](../operations/monitoring.md#opsincidents)).

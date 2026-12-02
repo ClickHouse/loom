@@ -1546,6 +1546,10 @@
               "body",
               "options"
             ],
+            "incidents": [
+              "body",
+              "options"
+            ],
             "projection_failures_list": [
               "body",
               "options"

@@ -2376,7 +2376,7 @@ module ClickHouse
         end
 
         # `ops.incidents` (viewer, read-only, experimental).
-        # Whether Loom is degraded now: failing readiness checks, providers and workers, and
+        # Whether Loom is degraded now, from its checks, providers, workers and calls.
         def incidents(body = nil, request_options: nil, **fields)
           call_op("ops.incidents", body, fields, request_options)
         end
