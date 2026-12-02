@@ -1380,8 +1380,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Find indexed text. Batch code and test prefixes in `pattern`. "
         "Path filters scope the batch. Bodies are on by default. "
         "Set `include_body: false` for excerpts, `context_lines: 0` for locations. "
-        "Bodies lead with the callers, tests and changing PRs of up to three definitions "
-        "(`lead: false` drops them). "
+        "Bodies lead with the callers, tests and changing PRs of the definition the "
+        "pattern names. "
         "Omitted match text is in its excerpt at the same path and line. "
         "Use code.search for behavior. "
         "Use literal strings or one RE2 string with `regex: true`. "
@@ -1447,8 +1447,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.symbol": (
         "Find an exact definition by name or path:line. Leads with its callers through "
-        "overrides, test coverage and the PRs that changed it (`lead: false` drops them). "
-        "Get signature, doc comment "
+        "overrides, test coverage and the PRs that changed it. Get signature, doc comment "
         "and body, with compiler precision where SCIP is available. Includes recent "
         "PRs, tested usage examples and linked lessons. `example_context_lines` adds "
         "source around usage sites. "

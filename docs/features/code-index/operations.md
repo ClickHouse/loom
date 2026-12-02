@@ -91,10 +91,11 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 | `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                           |
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
-text search cannot answer about the definitions they found. It covers the first
-three distinct definitions outside test files and documents (for `code.grep`,
-the enclosing definitions of a first page's bodies). Each entry carries
-`symbol`, `path` and `line` and three answers:
+text search cannot answer about the definition they found. It covers one
+definition outside test files and documents: for `code.symbol` the first one
+served, for `code.grep` the enclosing definition of a first page's bodies that
+the pattern names, else the first. Its entry carries `symbol`, `path` and
+`line` and three answers:
 
 | Key          | From                                                                           | Holds                                                                                                                                                         |
 | ------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -102,14 +103,29 @@ the enclosing definitions of a first page's bodies). Each entry carries
 | `tested`     | [`code.coverage_claim`](../../reference/operations/code.md#codecoverage_claim) | `verdict`, `tests`, `strongest_tier`, `measured` (`executed` or `unexecuted` by a verified coverage run) and the first three test files                       |
 | `changed_by` | [`code.symbol_history`](../../reference/operations/code.md#codesymbol_history) | `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise), `fixes`, `reverts` and the first three PRs, those naming the definition first  |
 
-Every answer of every entry runs at once, beside the op's own reads. They share
-what the op's `lead` latency budget leaves after the time already spent. An
-answer still running at that point, or one that failed, reads
-`{"unread": "deadline"}` or `{"unread": "failed"}` and the rest of the response
-is served; an ambiguous or unresolved name reads `ambiguous` or `unresolved`.
-Under `deadline_ms` the block also stops at the caller's deadline.
-`lead: false` leaves the block out. `code.edit_context` has no `lead` block;
-it reads the definition's tests itself.
+The three answers run at once: in `code.symbol` beside the op's own reads, in
+`code.grep` once the page's reads are done. Each passes the history policy gate
+its op has. They share what the op's `lead` latency budget leaves after the time
+already spent (under `deadline_ms`, at most the caller's deadline), and
+ClickHouse stops their statements soon after. The block is best effort: its
+statements hold at most an eighth of the server's ClickHouse pool
+(`ch_pool_maxsize`) and never wait for a slot. An answer that does not come back
+reads `{"unread": why}`, and the rest of the response is served:
+
+| `unread`     | Why                                                       |
+| ------------ | --------------------------------------------------------- |
+| `deadline`   | still running when the budget ran out                     |
+| `busy`       | no ClickHouse slot was free at once for best-effort reads |
+| `failed`     | the op raised                                             |
+| `policy`     | a history policy rule denies the op                       |
+| `ambiguous`  | the op refused an ambiguous name                          |
+| `unresolved` | the op did not resolve the definition                     |
+
+An answer another block of the same response reads is left out: with `neighbours`, the
+`callers` and `tested` keys; with a `uses_brief` block, `callers`. A
+`token_budget` the block does not fit beside the uses block withholds it whole.
+`lead: false` leaves the block out. `code.edit_context` has no `lead` block; it
+reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping

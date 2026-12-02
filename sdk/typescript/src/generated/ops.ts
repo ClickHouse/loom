@@ -1020,7 +1020,7 @@ export interface CodeGrepInput {
   neighbours?: boolean | null;
   neighbour_k?: number;
   deadline_ms?: number | null;
-  /** Lead with callers through overrides, test coverage and changing PRs of up to three enclosing definitions; default true. */
+  /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names; default true. */
   lead?: boolean;
 }
 
@@ -1883,7 +1883,7 @@ export interface CodeSymbolInput {
   presence?: boolean;
   neighbours?: boolean | null;
   neighbour_k?: number;
-  /** Lead with callers through overrides, test coverage and changing PRs of up to three definitions; default true. */
+  /** Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. */
   lead?: boolean;
 }
 

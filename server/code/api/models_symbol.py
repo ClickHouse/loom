@@ -176,8 +176,8 @@ class CodeSymbolInput(_CodeIdentity):
     neighbour_k: int = Field(default=5, ge=1, le=20)
     lead: bool = Field(
         default=True,
-        description="Lead with callers through overrides, test coverage and changing PRs "
-        "of up to three definitions; default true.",
+        description="Lead with the first definition's callers through overrides, test "
+        "coverage and changing PRs; default true.",
         json_schema_extra=MCP_HIDDEN,
     )
 
@@ -255,16 +255,17 @@ class CodeSymbolOutput(BaseModel):
             data.pop("read_sources", None)
         return _lead_first(data)
 
-    # First on the wire when `lead` read it: per definition (the first three distinct
-    # ones outside test files), what a text search cannot answer. {symbol, path, line,
-    # callers, tested, changed_by}: `callers` {count, files, through_overrides, dispatch,
-    # top: [{path, line, caller, via_override, via}] (<= 3), truncated, epistemic} is
-    # code.callers one hop across virtual dispatch; `tested` {verdict, tests,
-    # strongest_tier, measured: executed | unexecuted, top: [{test_path, tier}]} is
-    # code.coverage_claim; `changed_by` {prs, level: function | file, fixes, reverts, top:
-    # [{pr_number, title, merged_at, touches_symbol, is_fix, is_revert}]} is
-    # code.symbol_history. A leg that did not answer is {unread: deadline | failed |
-    # ambiguous | unresolved}. Absent when `lead` is false or no definition qualifies.
+    # First on the wire when `lead` read it: for the first definition outside test files,
+    # what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}:
+    # `callers` {count, files, through_overrides, dispatch, top: [{path, line, caller,
+    # via_override, via}] (<= 3), truncated, epistemic} is code.callers one hop across
+    # virtual dispatch; `tested` {verdict, tests, strongest_tier, measured: executed |
+    # unexecuted, top: [{test_path, tier}]} is code.coverage_claim; `changed_by` {prs,
+    # level: function | file, fixes, reverts, top: [{pr_number, title, merged_at,
+    # touches_symbol, is_fix, is_revert}]} is code.symbol_history. A leg that did not
+    # answer is {unread: deadline | busy | failed | policy | ambiguous | unresolved}; one
+    # the neighbours block or the uses brief reads is left out. Absent when `lead` is
+    # false, no definition qualifies or it does not fit `token_budget`.
     lead: list[dict[str, Any]] = Field(default_factory=list)
     # Up to 10 name matches, or the members matched by file clues, fitted to
     # `token_budget`. Empty when only candidates or presence were found.
@@ -281,8 +282,8 @@ class CodeSymbolOutput(BaseModel):
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     # Source pointers when nothing resolved, or other hits outside a file-clue target.
     candidates: list[dict[str, Any]] = Field(default_factory=list)
-    # Estimated tokens of the answer: definitions, uses, cited documents, neighbours
-    # and hierarchy blocks together.
+    # Estimated tokens of the answer: lead, definitions, uses, cited documents,
+    # neighbours and hierarchy blocks together.
     tokens_returned: int = 0
     # Id of this call's trace row; pass it to `code.outcome`. Empty when no trace
     # row was written (a miss or a presence answer).

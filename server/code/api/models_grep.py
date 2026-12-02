@@ -168,8 +168,8 @@ class CodeGrepInput(_CodeIdentity, _ResultLessons):
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
     lead: bool = Field(
         default=True,
-        description="Lead with callers through overrides, test coverage and changing PRs "
-        "of up to three enclosing definitions; default true.",
+        description="Lead with the callers through overrides, test coverage and changing "
+        "PRs of the enclosing definition the pattern names; default true.",
         json_schema_extra=MCP_HIDDEN,
     )
 
@@ -267,9 +267,9 @@ class CodeGrepOutput(_LessonsOut):
         return _lead_first(_drop_empty_lessons(data))
 
     # First on the wire when `lead` read it: the block code.symbol leads with, for the
-    # first three distinct `definitions` of a first page outside test files. Absent on a
-    # continuation page, with `include_body` false or `lead` false, and outside matches
-    # mode.
+    # first page's `definitions` entry outside test files whose name the pattern holds,
+    # else the first. Absent on a continuation page, with `include_body` false or `lead`
+    # false, and outside matches mode.
     lead: list[dict[str, Any]] = Field(default_factory=list)
     # {path, line, text, scope, scope_start_line, scope_end_line} per matching
     # LINE, path/line ordered except when prioritize_patterns gives different literals

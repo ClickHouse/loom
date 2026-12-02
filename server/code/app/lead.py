@@ -1,6 +1,6 @@
-"""The `lead` block of code.symbol and code.grep: for the first definitions an answer
-resolves, the three answers a text search cannot give, read beside the answer so an agent
-does not have to think of a second call.
+"""The `lead` block of code.symbol and code.grep: for the definition an answer resolves,
+the three answers a text search cannot give, read beside the answer so an agent does not
+have to think of a second call.
 
 - `callers`: code.callers one hop, which walks virtual dispatch (an override's callers
   bind to its base declaration; a base's overrides join the walk, tagged `via_override`).
@@ -10,13 +10,26 @@ does not have to think of a second call.
   level where the bound tracker answers and file level otherwise.
 
 Each leg is its op's own handler, called in-process as the consumer `<op>_lead`
-(`symbol_lead`, `grep_lead`), so the numbers are the ones the op gives and its trace row
-is attributable. Every leg of every definition runs at once under one wall: what the op's
-latency budget for its `lead` shape leaves after the time already spent, less a reserve
-for the rest of the answer. A leg still running at the wall is cancelled and says
-`unread: deadline`; one that raised says `unread: failed`; both are noted on the request's
-degradations. The block is small by construction: per leg a few counts and at most
-`LEAD_ROWS` rows, each with a path.
+(`symbol_lead`, `grep_lead`) after the history policy gate the transports run for that
+op, so the numbers are the ones the op gives and its trace row is attributable. The
+callers and history legs read the definition by its symbol id.
+
+The block is best effort and never competes with the request's own reads:
+
+- One definition, so a call runs at most three legs (`LEAD_DEFINITIONS`).
+- Its statements hold at most `lead_slots()` ClickHouse pool slots between them,
+  process-wide, and never wait for one (`server.core.ch.best_effort`): a leg that finds
+  none free reads `unread: busy`.
+- The legs share one wall: what the op's latency budget for its `lead` shape leaves after
+  the time already spent, less a reserve for the rest of the answer. Each statement is
+  bounded near the wall on the server (`statement_timeout`), so a leg cancelled at the
+  wall does not keep ClickHouse working; a cancelled leg reads `unread: deadline`, one
+  that raised `unread: failed`.
+- The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
+
+A leg that did not answer is noted on the request's degradations and named in the
+`lead_unread` trace argument. The block is small by construction: per leg a few counts
+and at most `LEAD_ROWS` rows, each with a path.
 """
 
 from __future__ import annotations
@@ -25,24 +38,30 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from server.code.app.spans import code_span
 from server.code.app.symbol.neighbours import is_doc_path
 from server.code.domain.index.test_gate import is_test_path
-from server.core import request_work
+from server.code.domain.units import estimate_json_tokens
+from server.core import ch, request_work
 from server.core.errors import NotFoundError
+from server.core.logging_config import request_id_var
 from server.observability import degradations
 from server.observability.budgets import effective_budget_ms
+from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 logger = logging.getLogger(__name__)
 
 # The budget shape a request that served the block is priced by (OP_SHAPE_BUDGETS_P99_MS).
 LEAD_SHAPE = "lead"
-# Definitions the block covers: the first distinct ones of the answer.
-LEAD_DEFINITIONS = 3
+# Definitions the block covers. One: an exact name resolves one definition in the common
+# case, and the other definitions an answer lists are a call away by path:line; each more
+# would add three legs and their statements to every call.
+LEAD_DEFINITIONS = 1
 # Rows per leg: where to look first; the counts carry the totals.
 LEAD_ROWS = 3
 # Callers one hop reads before it says `truncated` (code.callers' `max_nodes`).
@@ -52,7 +71,10 @@ _HISTORY_ROWS = 10
 _TITLE_CHARS = 80
 # Left of the budget for the answer after the wall: the trims, serialization and, for
 # code.grep, the lessons read that runs after the handler.
-_RESERVE_S = 0.1
+RESERVE_S = 0.1
+# A leg's statements run at most this long past the wall on the server; the leg is
+# cancelled at the wall, so the margin only keeps the server's bound from firing first.
+_MARGIN_S = 0.25
 # Kinds a caller, a test or a PR can reach. Variables, fields, macros and document
 # sections are left out, as are definitions in test files and documents.
 LEAD_KINDS = frozenset(
@@ -70,13 +92,26 @@ LEAD_KINDS = frozenset(
         "type",
     }
 )
+# Why a leg did not answer, when that is the request's shortfall (a degradation) rather
+# than the index's answer about the name (`ambiguous`, `unresolved`).
+_DEGRADED = frozenset({"deadline", "failed", "busy", "policy"})
 
-Leg = Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
+# The pool slots the lead's statements hold between them, process-wide.
+_SLOTS = ch.BestEffortSlots(limit=0)
+
+
+def lead_slots() -> int:
+    """Pool slots the lead's statements hold at once, process-wide: an eighth of the
+    pool (8 of the default 64), so the requests' own reads keep the rest; 8 when the pool
+    is unbounded."""
+    size = int(settings.ch_pool_maxsize)
+    return max(1, size // 8) if size > 0 else 8
 
 
 def lead_definitions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The first `LEAD_DEFINITIONS` distinct qualified names of `rows` (resolved symbol rows
-    or a grep page's enclosing definitions) that a caller, a test or a PR can reach."""
+    """The first `LEAD_DEFINITIONS` distinct qualified names of `rows` (resolved symbol
+    rows or a grep page's enclosing definitions) that a caller, a test or a PR can reach,
+    each with its symbol id when the row has one."""
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for r in rows:
@@ -88,7 +123,14 @@ def lead_definitions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if is_test_path(path) or is_doc_path(path):
             continue
         seen.add(name)
-        out.append({"symbol": name, "path": path, "line": int(r.get("start_line") or 0)})
+        out.append(
+            {
+                "symbol": name,
+                "path": path,
+                "line": int(r.get("start_line") or 0),
+                "symbol_id": str(r.get("symbol_id") or ""),
+            }
+        )
         if len(out) >= LEAD_DEFINITIONS:
             break
     return out
@@ -102,7 +144,7 @@ def wall_s(op_name: str, started: float) -> float:
     declared = OP_SHAPE_BUDGETS_P99_MS[op_name][LEAD_SHAPE]
     budget_s = effective_budget_ms(op_name, declared) / 1000.0
     spent = max(request_work.age_s(), time.monotonic() - started)
-    return max(0.0, budget_s - spent - _RESERVE_S)
+    return max(0.0, budget_s - spent - RESERVE_S)
 
 
 def callers_entry(out: Any) -> dict[str, Any]:
@@ -199,52 +241,141 @@ def _pr_row(p: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-async def _callers(base: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
+def _by_id(d: dict[str, Any]) -> dict[str, Any]:
+    """The seed of a leg whose op takes a symbol id: the id when the row had one, so the
+    op reads that definition instead of resolving the name again."""
+    return {"symbol_id": d["symbol_id"]} if d["symbol_id"] else {"name": d["symbol"]}
+
+
+Query = Callable[[dict[str, Any]], dict[str, Any]]
+# leg -> (op, its query fields for a definition, the compact answer of its output), in
+# the order the block lists them.
+LEGS: dict[str, tuple[str, Query, Callable[[Any], dict[str, Any]]]] = {
+    "callers": (
+        "code.callers",
+        lambda d: {**_by_id(d), "depth": 1, "max_nodes": _CALLER_NODES},
+        callers_entry,
+    ),
+    "tested": (
+        "code.coverage_claim",
+        lambda d: {"symbol": d["symbol"], "limit": LEAD_ROWS},
+        tested_entry,
+    ),
+    "changed_by": (
+        "code.symbol_history",
+        lambda d: {**_by_id(d), "limit": _HISTORY_ROWS},
+        changed_entry,
+    ),
+}
+
+
+def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
+    """op -> (input model, handler) for the legs."""
+    from server.code.api.models_history import CodeSymbolHistoryInput
     from server.code.api.models_symbol import CodeCallersInput
-    from server.code.app.symbol import handle_code_callers
-
-    query = CodeCallersInput(**base, name=d["symbol"], depth=1, max_nodes=_CALLER_NODES)
-    try:
-        out = await handle_code_callers(query)
-    except NotFoundError:
-        return {"unread": "unresolved"}
-    return callers_entry(out)
-
-
-async def _tested(base: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
     from server.code.api.models_testing import CodeCoverageClaimInput
     from server.code.app.coverage import handle_code_coverage_claim
-
-    query = CodeCoverageClaimInput(**base, symbol=d["symbol"], limit=LEAD_ROWS)
-    return tested_entry(await handle_code_coverage_claim(query))
-
-
-async def _changed_by(base: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
-    from server.code.api.models_history import CodeSymbolHistoryInput
+    from server.code.app.symbol import handle_code_callers
     from server.code.app.symbol_history import handle_code_symbol_history
 
-    query = CodeSymbolHistoryInput(**base, name=d["symbol"], limit=_HISTORY_ROWS)
-    return changed_entry(await handle_code_symbol_history(query))
+    return {
+        "code.callers": (CodeCallersInput, handle_code_callers),
+        "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
+        "code.symbol_history": (CodeSymbolHistoryInput, handle_code_symbol_history),
+    }
 
 
-# The legs in the order the block lists them.
-LEGS: dict[str, Leg] = {"callers": _callers, "tested": _tested, "changed_by": _changed_by}
+async def _policy(op: str, query: Any) -> None:
+    """The history policy gate the transports run before `op`'s handler, on the leg's
+    identity; raises PolicyForbiddenError when an enforcing rule denies."""
+    from server.identity.app.policy_gate import gate
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    identity = {
+        "org": query.org or "-",
+        "namespace": query.namespace or "-",
+        "agent": query.agent or "-",
+        "user_id": query.user_id or "-",
+        "session_id": "-",
+    }
+    raw_args = query.model_dump(exclude_defaults=True)
+    await gate(OPERATIONS_BY_NAME[op], identity, raw_args, request_id=request_id_var.get() or "")
 
 
-async def _leg(name: str, fn: Leg, base: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
-    with code_span(f"lead.{name}"):
-        return await fn(base, d)
+async def _leg(name: str, base: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
+    from server.identity.app.policy_gate import PolicyForbiddenError
+
+    op, fields, compact = LEGS[name]
+    model, handler = _ops()[op]
+    query = model(**base, **fields(d))
+    claim = ch.BestEffortClaim(_SLOTS)
+    with code_span(f"lead.{name}"), ch.best_effort(claim):
+        try:
+            await _policy(op, query)
+            out = await handler(query)
+        except ch.BusyError:
+            return {"unread": "busy"}
+        except PolicyForbiddenError:
+            return {"unread": "policy"}
+        except NotFoundError:
+            return {"unread": "unresolved"}
+    # an op that swallowed the refusal answered short
+    return {"unread": "busy"} if claim.refused else compact(out)
+
+
+@contextmanager
+def _leg_scope(wall: float) -> Iterator[None]:
+    """The context the legs start in, which their tasks copy: every statement bounded
+    near the wall on the server, and outside a caller-shaped block (code.grep's), since
+    the legs run their ops' own reads, not ones the caller's pattern shapes."""
+    shaped = ch.caller_shaped_var.set(False)
+    try:
+        with ch.statement_timeout(wall + _MARGIN_S):
+            yield
+    finally:
+        ch.caller_shaped_var.reset(shaped)
 
 
 def _answer(task: asyncio.Future[dict[str, Any]] | None) -> tuple[dict[str, Any], str]:
-    """(the leg's entry, why it did not answer: '' when it did)."""
+    """(the leg's entry, why it did not answer when that is a degradation, else '')."""
     if task is None or task.cancelled():
         return {"unread": "deadline"}, "deadline"
     error = task.exception()
     if error is not None:
         logger.info("code lead leg failed", exc_info=error)
         return {"unread": "failed"}, type(error).__name__
-    return task.result(), ""
+    entry = task.result()
+    unread = str(entry.get("unread") or "")
+    return entry, unread if unread in _DEGRADED else ""
+
+
+def legs_beside(*, neighbours: bool, brief: bool) -> tuple[str, ...]:
+    """The legs to read beside an answer's other blocks: the neighbours block already lists
+    the definition's callers and tests, the uses brief its callers, so the lead leaves
+    those legs out rather than read them twice."""
+    skip = {"callers", "tested"} if neighbours else ({"callers"} if brief else set())
+    return tuple(name for name in LEGS if name not in skip)
+
+
+def fit(lead: list[dict[str, Any]], token_budget: int, spent: int) -> tuple[list[Any], int]:
+    """The block and its tokens within `token_budget` (0 = none) after `spent`: withheld
+    whole when it does not fit, as the uses brief is, so the answer stays in budget."""
+    tokens = estimate_json_tokens(lead) if lead else 0
+    if token_budget and spent + tokens > token_budget:
+        return [], 0
+    return lead, tokens
+
+
+def unread_of(lead: list[dict[str, Any]]) -> str:
+    """The legs of `lead` that did not answer, `leg:why` comma-joined in leg order, for the
+    trace row and the span; '' when every leg answered."""
+    out = []
+    for entry in lead:
+        for name in LEGS:
+            leg = entry.get(name)
+            if isinstance(leg, dict) and leg.get("unread"):
+                out.append(f"{name}:{leg['unread']}")
+    return ",".join(out)
 
 
 async def definition_leads(
@@ -256,14 +387,17 @@ async def definition_leads(
     *,
     started: float,
     cap_s: float = math.inf,
+    legs: tuple[str, ...] = tuple(LEGS),
 ) -> list[dict[str, Any]]:
-    """The block for `rows`: one entry per `lead_definitions` row with each leg's answer.
-    `identity` carries the request's `agent` and `user_id`; `cap_s` is a caller's own
-    deadline. Never raises but on cancellation, which cancels every leg."""
+    """The block for `rows`: one entry per `lead_definitions` row with each of `legs`'
+    answer (a leg another block of the same answer already reads is left out by the
+    caller). `identity` carries the request's `agent` and `user_id`; `cap_s` is a
+    caller's own deadline. Never raises but on cancellation, which cancels every leg."""
     picked = lead_definitions(rows)
-    if not picked:
+    if not picked or not legs:
         return []
     wall = min(wall_s(op_name, started), cap_s)
+    _SLOTS.limit = lead_slots()
     base = {
         "org": org,
         "namespace": ns,
@@ -273,9 +407,10 @@ async def definition_leads(
     }
     tasks: dict[tuple[int, str], asyncio.Future[dict[str, Any]]] = {}
     if wall > 0:
-        for i, d in enumerate(picked):
-            for name, fn in LEGS.items():
-                tasks[(i, name)] = asyncio.ensure_future(_leg(name, fn, base, d))
+        with _leg_scope(wall):
+            for i, d in enumerate(picked):
+                for name in legs:
+                    tasks[(i, name)] = asyncio.ensure_future(_leg(name, base, d))
     try:
         if tasks:
             await asyncio.wait(tasks.values(), timeout=wall)
@@ -287,8 +422,8 @@ async def definition_leads(
     unread: dict[str, str] = {}
     out: list[dict[str, Any]] = []
     for i, d in enumerate(picked):
-        entry = dict(d)
-        for name in LEGS:
+        entry = {k: d[k] for k in ("symbol", "path", "line")}
+        for name in legs:
             entry[name], why = _answer(tasks.get((i, name)))
             if why:
                 unread.setdefault(name, why)

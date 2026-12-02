@@ -185,20 +185,6 @@ class _SymbolLegs:
     ) -> None:
         head = rows if matched_members else rows[:MAX_DEFINITIONS]
         self.hashes = asyncio.ensure_future(_chunk_hashes(repo, org, ns, head))
-        # the lead block (callers through overrides, coverage, the PRs that changed it)
-        # under the `lead` shape's wall; an edit's read leads with its own tests
-        self.lead = (
-            asyncio.ensure_future(
-                _staged(
-                    "symbol.lead",
-                    code_lead.definition_leads(
-                        "code.symbol", org, ns, input, head, started=started
-                    ),
-                )
-            )
-            if input.lead and not for_edit
-            else None
-        )
         # uses leg: the grep for the name's mentions runs beside the body reads, never
         # after them; additive, never fatal.
         self.uses = (
@@ -221,6 +207,24 @@ class _SymbolLegs:
                 )
             )
             if want_brief and not self.brief_declined
+            else None
+        )
+        # the lead block (callers through overrides, coverage, the PRs that changed it)
+        # under the `lead` shape's wall, less the legs the brief or the neighbours block
+        # already reads; an edit's read leads with its own tests
+        legs = code_lead.legs_beside(
+            neighbours=bool(input.neighbours), brief=self.brief is not None
+        )
+        self.lead = (
+            asyncio.ensure_future(
+                _staged(
+                    "symbol.lead",
+                    code_lead.definition_leads(
+                        "code.symbol", org, ns, input, head, started=started, legs=legs
+                    ),
+                )
+            )
+            if input.lead and not for_edit
             else None
         )
         self.enrich = asyncio.ensure_future(
@@ -1041,16 +1045,17 @@ async def handle_code_symbol(
 
     from server.code.domain.units import estimate_json_tokens, remaining_token_budget
 
-    # the compact block is budgeted before the bodies are trimmed
+    # the compact block and the lead are budgeted before the bodies are trimmed
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
+    lead, lead_tokens = code_lead.fit(lead, input.token_budget, uses_tokens)
     with code_span("symbol.budget"):
         budgeted, tokens, lessons_left_out = _budget_definitions(
-            units, remaining_token_budget(input.token_budget, uses_tokens)
+            units, remaining_token_budget(input.token_budget, uses_tokens + lead_tokens)
         )
-    tokens += uses_tokens
+    tokens += uses_tokens + lead_tokens
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens
@@ -1081,7 +1086,7 @@ async def handle_code_symbol(
         route = "edit_context_members"
     shape = _served_shape(input, brief, lead)
     note_budget_shape(shape)
-    tokens += (estimate_json_tokens(hierarchy) if hierarchy else 0) + estimate_json_tokens(lead)
+    tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
         input,
         org,
@@ -1105,6 +1110,7 @@ async def handle_code_symbol(
             near_paths_n=len(input.near_paths) or None,
             picked_by=picked_by or None,
             shape=shape or None,
+            lead_unread=code_lead.unread_of(lead) or None,
         ),
     )
     set_code_span_attributes(
@@ -1116,6 +1122,7 @@ async def handle_code_symbol(
         abstain=not budgeted,
         retrieval_risk="low" if budgeted else "abstain",
         consumer=input.consumer,
+        lead_unread=code_lead.unread_of(lead),
     )
     return CodeSymbolOutput(
         lead=lead,

@@ -233,14 +233,12 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert not rich.definitions_partial
     assert len(rich.definitions) == len({row["symbol_id"] for row in rich.definitions}) == 2
     assert all("squashImpl" in row["body"] and not row["body_elided"] for row in rich.definitions)
-    # the bodies' definitions lead, each with its callers, coverage and history answered
+    # the definition the pattern names leads, with its callers, coverage and history
     assert not plain.lead
-    assert [entry["symbol"] for entry in rich.lead] == [
-        row["qualified_name"] for row in rich.definitions
-    ]
-    impl = next(entry for entry in rich.lead if entry["symbol"] == "DB::Squasher::squashImpl")
+    (impl,) = rich.lead
+    assert impl["symbol"] == "DB::Squasher::squashImpl"
     assert any(row["caller"] == "DB::Squasher::flush" for row in impl["callers"]["top"])
-    assert all("unread" not in entry[leg] for entry in rich.lead for leg in lead.LEGS)
+    assert all("unread" not in impl[leg] for leg in lead.LEGS)
     nearby = await handle_code_grep(
         CodeGrepInput(
             org=org, namespace=ns, pattern="squashImpl", context_lines=1, include_body=False

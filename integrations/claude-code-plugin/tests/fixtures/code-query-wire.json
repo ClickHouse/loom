@@ -11,7 +11,8 @@
       "include_history": false,
       "include_examples": false,
       "uses": false,
-      "uses_brief": false
+      "uses_brief": false,
+      "lead": false
     },
     "code.callers": {
       "org": "o",
@@ -134,7 +135,8 @@
       "include_history": false,
       "include_examples": false,
       "uses": false,
-      "uses_brief": false
+      "uses_brief": false,
+      "lead": false
     },
     "response": {
       "definitions": [

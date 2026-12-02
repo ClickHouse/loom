@@ -6913,9 +6913,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "lead" (code.grep and code.symbol): the answer with its `lead` block, whose legs
     # (code.callers, code.coverage_claim, code.symbol_history, run together) get what
-    # the budget leaves after the time spent. Priced as the base plus the 1200 ms of
-    # code.coverage_claim, the slowest leg without a tracker read, rounded up; a leg
-    # still running then says `unread: deadline`.
+    # the budget leaves after the time spent. Priced from the legs' declared budgets, not
+    # a served p99: the base plus the 1200 ms of code.coverage_claim, the slowest leg
+    # without a tracker read, rounded up; a leg still running then says `unread: deadline`.
     "code.grep": {
         "files": 600,
         "lead": 1800,
@@ -6927,7 +6927,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     },
     # A lookup ranked by the change at hand (near_paths / pr_number) reads the
     # PR's files and the candidates' neighbourhoods; the compact uses block adds a
-    # mention leg. Each is priced from its served p99.
+    # mention leg. Those two are priced from their served p99; `lead` (above) is
+    # priced from its legs' declared budgets until a served p99 replaces it.
     "code.symbol": {
         "lead": 1500,
         "ranked": 3000,

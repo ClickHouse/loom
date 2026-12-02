@@ -551,6 +551,44 @@ _SHORT_OF_MEMORY = _Refusals()
 STREAM_SLOTS = 4
 
 
+class BusyError(OverloadedError):
+    """A best-effort statement found no pool slot free at once (`best_effort()`)."""
+
+
+@dataclass
+class BestEffortSlots:
+    """The pool slots one kind of best-effort work holds at once, process-wide."""
+
+    limit: int
+    in_use: int = 0
+
+
+@dataclass
+class BestEffortClaim:
+    """One best-effort task's share of its kind's slots. `refused` is set once one of its
+    statements found none, so a caller whose op swallowed the BusyError still knows the
+    answer is short."""
+
+    slots: BestEffortSlots
+    refused: bool = False
+
+
+_best_effort_var: ContextVar[BestEffortClaim | None] = ContextVar("ch_best_effort", default=None)
+
+
+@contextmanager
+def best_effort(claim: BestEffortClaim) -> Iterator[None]:
+    """Every statement in this block is best effort: work a request adds beside its own
+    reads, such as the code ops' lead block. It takes a pool slot only when one is free at
+    once and its kind holds fewer than `claim.slots.limit`; otherwise it raises BusyError
+    before it is sent, so it never waits for a slot a request's own read could take."""
+    token = _best_effort_var.set(claim)
+    try:
+        yield
+    finally:
+        _best_effort_var.reset(token)
+
+
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
     """The 503 for a statement ClickHouse ran short of shared memory for, counted, with
     ClickHouse's line logged when one is due: the answer carries none of it."""
@@ -1232,6 +1270,7 @@ class CHClient:
         retried batch lands once); a replica-bound server error gets up to two
         more connections; a class deadline and every other error raise at once."""
         self._ensure_state()
+        held = self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
         if session is not None:
@@ -1255,6 +1294,22 @@ class CHClient:
                 session.inflight -= 1
             if took:
                 self._release_slot()
+            if held is not None:
+                held.slots.in_use -= 1
+
+    def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
+        """Count a statement of a `best_effort()` block against its kind's slots, or raise
+        BusyError, before it is sent, when they are held or the pool has no slot free at
+        once. None outside such a block."""
+        claim = _best_effort_var.get()
+        if claim is None:
+            return None
+        pool = self._slots
+        if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
+            claim.refused = True
+            raise BusyError(f"no ClickHouse slot free for best-effort work ({op_name})")
+        claim.slots.in_use += 1
+        return claim
 
     async def _retry_ladder(self, op_name: str, fn, *, cls: str):  # type: ignore[no-untyped-def]
         """`_attempts`, with a 241 against the server's or the user's memory (shared by

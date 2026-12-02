@@ -132,6 +132,7 @@ export function lookupBody(repo, lookup, { topK = 3, token, pick = false } = {})
       include_examples: false,
       uses: false,
       uses_brief: false,
+      lead: false,
     };
   if (lookup.op === "code.callers") return { ...body, depth: 1, max_nodes: topK, include_ambiguous: false };
   if (lookup.op === "code.impact") return { ...body, depth: 1, per_hop_limit: topK };

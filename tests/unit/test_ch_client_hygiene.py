@@ -4,7 +4,8 @@ Every statement carries its class deadline; an INSERT is retried after a
 dropped socket only under a per-batch deduplication token; a reconnect is a
 generation change that no task can trigger twice and that never closes a
 client under a statement still running on it; the pool has a slot gate that
-fails fast with 503 OVERLOADED and reports its waiters.
+fails fast with 503 OVERLOADED and reports its waiters, and best-effort work
+never waits for a slot.
 """
 
 from __future__ import annotations
@@ -400,6 +401,55 @@ async def test_slot_gate_fails_fast_with_503_and_counts_waiters(
     assert r["in_use"] == 0 and r["waiters"] == 0
     # The refused statement never reached the driver.
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow 1"]
+
+
+async def test_best_effort_work_holds_its_share_and_never_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A best-effort statement (the code ops' lead block) past its kind's share is refused
+    at once with BusyError, before it is sent, while a request's own read still runs."""
+    fake = _FakeAsync(plan={"SELECT slow": [0.3]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    slots = ch_mod.BestEffortSlots(limit=1)
+    first, second = ch_mod.BestEffortClaim(slots), ch_mod.BestEffortClaim(slots)
+
+    async def _held() -> None:
+        with ch_mod.best_effort(first):
+            await c.query_all("SELECT slow")
+
+    holder = asyncio.create_task(_held())
+    await asyncio.sleep(0.02)
+    assert slots.in_use == 1
+    with ch_mod.best_effort(second), pytest.raises(ch_mod.BusyError) as ei:
+        await c.query_all("SELECT refused")
+    assert ei.value.status_code == 503
+    assert second.refused and not first.refused
+    await c.query_all("SELECT own")
+    await holder
+    assert slots.in_use == 0
+    assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT own"]
+
+
+async def test_best_effort_work_is_refused_at_once_when_the_pool_is_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full pool refuses a best-effort statement without the `ch_pool_wait_ms` wait a
+    request's own read takes, so it never queues for the slot that read is waiting on."""
+    fake = _FakeAsync(plan={"SELECT slow": [0.3]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    holder = asyncio.create_task(c.query_all("SELECT slow"))
+    await asyncio.sleep(0.02)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8))
+    t0 = time.perf_counter()
+    with ch_mod.best_effort(claim), pytest.raises(ch_mod.BusyError):
+        await c.query_all("SELECT refused")
+    assert time.perf_counter() - t0 < 0.25
+    assert ch_mod.pool_reading()["waiters"] == 0
+    await holder
+    with ch_mod.best_effort(claim):
+        await c.query_all("SELECT later")
+    assert claim.slots.in_use == 0
+    assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT later"]
 
 
 async def test_an_open_stream_holds_no_pool_slot_and_streams_have_their_own_gate(

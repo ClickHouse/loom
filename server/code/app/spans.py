@@ -59,6 +59,7 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "path_prefix",  # the scope a code.grep ran under
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
+        "lead_unread",  # the lead block's legs that did not answer, `leg:why`
     }
 )
 _MAX_STR = 64

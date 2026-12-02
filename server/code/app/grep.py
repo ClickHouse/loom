@@ -653,7 +653,7 @@ async def _grep_lines(
         op="code.grep",
         query=_grep_trace_query(input),
         route=route,
-        args=_grep_trace_args(input, context_lines=context_lines),
+        args=_grep_trace_args(input, context_lines=context_lines, lead=lead),
         returned_ids=files,
         returned_paths=files,
         returned_scores=[],
@@ -685,6 +685,7 @@ async def _grep_lines(
         abstain=not returned,
         retrieval_risk=risk,
         consumer=input.consumer,
+        lead_unread=_lead_unread(lead),
     )
     if (
         not matches
@@ -733,22 +734,35 @@ async def _grep_lead(
 ) -> list[dict[str, Any]]:
     """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
     read once the page's other reads are done, within what the op's `lead` budget and the
-    caller's `deadline_ms` leave. [] on a continuation page (`offset`), a related answer
-    (`related_pattern`), a page without bodies, or `lead: false`."""
+    caller's `deadline_ms` leave less the reserve for the lessons read after the handler.
+    A definition the pattern names leads before one that only holds a match. [] on a
+    continuation page (`offset`), a related answer (`related_pattern`), a page without
+    bodies, or `lead: false`; the `neighbours` block's callers and tests are not read
+    twice."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
     from server.code.app import lead as code_lead
     from server.observability.budget_shape import note_budget_shape
 
-    cap_s = budget.left_ms() / 1000.0 if budget is not None else math.inf
+    patterns = [input.pattern] if isinstance(input.pattern, str) else input.pattern
+    named = [r for r in definitions if r.get("symbol") and any(r["symbol"] in p for p in patterns)]
+    rows = named + [r for r in definitions if r not in named]
+    cap_s = budget.left_ms() / 1000.0 - code_lead.RESERVE_S if budget is not None else math.inf
+    legs = code_lead.legs_beside(neighbours=bool(input.neighbours), brief=False)
     with code_span("grep.lead", results=len(definitions)):
         lead = await code_lead.definition_leads(
-            "code.grep", org, ns, input, definitions, started=started, cap_s=cap_s
+            "code.grep", org, ns, input, rows, started=started, cap_s=cap_s, legs=legs
         )
     if lead:
         note_budget_shape(code_lead.LEAD_SHAPE)
     return lead
+
+
+def _lead_unread(lead: list[dict[str, Any]]) -> str:
+    from server.code.app.lead import unread_of
+
+    return unread_of(lead)
 
 
 def _label_related(
@@ -1348,9 +1362,15 @@ def _context_tokens(context: dict[str, Any]) -> int:
     return sum(len(row["text"]) for row in context.get("contexts", ())) // 4
 
 
-def _grep_trace_args(input: CodeGrepInput, *, context_lines: int | None = None) -> dict[str, Any]:
+def _grep_trace_args(
+    input: CodeGrepInput,
+    *,
+    context_lines: int | None = None,
+    lead: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """The grep arguments that change the answer, for the trace row, so a flip between two
-    same-second calls (0 -> N matches) can be pinned on the argument that differed."""
+    same-second calls (0 -> N matches) can be pinned on the argument that differed; with
+    the lead block's legs that did not answer (`lead_unread`)."""
     return answer_args(
         input,
         "mode",
@@ -1371,6 +1391,7 @@ def _grep_trace_args(input: CodeGrepInput, *, context_lines: int | None = None) 
         "prefer_complete_context",
         context_lines=context_lines,
         paged=bool(input.cursor) or None,
+        lead_unread=_lead_unread(lead or []) or None,
     )
 
 
