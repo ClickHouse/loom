@@ -343,3 +343,12 @@ def test_a_viewer_of_the_org_polls_it_on_both_transports_narrowed_or_not(
     assert _http(transports, "acme", "acme").status_code == 200
     assert _mcp(transports, "acme-team", "acme")["isError"] is False
     assert transports["ran"] == ["acme", "acme"]
+
+
+def test_a_body_without_org_polls_the_tokens_org(transports: dict[str, Any]) -> None:
+    for who in ("acme", "acme-team"):
+        r = transports["http"].post(
+            "/v1/ops.incidents", json={}, headers={"Authorization": f"Bearer {who}"}
+        )
+        assert r.status_code == 200, r.text
+    assert transports["ran"] == ["acme", "acme"]

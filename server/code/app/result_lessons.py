@@ -78,19 +78,19 @@ def _searched_namespace(input: Any) -> str:
     return str(names[0] if len(names) == 1 else input.namespace)
 
 
-def _bound_s(input: Any, started: float) -> float:
-    """Seconds the read may take: `code_enrich_timeout_s`, and no more than what is left
-    of the operation's own `deadline_ms`."""
-    bound = settings.code_enrich_timeout_s
+def _bound_s(input: Any, started: float) -> float | None:
+    """What is left of the operation's own `deadline_ms`, when that is less than
+    `code_enrich_timeout_s`; None when no deadline narrows the read, which then takes the
+    fixed bound and is named in `degraded` when cut by it (`enrich.bounded`)."""
+    budget = None
     if isinstance(input, CodeSearchInput):
         budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
-        if budget is not None:
-            bound = min(bound, budget.left_ms() / 1000)
     elif isinstance(input, CodeGrepInput):
         budget = code_deadline.start(input.deadline_ms, started=started)
-        if budget is not None:
-            bound = min(bound, budget.left_ms() / 1000)
-    return bound
+    if budget is None:
+        return None
+    left = budget.left_ms() / 1000
+    return left if left < settings.code_enrich_timeout_s else None
 
 
 async def lessons_for(
@@ -119,12 +119,13 @@ async def lessons_for(
         nss = [n for n in nss if memory_links.trunk_namespace(org, n) in ("", trunk)]
         return org, nss, trunk if trunk in nss else "", ns == trunk
 
-    bound = _bound_s(input, started)
+    narrowed = _bound_s(input, started)
+    bound = settings.code_enrich_timeout_s if narrowed is None else narrowed
     if bound <= 0:
         return path_lessons.Lessons([])
     with code_span("enrich.lessons"):
         read_started = time.monotonic()
-        resolved = await enrich.bounded(scope(), None, seconds=bound)
+        resolved = await enrich.bounded(scope(), None, seconds=narrowed)
         remaining = bound - (time.monotonic() - read_started)
         if resolved is None or remaining <= 0:
             return path_lessons.Lessons([])

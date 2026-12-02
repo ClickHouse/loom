@@ -409,7 +409,9 @@ NARROW_SAFE_OPS: dict[str, str] = {
     # other users' memory keys and payloads.
     "ops.capabilities": "the deployment's capabilities",
     "ops.health": "deployment health",
-    "ops.incidents": "the deployment's incidents and the org's request failure counts, no memory",
+    "ops.incidents": (
+        "the deployment's incidents; a narrowed token reads no request counts, no memory"
+    ),
     "mentor.guide": "the deployment's static agent guide, no memory",
     "help.search": "the deployment's shipped documentation, no memory",
     "help.get": "the deployment's shipped documentation, no memory",

@@ -181,6 +181,39 @@ async def test_partial_abstention_is_not_written_as_a_negative_cache_entry(
     await answers_cache._remember(SimpleNamespace(), result, None)
 
 
+@pytest.mark.asyncio
+async def test_an_answer_served_from_a_fallback_is_not_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later ask would get it from the cache without its `degraded`."""
+    from server.code.app import answers_cache
+    from server.observability import degradations
+    from server.settings import settings
+
+    stored: list[Any] = []
+
+    async def store(ctx: Any, row: Any) -> None:
+        stored.append(row)
+
+    async def not_gone(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(answers_cache, "_store_then_check", store)
+    monkeypatch.setattr(answers_cache, "_answer_may_be_gone", not_gone)
+    monkeypatch.setattr(answers_cache, "_entry_row", lambda ctx, **kw: kw)
+    monkeypatch.setattr(settings, "code_ask_negative_cache_ttl_s", 600)
+    result = answers_entry.AskResult(source="abstained", abstain=True, abstain_reason="no_evidence")
+    ctx = SimpleNamespace(index_head="h" * 40)
+
+    degradations.begin()
+    degradations.note("code_lessons", "lessons_dropped", "DatabaseError", health=False)
+    await answers_cache._remember(ctx, result, None)
+    assert stored == []
+    degradations.begin()
+    await answers_cache._remember(ctx, result, None)
+    assert stored == [{"kind": "negative", "abstain_reason": "no_evidence"}]
+
+
 def test_ranking_changes_invalidate_cached_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 

@@ -642,6 +642,8 @@ async def build_for_merge(
             parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
         except Exception as e:  # noqa: BLE001 — blame section degrades without it
             logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
+            if changed_paths:
+                degradations.note("git_mirror", "diff_unread", e, health=False)
             parent = ""
     diff = ""
     if parent:
@@ -649,6 +651,8 @@ async def build_for_merge(
             diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
         except Exception as e:  # noqa: BLE001 — the brief still has the file list
             logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
+            if changed_paths:
+                degradations.note("git_mirror", "diff_unread", e, health=False)
     head = ""
     try:
         head = str(await repo.get_state(org, ns, "git_head") or "")
@@ -676,6 +680,7 @@ async def build_for_merge(
     # reads the diff, or every later read would serve the degraded copy.
     if store and changed_paths and not diff:
         logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
+        payload["stored"] = False
     elif store and degradations.current():
         # A read it ran fell back: the stored copy would be served later without its
         # `degraded`.
@@ -748,6 +753,8 @@ async def build_for_open(
             diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
         except Exception as e:  # noqa: BLE001 — the brief still has the file list
             logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
+            if changed_paths:
+                degradations.note("git_mirror", "diff_unread", e, health=False)
     head = ""
     try:
         head = str(await repo.get_state(org, ns, "git_head") or "")

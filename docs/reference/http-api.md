@@ -310,8 +310,9 @@ error's kind only; the full text is in the server log.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
   follow. An entry is listed once, and a request records at most 8.
-- A code enrichment cut by its time budget (`LOOM_CODE_ENRICH_TIMEOUT_S`, or what is left
-  of the request's) is the budget working, not a fallback, and is not listed.
+- A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
+  slowly. One cut by what is left of the request's own deadline is the budget working,
+  not a fallback, and is not listed.
 - Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
   sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
   replay answers the `degraded` its first answer carried, on either transport.

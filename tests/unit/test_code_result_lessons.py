@@ -772,9 +772,39 @@ async def test_a_call_past_its_deadline_reads_no_lessons(monkeypatch: pytest.Mon
     assert 0 < result_lessons._bound_s(_input(deadline_ms=1000), time.monotonic() - 0.5) < 0.6
     # a deadline under 200 ms reads as 200, as the search reads it
     assert 0.1 < result_lessons._bound_s(_input(deadline_ms=100), time.monotonic() - 0.05) <= 0.2
-    # no deadline: the enrichment bound alone
+    # no deadline, or one with more left than the bound: the enrichment bound alone
+    assert result_lessons._bound_s(_input(deadline_ms=0), time.monotonic()) is None
+    assert result_lessons._bound_s(_input(deadline_ms=60_000), time.monotonic()) is None
     assert (await result_lessons.lessons_for(_input(deadline_ms=0), ["a.py"], late)).rows
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scope_read_cut_by_the_bound_is_noted_and_one_cut_by_the_deadline_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fixed bound cutting the read means the store answered slowly; what is left of
+    the call's deadline cutting it is the budget working."""
+    from server.observability import degradations
+
+    _stub_reads(monkeypatch, ["code-repo"], [])
+
+    async def _slow(org: str, code_ns: str, extra: list[str]) -> list[str]:
+        await asyncio.sleep(5)
+        return ["code-repo"]
+
+    monkeypatch.setattr(code_plane_reads, "lesson_namespaces", _slow)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
+    degradations.begin()
+    found = await result_lessons.lessons_for(_input(deadline_ms=0), ["a.py"], time.monotonic())
+    assert found.rows == []
+    assert degradations.current() == ["code_index: enrichment_skipped (TimeoutError)"]
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
+    degradations.begin()
+    late = time.monotonic() - 0.9  # a 1 s deadline with about 0.1 s left
+    assert (await result_lessons.lessons_for(_input(deadline_ms=1000), ["a.py"], late)).rows == []
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio

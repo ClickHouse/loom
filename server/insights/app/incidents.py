@@ -79,14 +79,11 @@ async def _cached(
 
 async def _readiness() -> list[OpsIncident]:
     """A failing readiness check: required ones stop this server taking traffic. The
-    checks cache their own answers."""
+    checks cache their own answers, and a check that raises or times out answers as
+    failing."""
     from server.core import readiness
 
-    try:
-        state = await readiness.evaluate()
-    except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
-        degradations.note("ops.incidents", "readiness_unread", e, health=False)
-        return []
+    state = await readiness.evaluate()
     return [
         OpsIncident(
             kind="readiness",

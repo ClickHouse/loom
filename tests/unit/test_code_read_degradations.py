@@ -87,6 +87,23 @@ async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -
 
 
 @pytest.mark.asyncio
+async def test_a_cached_failed_override_probe_is_noted_on_every_answer_that_serves_it() -> None:
+    """The `overrides` probe fails closed to the heuristic walk for PROBE_ERROR_TTL_S;
+    each answer that walks so says why."""
+    from server.code.app.symbol import dispatch
+    from server.code.app.ttl_cache import clear_all
+
+    clear_all()
+    try:
+        assert await dispatch._namespace_has_override_edges(_FailingRepo(), "o", "n") is False  # type: ignore[arg-type]
+        degradations.begin()  # the next request, served from the cache: no read
+        assert await dispatch._namespace_has_override_edges(None, "o", "n") is False  # type: ignore[arg-type]
+        assert degradations.current() == ["code_index: override_coverage_unread (ConnectionError)"]
+    finally:
+        clear_all()
+
+
+@pytest.mark.asyncio
 async def test_a_dropped_coverage_leg_names_the_leg() -> None:
     from server.code.app.coverage import _leg
 

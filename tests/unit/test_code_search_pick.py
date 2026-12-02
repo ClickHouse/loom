@@ -337,9 +337,10 @@ def test_a_header_line_shows_the_line_that_declares_the_unit() -> None:
 
 
 def _handle(
-    monkeypatch: Any, model: Any, *, over_cap: bool = False, **kw: Any
+    monkeypatch: Any, model: Any, *, over_cap: bool = False, noted: bool = False, **kw: Any
 ) -> tuple[dict[str, Any], list[Any]]:
-    """The registered op's reply over `_Repo`, and what it wrote to the memo."""
+    """The registered op's reply over `_Repo`, and what it wrote to the memo. `noted`: a
+    read inside the search falls back and says so in `degraded`."""
     import server.operations  # noqa: F401 — handlers import wire models lazily
     from server.code.app import search_memo as memo
     from server.code.app.search import handler
@@ -366,6 +367,10 @@ def _handle(
         return {"commit": "c" * 40}
 
     async def thresholds(org: str, ns: str) -> tuple[float, float, float]:
+        if noted:
+            from server.observability import degradations
+
+            degradations.note("code_index", "lexical_leg_dropped", "DatabaseError", health=False)
         return 0.30, 0.22, 0.62
 
     async def cap(org: str, ns: str, **k: Any) -> bool:
@@ -401,6 +406,14 @@ def test_the_reply_carries_the_confidence_and_a_failed_pick_is_not_replayed(
     failed, puts = _handle(monkeypatch, _Model("no object"), rerank="builtin:pick")
     assert failed["results"] == plain["results"] and "pick_confidence" not in failed
     assert failed["retrieval_work"]["pick_failed"] == 1 and puts == []
+
+
+def test_a_search_served_from_a_fallback_is_not_memoized(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replay would serve it later without its `degraded`."""
+    plain, puts = _handle(monkeypatch, _picks(2, 1))
+    assert len(puts) == 1
+    noted, puts = _handle(monkeypatch, _picks(2, 1), noted=True)
+    assert noted["results"] == plain["results"] and puts == []
 
 
 def test_a_namespace_over_its_llm_cap_makes_no_pick_call(

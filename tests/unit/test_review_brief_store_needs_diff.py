@@ -26,7 +26,11 @@ class _Repo:
         self.inserted.append((table, rows))
 
 
-def _build(monkeypatch: pytest.MonkeyPatch, *, git_ok: bool, changed: list[str]) -> _Repo:
+def _build(
+    monkeypatch: pytest.MonkeyPatch, *, git_ok: bool, changed: list[str]
+) -> tuple[_Repo, dict[str, Any], list[str]]:
+    """The repo it stored into, the payload served and the request's notes."""
+
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
             raise gitrepo.GitError("fatal: not a git repository")
@@ -47,8 +51,9 @@ def _build(monkeypatch: pytest.MonkeyPatch, *, git_ok: bool, changed: list[str])
     async def call(*a: Any, **kw: Any) -> Any:
         return None
 
-    asyncio.run(
-        rbb.build_for_merge(
+    async def build() -> tuple[dict[str, Any], list[str]]:
+        degradations.begin()
+        payload = await rbb.build_for_merge(
             repo,
             "acme",
             "code-widgets",
@@ -59,23 +64,64 @@ def _build(monkeypatch: pytest.MonkeyPatch, *, git_ok: bool, changed: list[str])
             changed_paths=changed,
             call=call,
         )
-    )
-    return repo
+        return payload, degradations.current()
+
+    payload, notes = asyncio.run(build())
+    return repo, payload, notes
 
 
 def test_a_brief_without_its_diff_is_served_unstored(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _build(monkeypatch, git_ok=False, changed=["src/a.cpp"]).inserted == []
+    """It says so: `stored: false`, and `degraded` names the unread diff."""
+    repo, payload, notes = _build(monkeypatch, git_ok=False, changed=["src/a.cpp"])
+    assert repo.inserted == [] and payload["stored"] is False
+    assert notes == ["git_mirror: diff_unread (GitError)"]
 
 
 def test_a_brief_with_its_diff_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
-    [(table, _)] = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"]).inserted
-    assert table == "code_review_briefs"
+    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"])
+    [(table, _)] = repo.inserted
+    assert table == "code_review_briefs" and "stored" not in payload and notes == []
 
 
 def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert len(_build(monkeypatch, git_ok=False, changed=[]).inserted) == 1
+    repo, _, notes = _build(monkeypatch, git_ok=False, changed=[])
+    assert len(repo.inserted) == 1 and notes == []
+
+
+def test_an_open_brief_whose_diff_failed_names_it_and_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run(git_dir: str, *args: str) -> str:
+        raise gitrepo.GitError("fatal: bad revision")
+
+    async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
+        return {"pr_number": inp.pr_number, "merge_sha": "", "sections": {}}
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    monkeypatch.setattr(rbb, "build_brief", build_brief)
+    repo = _Repo()
+
+    async def build() -> tuple[dict[str, Any], list[str]]:
+        degradations.begin()
+        payload = await rbb.build_for_open(
+            repo,
+            "acme",
+            "code-widgets",
+            git_dir="/x",
+            pr_number=8,
+            title="t",
+            head_sha="h" * 40,
+            base_sha="b" * 40,
+            changed_paths=["a.cpp"],
+            call=_none,
+        )
+        return payload, degradations.current()
+
+    payload, notes = asyncio.run(build())
+    assert repo.inserted == [] and payload["stored"] is False
+    assert notes == ["git_mirror: diff_unread (GitError)"]
 
 
 def _noting_build(monkeypatch: pytest.MonkeyPatch, *, noting: set[int]) -> None:
