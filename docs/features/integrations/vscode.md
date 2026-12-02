@@ -160,8 +160,9 @@ it.
 
 ## Verify the connection
 
-In a chat with **Copilot** as the **Session Target** and **Agent** selected in the agent
-picker (the read-only **Ask** agent cannot call the write tools in step 3):
+In a chat with **Copilot** as the **Session Target** and **Agent** selected in the
+[agent picker](https://code.visualstudio.com/docs/agents/run/agent-harnesses#_choose-a-built-in-agent)
+(the read-only **Ask** agent cannot call the write tools in step 3):
 
 1. Run **Chat: Open Customizations**, open **MCP Servers** and select the `loom` entry.
    Check that the URL points to your Loom server and that the entry comes from the

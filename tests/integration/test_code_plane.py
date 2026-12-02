@@ -659,6 +659,58 @@ async def test_edit_context_batches_definitions_and_their_tests(code_env, monkey
         await handle_code_edit_context(query.model_copy(update={"name": names[0]}))
 
 
+async def test_edit_context_batch_places_a_method_two_classes_define(code_env, monkeypatch) -> None:
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = (
+        b"class Reader:\n    def load(self):\n        return 'reader'\n\n\n"
+        b"def open_reader():\n    return Reader()\n"
+    )
+    cache = b"class Cache:\n    def load(self):\n        return 'cache'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    await _ingest(repo, org, ns, source=cache, path="lib/cache.py")
+    query = CodeEditContextInput(
+        org=org, namespace=ns, names=["load", "open_reader"], include_lessons=False
+    )
+
+    placed = await handle_code_edit_context(query)
+    assert [unit.symbol for unit in placed.definitions] == [
+        "pkg.io.reader::Reader::load",
+        "pkg.io.reader::open_reader",
+    ]
+    assert placed.definitions[0].body.strip() == "def load(self):\n        return 'reader'"
+    load = placed.edit_targets[0]
+    assert (load.status, load.definition_indices, load.picked_by) == ("resolved", [0], "same_file")
+    assert load.candidates == [
+        {"path": "lib/cache.py", "qualified_name": "lib.cache::Cache::load", "start_line": 2}
+    ]
+    assert "picked_by" not in placed.edit_targets[1].model_dump()
+
+    (other,) = load.candidates
+    asked = await handle_code_edit_context(
+        query.model_copy(update={"names": [f"{other['path']}:{other['start_line']}"]})
+    )
+    assert asked.definitions[0].body.strip() == "def load(self):\n        return 'cache'"
+
+    for unplaced in (
+        query.model_copy(update={"names": ["load"]}),
+        query.model_copy(update={"names": [], "name": "load"}),
+    ):
+        every = await handle_code_edit_context(unplaced)
+        assert {unit.symbol for unit in every.definitions} == {
+            "pkg.io.reader::Reader::load",
+            "lib.cache::Cache::load",
+        }
+        assert not every.candidates
+        assert all(not target.candidates for target in every.edit_targets)
+
+
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     code_env, monkeypatch
 ) -> None:

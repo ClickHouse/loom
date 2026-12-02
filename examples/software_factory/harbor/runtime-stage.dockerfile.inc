@@ -1,5 +1,4 @@
-ARG LOCAL_MODELS_IMAGE
-FROM ${LOCAL_MODELS_IMAGE}
+FROM local-models AS factory-runtime
 RUN git --version && /usr/local/bin/python -c "import ctypes; ctypes.CDLL('libgomp.so.1')" \
     && git config --system safe.directory '*'
 WORKDIR /app

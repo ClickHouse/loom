@@ -7,6 +7,8 @@ import { SourceDetailsDialog } from "./SourceDetailsDialog";
 const DETAIL: KnowledgeSourceDetail = {
   name: "design-docs",
   kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
   config: { folder_ids: ["abc", "def"] },
   created_by: "alice",
   created_at: "",
@@ -40,6 +42,60 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("http_403")).toBeInTheDocument();
     expect(screen.getByText("Runbook")).toBeInTheDocument();
     expect(screen.getByText("Sync failed")).toBeInTheDocument();
+  });
+
+  it("shows another person's connected source's hidden details as not available", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      credential_mode: "connected",
+      access: "mirrored",
+      owned_by_caller: false,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
+    expect(screen.getAllByText("Not available to you")).toHaveLength(3);
+    expect(screen.queryByText("Never synced")).toBeNull();
+    expect(screen.queryByText("No document yet.")).toBeNull();
+  });
+
+  it("shows a crawl source's withheld details as not available, not as never synced", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      credential_mode: "crawl",
+      access: "mirrored",
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
+    expect(screen.getAllByText("Not available to you")).toHaveLength(3);
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("tells an owner the server could not verify their access", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      credential_mode: "connected",
+      access: "mirrored",
+      owned_by_caller: true,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText("Your access to this source could not be verified.")).toBeInTheDocument();
+    expect(screen.getAllByText("Your access to this source could not be verified")).toHaveLength(3);
+    expect(screen.queryByText("Not available to you")).toBeNull();
   });
 
   it("words the last turn as the source row does, and shows an ok turn's note as a note", async () => {
@@ -93,5 +149,15 @@ describe("SourceDetailsDialog", () => {
     render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
     expect(await screen.findByText("123456789")).toBeInTheDocument();
     expect(screen.getByText("zoom")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["mirrored", "Provider access must be verified for each reader. Unverified access stays hidden."],
+    ["namespace", "Everyone who can read this destination can read the imported content."],
+    ["delegated", "This server stores an access mode this dashboard does not know."],
+  ] as const)("shows the stored %s access mode without promising a provider check", async (access, text) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, access });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText(text)).toBeInTheDocument();
   });
 });
