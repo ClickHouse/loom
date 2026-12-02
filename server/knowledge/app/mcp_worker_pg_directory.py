@@ -6,8 +6,6 @@ import asyncio
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-import asyncpg
-
 from server.knowledge.app.mcp_worker_authority import CurrentConnection, ReaderEnrollment
 from server.knowledge.app.mcp_worker_protected import Deliver, LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
@@ -16,6 +14,7 @@ from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerMo
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 from server.knowledge.store import pg_mcp_worker_readers as readers
+from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.knowledge.store.sources import get_source
 
 if TYPE_CHECKING:
@@ -121,7 +120,7 @@ async def fence_live_delivery(
                 )
             ):
                 raise WorkerReadRefused("denied")
-        except asyncpg.LockNotAvailableError:
+        except WorkerRowBusy:
             # A row a writer holds refuses NOWAIT: the frame is withheld, not an outage.
             raise WorkerReadRefused("denied") from None
         if asyncio.get_running_loop().time() >= deadline:

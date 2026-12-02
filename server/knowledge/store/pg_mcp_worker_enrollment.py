@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.knowledge.store.pg_worker_row_lock import fetchrow_for_share
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -237,10 +238,10 @@ async def reader_account_on(
 ) -> tuple[str, AccountState] | None:
     if lock:
         _require_transaction(conn)
-    query = _CURRENT_READER + " FOR SHARE NOWAIT" if lock else _CURRENT_READER
-    return _reader_account(
-        await conn.fetchrow(query, org, namespace, owner, worker_id, connection_id)
-    )
+    args = (org, namespace, owner, worker_id, connection_id)
+    if lock:
+        return _reader_account(await fetchrow_for_share(conn, _CURRENT_READER, *args))
+    return _reader_account(await conn.fetchrow(_CURRENT_READER, *args))
 
 
 def _reader_account(row: Record | None) -> tuple[str, AccountState] | None:

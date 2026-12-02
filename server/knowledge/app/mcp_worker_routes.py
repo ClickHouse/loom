@@ -40,7 +40,6 @@ class WorkerProfile:
             and _DIGEST.fullmatch(self.digest)
             and self.modes
             and self.modes <= _MODES
-            and type(self.team_access) is bool
         ):
             raise ValueError("invalid source worker profile")
 
@@ -58,7 +57,6 @@ class WorkerRoute:
     def __post_init__(self) -> None:
         if not (
             self.worker_id.int
-            and isinstance(self.tls, ssl.SSLContext)
             and self.tls.check_hostname
             and self.tls.verify_mode == ssl.CERT_REQUIRED
             and self.issuer.isascii()
@@ -88,7 +86,6 @@ class WorkerRoutes:
 @asynccontextmanager
 async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[WorkerRoutes]:
     """Create one bounded client pool per configured worker and close them on shutdown."""
-    # A worker appears once.
     if len({route.worker_id for route in routes}) != len(routes):
         raise ValueError("duplicate source worker id")
     async with AsyncExitStack() as stack:

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.knowledge.store.pg_worker_row_lock import fetchrow_for_share
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -82,8 +83,9 @@ async def current_on(
     if lock and not conn.is_in_transaction():
         raise RuntimeError("worker approval lock requires an authority transaction")
     # Like the account and link rows: a change in progress withholds the frame at once.
-    query = _CURRENT + " FOR SHARE NOWAIT" if lock else _CURRENT
-    return _result(await conn.fetchrow(query, *key.arguments()))
+    if lock:
+        return _result(await fetchrow_for_share(conn, _CURRENT, *key.arguments()))
+    return _result(await conn.fetchrow(_CURRENT, *key.arguments()))
 
 
 async def current_generation(

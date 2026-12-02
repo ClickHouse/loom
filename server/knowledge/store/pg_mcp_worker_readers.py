@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from server.core import pg
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
+from server.knowledge.store.pg_worker_row_lock import fetchrow_for_share
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -73,8 +74,9 @@ async def current(key: LinkKey) -> Link | None:
 async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> Link | None:
     if lock and not conn.is_in_transaction():
         raise RuntimeError("source reader lock requires an authority transaction")
-    query = _GET + " FOR SHARE NOWAIT" if lock else _GET
-    return _link(await conn.fetchrow(query, *key.parameters()))
+    if lock:
+        return _link(await fetchrow_for_share(conn, _GET, *key.parameters()))
+    return _link(await conn.fetchrow(_GET, *key.parameters()))
 
 
 def _link(row: Record | None) -> Link | None:

@@ -104,12 +104,10 @@ async def test_a_source_change_seen_under_the_source_lock_withholds_the_frame(au
 @pytest.mark.asyncio
 @pytest.mark.parametrize("busy", ["approval", "link", "account"])
 async def test_a_busy_locked_row_withholds_the_frame(authority, busy):
-    import asyncpg
+    from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 
     _, approve, link, account, deliver = authority
-    {"approval": approve, "link": link, "account": account}[
-        busy
-    ].side_effect = asyncpg.LockNotAvailableError("synthetic lock not available")
+    {"approval": approve, "link": link, "account": account}[busy].side_effect = WorkerRowBusy
     with pytest.raises(WorkerReadRefused, match="^denied$"):
         await directory.fence_live_delivery(
             _SCOPE, deliver, asyncio.get_running_loop().time() + 2, recheck
