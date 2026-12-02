@@ -49,7 +49,8 @@ async def _catalog(ch, conn):
             "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}",
             {"db": row["database"], "table": row["name"]},
         )
-        counts[name] = int(count["n"])
+        if name != _MARKED:
+            counts[name] = int(count["n"])
     relations = await conn.fetch(
         "SELECT n.nspname, c.relname FROM pg_class c "
         "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -66,11 +67,19 @@ async def _catalog(ch, conn):
     return counts, pg_counts
 
 
-# Tables a refreshable view may append to once, at creation, before migration 106 pauses
-# it; they then hold still (cell_scan.LOG_TABLES lists the same views).
-_REFRESHED = frozenset(
-    {"loom.agent_cost_rollup_daily", "loom.subject_last_seen", "loom_telemetry.sli_minute"}
-)
+# Its refresh writes an empty watermark row every minute even on an empty store, and
+# merges drop them, so its count never holds still; `_only_markers` checks it instead.
+_MARKED = "loom_telemetry.sli_minute"
+
+
+async def _only_markers(ch):
+    """The SLI table holds only its refresh's watermark rows: no request was counted."""
+    row = await ch.query_one(
+        "SELECT count() AS n FROM {db:Identifier}.sli_minute "
+        "WHERE slo_class != '' OR requests != 0",
+        {"db": ch_names.telemetry_database()},
+    )
+    assert int(row["n"]) == 0
 
 
 def _only_counts(counts, permitted):
@@ -149,7 +158,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
     ch = None
     conn = None
     previous_deployment = cell.deployment_id()
-    fixed_ch = {"loom._migrations", "loom.storage_authority"} | _REFRESHED
+    fixed_ch = {"loom._migrations", "loom.storage_authority"}
     fixed_pg = {"loom.pg_migrations", "loom.authority"}
     home = tmp_path / "native-bootstrap"
     home.mkdir(mode=0o700)
@@ -205,7 +214,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         await ch.connect()
         conn = await asyncpg.connect(dsn)
         before_ch, before_pg = await _catalog(ch, conn)
-        _only_counts(before_ch, {"loom._migrations"} | _REFRESHED)
+        _only_counts(before_ch, {"loom._migrations"})
         _only_counts(before_pg, {"loom.pg_migrations"})
         assert before_pg["loom.pg_migrations"] > 0
         # This is the ordinary initializer, not hand-inserted authority or cell state.
@@ -226,7 +235,8 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             (row["pid"], row["backend_start"])
             for row in await conn.fetch(
                 "SELECT pid, backend_start FROM pg_stat_activity "
-                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                "AND backend_type = 'client backend'"
             )
         }
         proofs = []
@@ -245,10 +255,12 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             (row["pid"], row["backend_start"])
             for row in await conn.fetch(
                 "SELECT pid, backend_start FROM pg_stat_activity "
-                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                "AND backend_type = 'client backend'"
             )
         } <= backend_births
         final_ch, final_pg = await _catalog(ch, conn)
+        await _only_markers(ch)
         assert final_ch.keys() == baseline_ch.keys() and final_pg.keys() == baseline_pg.keys()
         _only_counts(
             final_ch,
@@ -342,7 +354,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             "pg_counts": final_pg,
         }
         encoded = json.dumps(receipt, indent=2) + "\n"
-        (home / "write-census.json").write_text(encoded)
         if evidence := os.environ.get("NATIVE_BOT_BOOTSTRAP_CENSUS"):
             await asyncio.to_thread(Path(evidence).write_text, encoded)
     finally:
