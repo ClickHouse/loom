@@ -7499,6 +7499,15 @@ impl CodeBlameRangeInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeCalibrateOutputProbeSource {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "fixture")]
+    Fixture,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeCalibrateOutput {
@@ -7508,6 +7517,8 @@ pub struct CodeCalibrateOutput {
     pub embedder_model: String,
     pub positives: Integer,
     pub distractors: Integer,
+    pub probe_source: CodeCalibrateOutputProbeSource,
+    pub strata: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -218,6 +218,13 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
     monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", Asymmetric)
     monkeypatch.setattr(admin, "_PROBES_PATH", corpus)
+
+    class NoDocumentedUnits:
+        async def calibration_units(self, *args, **kwargs):
+            return [], []
+
+    # a namespace with no documented functions is calibrated on the fixed corpus
+    monkeypatch.setattr(admin, "CodeRepo", NoDocumentedUnits)
     monkeypatch.setattr(admin, "require_code_intel", lambda: None)
     monkeypatch.setattr(admin, "resolve_code_identity", lambda *args: ("org", "team"))
     result = await admin.handle_code_calibrate(CodeCalibrateInput())

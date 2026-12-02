@@ -6,6 +6,7 @@ code.calibrate.
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -156,7 +157,12 @@ class CodeCalibrateOutput(BaseModel):
     rerank_skip_above: float
     # The embedding model the probes ran against; the calibration applies to it.
     embedder_model: str
-    # Query/positive pairs read from the probe corpus.
+    # Query/positive pairs the thresholds were derived from.
     positives: int
-    # Query/distractor pairs read from the probe corpus.
+    # Query/distractor pairs the thresholds were derived from.
     distractors: int
+    # Where the probes came from: `namespace` (its own documented functions) or
+    # `fixture` (the fixed corpus, for a namespace with too few documented functions).
+    probe_source: Literal["namespace", "fixture"]
+    # Language-and-directory strata the namespace probes were drawn from; 0 for the fixture.
+    strata: int

@@ -268,6 +268,59 @@ class SearchMixin(CodeRepoBase):
         )
         return _nearest_first(rows, "path")
 
+    async def calibration_units(
+        self, org: str, ns: str, model: str, *, documented: int, pool: int
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """(documented units, pool) for `code.calibrate`'s probes: up to `documented` live
+        function chunks whose unit has a doc comment, each with that comment, and up to
+        `pool` live function chunks of any kind. Both are read in a hash order of their
+        ids, so a rerun on an unchanged index reads the same rows."""
+        from server.core.vectors.code_tables import code_vector_table
+
+        table = code_vector_table(model)
+        docs = await self._ch.query_all(
+            """
+            SELECT symbol_id, any(doc_comment) AS doc_comment
+            FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
+            GROUP BY symbol_id
+            ORDER BY cityHash64(symbol_id)
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "limit": documented},
+        )
+        doc_of = {str(r["symbol_id"]): str(r["doc_comment"]) for r in docs}
+        chunk_filter = f"""
+            FROM {table} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND embedding_dim > 0
+              AND tombstoned_at IS NULL AND kind = 'function' AND context_text != ''
+        """
+        units: list[dict[str, Any]] = []
+        if doc_of:
+            rows = await self._ch.query_all(
+                f"""
+                SELECT path, context_text, symbol_ids {chunk_filter}
+                  AND hasAny(symbol_ids, {{ids:Array(String)}})
+                ORDER BY cityHash64(chunk_id)
+                LIMIT {{limit:UInt32}}
+                """,
+                {"org": org, "ns": ns, "model": model, "ids": list(doc_of), "limit": documented},
+            )
+            for r in rows:
+                doc = next((doc_of[s] for s in r["symbol_ids"] if s in doc_of), "")
+                units.append({"path": r["path"], "context_text": r["context_text"], "doc": doc})
+        others = await self._ch.query_all(
+            f"""
+            SELECT path, context_text {chunk_filter}
+            ORDER BY cityHash64(chunk_id)
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "model": model, "limit": pool},
+        )
+        return units, [{"path": r["path"], "context_text": r["context_text"]} for r in others]
+
     async def vector_search_chunks(
         self,
         org: str,

@@ -1811,6 +1811,10 @@ class CodeSettings(BaseModel):
     # `retrieval_confidence`: it blends the top cosine, its margin over the second
     # hit, route agreement and the pool size. The deployment sets 0.30.
     code_search_abstain_confidence_below: float = 0.35
+    # Query/answer probes `code.calibrate` samples from a namespace's documented
+    # functions. Each costs three embeddings (query, unit, distractor) and no LLM call;
+    # a namespace with fewer than 20 usable probes is calibrated on the fixed corpus.
+    code_calibrate_probes: int = 200
     # The `retrieval_confidence` from which a code.search result reads
     # `retrieval_risk` "medium"; below it the result reads "high". In the measurement
     # behind the default about half of the prompts sent to another repository's index

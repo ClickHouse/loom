@@ -394,9 +394,18 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 Then:
 
 - `POST /v1/code.calibrate` (`ADMIN`) derives the code index's abstention thresholds, and
-  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from
-  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image). Run it for
-  every code namespace, and again after a change of embedding model. A namespace
+  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from the
+  namespace's own code. It samples up to `LOOM_CODE_CALIBRATE_PROBES` (200) documented
+  functions across the namespace's languages and directories. Each probe embeds the first
+  paragraph of the function's doc comment as the query against the function without that
+  comment, and against a function from another directory. A namespace with fewer than 20
+  usable documented functions is calibrated on
+  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image) instead;
+  `probe_source` in the reply says which. The abstain threshold is at most the probes'
+  10th-percentile query-to-function cosine: functions of one repository share its
+  vocabulary, so an unrelated one scores close to the right one, and the distractor
+  percentile alone would abstain on many right answers. Run it for every code namespace,
+  and again after a change of embedding model. A namespace
   without its own calibration (`calibration.get` reads `source: cluster`) reads code
   on the embedder's boot calibration, which is derived from prose. On an embedding
   model that scores a right code hit lower than a right prose answer, answerable

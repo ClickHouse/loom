@@ -1,0 +1,274 @@
+"""code.calibrate's probes come from the namespace's own documented units."""
+
+from __future__ import annotations
+
+import json
+import math
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.code.domain.calibration_probes import (
+    Unit,
+    probe_query,
+    sample_probes,
+    stratum,
+    without_doc,
+)
+
+
+def test_probe_query_reads_the_first_paragraph_of_a_python_docstring() -> None:
+    doc = "Apply repetition penalties to the logits.\n\n    Args:\n        logits: scores"
+    assert probe_query(doc) == "Apply repetition penalties to the logits."
+
+
+def test_probe_query_strips_cpp_comment_leaders_and_brief_tags() -> None:
+    doc = "/**\n * @brief Batch version of swap_blocks: copies N independent\n *        triples in one call.\n *\n * Thin wrapper.\n */"
+    assert (
+        probe_query(doc)
+        == "Batch version of swap_blocks: copies N independent triples in one call."
+    )
+    assert probe_query(
+        "// Floats ordered as unsigned integers, so a larger float\n// gives a larger key."
+    ) == ("Floats ordered as unsigned integers, so a larger float gives a larger key.")
+
+
+def test_probe_query_refuses_what_does_not_describe_the_unit() -> None:
+    assert probe_query("Returns the size.") == ""  # too short to read as a question
+    assert probe_query("TODO: split this function into two parts") == ""
+    assert probe_query("// namespace vllm\n// taken from\n// https://github.com/x/y/blob/z") == ""
+    assert probe_query("@param a the first operand of it") == ""
+    # a namespace-closing comment above the function's own is not part of the query
+    assert probe_query("// namespace\n// Conv stage of the linear attention path.") == (
+        "Conv stage of the linear attention path."
+    )
+
+
+def test_probe_query_cuts_a_long_paragraph_to_a_sentence_of_words() -> None:
+    assert len(probe_query(" ".join(["word"] * 80)).split()) == 32
+
+
+def test_without_doc_removes_the_query_from_its_positive() -> None:
+    doc = "Compute the RMS norm of each row in place."
+    text = (
+        "csrc/norm.py · csrc\nnorm::rms(x)\n---\n"
+        'def rms(x):\n    """Compute the RMS norm of each row in place."""\n    return x / x.norm()\n'
+    )
+    stripped = without_doc(text, doc)
+    assert "Compute the RMS norm" not in stripped
+    assert stripped.startswith("csrc/norm.py · csrc\nnorm::rms(x)\n---\ndef rms(x):")
+    assert "return x / x.norm()" in stripped
+
+
+def test_without_doc_removes_a_multi_line_cpp_comment() -> None:
+    doc = "// Load elements and compute\n// the sum of squares."
+    text = "a.cpp · a.cpp\nf()\n---\n// Load elements and compute\n// the sum of squares.\nvoid f() {}\n"
+    assert without_doc(text, doc) == "a.cpp · a.cpp\nf()\n---\nvoid f() {}"
+
+
+def test_without_doc_removes_every_copy_of_a_multi_paragraph_docstring() -> None:
+    # The chunk carries the docstring ahead of the declaration and inside it.
+    doc = "Get the port from the environment.\n\n    Returns:\n        The port, or None."
+    text = (
+        "tools/envs.py · tools\nenvs::port()\n---\n"
+        "Get the port from the environment.\n\n    Returns:\n        The port, or None.\n"
+        'def port():\n    """Get the port from the environment.\n\n    Returns:\n'
+        '        The port, or None.\n    """\n    return 1\n'
+    )
+    stripped = without_doc(text, doc)
+    assert "Get the port" not in stripped
+    assert "The port, or None" not in stripped
+    assert stripped.endswith("def port():\n    return 1")
+
+
+def test_without_doc_ignores_comment_lines_without_words() -> None:
+    doc = "#\n# Determine the number of compile jobs.\n#"
+    text = "setup.py · setup.py\njobs()\n---\n#\n# Determine the number of compile jobs.\n#\n    def jobs(self):\n        # keep\n"
+    stripped = without_doc(text, doc)
+    assert "Determine" not in stripped
+    assert "# keep" in stripped
+
+
+def _unit(path: str, n: int) -> Unit:
+    return Unit(
+        path=path,
+        context_text=f'{path} · x\nf{n}()\n---\ndef f{n}():\n    """Describe unit number {n} of {path} well."""\n',
+        doc_comment=f"Describe unit number {n} of {path} well.",
+    )
+
+
+def test_sample_probes_spreads_across_strata_and_skips_tests() -> None:
+    units = [_unit(f"src/big/m{i}.py", i) for i in range(50)]
+    units += [_unit("src/small/one.py", 99), _unit("csrc/kern/k.cpp", 98)]
+    units += [_unit("tests/test_big.py", 97)]
+    probes = sample_probes("ns", units, units, size=6)
+    paths = {p for q, p in probes.positives}
+    assert len(probes.positives) == 6
+    assert probes.strata == 3
+    assert any("src/small/one.py" in p for p in paths)
+    assert any("csrc/kern/k.cpp" in p for p in paths)
+    assert not any("tests/test_big.py" in p for p in paths)
+    assert all(q not in p for q, p in probes.positives)
+
+
+def test_sample_probes_draws_each_distractor_from_another_stratum() -> None:
+    units = [_unit("src/a/x.py", 1), _unit("src/a/y.py", 2)]
+    pool = [*units, _unit("lib/b/z.py", 3)]
+    probes = sample_probes("ns", units, pool, size=2)
+    assert len(probes.distractors) == 2
+    assert all(d.startswith("lib/b/z.py") for _, d in probes.distractors)
+
+
+def test_sample_probes_is_stable_per_namespace() -> None:
+    units = [_unit(f"src/d{i % 7}/m{i}.py", i) for i in range(200)]
+    assert sample_probes("ns", units, units, size=20) == sample_probes("ns", units, units, size=20)
+
+
+def test_stratum_is_language_and_component() -> None:
+    assert stratum("csrc/moe/kernels/topk.cpp") == (".cpp", "csrc/moe")
+    assert stratum("setup.py") == (".py", "")
+
+
+def _vec(cosine: float) -> list[float]:
+    # a unit vector at `cosine` to the query vector [1, 0, 0]
+    return [cosine, math.sqrt(1.0 - cosine * cosine), 0.0]
+
+
+class _Embedder:
+    """Queries embed to [1, 0, 0]; a namespace unit (`src/`) sits at `answer` to them,
+    anything else at `other`."""
+
+    model_name = "probe-test-embedder"
+    answer, other = 0.7, 0.2
+
+    async def embed(self, text: str) -> list[float]:
+        return [1.0, 0.0, 0.0]
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [_vec(self.answer if t.startswith("src/") else self.other) for t in texts]
+
+
+def _documented(n: int) -> list[dict[str, str]]:
+    return [
+        {
+            "path": f"src/d{i % 4}/m{i}.py",
+            "context_text": (
+                f"src/d{i % 4}/m{i}.py · src/d{i % 4}\nm{i}::weight()\n---\n"
+                f'def weight():\n    """Return the total weight of bucket {i} now."""\n'
+            ),
+            "doc": f"Return the total weight of bucket {i} now.",
+        }
+        for i in range(n)
+    ]
+
+
+def _pool(n: int) -> list[dict[str, str]]:
+    return [
+        {"path": f"lib/p{i}.cpp", "context_text": f"lib/p{i}.cpp · lib\ng{i}()"} for i in range(n)
+    ]
+
+
+def _calibrate_with(monkeypatch, documented, pool, *, size=24):
+    from server.code.app import admin
+    from server.settings import settings
+
+    reads: list[tuple[str, str, str, int, int]] = []
+
+    class Repo:
+        async def calibration_units(self, org, ns, model, *, documented: int, pool: int):
+            reads.append((org, ns, model, documented, pool))
+            return documented_rows, pool_rows
+
+    documented_rows, pool_rows = documented, pool
+    insert = AsyncMock()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Embedder)
+    monkeypatch.setattr(admin, "CodeRepo", Repo)
+    monkeypatch.setattr(admin, "require_code_intel", lambda: None)
+    monkeypatch.setattr(admin, "resolve_code_identity", lambda *args: ("org", "team"))
+    monkeypatch.setattr(settings, "code_calibrate_probes", size)
+    return admin, reads, insert
+
+
+async def test_code_calibrate_samples_the_namespace(monkeypatch, tmp_path) -> None:
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    admin, reads, insert = _calibrate_with(monkeypatch, _documented(40), _pool(40))
+    # the fixed corpus is not read when the namespace has enough probes
+    monkeypatch.setattr(admin, "_PROBES_PATH", tmp_path / "absent.jsonl")
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert reads == [("org", "team", "probe-test-embedder", 120, 120)]
+    assert (result.probe_source, result.positives, result.distractors) == ("namespace", 24, 24)
+    assert result.strata == 4
+    # distractors at 0.2: noise floor 0.22, abstain 0.27; positives at 0.7
+    assert result.noise_floor == pytest.approx(0.22)
+    assert result.abstain_threshold == pytest.approx(0.27)
+    assert result.rerank_skip_above == pytest.approx(0.7)
+    row = insert.call_args.args[1][0]
+    assert (row["org"], row["namespace"], row["distractor_pairs_n"]) == ("org", "team", 24)
+
+
+async def test_code_calibrate_abstains_on_at_most_a_tenth_of_the_namespaces_answers(
+    monkeypatch,
+) -> None:
+    """Units of one repository share its vocabulary, so an unrelated unit can score
+    close to the right one. The abstain threshold then stays at the answers' 10th
+    percentile instead of rising above most of them."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    admin, _, _ = _calibrate_with(monkeypatch, _documented(40), _pool(40))
+    monkeypatch.setattr(_Embedder, "answer", 0.55)
+    monkeypatch.setattr(_Embedder, "other", 0.52)
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    # distractor p90 0.52 alone would put abstain at 0.59, above every answer
+    assert result.abstain_threshold == pytest.approx(0.55)
+    assert result.noise_floor == pytest.approx(0.50)
+    assert result.noise_floor <= result.abstain_threshold <= result.rerank_skip_above
+
+
+async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
+    monkeypatch, tmp_path
+) -> None:
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    admin, _, _ = _calibrate_with(monkeypatch, _documented(5), _pool(40))
+    corpus = tmp_path / "probes.jsonl"
+    corpus.write_text(
+        "\n".join(
+            json.dumps({"query": f"q{i}", "positive": f"src/c{i}", "distractor": f"x{i}"})
+            for i in range(6)
+        )
+    )
+    monkeypatch.setattr(admin, "_PROBES_PATH", corpus)
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
+    assert result.strata == 0
+
+
+async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment() -> None:
+    from server.code.store.index import CodeRepo
+    from tests.unit.ch_fake import RecordingCH
+
+    text = "a/x.py · a\nf()\n---\ndef f():\n    pass\n"
+    ch = RecordingCH()
+    ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "doc_comment": "Sum each row."}])
+    ch.on(
+        "hasAny(symbol_ids", [{"path": "a/x.py", "context_text": text, "symbol_ids": ["s0", "s1"]}]
+    )
+    ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
+    units, pool = await CodeRepo(ch).calibration_units("org", "ns", "m", documented=10, pool=7)
+    assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row."}]
+    assert pool == [{"path": "b/y.py", "context_text": "b"}]
+    docs, chunks, others = ch.calls
+    assert docs.params == {"org": "org", "ns": "ns", "limit": 10}
+    assert (chunks.params["ids"], chunks.params["model"], chunks.params["limit"]) == (
+        ["s1"],
+        "m",
+        10,
+    )
+    assert (others.params["model"], others.params["limit"]) == ("m", 7)
+    for read in (chunks, others):
+        assert "kind = 'function'" in read.sql
+        assert "tombstoned_at IS NULL" in read.sql
+        assert "embedding_dim > 0" in read.sql
