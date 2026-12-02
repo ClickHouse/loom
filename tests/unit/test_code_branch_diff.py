@@ -53,6 +53,38 @@ class FakeRepo:
         self.state: dict[str, dict[str, str]] = {}
         self.fp_models: set[str] = set()
         self.reads: list[str] = []
+        # a write clock: the version `git_head` was set at, and each row write as
+        # (path, indexed commit, version), per namespace
+        self.clock = 0
+        self.head_set_at: dict[str, int] = {}
+        self.row_writes: dict[str, list[tuple[str, str, int]]] = {}
+
+    def tick(self) -> int:
+        self.clock += 1
+        return self.clock
+
+    def write_files(self, ns: str, files: dict[str, tuple[str, str] | None], commit: str):
+        """An ingest's rows: a file row per path (None tombstones it) at `commit`."""
+        for path, value in files.items():
+            if value is None:
+                self.files[ns].pop(path, None)
+            else:
+                self.files[ns][path] = value
+            self.row_writes.setdefault(ns, []).append((path, commit, self.tick()))
+
+    def set_state(self, ns: str, key: str, value: str) -> None:
+        if key == "git_head":
+            self.heads[ns] = value
+            self.head_set_at[ns] = self.tick()
+        else:
+            self.state.setdefault(ns, {})[key] = value
+
+    async def rows_after_head(self, org, ns, head, prefix=""):
+        self.reads.append(f"rows:{ns}")
+        return any(
+            path.startswith(prefix) and commit != head and at > self.head_set_at.get(ns, 0)
+            for path, commit, at in self.row_writes.get(ns, [])
+        )
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert key == "git_head"
@@ -407,6 +439,127 @@ async def test_cleared_cursors_leave_the_pair_stable(world) -> None:
     assert out.heads_stable
 
 
+class PreviousBuild:
+    """One commit ingested the way the build before the publish fence ran it
+    (`CommitStream.step` and `_ingest_commit_files` there): each round's rows, then the
+    slice cursor only when rounds are left, so a one-round commit never writes one; at
+    the end the cursor is cleared when one was written, and then `git_head` moves."""
+
+    def __init__(self, fake: FakeRepo, ns: str, sha: str, rounds: list[dict]) -> None:
+        from server.code.app.index.pass_stream import SLICE_KEY
+
+        self.fake, self.ns, self.sha, self.rounds = fake, ns, sha, rounds
+        self.key, self.base, self.wrote = SLICE_KEY, fake.heads[ns], False
+
+    def round(self, i: int) -> None:
+        self.fake.write_files(self.ns, self.rounds[i], self.sha)
+        if i + 1 < len(self.rounds):
+            self.fake.set_state(self.ns, self.key, f"{self.base}..{self.sha}:{i + 1}")
+            self.wrote = True
+
+    def clear_cursor(self) -> None:
+        if self.wrote:
+            self.fake.set_state(self.ns, self.key, "")
+
+    def move_head(self) -> None:
+        self.fake.set_state(self.ns, "git_head", self.sha)
+
+
+@pytest.mark.asyncio
+async def test_a_previous_build_one_round_commit_is_not_a_stable_diff(world) -> None:
+    """A worker on the previous build wrote FEATURE's next commit in one round: no slice
+    cursor, `git_head` still at the commit before, the rows already holding the new one."""
+    fake, _ = world
+    old = PreviousBuild(fake, FEATURE, "e" * 40, [{"half.py": blob("half")}])
+    old.round(0)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "half.py" in out.files_added
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_previous_build_cursor_cleared_before_git_head_is_not_a_stable_diff(
+    world,
+) -> None:
+    """The previous build cleared the slice cursor of a two-round commit before it moved
+    `git_head`: between the two writes neither marks the commit."""
+    fake, _ = world
+    rounds = [{"half.py": blob("half")}, {"old.py": None}]
+    old = PreviousBuild(fake, TRUNK, "e" * 40, rounds)
+    old.round(0)
+    old.round(1)
+    old.clear_cursor()
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == H[TRUNK] and "old.py" not in out.files_removed
+    assert not out.heads_stable
+    old.move_head()
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_read_paused_across_a_previous_build_write_is_flagged(world) -> None:
+    """The read pauses between its manifests and its definitions while a previous-build
+    worker writes the first round of TRUNK's next commit. Both state reads see the same
+    head and no cursor; the rows the read used are newer than that head."""
+    fake, _ = world
+    old = PreviousBuild(fake, TRUNK, "e" * 40, [{"lib.py": blob("lib1")}])
+    original = fake.live_symbols_for_paths
+
+    async def paused(org, ns, paths, tier):
+        if ns == TRUNK and not old.fake.row_writes.get(TRUNK):
+            old.round(0)
+        return await original(org, ns, paths, tier)
+
+    fake.live_symbols_for_paths = paused
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == H[TRUNK] and not fake.state.get(TRUNK)
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_rows_written_at_the_head_itself_leave_the_pair_stable(world) -> None:
+    """A heal after `git_head` moved rewrites rows at that head (the reconcile); a
+    published commit's rows were all written before its head. Neither is unpublished."""
+    fake, _ = world
+    old = PreviousBuild(fake, FEATURE, "e" * 40, [{"half.py": blob("half")}])
+    old.round(0)
+    old.move_head()
+    fake.write_files(FEATURE, {"new.py": blob("new1")}, "e" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_publishing_a_commit_makes_the_overlaps_unstable(world) -> None:
+    from server.code.app.index.pass_stream import SLICE_KEY
+
+    fake, _ = world
+    fake.state[OTHER] = {SLICE_KEY: f"{H[OTHER]}..{'e' * 40}:0"}
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert [o.namespace for o in out.overlaps] == [OTHER]
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_paused_across_a_previous_build_write_is_flagged(world) -> None:
+    """A previous-build worker writes OTHER's next commit while the overlap reads it:
+    the overlap row would name OTHER's old head over rows of the new commit."""
+    fake, _ = world
+    old = PreviousBuild(fake, OTHER, "e" * 40, [{"lib.py": blob("lib3")}])
+    original = fake.live_symbols_for_paths
+
+    async def paused(org, ns, paths, tier):
+        if ns == OTHER and not fake.row_writes.get(OTHER):
+            old.round(0)
+        return await original(org, ns, paths, tier)
+
+    fake.live_symbols_for_paths = paused
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert [o.git_head for o in out.overlaps] == [H[OTHER]]
+    assert not out.heads_stable
+
+
 @pytest.mark.asyncio
 async def test_fingerprints_are_read_under_the_served_embedding_model(world) -> None:
     from server.embedding.embedder import get_embedder
@@ -467,6 +620,7 @@ async def test_overlaps_name_the_other_branches_that_change_the_same_definitions
     ]
     assert overlap.definitions_total == 1
     assert out.overlaps_skipped == []
+    assert out.heads_stable
 
 
 @pytest.mark.asyncio

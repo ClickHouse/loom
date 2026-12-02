@@ -440,6 +440,45 @@ class FilesMixin(CodeRepoBase):
                 out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
         return out
 
+    async def rows_after_head(self, org: str, ns: str, head: str, prefix: str = "") -> bool:
+        """Whether a `code_files` or tree-sitter `code_symbols` row under `prefix`, live or
+        tombstone, was written after `git_head` was set to `head` and for a commit other
+        than `head`: a row of a commit that head does not name yet. Every writer moves
+        `git_head` after a commit's rows, so a published head has none, whichever build
+        wrote them; a heal that rewrites rows at `head` itself is not counted. Versions
+        are the writers' clocks, as every ReplacingMergeTree row of the index is. Two
+        reads: the head's version, then one count over the two (org, namespace, ...) key
+        ranges."""
+        published = await self._ch.query_one(
+            """
+            SELECT max(version) AS v FROM loom.code_index_state
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key = 'git_head' AND state_value = {head:String}
+            """,
+            {"org": org, "ns": ns, "head": head},
+        )
+        row = await self._ch.query_one(
+            """
+            SELECT
+              (SELECT count() FROM loom.code_files
+               WHERE org = {org:String} AND namespace = {ns:String}
+                 AND startsWith(path, {prefix:String})
+                 AND version > {v:UInt64} AND indexed_commit != {head:String})
+              + (SELECT count() FROM loom.code_symbols
+                 WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+                   AND startsWith(path, {prefix:String})
+                   AND version > {v:UInt64} AND indexed_commit != {head:String}) AS n
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "prefix": prefix,
+                "head": head,
+                "v": int((published or {}).get("v") or 0),
+            },
+        )
+        return bool(row and int(row["n"] or 0))
+
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:

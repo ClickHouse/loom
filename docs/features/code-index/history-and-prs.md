@@ -426,8 +426,10 @@ on `against` after the fork. The divergence is read from the git mirror both nam
 share, never cloned or fetched for this: two git reads, each bounded at 2 s. Without that
 mirror on the serving process, with a head the mirror lacks, or when git fails or runs out
 of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a side's
-head moves while the rows are read, `heads_stable` is false and the answer may mix two
-commits of that side.
+head moves while the rows are read, or the side is partway through publishing a commit
+(its rows hold files or definitions of a commit its head does not name yet), `heads_stable`
+is false and the answer may mix two commits of that side. The same holds for the head of
+every overlap row.
 
 Both namespaces are authorized before any read, failing closed: one the caller cannot read
 refuses the call, as in every named fan-out. `overlaps: true` adds the other namespaces of

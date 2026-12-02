@@ -426,6 +426,56 @@ async def test_a_paused_slice_in_the_store_makes_the_pair_unstable(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
+async def test_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The rows a previous-build worker writes for a one-round commit before it moves
+    `git_head`: a file and its definition at the next commit, no slice cursor. The pair
+    is not stable until `git_head` names that commit; rows rewritten at the head itself
+    afterwards (a reconcile heal) leave it stable."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import build_row, version_now
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "unnamed", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "unnamed", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    repo, nxt = CodeRepo(), "e" * 40
+
+    def rows(commit: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        common = {"org": ORG, "namespace": ns["main"], "path": "src/half.py"}
+        return (
+            build_row("code_files", **common, indexed_commit=commit, version=version_now()),
+            build_row(
+                "code_symbols",
+                **common,
+                qualified_name="half",
+                symbol_id="src/half.py:half",
+                name="half",
+                kind="function",
+                indexed_commit=commit,
+                version=version_now(),
+            ),
+        )
+
+    file_row, symbol_row = rows(nxt)
+    await repo.insert_rows("code_symbols", [symbol_row])
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == commits["main"] and not out.heads_stable
+    await repo.insert_rows("code_files", [file_row])
+    out = await handle_code_branch_diff(ask)
+    assert "src/half.py" in out.files_removed and not out.heads_stable
+    await repo.set_state(ORG, ns["main"], "git_head", nxt)
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    await repo.insert_rows("code_files", [rows(nxt)[0]])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+
+
 async def test_chunks_of_another_embedding_model_do_not_change_a_fingerprint(
     ch_client, tmp_path, monkeypatch
 ) -> None:

@@ -1018,6 +1018,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
     side, and the mixed-version gate does not check this rule.
 
+69. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+    N's worker sets the commit's slice cursor before its first row and clears it after
+    `git_head` moves. N-1 sets none for a commit of one round, and clears the cursor
+    before `git_head` moves, so a missing cursor does not show that N-1 has finished. A
+    code-only release keeps the workers on N-1 until it stops (rule 6). N's reader
+    therefore also counts the `code_files` and tree-sitter `code_symbols` rows under the
+    prefix that were written after `git_head` for another commit, whichever build wrote
+    them, and reads them as a publish in progress. N-1 flushes a round's chunk rows
+    before its symbol and file rows. A read that falls wholly between the two can call a
+    body-only change stable until N leads the workers.
+    `tests/unit/test_code_branch_diff.py` replays N-1's write order. The mixed-version
+    gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

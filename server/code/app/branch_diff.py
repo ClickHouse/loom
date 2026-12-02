@@ -7,9 +7,10 @@ compared through the content hashes of the `code_chunks` rows tagged with them. 
 namespace is one branch's indexed head, so the answer says what the two indexes hold, not
 what a merge would do. Both heads are pinned in the answer, and `divergence` gives their
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
-`heads_stable` is false when either head moved during the reads, or when either side was
-partway through publishing a commit, before or after them: its rows may then hold files of
-a commit its `git_head` does not name yet.
+`heads_stable` is false when either head, or the head of an overlap row, moved during the
+reads, when that side was partway through publishing a commit before or after them, or when
+its rows under the prefix hold a file or definition written after its `git_head` for another
+commit: its rows may then hold files of a commit its `git_head` does not name yet.
 
 Both namespaces are authorized before any read (fail closed: one unreadable side refuses
 the call). `overlaps` adds the other namespaces of the repository that Loom itself looks up;
@@ -80,7 +81,7 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         raise ValidationError("code.branch.diff: `against` must name another namespace")
     await authorize(org, [ns, against], op="code.branch.diff")
     repo = CodeRepo()
-    (head_commit, base_commit), publishing = await _published_heads(repo, org, ns, against)
+    (head_commit, base_commit), publishing = await _published_heads(repo, org, [ns, against])
     missing = [n for n, c in ((ns, head_commit), (against, base_commit)) if not c]
     if missing:
         raise PreconditionFailedError(
@@ -110,19 +111,23 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         span_attrs(sp, paths=len(read_paths), definitions=len(changes))
     overlaps: list[BranchDiffOverlap] = []
     skipped: list[dict[str, str]] = []
+    overlaps_stable = True
     if input.overlaps:
-        overlaps, skipped = await _overlaps(
+        overlaps, skipped, overlaps_stable = await _overlaps(
             repo,
             org,
             ns,
             against,
             changes,
-            _Base(base_files, base_symbols, base_fps),
+            _Base(base_files, base_symbols, base_fps, input.path_prefix),
             files,
             input.limit,
         )
-    heads_after, publishing_after = await _published_heads(repo, org, ns, against)
-    stable = heads_after == (head_commit, base_commit) and not (publishing or publishing_after)
+    stable = (
+        not publishing
+        and overlaps_stable
+        and await _settled(repo, org, {ns: head_commit, against: base_commit}, input.path_prefix)
+    )
     limit = input.limit
     out = CodeBranchDiffOutput(
         compares=COMPARES,
@@ -156,20 +161,22 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
 
 
 async def _published_heads(
-    repo: CodeRepo, org: str, ns: str, against: str
-) -> tuple[tuple[str, str], bool]:
-    """Both sides' `git_head`, and whether either side is partway through publishing a
+    repo: CodeRepo, org: str, namespaces: list[str]
+) -> tuple[tuple[str, ...], bool]:
+    """Each namespace's `git_head`, and whether any is partway through publishing a
     commit: an incremental pass writing a commit on top of `git_head` (its slice cursor
     names that base), or a bootstrap between its slices (its index cursor set). The
     writer sets the slice cursor before the commit's first row and clears it only after
     `git_head` moves, so while it names the current head the rows may hold files that
     head does not; a cursor naming another base is one a pass left behind after moving
-    `git_head`. One read of both sides' state rows."""
+    `git_head`. A writer of an earlier build sets no cursor for a commit of one round and
+    clears it before `git_head` moves, so a missing cursor proves nothing alone:
+    `_settled` reads the rows too. One read of the namespaces' state rows."""
     from server.code.app.index.bootstrap import CURSOR_KEY
     from server.code.app.index.pass_stream import SLICE_KEY
 
-    states = await repo.all_state_many([(org, ns), (org, against)])
-    here, there = states.get((org, ns)) or {}, states.get((org, against)) or {}
+    states = await repo.all_state_many([(org, n) for n in namespaces])
+    sides = [states.get((org, n)) or {} for n in namespaces]
 
     def value(state: IndexState, key: str) -> str:
         return str((state.get(key) or {}).get("value") or "")
@@ -178,8 +185,22 @@ async def _published_heads(
         base, dots, _ = value(state, SLICE_KEY).partition("..")
         return bool(value(state, CURSOR_KEY)) or (bool(dots) and base == value(state, "git_head"))
 
-    publishing = busy(here) or busy(there)
-    return (value(here, "git_head"), value(there, "git_head")), publishing
+    return tuple(value(s, "git_head") for s in sides), any(busy(s) for s in sides)
+
+
+async def _settled(repo: CodeRepo, org: str, heads: dict[str, str], prefix: str) -> bool:
+    """After the reads: every namespace still at the head read before them, none
+    partway through publishing, and none holding a row under `prefix` written after
+    its `git_head` for another commit. Every writer moves `git_head` only after a
+    commit's rows, whichever build it runs, so such a row belongs to a commit the head
+    does not name yet; rows a heal rewrites at the head itself are not counted."""
+    after, publishing = await _published_heads(repo, org, list(heads))
+    if publishing or after != tuple(heads.values()):
+        return False
+    unnamed = await asyncio.gather(
+        *(repo.rows_after_head(org, n, head, prefix) for n, head in heads.items())
+    )
+    return not any(unnamed)
 
 
 def _truncated(
@@ -290,11 +311,13 @@ def _definition(c: DefinitionChange) -> BranchDiffDefinition:
 
 @dataclass(frozen=True)
 class _Base:
-    """`against`'s rows on the paths this diff names, which every sibling is compared to."""
+    """`against`'s rows on the paths this diff names, which every sibling is compared to,
+    and the path prefix they were read under."""
 
     files: Manifest
     symbols: dict[str, list[dict[str, Any]]]
     fingerprints: Fingerprints
+    prefix: str
 
 
 async def _overlaps(
@@ -306,10 +329,11 @@ async def _overlaps(
     base: _Base,
     files: FileDiff,
     limit: int,
-) -> tuple[list[BranchDiffOverlap], list[dict[str, str]]]:
+) -> tuple[list[BranchDiffOverlap], list[dict[str, str]], bool]:
     """The other readable namespaces of `ns`'s repository that change a definition `ns`
-    changes against `against`. A sibling is compared to `against` on the paths `ns`
-    differs on, so the cost follows this diff, not the repository."""
+    changes against `against`, and whether every sibling read held still, as `_settled`
+    judges the pair. A sibling is compared to `against` on the paths `ns` differs on, so
+    the cost follows this diff, not the repository."""
     from server.code.app.search_fanout import readable_subset
 
     # Readability first: an unreadable sibling takes no slot under the cap and is
@@ -321,17 +345,21 @@ async def _overlaps(
         )
         readable = readable[:MAX_OVERLAP_NAMESPACES]
     if not here or not readable:
-        return [], skipped
+        return [], skipped, True
     results = await asyncio.gather(
         *(_overlap_with(repo, org, n, here, base, files.paths) for n in readable)
     )
     overlaps: list[BranchDiffOverlap] = []
+    stable = True
     for n, found in zip(readable, results, strict=True):
         if found is None:
             skipped.append({"namespace": n, "reason": "not_indexed"})
-        elif found[1]:
-            overlaps.append(_overlap_row(org, n, found, limit))
-    return overlaps, skipped
+            continue
+        head, shared, held = found
+        stable = stable and held
+        if shared:
+            overlaps.append(_overlap_row(org, n, (head, shared), limit))
+    return overlaps, skipped, stable
 
 
 def _siblings(org: str, ns: str, against: str) -> list[str]:
@@ -359,9 +387,11 @@ async def _overlap_with(
     here: list[DefinitionChange],
     base: _Base,
     paths: list[str],
-) -> tuple[str, list[tuple[DefinitionChange, DefinitionChange]]] | None:
-    """(the sibling's head, the definitions it shares with `here`), None without an index."""
-    head = await repo.get_state(org, sibling, "git_head")
+) -> tuple[str, list[tuple[DefinitionChange, DefinitionChange]], bool] | None:
+    """(the sibling's head, the definitions it shares with `here`, whether its rows held
+    still at that head through the read), None without an index. The sibling is fenced
+    as the pair is: its state before the reads, `_settled` after them."""
+    (head,), publishing = await _published_heads(repo, org, [sibling])
     if not head:
         return None
     wanted = paths[:MAX_DEFINITION_PATHS]
@@ -379,7 +409,8 @@ async def _overlap_with(
     there, _moved = diff_definitions(
         symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints
     )
-    return head, shared_changes(here, there)
+    held = not publishing and await _settled(repo, org, {sibling: head}, base.prefix)
+    return head, shared_changes(here, there), held
 
 
 def _overlap_row(
