@@ -3234,20 +3234,21 @@ async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
     assert await scim.any_deactivated([]) is False
 
 
-async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(monkeypatch):
+async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.auth import account_lifecycle
-    from server.auth import scim as scim_module
 
     revoked: list[list[str]] = []
 
-    async def fail(*_args, **_kw):
+    async def fail(*_args: object, **_kw: object) -> None:
         raise RuntimeError("source_worker_owner_bound")
 
-    async def revoke_created_by(subjects, *, revoked_by):
+    async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> None:
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", fail)
-    monkeypatch.setattr(scim_module.service_accounts, "revoke_created_by", revoke_created_by)
+    monkeypatch.setattr(service_accounts, "revoke_created_by", revoke_created_by)
     with pytest.raises(RuntimeError, match="source_worker_owner_bound"):
-        await scim_module._revoke_tokens({"subjects": ["person"], "deleted": 1})
+        await scim._revoke_tokens({"subjects": ["person"], "deleted": 1})
     assert revoked == [["person"]]

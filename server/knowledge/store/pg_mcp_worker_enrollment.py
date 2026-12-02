@@ -134,9 +134,9 @@ RETURNING true
 """
 
 
-# The tables keyed by a canonical sign-in subject, each with the unix-seconds time of a
-# row's last write: an owner's enrollment challenges and accounts, and a team reader's
-# source links. Approvals name no subject.
+# The tables keyed by a canonical sign-in subject, each with a row's unix-seconds time
+# for the cutoff rule: an owner's enrollment challenges (issue time) and accounts, and a
+# team reader's source links (last write). Approvals name no subject.
 _WRITTEN_AT = {
     "loom.mcp_worker_enrollment_challenges": "issued_at",
     "loom.mcp_worker_accounts": "extract(epoch FROM updated_at)",

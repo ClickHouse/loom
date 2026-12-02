@@ -534,28 +534,19 @@ async def stop_subjects(
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
         async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
-            await _erase_worker_owners(subjects, org, found, respect_cutoff=respect_cutoff)
+            await _erase_worker_owners(subjects, org, found)
 
 
 async def _erase_worker_owners(
-    subjects: list[str],
-    org: str | None,
-    accounts: list[ConnectedAccount],
-    *,
-    respect_cutoff: bool,
+    subjects: list[str], org: str | None, accounts: list[ConnectedAccount]
 ) -> None:
     """Delete the source worker rows of each connected-account owner in `accounts`, each
     owner named by one of `subjects`, and each owner a verified alias ties to one of
-    them in its own org. With `respect_cutoff`, as for connected accounts, a row written
-    at or after the owner's revocation cutoff is kept, and an unrevoked owner's are all
-    kept."""
+    them in its own org, by the reactivation cutoff rule (owner deletion always
+    revokes): a row written at or after the owner's revocation cutoff is kept, and an
+    unrevoked owner's are all kept."""
     owners = {(account.org, account.subject) for account in accounts}
     owners.update(await worker_accounts.owners(subjects, org=org))
-    if not respect_cutoff:
-        for owner_org, owner in sorted(owners):
-            await worker_accounts.erase_subject(owner_org, owner)
-        return
-    # As for connected accounts, verified alias ties count only under the cutoff rule.
     spellings: dict[tuple[str, str], list[str]] = {}
     wanted = set(subjects)
     for owner_org, owner in await worker_accounts.owner_identities(org=org):

@@ -168,17 +168,25 @@ async def test_a_user_erasure_by_a_subject_s_string_deletes_no_worker_row(
 
 @pytest.mark.asyncio
 async def test_an_owner_deletion_removes_the_subject_s_rows_in_every_namespace(
-    stores: Connection,
+    stores: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through the canonical-owner lifecycle the deprovisioning paths call; the
-    collections' approvals and another subject's rows stay."""
+    """Through the canonical-owner lifecycle SCIM deletion calls, with the subject
+    revoked outright as a deletion leaves it; the collections' approvals and another
+    subject's rows stay."""
+    from server.auth import revocation
     from server.knowledge.app import connected_accounts
 
+    async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return {s: None for s in spellings if s == "erased"}
+
+    monkeypatch.setattr(revocation, "cutoffs", outright)
     org = unique_org("worker-pg-erase-owner")
     try:
         await _seed(org, "team", ("erased", "kept"))
         await _seed(org, "elsewhere", ("erased", "kept"))
-        await connected_accounts.stop_subjects(["erased"], org=org, revoke=False, erase_owner=True)
+        await connected_accounts.stop_subjects(
+            ["erased"], org=org, revoke=False, erase_owner=True, respect_cutoff=True
+        )
         for namespace in ("team", "elsewhere"):
             assert await _rows(stores, org, namespace, "erased") == _expected(0, 1)
             assert await _rows(stores, org, namespace, "kept") == _expected(1, 1)

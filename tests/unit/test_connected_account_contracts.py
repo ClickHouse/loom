@@ -125,7 +125,13 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
         return [("team", "person"), ("other", "person")]
 
     async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
-        raise AssertionError("alias ties count only under the cutoff rule")
+        return []
+
+    async def verified_spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return dict.fromkeys(spellings)
 
     async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
         assert before is None
@@ -135,6 +141,8 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
     monkeypatch.setattr(store, "owned", owned)
     monkeypatch.setattr(worker_accounts, "owners", owners)
     monkeypatch.setattr(worker_accounts, "owner_identities", owner_identities)
+    monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
+    monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     await accounts.stop_subjects(["person", "person@example.com"], erase_owner=erase_owner)
     if erase_owner:
@@ -187,8 +195,17 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     monkeypatch.setattr(accounts, "_erase_locked", erase_locked)
     monkeypatch.setattr(accounts, "_revoke", revoke)
     monkeypatch.setattr(accounts, "unseal", lambda *args, **kwargs: "credential")
+
+    async def verified_spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return dict.fromkeys(spellings)
+
     monkeypatch.setattr(worker_accounts, "owners", no_owners)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
+    monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
+    monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     with pytest.raises(RuntimeError, match="postgres unavailable"):
         await accounts.stop_subjects(["person"], erase_owner=True)
