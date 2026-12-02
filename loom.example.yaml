@@ -1462,6 +1462,10 @@ settings:
   # at a time across all entries. [restart]
   # code_ingest_lanes: 1
 
+  # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
+  # = sized from the host's CPUs and free memory and the run's files. [restart]
+  # code_backfill_workers: 0
+
   # --- vector table compaction ---
 
   # A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting
@@ -3042,7 +3046,7 @@ settings:
   # document-source download limit may shorten this bound further. [restart]
   # knowledge_live_search_response_max_bytes: 262144
 
-  # Registered Drive items searched per source, from one to four; no pagination.
+  # Registered Drive items or Linear projects searched per source, from one to four.
   # [restart]
   # knowledge_live_search_max_items: 4
 
@@ -5069,7 +5073,8 @@ settings:
 
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/ and
-  # /v1/connect/), which are always left out: their URLs carry codes. [restart]
+  # /v1/connect/), which are always left out: their URLs carry codes. Call spans (an
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned

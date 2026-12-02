@@ -621,6 +621,12 @@
           "type": "integer",
           "description": "Retrieval context (tokens) code.ask hands to synthesis when the caller passes no token_budget; 0 means unlimited."
         },
+        "code_backfill_workers": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
+        },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
           "type": "number",
@@ -3448,7 +3454,7 @@
           "maximum": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Registered Drive items searched per source, from one to four; no pagination."
+          "description": "Registered Drive items or Linear projects searched per source, from one to four."
         },
         "knowledge_live_search_max_sources": {
           "default": 3,
@@ -6062,7 +6068,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
         },
         "otel_exporter": {
           "default": "",

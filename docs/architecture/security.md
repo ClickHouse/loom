@@ -313,12 +313,15 @@ holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves add
 platform admins
 ([repositories](../features/code-index/repositories.md#self-service-repositories)).
 
-That rule is `code.repo.add`'s alone. The tracker source writes name no namespace
-either (`tracker.source.add`, `tracker.source.set_mapping`, `tracker.source.rotate`,
-`tracker.source.remove`) and ask for `viewer` at the gate, so a read-only token of the
-org reaches their handlers, which decide the rest while
-`LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes any principal of the org, and
-the other three take an admin of every namespace of the source.
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 1). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
 
 ### Row-scoped operations
 
@@ -1680,6 +1683,14 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+- **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
+  always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
+  token for a request to another origin, before reading the token. The constructor drops an
+  `Authorization` header of any letter case from `TransportOptions.headers`. `redactHeaders`
+  (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
+  credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
+  not show. These hold for `post` in the
+  [transport property tests](../development/testing.md#sdk-transport-properties).
 
 ## Invariants
 

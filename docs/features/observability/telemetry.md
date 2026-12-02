@@ -347,6 +347,10 @@ ClickHouse.
   `enduser.id`. Health polls open no span (`LOOM_OTEL_EXCLUDED_URLS`, default
   `/v1/health`). Every HTTP response carries `X-Request-Id` (the client's, when it sends
   one of 1 to 64 letters, digits, `.`, `_` or `-`) and `X-Trace-Id`. Spans never carry query text.
+- **Calls.** Each HTTP op and MCP tool call is a root span with `loom.call.root=true`
+  and its origin, transport and outcome under `loom.call.*`; supplied correlation IDs
+  are `loom.prompt.*` and `loom.benchmark.*`. An HTTP op's `X-Trace-Id` names that call's
+  trace. See [Loom call observations](../../operations/monitoring.md#loom-call-observations).
 - **Model calls.** Each LLM and embedding call is its own span, `llm.<stage>` or
   `embed.provider`, with the OpenTelemetry GenAI attributes: `gen_ai.provider.name`,
   `gen_ai.operation.name` (`chat` or `embeddings`), `gen_ai.request.model`,

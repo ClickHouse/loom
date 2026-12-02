@@ -1267,6 +1267,9 @@ class CodeSettings(BaseModel):
     # contract); a lane waits on ClickHouse round trips, not on its capacity,
     # so lanes add throughput. 1 = one commit at a time across all entries.
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
+    # Worker processes of a `loom code backfill` index phase that passes no
+    # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
+    code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by
     # compacting the prefix/twin vector tables past code_compact_min_ratio.
@@ -2498,7 +2501,7 @@ class KnowledgeSettings(BaseModel):
     # Bytes read from one live-search provider response, at most 256 KiB.
     # The document-source download limit may shorten this bound further.
     knowledge_live_search_response_max_bytes: int = Field(default=256 * 1024, ge=1, le=256 * 1024)
-    # Registered Drive items searched per source, from one to four; no pagination.
+    # Registered Drive items or Linear projects searched per source, from one to four.
     knowledge_live_search_max_items: int = Field(default=4, ge=1, le=4)
     # Native parent lookups per Notion membership check, from zero to three.
     # Zero accepts directly registered pages and database membership without parent fetches.
@@ -4485,6 +4488,8 @@ class ObservabilitySettings(BaseModel):
     # Comma-separated path regexes the FastAPI instrumentation opens no span
     # for (health polls). "" = instrument every path but the sign-in routes
     # (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes.
+    # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
+    # excluded path.
     otel_excluded_urls: str = "/v1/health"
 
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
@@ -6391,6 +6396,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (batched), items by number, one name lookup per qualified name
     # (<=8 gathered); the optional mirror leg is capped at 20 calls / 5 s
     "code.verify_citations": 1500,
+    "collection.budget_set": 80,
     "collection.create": 80,
     # It runs the purging erasure inline, as `erasure.request` does.
     "collection.delete": 2000,

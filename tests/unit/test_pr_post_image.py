@@ -76,7 +76,7 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refuse(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a posted post-image must not read git")
 
-    for name in ("run", "show_file", "pull_head_sha", "merge_base", "diff_name_only"):
+    for name in ("run", "show_file", "ref_tips", "merge_base", "diff_name_only"):
         monkeypatch.setattr(gitrepo, name, refuse)
     cfg = types.SimpleNamespace(git_dir="/no/mirror", git_branch="master", path_prefixes=[])
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
@@ -697,8 +697,8 @@ def test_a_started_parse_that_ends_within_one_deadline_is_returned(
 def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def head(git_dir: str, pr: int) -> str:
-        return "cd" * 20
+    async def head(git_dir: str, *refs: str) -> dict[str, str]:
+        return {refs[0]: "cd" * 20}
 
     async def base(git_dir: str, head: str, ref: str) -> str:
         return "ef" * 20
@@ -713,7 +713,7 @@ def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
         return POST.encode()
 
     for name, fake in (
-        ("pull_head_sha", head),
+        ("ref_tips", head),
         ("merge_base", base),
         ("run", run),
         ("diff_name_only", names),
@@ -750,8 +750,8 @@ def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
         ) -> dict[str, list[tuple[str, str, str]]]:
             return {}
 
-    async def head(git_dir: str, pr: int) -> str:
-        return "cd" * 20
+    async def head(git_dir: str, *refs: str) -> dict[str, str]:
+        return {refs[0]: "cd" * 20}
 
     async def base(git_dir: str, head: str, ref: str) -> str:
         return "ef" * 20
@@ -766,7 +766,7 @@ def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
         return POST.encode()
 
     for name, fake in (
-        ("pull_head_sha", head),
+        ("ref_tips", head),
         ("merge_base", base),
         ("run", run),
         ("diff_name_only", names),
