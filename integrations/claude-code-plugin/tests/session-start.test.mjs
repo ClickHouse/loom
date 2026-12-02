@@ -443,10 +443,13 @@ function pluginEndpoint(url, mode = "both") {
   return `${url}/mcp?toolset=coding&schema_profile=plugin${mode === "both" ? "" : `&mode=${mode}`}`;
 }
 
+// The spawned hooks' client is this process: its identity, queried once (each
+// query is a `ps` or WMI call on macOS and Windows).
+let ownIdentity;
 function receiptKey(endpoint, session = "s1") {
-  const identity = processIdentity(process.pid);
-  assert.ok(identity);
-  return projectReceiptKey({ identity, session }, endpoint);
+  ownIdentity ??= processIdentity(process.pid);
+  assert.ok(ownIdentity?.born);
+  return projectReceiptKey({ identity: ownIdentity, session }, endpoint);
 }
 
 function startSession(url, cwd, home, { client, env = {}, source } = {}) {

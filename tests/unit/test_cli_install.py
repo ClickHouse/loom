@@ -158,7 +158,7 @@ def test_has_json_comments_ignores_slashes_inside_strings() -> None:
 
 
 def test_claude_code_capture_writes_env_preserving_settings(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     scfg = tmp_path / ".claude" / "settings.json"
@@ -173,6 +173,11 @@ def test_claude_code_capture_writes_env_preserving_settings(
         "LOOM_API_KEY": "CAP",
     }
     assert d["theme"] == "dark"  # unrelated settings preserved
+    # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
+    assert (
+        'claude plugin install loom@loom --config "server_url=https://hosted.example/mcp'
+        '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
+    )
 
 
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

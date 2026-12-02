@@ -10,9 +10,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
-import { checkoutScope, headersFor, hookToken, loadingHeader } from "../bin/loom-mcp-headers.mjs";
+import { checkoutScope, connectionScope, headersFor, hookToken, loadingHeader } from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
-import { processIdentity, projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
+import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
 import { sessionContextOn } from "../lib/plugin-options.mjs";
 import { resolveServerUrl } from "../lib/loom-client.mjs";
 import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
@@ -46,19 +46,6 @@ function withoutCallHeaders(parsed) {
   const { "X-Loom-Call-Origin": origin, "X-Loom-Caller-Type": caller, ...rest } = parsed;
   assert.deepEqual([origin, caller], ["tool", "agent"]);
   return rest;
-}
-
-function publishSession(box, cwd, session) {
-  const module = new URL("../lib/mcp-project.mjs", import.meta.url).href;
-  const code = `import { publishProject } from ${JSON.stringify(module)}; if (!publishProject(JSON.parse(process.argv[1]), { pid: Number(process.argv[2]) })) process.exit(1);`;
-  execFileSync(
-    process.execPath,
-    ["--input-type=module", "-e", code, JSON.stringify({ cwd, session_id: session }), String(process.pid)],
-    {
-      env: hostEnv({ PATH: process.env.PATH, HOME: box.home, TMPDIR: box.tmp }),
-      timeout: 5000,
-    },
-  );
 }
 
 test("headersFor: a bearer for a token, an empty object for none", () => {
@@ -123,56 +110,56 @@ test("headersFor: the scope header rides beside the bearer, only for an indexed 
   assert.deepEqual(scopeHeader({ indexed: true, org: "o" }), {}, "no namespace, no header");
 });
 
-test("the helper reads the shunt's cache for its session checkout", () => {
+test("the helper reads the shunt's cache for its session checkout and notes the scope it sent", async (t) => {
+  // In process, with the client's identity given: a real process query can time
+  // out on a slow runner (the e2e covers real clients).
   const repo = gitRepo();
-  const box = { ...sandbox(), cwd: repo };
-  // The entry is the one the helper's server gave its token.
-  const cached = (serverUrl = "http://127.0.0.1:9") => cachePathFor(repo, box.tmp, { serverUrl, token: "env.tok" });
-  const session = "cache-session";
+  const { tmp } = sandbox();
+  const client = { pid: 10, parent: 1, born: "client", name: "claude" };
+  const project = { identity: client, session: "cache-session", cwd: repo };
   const endpoint = "http://127.0.0.1:9/mcp?toolset=coding";
-  const env = { LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: endpoint };
-  const project = { identity: processIdentity(process.pid), session };
-  publishSession(box, repo, session);
+  const names = ["LOOM_CLIENT", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_MCP_SERVER_URL", "CLAUDE_PLUGIN_OPTION_SERVER_URL"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  Object.assign(process.env, {
+    LOOM_CLIENT: "claude-code",
+    CLAUDE_PLUGIN_ROOT: "/plugin",
+    CLAUDE_CODE_MCP_SERVER_URL: endpoint,
+  });
+  delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
+  const scopeFor = (context) => withTmpdir(tmp, () => connectionScope(context, { token: "env.tok", fixed: false }));
+  const sent = { ts: Date.now(), indexed: true, org: "clickhouse", namespace: "code-example-private-26-5" };
   fs.writeFileSync(
-    cached(),
-    JSON.stringify({
-      ts: Date.now(),
-      indexed: true,
-      org: "clickhouse",
-      namespace: "code-example-private-26-5",
-    }),
+    cachePathFor(repo, tmp, { serverUrl: "http://127.0.0.1:9", token: "env.tok" }),
+    JSON.stringify(sent),
   );
-  const { parsed } = run(env, box);
-  assert.deepEqual(parsed, {
-    Authorization: "Bearer env.tok",
+  assert.deepEqual(scopeHeader(await scopeFor(project)), {
     "X-Loom-Code-Scope": "clickhouse/code-example-private-26-5",
   });
-  // The helper notes the scope it gave the connection, for the SessionStart hook to read.
-  const sent = { indexed: true, org: "clickhouse", namespace: "code-example-private-26-5" };
-  const receipt = projectReceiptKey(project, endpoint);
-  assert.ok(receipt);
-  assert.equal(headerCarries(receipt, sent, { tmp: box.tmp }), true);
-  // a stale entry is not trusted; the helper's own lookup has no server here → bearer only
+  // The note is the session's and this endpoint's: the SessionStart hook reads it there.
+  assert.equal(headerCarries(projectReceiptKey(project, endpoint), sent, { tmp }), true);
+  assert.equal(headerCarries(projectReceiptKey(project, `${endpoint}&mode=code`), sent, { tmp }), false);
+  // A stale entry is not trusted, and the helper's own lookup reaches no server here: no scope.
+  process.env.CLAUDE_CODE_MCP_SERVER_URL = "http://127.0.0.1:9/other/mcp?toolset=coding";
   fs.writeFileSync(
-    cached("http://127.0.0.1:9/other"),
-    JSON.stringify({
-      ts: Date.now() - 11 * 60 * 1000,
-      indexed: true,
-      org: "clickhouse",
-      namespace: "code-x",
-    }),
+    cachePathFor(repo, tmp, { serverUrl: "http://127.0.0.1:9/other", token: "env.tok" }),
+    JSON.stringify({ ...sent, ts: Date.now() - 11 * 60 * 1000 }),
   );
-  const otherEndpoint = "http://127.0.0.1:9/other/mcp?toolset=coding";
-  assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: otherEndpoint }, box).parsed, {
-    Authorization: "Bearer env.tok",
-  });
-  assert.equal(headerCarries(projectReceiptKey(project, otherEndpoint), sent, { tmp: box.tmp }), false);
-  // off switch, and outside a repository: bearer only
-  fs.writeFileSync(cached(), JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "n" }));
+  assert.deepEqual(scopeHeader(await scopeFor(project)), {});
+  // No context: no scope at all.
+  assert.equal(await scopeFor(null), null);
+});
+
+test("the spawned helper sends the bearer alone with the scope off or no session context", () => {
+  const box = { ...sandbox(), cwd: gitRepo() };
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });
-  publishSession(box, sandbox().cwd, "outside");
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });

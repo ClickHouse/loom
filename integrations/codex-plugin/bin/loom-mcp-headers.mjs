@@ -134,23 +134,28 @@ export async function hookToken({
   }
 }
 
+/** The scope this connection carries, noted under the session's receipt for
+ *  the SessionStart hook. Without the session's context, no scope: a checkout
+ *  or `code_repo` guessed here could bind the connection to another repository
+ *  than the session's. Codex's fixed entry has no context: its checkout is the cwd. */
+export async function connectionScope(project, { token, fixed = entryIsFixed(), env = process.env } = {}) {
+  const scope = fixed || project ? await checkoutScope(fixed ? process.cwd() : project.cwd, { env, token }) : null;
+  // Claude Code passes its helper the entry's URL alone, so this is the endpoint.
+  if (project && scope) noteHeaderScope(projectReceiptKey(project, claudeEndpoint(env).url), scope);
+  return scope;
+}
+
 async function main() {
   let token = "";
   let out = {};
   try {
     // An invalid endpoint throws here: the helper then sends no token.
     resolveServerUrl();
-    // Codex's fixed entry has no session-project file: its checkout is the cwd.
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
     // Wait only where SessionStart publishes a context: elsewhere waiting only delays the connection.
     const project = sessionContextOn() ? await sessionProject() : null;
-    // Without the session's context, no scope: a checkout or `code_repo` guessed
-    // here could bind the connection to another repository than the session's.
-    const scope = fixed || project ? await checkoutScope(fixed ? process.cwd() : project.cwd, { token }) : null;
-    out = headersFor(token, scope);
-    // Claude Code passes its helper the entry's URL alone, so this is the endpoint.
-    if (project && scope) noteHeaderScope(projectReceiptKey(project, claudeEndpoint().url), scope);
+    out = headersFor(token, await connectionScope(project, { token, fixed }));
   } catch {
     out = headersFor(token);
   }

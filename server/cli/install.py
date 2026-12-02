@@ -560,11 +560,13 @@ def _install_one(
 
 def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) -> bool:
     """Configure the Claude Code capture *plugin* (conversation hooks) by
-    writing LOOM_BASE_URL + LOOM_API_KEY into ~/.claude/settings.json's `env`, which
-    the plugin's hooks inherit. The MCP entry written above is the separate
+    writing LOOM_BASE_URL + LOOM_API_KEY into ~/.claude/settings.json's `env`,
+    which the plugin's hooks inherit. The MCP entry written above is the separate
     tools surface; this is what turns on background conversation capture. The
-    plugin itself installs via `claude plugin install` (this CLI can't run it),
-    so that's printed as the final step. namespace/org come from the token."""
+    plugin itself installs via `claude plugin install` (this CLI can't run it), so
+    that's printed as the final step, with the complete endpoint as its
+    `server_url`: the plugin's hooks follow that option, not LOOM_BASE_URL.
+    namespace/org come from the token."""
     import json as _json
 
     path = Path(os.path.expanduser("~/.claude/settings.json"))
@@ -605,7 +607,8 @@ def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) 
         print(f"✓ claude-code capture: wrote LOOM_BASE_URL + LOOM_API_KEY → {path} (env)")
     print("  then install the capture plugin (hooks):")
     print("    claude plugin marketplace add ClickHouse/loom")
-    print("    claude plugin install loom@loom")
+    endpoint = f"{server_url.rstrip('/')}/mcp?toolset=coding&schema_profile=plugin"
+    print(f'    claude plugin install loom@loom --config "server_url={endpoint}"')
     return True
 
 
