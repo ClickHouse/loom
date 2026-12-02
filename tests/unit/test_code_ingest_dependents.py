@@ -1127,7 +1127,9 @@ async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps
 async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeypatch) -> None:
     """Two reconciles of one namespace overlap only past a stale lease. The one that
     records second keeps the first one's paths, and the one that clears drops only
-    the paths it resolved."""
+    the paths it resolved. On a path both record, the older record stays: B records
+    s.cpp and writes it, then A finds it stale and records it after B's write, and
+    A's clear leaves B's record for B."""
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index.reconcile import owe_dependents, resolve_owed_dependents
 
@@ -1144,6 +1146,11 @@ async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeyp
     await owe_dependents(repo, cfg, owed_a, ["src/a.cpp"])
     await owe_dependents(repo, cfg, owed_b, ["src/b.cpp"])
     assert set(_owed(repo)) == {"src/a.cpp", "src/b.cpp"}, "the second keeps the first's paths"
+    repo.symbols["src/s.cpp"] = [{"name": "old", "symbol_id": "id0"}]
+    await owe_dependents(repo, cfg, owed_b, ["src/s.cpp"])
+    repo.symbols["src/s.cpp"] = [{"name": "new", "symbol_id": "id1"}]  # B's write lands
+    await owe_dependents(repo, cfg, owed_a, ["src/s.cpp"])
+    assert _owed(repo)["src/s.cpp"] == [["old", "id0"]], "the older record stays"
 
     async def fake_run(*a: Any, **k: Any) -> Any:
         return None, None
@@ -1158,7 +1165,19 @@ async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeyp
         await resolve_owed_dependents(
             repo, cfg, SHA, owed_a, result=ingest_budget.CodeIngestResult()
         )
-    assert _owed(repo) == {"src/b.cpp": [["fb", "idB"]]}, "the first clears only its own"
+    assert _owed(repo) == {
+        "src/b.cpp": [["fb", "idB"]],
+        "src/s.cpp": [["old", "id0"]],
+    }, "the first clears only what it ran over: s.cpp is still B's to run"
+
+    with (
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
+    ):
+        await resolve_owed_dependents(
+            repo, cfg, SHA, owed_b, result=ingest_budget.CodeIngestResult()
+        )
+    assert _owed(repo) == {}, "B clears its own, the shared path with them"
 
 
 @pytest.mark.asyncio
