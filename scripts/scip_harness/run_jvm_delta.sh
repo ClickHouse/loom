@@ -140,6 +140,14 @@ command -v "$SCIP_JAVA" >/dev/null || {
 M2="$WORK/m2"
 mkdir -p "$M2"
 
+jvm_maven_opts() {
+  local opts="${MAVEN_OPTS:-}"
+  case "$opts" in
+    *maven.repo.local*) printf '%s' "$opts" ;;
+    *) printf '%s' "${opts:+$opts }-Dmaven.repo.local=$M2" ;;
+  esac
+}
+
 # In DELTA_OUT mode the in-server worker has already sandboxed the whole
 # harness (`run_harness`); nesting another sandbox there would fail. Upload
 # mode has no outer sandbox, so route each build through a repository job.
@@ -159,16 +167,25 @@ BUILD_ENV=(
   "PATH=$PATH"
   "HOME=${HOME:-/tmp}"
   "JAVA_HOME=${JAVA_HOME:-}"
-  # An operator's MAVEN_OPTS (the worker's per-entry cache) wins; a manual
-  # run without one still installs into the pass's shared cache, never the
-  # host's ~/.m2. Both the sandboxed and the worker path use this same env.
-  "MAVEN_OPTS=${MAVEN_OPTS:--Dmaven.repo.local=$M2}"
+  # Keep the operator's JVM flags, but make sure the local repository lives
+  # in the pass's shared cache unless they explicitly named one. A non-empty
+  # MAVEN_OPTS carrying only -Xmx is not an override. Trusted sandbox
+  # configuration survives the allowlist; credentials do not.
+  "MAVEN_OPTS=$(jvm_maven_opts)"
   "LANG=${LANG:-C}"
   "TMPDIR=${TMPDIR:-/tmp}"
 )
 for proxy_var in HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy; do
   if [[ -n "${!proxy_var:-}" ]]; then
     BUILD_ENV+=("$proxy_var=${!proxy_var}")
+  fi
+done
+# Trusted configuration, not a credential: an operator's sandbox requirement
+# must reach the repository job. An unset boolean setting cannot be passed as
+# an empty string (pydantic refuses it), so only set values are forwarded.
+for opt_var in LOOM_CODE_SANDBOX_REQUIRED LOOM_CODE_SANDBOX_CPU_SECONDS LOOM_CODE_SANDBOX_MEMORY_MB LOOM_CODE_SANDBOX_MAX_PIDS; do
+  if [[ -n "${!opt_var:-}" ]]; then
+    BUILD_ENV+=("$opt_var=${!opt_var}")
   fi
 done
 

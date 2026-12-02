@@ -1161,3 +1161,89 @@ def test_offline_builds_install_into_the_pass_cache_not_the_host(tmp_path: Path)
     )
     assert done.returncode == 0, done.stderr
     assert "PASS CACHE" in calls.read_text()
+
+
+def test_jvm_flags_in_maven_opts_still_use_the_pass_cache(tmp_path: Path) -> None:
+    """MAVEN_OPTS carrying only JVM flags is not a repository override: the
+    pass-local repository must still be appended."""
+    work = tmp_path / "jvm-opts-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    checking_mvn = _FAKE_MVN.replace(
+        'echo "mvn $*" >>"$(dirname "$0")/../calls"',
+        'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
+        '[[ "$MAVEN_OPTS" == *"-Dmaven.repo.local="* ]] && echo "PASS CACHE" >>"$(dirname "$0")/../calls"\n'
+        '[[ "$MAVEN_OPTS" == *"-Xmx2g"* ]] && echo "JVM FLAG KEPT" >>"$(dirname "$0")/../calls"',
+    )
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", checking_mvn),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "MAVEN_OPTS": "-Xmx2g",
+            "CALLS": str(calls),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "PASS CACHE" in text and "JVM FLAG KEPT" in text
+
+
+def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
+    """An operator's LOOM_CODE_SANDBOX_REQUIRED is trusted configuration:
+    the allowlisted build environment must carry it to jvm_build.py, which
+    refuses the build when no sandbox can run here."""
+    work = tmp_path / "sandbox-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "http://loom", "org", "code-x"],
+        env={
+            **os.environ,
+            "LOOM_CODE_SANDBOX_REQUIRED": "true",
+            "FAKE_IDENT": f"org code-x - {head} - manual",
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "LOOM_API_KEY": "k",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "sandbox" in done.stderr.lower()

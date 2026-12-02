@@ -67,12 +67,14 @@ def test_a_build_sees_the_shared_maven_repository(tmp_path: Path) -> None:
 
 
 def test_an_operators_maven_opts_win_over_the_pass_cache(tmp_path: Path) -> None:
+    cache = tmp_path / "operator-m2"
+    cache.mkdir()
     done = _run(
         tmp_path,
         sys.executable,
         "-c",
-        "import os, sys; sys.exit(0 if '/custom/m2' in os.environ.get('MAVEN_OPTS','') else 3)",
-        extra_env={"MAVEN_OPTS": "-Dmaven.repo.local=/custom/m2"},
+        "import os, sys; sys.exit(0 if 'operator-m2' in os.environ.get('MAVEN_OPTS','') else 3)",
+        extra_env={"MAVEN_OPTS": f"-Dmaven.repo.local={cache}"},
     )
     assert done.returncode == 0, done.stderr
 
@@ -146,3 +148,16 @@ def test_the_operator_maven_cache_is_mounted_in_the_sandbox(tmp_path: Path) -> N
 def test_the_pass_cache_is_mounted_when_no_operator_override(tmp_path: Path) -> None:
     paths = _module_args(tmp_path, "")
     assert str(tmp_path / "work" / "m2") in paths
+
+
+def test_a_first_time_operator_cache_is_created_before_the_bind(tmp_path: Path) -> None:
+    cache = tmp_path / "not-created-yet" / "m2"
+    done = _run(
+        tmp_path,
+        sys.executable,
+        "-c",
+        "import sys; sys.exit(0)",
+        extra_env={"MAVEN_OPTS": f"-Dmaven.repo.local={cache}"},
+    )
+    assert done.returncode == 0, done.stderr
+    assert cache.is_dir()  # jvm_build.py created it so bwrap can bind it

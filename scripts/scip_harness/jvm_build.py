@@ -81,7 +81,11 @@ def main() -> int:
     else:
         match = re.search(r"-Dmaven\.repo\.local=(\S+)", opts)
         if match:
-            writable.append(Path(match.group(1)))
+            cache = Path(match.group(1))
+            # bwrap binds host paths as they are; a first-time operator cache
+            # must exist before the job starts (Maven would create it later).
+            cache.mkdir(parents=True, exist_ok=True)
+            writable.append(cache)
     try:
         result = asyncio.run(
             run_job(
