@@ -19,9 +19,9 @@ _TOKEN_ENV = {
 }
 
 
-def _token_variable(args: Any) -> str:
+def _token_variable(args: argparse.Namespace) -> str:
     """The credential variable configure reads: the one named, else the provider's."""
-    return str(args.token_env or _TOKEN_ENV[args.provider])
+    return args.token_env or _TOKEN_ENV[args.provider]
 
 
 def _environment(name: str) -> str:

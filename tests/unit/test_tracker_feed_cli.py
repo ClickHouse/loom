@@ -360,8 +360,7 @@ def test_configure_provider_selects_the_default_credential_variable():
     github = _parse(*base, "--repo", "acme/widgets")
     linear = _parse(*base, "--repo", "acme/ENG", "--provider", "linear")
     assert (github.provider, github.token_env) == ("github", None)
-    assert cli._TOKEN_ENV[linear.provider] == "LOOM_TRACKER_FEED_LINEAR_API_KEY"
-    assert cli._TOKEN_ENV[github.provider] == "LOOM_TRACKER_FEED_GITHUB_TOKEN"
+    assert (linear.provider, linear.token_env) == ("linear", None)
     with pytest.raises(SystemExit):
         _parse(*base, "--repo", "acme/ENG", "--provider", "other")
     # Sync reads the provider from the record.

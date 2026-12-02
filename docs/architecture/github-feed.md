@@ -34,11 +34,12 @@ repository names and numeric item ids. They never follow response URLs.
 
 The team owns the copied record, its backup retention and erasure. To erase copied
 content, the team stops its scheduled writer and removes the affected feed rows,
-comments and checkpoints before restarting with an exclusion or removing the source
-repository. Deleting a Loom namespace retires Loom's derived data and grants; it
-does not delete the team's record. This is the same boundary as any registered tracker
-database. The record-writer credential cannot address Loom's own database; copied
-content is never written there. Only the existing deployment-store lease is local.
+comments, checkpoints and provider marker (`feed_providers`) before restarting with an
+exclusion or removing the source repository. Deleting a Loom namespace retires Loom's
+derived data and grants; it does not delete the team's record. This is the same boundary
+as any registered tracker database. The record-writer credential cannot address Loom's
+own database; copied content is never written there. Only the existing deployment-store
+lease is local.
 
 ## Record and progress
 
@@ -70,23 +71,25 @@ Writer validation accepts only `ReplacingMergeTree` and `SharedReplacingMergeTre
 for the six feed tables in the connected record database. Replicated, distributed
 and unrecognized table engines are refused before the job can publish.
 
-Each repository has independent item, issue-comment and review-comment cursors. The
-[issues endpoint](https://docs.github.com/en/rest/issues/issues#list-repository-issues)
-lists issues and pull requests together; pull requests are hydrated through their
-numeric endpoint. The
-[issue comments endpoint](https://docs.github.com/en/rest/issues/comments#list-issue-comments-for-a-repository)
-and [review comments endpoint](https://docs.github.com/en/rest/pulls/comments#list-review-comments-in-a-repository)
+Each GitHub repository has independent item, issue-comment and review-comment cursors; a
+Linear team has item and comment windows ([Providers](#providers)). The [issues
+endpoint](https://docs.github.com/en/rest/issues/issues#list-repository-issues) lists
+issues and pull requests together; pull requests are hydrated through their numeric
+endpoint. The [issue comments
+endpoint](https://docs.github.com/en/rest/issues/comments#list-issue-comments-for-a-repository)
+and [review comments
+endpoint](https://docs.github.com/en/rest/pulls/comments#list-review-comments-in-a-repository)
 have separate updated-time scans. Each uses ascending `updated_at`, bounded pages,
 response bytes and request time. Cursor advancement follows acknowledged writes only,
 through a complete timestamp boundary. Requests lower the saved timestamp by one second
 because `since` is exclusive. A full page budget saves the earliest timestamp on its
-final page; the next turn replays that boundary. The budget is 2 to 100 pages: a preceding
-page permits progress while the final page retains an incomplete timestamp boundary.
-If one timestamp fills the entire configured page budget,
-the job reports a capacity error and keeps the checkpoint rather than skipping rows or
-claiming progress. The operator can raise the bounded page budget for that repository.
-Replayed rows replace the same identity. The API is a changing collection, not a snapshot;
-overlapping scans reduce pagination races without claiming transactional upstream reads.
+final page; the next turn replays that boundary. The budget is 2 to 100 pages: a
+preceding page permits progress while the final page retains an incomplete timestamp
+boundary. If one timestamp fills the entire configured page budget, the job reports a
+capacity error and keeps the checkpoint rather than skipping rows or claiming progress.
+The operator can raise the bounded page budget for that repository. Replayed rows
+replace the same identity. The API is a changing collection, not a snapshot; overlapping
+scans reduce pagination races without claiming transactional upstream reads.
 
 Every turn verifies repository identity and visibility before copying content. An
 unavailable, moved or mismatched repository first hides that repository's contract rows
@@ -112,16 +115,17 @@ backlog under the same page and timestamp-boundary limits. Deleted upstream rows
 be replayed; the team must erase those retained copies to clear their private
 classification.
 
-Incremental API lists do not report deleted issues or comments. The team handles those
-erasures explicitly; the feed does not claim deletion detection. Configuration, sealed
-credentials and cursors stay with the team's record, so CLI restarts do not depend on
-local files. Initialization binds the record to one Loom deployment's database UUID;
-configuration and sync refuse any other deployment. Concurrent jobs in that deployment
-use one publication lease keyed by the record database UUID, independent of source
-aliases and repository renames. Provider fetches happen outside that lease; initialization,
+Incremental API lists do not report a hard deletion. The team handles those erasures
+explicitly; the feed does not claim deletion detection, beyond the Linear trash and
+archive it sees in a scan ([Providers](#providers)). Configuration, sealed credentials
+and cursors stay with the team's record, so CLI restarts do not depend on local files.
+Initialization binds the record to one Loom deployment's database UUID; configuration
+and sync refuse any other deployment. Concurrent jobs in that deployment use one
+publication lease keyed by the record database UUID, independent of source aliases and
+repository renames. Provider fetches happen outside that lease; initialization,
 configuration and publication share it so concurrent first-time identity observations
-cannot bypass serialization. An uncertain database write retains its claim through the bounded
-server send window. Record erasure requires the team to stop all writers first.
+cannot bypass serialization. An uncertain database write retains its claim through the
+bounded server send window. Record erasure requires the team to stop all writers first.
 
 ## Providers
 
