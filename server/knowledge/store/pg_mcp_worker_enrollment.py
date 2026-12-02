@@ -52,6 +52,14 @@ _ACCOUNT_SCOPE = (
     "AND profile_digest = $5 AND connection_id = $6"
 )
 
+# A consumed or expired challenge can never be consumed again: the connection's next
+# issue removes it, so the table holds at most a connection's live challenge.
+_PRUNE_STALE = """
+DELETE FROM loom.mcp_worker_enrollment_challenges
+WHERE org = $1 AND connection_id = $2
+  AND (consumed OR expires_at <= extract(epoch FROM statement_timestamp()))
+"""
+
 _ISSUE = """
 INSERT INTO loom.mcp_worker_enrollment_challenges
     (org, namespace, user_id, worker_id, profile_digest, connection_id,
@@ -168,6 +176,7 @@ async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteO
     if not 0 < challenge.expires_at - challenge.issued_at <= 120 or challenge.issued_at < 0:
         return False
     await lock_account(conn, challenge.account)
+    await conn.execute(_PRUNE_STALE, challenge.account.org, challenge.account.connection_id)
     return (await conn.fetchval(_ISSUE, *_challenge_args(challenge), *_origin_args(origin))) is True
 
 

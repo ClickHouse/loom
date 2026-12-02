@@ -42,7 +42,11 @@ def conn(monkeypatch: pytest.MonkeyPatch) -> Mock:
 @pytest.mark.asyncio
 async def test_issue_binds_fresh_nonce_and_origin(conn: Mock) -> None:
     assert await enrollment.issue_challenge(conn, _CHALLENGE, _ORIGIN)
-    conn.execute.assert_awaited_once_with(enrollment._LOCK, _ORG, _CONNECTION)
+    assert [c.args for c in conn.execute.await_args_list] == [
+        (enrollment._LOCK, _ORG, _CONNECTION),
+        (enrollment._PRUNE_STALE, _ORG, _CONNECTION),
+    ]
+    assert "consumed OR expires_at <=" in enrollment._PRUNE_STALE
     conn.fetchval.assert_awaited_once_with(enrollment._ISSUE, *_CHALLENGE_ARGS, *_ORIGIN_ARGS)
     sql = enrollment._ISSUE
     assert "$9::bigint <= extract(epoch FROM statement_timestamp())" in sql

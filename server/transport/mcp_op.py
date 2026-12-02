@@ -351,12 +351,6 @@ _MAX_PRIVATE_REQUEST_ID_BYTES = 4096
 PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
 
 
-# The direct MCP tool names of ops that retain no payload.
-_PRIVATE_TOOLS = {
-    op.mcp_tool_name: op.name for op in OPERATIONS_BY_NAME.values() if op.retains_no_payload
-}
-
-
 def private_op_name(req: dict[str, Any]) -> str | None:
     """The op that retains no payload a `tools/call` reaches, directly or through
     `loom_op`, or None."""
@@ -367,7 +361,8 @@ def private_op_name(req: dict[str, Any]) -> str | None:
     if not isinstance(name, str):
         return None
     if name != LOOM_OP_TOOL_NAME:
-        return _PRIVATE_TOOLS.get(name)
+        direct = TOOLS_BY_NAME.get(name)
+        return direct.name if direct is not None and direct.retains_no_payload else None
     args = params.get("arguments")
     op = args.get("op") if isinstance(args, dict) else None
     if not isinstance(op, str):

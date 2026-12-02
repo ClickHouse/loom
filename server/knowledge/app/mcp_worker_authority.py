@@ -102,7 +102,7 @@ class CurrentRead:
         )
         if (
             record is None
-            or record.active is not True
+            or not record.active
             or record.binding.connection_generation != generation
             or record.binding.profile_digest != config.profile_digest
         ):
@@ -117,12 +117,7 @@ class CurrentRead:
     ) -> tuple[CurrentConnection, int]:
         requested = self.request
         enrollment = await self.enrollment(requested.org, requested.namespace, source_id, requester)
-        if (
-            enrollment is None
-            or enrollment.selection_generation != config.selection_generation
-            or type(enrollment.link_generation) is not int
-            or enrollment.link_generation <= 0
-        ):
+        if enrollment is None or enrollment.selection_generation != config.selection_generation:
             raise WorkerReadRefused("denied")
         reader = await self._current_connection(
             config,
@@ -143,7 +138,7 @@ class CurrentRead:
             "live",
             team,
         )
-        if type(approval) is not int or approval != config.approval_generation:
+        if approval != config.approval_generation:
             raise WorkerReadRefused("denied")
         return approval
 
