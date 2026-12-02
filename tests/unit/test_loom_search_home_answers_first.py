@@ -113,7 +113,8 @@ def _laptop_payload() -> dict[str, Any]:
 
 
 def test_the_home_fact_answers_and_the_widening_is_withheld() -> None:
-    out = answer_first(_laptop_payload(), "jdoe")
+    lead = answer_first(out := _laptop_payload(), "jdoe")
+    assert lead is out["memory"]["results"][0]
     assert [h["memory_key"] for h in out["memory"]["results"]] == ["what_i_test"]
     assert out["knowledge"]["results"] == [] and out["knowledge"]["embedding_model"] == "m"
     assert out["conversations"]["results"] == []
@@ -144,7 +145,7 @@ def test_a_foreign_row_within_the_margin_and_home_rows_stay() -> None:
     p["knowledge"]["results"].append(
         {"source_uri": "loom://clickhouse/jdoe/doc", "namespace": "jdoe", "similarity": 0.31}
     )
-    out = answer_first(p, "jdoe")
+    answer_first(out := p, "jdoe")
     assert [h["memory_key"] for h in out["memory"]["results"]] == [
         "what_i_test",
         "chunk:memory.set:sre/a:1",
@@ -159,10 +160,11 @@ def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
     chunk_leads["memory"]["results"].insert(
         0, {"memory_key": "chunk:z:0", "source": "chunk", "namespace": "jdoe", "similarity": 0.5}
     )
-    assert "withheld" not in answer_first(copy.deepcopy(chunk_leads), "jdoe")
+    assert answer_first(chunk_leads, "jdoe") is None and "withheld" not in chunk_leads
     foreign_fact_leads = _laptop_payload()
     foreign_fact_leads["memory"]["results"][0]["namespace"] = "core-tracker"
-    assert "withheld" not in answer_first(copy.deepcopy(foreign_fact_leads), "jdoe")
+    answer_first(foreign_fact_leads, "jdoe")
+    assert "withheld" not in foreign_fact_leads
     assert (
         leading_home_fact([], "jdoe") is None
         and leading_home_fact(_laptop_payload()["memory"]["results"], "") is None
@@ -173,13 +175,13 @@ def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    assert answer_first(copy.deepcopy(empty), "jdoe") == empty
+    assert answer_first(p := copy.deepcopy(empty), "jdoe") is None and p == empty
     assert withheld_note(empty) == ""
 
 
 def test_explain_keeps_everything() -> None:
     full = _laptop_payload()
-    assert answer_first(copy.deepcopy(full), "jdoe", explain=True) == full
+    assert answer_first(p := copy.deepcopy(full), "jdoe", explain=True) is None and p == full
 
 
 def test_the_handler_applies_the_rule_before_it_counts_the_sections() -> None:
@@ -187,7 +189,7 @@ def test_the_handler_applies_the_rule_before_it_counts_the_sections() -> None:
 
     fan = inspect.getsource(fanout.search_sections)
     assert fan.rstrip().endswith("return payload")
-    assert "payload = answer_first(payload, namespace, explain=explain, moved=moved)" in fan
+    assert "lead = answer_first(payload, namespace, explain=explain, moved=moved)" in fan
     # The MCP text counts the sections of the payload the handler returned.
     src = inspect.getsource(mcp_tools.search_answer)
     assert src.index('mem_hits = payload["memory"]') < src.index("withheld_note(payload)")
@@ -241,7 +243,7 @@ def test_home_rows_far_below_the_lead_are_withheld_too() -> None:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    out = answer_first(p, "jdoe")
+    answer_first(out := p, "jdoe")
     assert [h["memory_key"] for h in out["memory"]["results"]] == [
         "coffee_type",
         "chunk:df59:0",
@@ -255,7 +257,8 @@ def test_home_rows_far_below_the_lead_are_withheld_too() -> None:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    assert [h["memory_key"] for h in answer_first(lead_only, "jdoe")["memory"]["results"]] == ["k"]
+    answer_first(lead_only, "jdoe")
+    assert [h["memory_key"] for h in lead_only["memory"]["results"]] == ["k"]
 
 
 def _where_do_i_live_pool() -> dict[str, Any]:
@@ -314,7 +317,7 @@ def _where_do_i_live_pool() -> dict[str, Any]:
 def test_a_home_fact_within_the_lead_margin_takes_the_lead_and_recall_chunks_are_withheld() -> None:
     """On the served pool: the fact leads, both lookup chunks go,
     the two favourite-place facts stay (within the home margin)."""
-    out = answer_first(_where_do_i_live_pool(), "jdoe")
+    answer_first(out := _where_do_i_live_pool(), "jdoe")
     keys = [h["memory_key"] for h in out["memory"]["results"]]
     assert keys == ["where_i_live", "user_favorite_place", "user_favorite_place"], keys
     assert out["withheld"] == {"memory": 2, "reason": "home_fact_leads", "lead": "where_i_live"}
@@ -353,7 +356,7 @@ def test_a_home_fact_within_the_lead_margin_takes_the_lead_and_recall_chunks_are
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    out2 = answer_first(coffee, "jdoe")
+    answer_first(out2 := coffee, "jdoe")
     assert [h["memory_key"] for h in out2["memory"]["results"]] == ["coffee_type"]
     assert out2["withheld"]["memory"] == 2
 
@@ -364,9 +367,8 @@ def test_the_lead_margin_does_not_promote_a_fact_far_below_a_leading_chunk() -> 
     p["memory"]["results"][0]["content_excerpt"] = (
         "[user] tell me about the mountain trip [assistant] you went in June"
     )
-    assert "withheld" not in answer_first(p, "jdoe"), (
-        "no home fact within 0.03 of the lead: nothing withheld"
-    )
+    answer_first(p, "jdoe")
+    assert "withheld" not in p, "no home fact within 0.03 of the lead: nothing withheld"
     assert leading_home_fact(p["memory"]["results"], "jdoe") is None
 
 

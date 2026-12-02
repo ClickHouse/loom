@@ -951,6 +951,29 @@ async def test_the_iterative_retry_merges_a_row_its_pass_served_shaped_once(sear
     assert out.results[0].body_truncated is True
 
 
+async def test_a_summary_only_the_retry_pass_served_is_counted(search_env, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import server.memory.app.retrieval as msearch
+
+    summary = replace(
+        _svc_hit("pr/1", sim=0.50, rank=1.0),
+        content_excerpt="PR#1: " + "changes " * 100,
+        tags=["kind:summary"],
+    )
+
+    async def vector_search(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        if "better question" in q.query_text:
+            return [summary]
+        return [_svc_hit("other", sim=0.50, rank=1.0)]
+
+    monkeypatch.setattr(msearch, "vector_search", vector_search)
+    search_env.judge_result = (False, "a better question")
+    out = await _run(search_env, recipe="quality", bodies="full", short_summaries=True)
+    assert "pr/1" in [h.memory_key for h in out.results]
+    assert out.retrieval_work["summaries_short"] == 1
+
+
 async def test_a_re_entered_pass_never_re_reads(monkeypatch) -> None:
     import server.memory.app.search as pkg
     from server.memory.app.search.budget import SearchBudget

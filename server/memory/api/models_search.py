@@ -331,9 +331,9 @@ class MemorySearchInput(BaseModel):
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
     body_budget_tokens: int = Field(default=4000, ge=200, le=32000)
-    # True serves a `kind:summary` row by its first LOOM_MEMORY_SEARCH_EXCERPT_CHARS
-    # characters under bodies "full" and "excerpt" and a decision or constraint summary
-    # whole; false = `bodies` alone.
+    # True serves a `kind:summary` row by its first 200 characters
+    # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming its
+    # memory.get; a decision or constraint stays whole. Default false.
     short_summaries: bool = False
     # bodies="source": 0 serves the whole linked
     # passage; N serves an N-character window centred on the span the fact
@@ -557,7 +557,7 @@ class _MemorySearchHit(BaseModel):
     _code_links: list[dict[str, Any]] | None = None
     # Its worst readable link is changed, unresolved or missing, links are kept current
     # and nobody holds it: `code_change.rank_down` moves it unless something other than
-    # score places it (a date-ordered search spends the mark).
+    # score places it (under chronological intent the search spends the mark, no move).
     _code_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False

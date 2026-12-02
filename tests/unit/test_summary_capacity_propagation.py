@@ -216,7 +216,7 @@ async def test_section_gather_preserves_typed_refusal(
     monkeypatch.setattr(fanout, "search_profile", _nothing)
     monkeypatch.setattr(fanout, "_conversation_leg", unavailable)
     monkeypatch.setattr(fanout, "tracker_leg", _nothing)
-    monkeypatch.setattr(fanout, "answer_first", lambda payload, *_a, **_k: payload)
+    monkeypatch.setattr(fanout, "answer_first", lambda *_a, **_k: None)
     kwargs = dict(
         org="org",
         namespace="home",

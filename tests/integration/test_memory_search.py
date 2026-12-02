@@ -18,13 +18,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._eventually import eventually, wait_until  # noqa: E402
+from tests.integration._resources import unique_org  # noqa: E402
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -243,7 +245,7 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
     # the excerpt is of the stored JSON string, so it opens with its quote
     assert short.content_excerpt.startswith('"PR#136432') and len(short.content_excerpt) <= 200
     assert short.body_truncated is True
-    # the search read every agent's rows, so the call names the row's writer
+    # the call names the row's agent; its user and session are '-', so it names neither
     assert short.next == f'memory.get(memory_key="{summary_key}", agent="test-agent")'
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt
     stored = await agent.memory.get(summary_key)
@@ -340,6 +342,98 @@ async def test_each_row_of_one_key_names_the_get_that_reads_that_row(agent) -> N
             marker = next(m for m in texts if m in h.content_excerpt)
             got = await _follow(agent, h.next)
             assert got is not None and got["value"] == texts[marker], (name, h.next)
+
+
+def _post(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    with httpx.Client(base_url=base, timeout=60.0) as c:
+        r = c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+    return dict(r.json())
+
+
+def _mcp_get(base: str, token: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The MCP `tools/call` result of `loom_memory_get`."""
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_memory_get", "arguments": arguments},
+    }
+    with httpx.Client(base_url=base, timeout=60.0) as c:
+        r = c.post(
+            "/mcp",
+            json=rpc,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+    assert r.status_code == 200, r.text[:400]
+    return dict(r.json()["result"])
+
+
+def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: str) -> None:
+    """Under a token pinned to one user, and under an own-session token, each summary
+    served short names a memory.get that reads its own row with the same token, over HTTP
+    and over MCP. search.query takes no session, so the own-session read is memory.search."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("short-summary"), f"ss-{uuid.uuid4().hex[:8]}"
+
+    def mint(**claims: Any) -> str:
+        return mint_token(
+            subject=f"sa:short-summary-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            **claims,
+        )
+
+    query = "lightweight update of TTL columns"
+    key = "review/summary/136432"
+    writer = mint()
+    texts = {}
+    for marker, user_id, session_id in (
+        ("PR#136432", "u1", "s1"),
+        ("PR#136433", "u1", "s2"),
+        ("PR#136434", "u2", "s1"),
+    ):
+        texts[marker] = (
+            f"{marker} (SQL, {user_id}/{session_id}): lightweight update of TTL columns. "
+            + f"{marker} checks every TTL expression of the lightweight update of TTL columns. " * 3
+        )
+        body = {"org": org, "namespace": ns, "agent": "pr-bot", "user_id": user_id}
+        body |= {"session_id": session_id, "memory_key": key, "value": texts[marker]}
+        _post(control_plane_url, writer, "memory.set", {**body, "tags": ["kind:summary"]})
+
+    def marker_of(row: dict[str, Any]) -> str:
+        return next(m for m in texts if m in row["content_excerpt"])
+
+    def follow(token: str, row: dict[str, Any]) -> None:
+        call = dict(re.findall(r'(\w+)="([^"]*)"', row["next"]))
+        assert row["body_truncated"] is True, row
+        got = _post(control_plane_url, token, "memory.get", {"org": org, "namespace": ns, **call})
+        assert got["value"] == texts[marker_of(row)], row["next"]
+
+    pinned = mint(read_user_id="u1")
+    search = {"org": org, "namespace": ns, "query": query, "top_k": 5, "namespace_scope": "this"}
+
+    def pinned_rows() -> list[dict[str, Any]]:
+        rows = _post(control_plane_url, pinned, "search.query", search)["memory"]["results"]
+        return rows if len(rows) == 2 else []
+
+    rows = wait_until(pinned_rows, description="u1's two embedding rows to be flushed")
+    assert sorted(marker_of(r) for r in rows) == ["PR#136432", "PR#136433"]
+    for row in rows:
+        follow(pinned, row)
+    call = dict(re.findall(r'(\w+)="([^"]*)"', rows[0]["next"]))
+    res = _mcp_get(control_plane_url, pinned, {"namespace": ns, **call})
+    assert res["structuredContent"]["value"] == texts[marker_of(rows[0])], res
+
+    own_session = mint(read_scope="own_session")
+    narrowed = {**search, "user_id": "u1", "session_id": "s1", "short_summaries": True}
+    out = _post(control_plane_url, own_session, "memory.search", narrowed)
+    assert [marker_of(r) for r in out["results"]] == ["PR#136432"]
+    follow(own_session, out["results"][0])
 
 
 @pytest.mark.asyncio

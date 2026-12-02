@@ -197,21 +197,20 @@ def answer_first(
     margin: float = 0.03,
     home_margin: float = HOME_MARGIN,
     moved: frozenset[int] = frozenset(),
-) -> dict[str, Any]:
-    """`payload` with the sections a leading home fact makes redundant
-    withheld (see the module docstring). Foreign rows stay within `margin`
-    of the lead's similarity, home rows within `home_margin`.
-    Returns the same object, and the rows kept are the same dict objects
-    (`search_sections` maps each back to its search model by id); adds a
-    `withheld` dict only when something was withheld."""
-
+) -> dict[str, Any] | None:
+    """Withhold, in place, the sections of `payload` a leading home fact makes redundant
+    (see the module docstring). Foreign rows stay within `margin` of the lead's
+    similarity, home rows within `home_margin`. The rows kept are the same dict objects
+    (`search_sections` maps each back to its search model by id); a `withheld` dict is
+    added only when something was withheld. Returns the home fact that leads the memory
+    section (one of its row dicts), whether or not anything was withheld, else None."""
     if explain:
-        return payload
+        return None
     # No floor or rule below reads a governed definition: it leads the memory section.
     governed = _take_governed(payload)
-    _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
+    lead = _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
     _restore_governed(payload, governed)
-    return payload
+    return lead
 
 
 def _take_governed(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -257,22 +256,22 @@ def _answer_first(
     margin: float,
     home_margin: float,
     moved: frozenset[int],
-) -> None:
+) -> dict[str, Any] | None:
     _below = apply_precision_floor(payload, home_ns)
     if _defect_answer(payload):  # a tracker verdict leads instead
         if _below:
             payload.setdefault("withheld", {})["below_precision_floor"] = _below
-        return
+        return None
     mem = payload.get("memory")
     if not isinstance(mem, dict):
-        return
+        return None
     _below += cap_chunks_behind_fact(payload, home_ns, moved)
     hits = [h for h in (mem.get("results") or []) if isinstance(h, dict)]
     lead = leading_home_fact(hits, home_ns, moved=moved)
     if lead is None:
         if _below:
             payload["withheld"] = {"memory": _below, "reason": "below_precision_floor"}
-        return
+        return None
     lead_sim = float(lead.get("similarity") or 0.0)
     # The lead comes first whatever rank said, and a row that is
     # itself a Loom recall is withheld outright — every lookup writes one,
@@ -311,6 +310,7 @@ def _answer_first(
             "reason": "home_fact_leads",
             "lead": str(lead.get("memory_key") or ""),
         }
+    return lead
 
 
 def withheld_note(payload: dict[str, Any]) -> str:

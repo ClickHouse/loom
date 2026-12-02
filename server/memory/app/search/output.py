@@ -136,8 +136,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
 
 def _shaped_on_a_page(hit: _MemorySearchHit, input: MemorySearchInput) -> bool:
     """Whether a parked page applies `bodies` to `hit`: every row under `none`; else a
-    governed definition, a row parked with its tags, and a row of a kind no leg stamps
-    tags on (a chunk, a digest, a record)."""
+    governed definition, a row parked with its tags, and a row from a table no leg reads
+    tags from (a chunk, a digest, a record)."""
     return (
         input.bodies == "none"
         or hit.governed
@@ -316,8 +316,9 @@ async def _shape_final_hits(
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code changed is served lower, never left out. A pass another
     # search merges leaves the move, marks and all, to that search, whatever it reads the
-    # query as. A date order is the answer and stays as it is, its marks spent so no
-    # merge moves its rows (rows merged in from another search are its own to move).
+    # query as. Under chronological intent the search does not move a row whose code
+    # changed: it spends the mark, so no merge moves it either (rows merged in from another
+    # search are its own to move).
     if not getattr(input, "_merged_into_parent", False):
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)

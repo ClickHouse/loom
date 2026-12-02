@@ -283,13 +283,8 @@ def holds_place(hit: Any) -> bool:
     """A row a later step that reorders the served rows leaves where it is: placed by an
     identifier match or a tier, served only as filler (`_below_the_floor`), or one whose
     code changed and whose place the stale-code step settled, moved down or not
-    (`moved_for_stale_code`, `spend_marks`)."""
-    return (
-        _placed(hit)
-        or _below_the_floor(hit)
-        or moved_for_stale_code(hit)
-        or bool(getattr(hit, "_code_settled", False))
-    )
+    (`spend_marks`, which `rank_down` calls before it moves a row)."""
+    return _placed(hit) or _below_the_floor(hit) or bool(getattr(hit, "_code_settled", False))
 
 
 def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:

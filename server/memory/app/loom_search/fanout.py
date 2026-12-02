@@ -469,9 +469,9 @@ async def search_sections(
             conv_dump.pop("hits", None)
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
-        payload = answer_first(payload, namespace, explain=explain, moved=moved)
+        lead = answer_first(payload, namespace, explain=explain, moved=moved)
         # A later page is served in its parked rank order.
-        served = _kinds_first(payload, models, [] if page else kinds_first)
+        served = _kinds_first(payload, models, [] if page else kinds_first, lead)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
@@ -488,21 +488,20 @@ def _kinds_first(
     payload: dict[str, Any],
     models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
     kinds_first: list[str],
+    lead: dict[str, Any] | None,
 ) -> list[_MemorySearchHit]:
     """The search models of the memory rows kept (`models`, by the dumped row's id), in the
     order they are served, with the rows of the named kinds first; the section's rows take
     the same order. A row `keeps_served_place` names keeps its position, as does the home
-    fact `answer_first` leads with (`withheld.lead`)."""
+    fact `answer_first` leads with (`lead`, one of the section's row dicts)."""
     memory = payload["memory"]
     served = [models[id(d)][1] for d in memory.get("results") or []]
-    lead = kind_tags(kinds_first)
-    if not lead or not served:
+    tags = kind_tags(kinds_first)
+    if not tags or not served:
         return served
-    withheld = payload.get("withheld") or {}
-    key = withheld.get("lead") if withheld.get("reason") == "home_fact_leads" else ""
-    home = next((m for m in served if key and not m.governed and m.memory_key == key), None)
+    home = models[id(lead)][1] if lead is not None and id(lead) in models else None
     dump_of = {id(m): d for d, m in models.values()}
-    served = serve_kinds_first(served, lead, lambda m: m is home or keeps_served_place(m))
+    served = serve_kinds_first(served, tags, lambda m: m is home or keeps_served_place(m))
     memory["results"] = [dump_of[id(m)] for m in served]
     return served
 

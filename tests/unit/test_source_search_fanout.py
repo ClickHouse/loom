@@ -114,7 +114,7 @@ def install(monkeypatch, *, ordinary_needs_widen=False, fail_ordinary_wider=Fals
     monkeypatch.setattr(fanout, "_conversation_leg", conversations)
     monkeypatch.setattr(fanout, "tracker_leg", tracker)
     monkeypatch.setattr(fanout, "request_scope", lambda: SimpleNamespace(narrowed=False))
-    monkeypatch.setattr(fanout, "answer_first", lambda payload, *_args, **_kwargs: payload)
+    monkeypatch.setattr(fanout, "answer_first", lambda *_args, **_kwargs: None)
     return SimpleNamespace(events=events, calls=calls, state=state)
 
 

@@ -124,14 +124,13 @@ def test_general_matches_preserve_the_existing_answer_first_sections() -> None:
         "profile": {"results": []},
         "conversations": {"results": [{"content": "earlier discussion"}]},
     }
-    baseline = answer_first(deepcopy(payload), "home")
-    treatment = answer_first(
-        {
-            **deepcopy(payload),
-            "tracker": {"mode": "search", "results": [{"title": "Retention decision"}]},
-        },
-        "home",
-    )
+    baseline = deepcopy(payload)
+    answer_first(baseline, "home")
+    treatment = {
+        **deepcopy(payload),
+        "tracker": {"mode": "search", "results": [{"title": "Retention decision"}]},
+    }
+    answer_first(treatment, "home")
     for section in ("memory", "knowledge", "profile", "conversations", "withheld"):
         assert treatment.get(section) == baseline.get(section)
 
@@ -226,7 +225,8 @@ def test_recorded_sections_are_neutral_with_general_tracker_matches(
     from tests.unit.test_loom_search_mcp_render import _payload
 
     payload = _payload(kind)
-    baseline = answer_first(deepcopy(payload), namespace, explain=explain)
+    baseline = deepcopy(payload)
+    answer_first(baseline, namespace, explain=explain)
     payload["tracker"] = {
         "mode": "search",
         "results": [
@@ -238,6 +238,6 @@ def test_recorded_sections_are_neutral_with_general_tracker_matches(
             }
         ],
     }
-    treatment = answer_first(payload, namespace, explain=explain)
+    answer_first(treatment := payload, namespace, explain=explain)
     for section in ("memory", "knowledge", "profile", "conversations", "withheld"):
         assert treatment.get(section) == baseline.get(section)

@@ -76,11 +76,17 @@ async def test_a_body_from_another_namespace_names_it_in_next(monkeypatch):
         return [SimpleNamespace(memory_key="big", value="y" * 4000, sensitivity="")]
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
-    unread, over = _hit("gone"), _hit("big")
+    unread, over = _hit("gone", session_id="s1"), _hit("big", session_id="s2")
     unread.namespace = over.namespace = "other"
+    unread._row_identity, over._row_identity = ("writer", "u2", "s1"), ("writer", "-", "s2")
     assert await _expand_unit_bodies([unread, over], _input(body_budget_tokens=200)) == (0, 2, 0)
-    assert unread.next == 'memory.get(namespace="other", memory_key="gone")'
-    assert over.next == 'memory.get(namespace="other", memory_key="big")'
+    assert unread.next == (
+        'memory.get(namespace="other", memory_key="gone", agent="writer", user_id="u2",'
+        ' session_id="s1")'
+    )
+    assert over.next == (
+        'memory.get(namespace="other", memory_key="big", agent="writer", session_id="s2")'
+    )
 
 
 @pytest.mark.asyncio

@@ -114,7 +114,7 @@ def _payload(tracker: bool = True) -> dict[str, Any]:
 
 
 def test_a_tracker_verdict_leads_and_the_other_sections_narrow() -> None:
-    p = af.answer_first(_payload(), "jdoe")
+    af.answer_first(p := _payload(), "jdoe")
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["m1", "m2", "m3"]
     kn = p["knowledge"]["results"]
     assert [k["source_uri"] for k in kn] == ["k-low", "k-high", "k-high2"][1:2]
@@ -137,7 +137,7 @@ def test_without_a_verdict_only_loom_output_goes() -> None:
 
 
 def test_explain_keeps_everything() -> None:
-    p = af.answer_first(_payload(), "jdoe", explain=True)
+    assert af.answer_first(p := _payload(), "jdoe", explain=True) is None
     assert len(p["memory"]["results"]) == 5 and "withheld" not in p
 
 

@@ -89,6 +89,7 @@ def test_rows_placed_by_something_other_than_rank_keep_their_places():
     sub_floor.score_components = {"below_floor": 1.0}
     stale = _hit("stale", 0.5, "kind:false_positive")
     stale.score_components = {"code_changed_places": -2.0}
+    stale._code_settled = True
     rows = [derived, governed, tier, pinned, _hit("s0", 0.9, "kind:summary"), stale]
     rows += [_hit("fp", 0.6, "kind:false_positive"), flagged, sub_floor]
     assert _keys(_lead(rows)) == [
@@ -499,31 +500,6 @@ def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(m
     assert [(i.kinds_first, i.short_summaries) for i in seen] == [([], True)]
 
 
-def test_search_query_passes_kinds_first_to_the_fan_out(monkeypatch):
-    from server.memory.app.loom_search import handler
-
-    seen: dict[str, Any] = {}
-
-    async def namespaces(org: str, ns: str, scope: Any) -> tuple[list[str], list[str]]:
-        return [ns], []
-
-    async def nothing(*a: Any, **k: Any) -> Any:
-        return None
-
-    async def sections(**kw: Any) -> dict[str, Any]:
-        seen.update(kw)
-        empty: dict[str, Any] = {"results": []}
-        return {"namespaces_skipped": [], "memory": empty, "knowledge": empty}
-
-    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
-    monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
-    monkeypatch.setattr(handler, "repo_namespace_in_scope", nothing)
-    monkeypatch.setattr(handler, "search_sections", sections)
-    query = SearchInput(org="o", namespace="ns", agent="a", query="q", kinds_first=["fp"])
-    asyncio.run(handler.handle_search(query))
-    assert seen["kinds_first"] == ["fp"]
-
-
 def _memory_leg(monkeypatch: pytest.MonkeyPatch, out: MemorySearchOutput) -> None:
     from server.memory.app.loom_search import fanout
 
@@ -534,9 +510,28 @@ def _memory_leg(monkeypatch: pytest.MonkeyPatch, out: MemorySearchOutput) -> Non
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
 
 
+def test_search_query_serves_the_kinds_first(monkeypatch):
+    from server.memory.app.loom_search import handler
+
+    async def nothing(*a: Any, **k: Any) -> Any:
+        return None
+
+    rows = [_hit("other/fact", 0.45, ns="other"), _hit("fp", 0.40, "kind:false_positive")]
+    _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
+    monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
+    monkeypatch.setattr(handler, "repo_namespace_in_scope", nothing)
+    monkeypatch.setattr(handler, "prepare_tracker_search", nothing)
+    query = SearchInput(
+        org="o", namespace="ns", agent="a", query="q", kinds_first=["false_positive"]
+    )
+    out = asyncio.run(handler.handle_search(query))
+    assert _keys(out.memory["results"]) == ["fp", "other/fact"]
+
+
 def test_loom_search_leaves_a_lesson_moved_for_stale_code_where_it_is(monkeypatch):
     stale = _hit("stale", 0.45, "kind:false_positive", ns="other")
     stale.score_components = {"code_changed_places": -1.0}
+    stale._code_settled = True
     rows = [_hit("other/fact", 0.50, ns="other"), stale, _hit("fp", 0.40, "kind:false_positive")]
     _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
     payload = _sections(["false_positive"])
@@ -555,13 +550,12 @@ def test_loom_search_keeps_the_home_fact_that_leads_first(monkeypatch):
     assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
 
 
-def test_loom_search_leaves_a_lesson_whose_place_the_search_settled(monkeypatch):
-    settled = _hit("stale", 0.45, "kind:false_positive", ns="other")
-    settled._code_settled = True
-    rows = [_hit("other/fact", 0.50, ns="other"), settled, _hit("fp", 0.40, "kind:false_positive")]
+def test_loom_search_keeps_the_home_fact_that_leads_first_with_nothing_withheld(monkeypatch):
+    rows = [_hit("home/fact", 0.50, ns="ns"), _hit("fp", 0.49, "kind:false_positive", ns="ns")]
     _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
     payload = _sections(["false_positive"])
-    assert _keys(payload["memory"]["results"]) == ["fp", "stale", "other/fact"]
+    assert "withheld" not in payload
+    assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
 
 
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):
@@ -594,8 +588,9 @@ def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
     ]
     _stub_loom_search_legs(monkeypatch, [])
     payload = _sections(["false_positive"], namespace_scope="this", bodies="full")
-    lesson, summary = payload["memory"]["results"]
-    assert lesson["memory_key"] == "fp" and summary["memory_key"] == "pr/136432"
+    # the summary is the home fact the section leads with, so it stays first
+    summary, lesson = payload["memory"]["results"]
+    assert summary["memory_key"] == "pr/136432" and lesson["memory_key"] == "fp"
     assert summary["body_truncated"] is True and len(summary["content_excerpt"]) <= 200
     # the reader block is rendered from the short body too
     assert "PR#136432" in payload["memory"]["reader_block"]

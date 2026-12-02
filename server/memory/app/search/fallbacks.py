@@ -30,9 +30,8 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
     if not (
         getattr(input, "recipe", "") == "quality"
         and 0.35 <= _iter_top_sim <= 0.65
-        # Chronological intent: the date IS the answer and the chronological sort owns the
-        # final order. This leg merges a recursive result and re-sorts by rank_score, which
-        # would clobber that date order.
+        # Chronological intent: the date sort breaks the window's rank ties by date, and
+        # this leg re-sorts the merged rows by `hit_sort_key`, which breaks them by distance.
         and not ctx.chronological_intent
         # One level of re-entry: a re-entered pass never retries again.
         and getattr(input, "_pass_depth", 0) == 0

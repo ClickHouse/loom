@@ -884,7 +884,8 @@ def test_answer_first_keeps_the_row_dicts_it_is_given(monkeypatch) -> None:
     monkeypatch.setattr(af, "precision_floor", lambda: 0.3)
 
     def served_are_given(payload: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
-        served = af.answer_first(payload, "me", explain=False)["memory"]["results"]
+        af.answer_first(payload, "me", explain=False)
+        served = payload["memory"]["results"]
         assert served and all(any(h is r for r in rows) for h in served)
         return [h["memory_key"] for h in served]
 
