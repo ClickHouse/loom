@@ -842,3 +842,81 @@ async def test_two_refused_retries_are_both_held_and_the_window_runs(
     with p1, p2:
         await w.run_pass()  # nothing else to run: both stay held
     assert len(calls) == 3
+
+
+# The window's module `lib` builds, fails, cannot fetch a dependency, or writes a delta
+# over the node cap; the retry `svc` from `a` builds, or is held (its delta was refused).
+_WINDOW_LOGS = {
+    "ok": "done lib\n",
+    "broken": "skip lib: scip-go failed: x\n",
+    "unavailable": _PRIVATE.replace("svc", "lib") + "\n",
+    "refused": "done lib\n",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("window", sorted(_WINDOW_LOGS))
+async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
+    monkeypatch, tmp_path: Path, window: str, held: bool
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: svc: scip-go failed:", t0)
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "b" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+        "tier_health:go": record.to_json(),
+    }
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 10)
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        log = ""
+        for m in modules:
+            over = (m == "svc" and held) or (m == "lib" and window == "refused")
+            files = [{"path": f"{m}/z{i}.go", "symbols": [], "edges": []} for i in range(5)]
+            (out_dir / f"{m}.json").write_text(
+                json.dumps({"delta_version": 1, "commit": head, "files": files if over else []})
+            )
+            log += _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
+        return log
+
+    async def fake_apply(repo, org, ns, delta):
+        from server.code.app.index.scip_delta import ScipApplyStats
+
+        return ScipApplyStats(files=0)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go"]))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    if held:
+        with p1, p2:
+            await w.run_pass()  # the retry's delta is refused: its run is held from now on
+        assert calls == [("a" * 40, "c" * 40, ["svc"])]
+    with p1, p2:
+        await w.run_pass()
+    record = tier_health.parse("go", state["tier_health:go"])
+    alone = {"ok": "ok", "broken": "failing", "unavailable": "unavailable", "refused": "failing"}
+    # a held module is still owed: no record of its pass reads as anything but failing
+    assert record.state == ("failing" if held else alone[window])
+    if held:
+        assert json.loads(state["scip_commit_go_retry"])["svc"] == "a" * 40
+    if held and window == "broken":
+        assert "svc" in record.error and "lib" in record.error
+    # the cap is raised: the hold releases, and every module still owed runs again
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 1000)
+    with p1, p2:
+        await w.run_pass()
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.state == {**alone, "refused": "ok"}[window]
+    owed = {"lib": "b" * 40} if window == "broken" else {}
+    assert json.loads(state["scip_commit_go_retry"] or "{}") == owed
+    assert state["scip_commit_go"] == "c" * 40
