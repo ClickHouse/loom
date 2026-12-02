@@ -296,7 +296,7 @@ def test_blame_without_history_says_there_is_no_git_history(
     monkeypatch.setattr(settings, "git_history", "none")
     monkeypatch.setattr(blame, "require_code_intel", lambda: None)
     monkeypatch.setattr(blame, "resolve_code_identity", lambda o, n: ("acme", "code-ch"))
-    monkeypatch.setattr(blame, "repo_for_namespace", lambda o, n: None)
+    monkeypatch.setattr(blame, "repo_siblings", lambda o, n: (None, []))
     monkeypatch.setattr(blame, "CodeRepo", lambda: object())
     out = asyncio.run(
         blame.handle_code_blame_range(CodeBlameRangeInput(path=PATH, start_line=1, end_line=5))

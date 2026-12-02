@@ -3,9 +3,9 @@
 HTTP and MCP resolve the form alike, before the gate: the gate then authorizes the
 namespace the name resolves to, as it authorizes any other. A branch the repository
 does not index, or the caller cannot read, answers UNKNOWN_BRANCH and names the branches
-the caller can read. `repo_members` is the one derivation of a repository's entries: the
-docs namespace, the release set and the history siblings read it, and each answers as
-the derivation it replaced.
+the caller can read. `repo_members` lists a repository's entries for the docs namespace
+and the release set, each answering as the derivation it replaced; the history reads keep
+the entries on their own clone.
 """
 
 from __future__ import annotations
@@ -548,7 +548,7 @@ def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPa
 
 # ------------------------------------------------------------------ the callers keep their answers
 #
-# The three derivations `repo_members` replaced, as they were: each caller's answer on one
+# The two derivations `repo_members` replaced, as they were: each caller's answer on one
 # configuration must equal theirs.
 
 
@@ -580,14 +580,9 @@ def _was_release_namespaces(entries: list[Any], org: str, ns: str) -> list[tuple
     return out
 
 
-def _was_repo_siblings(entries: list[Any], org: str, ns: str) -> list[str]:
-    mine = next((c for c in entries if (c.org, c.namespace) == (org, ns)), None)
-    if mine is None:
-        return []
-    return sorted(c.namespace for c in entries if c.org == org and c.git_dir == mine.git_dir)
-
-
-def test_the_docs_namespace_the_release_set_and_the_siblings_answer_as_they_did() -> None:
+def test_the_docs_namespace_and_the_release_set_answer_as_they_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.code.app import backport, memory_links, repo_scope
 
     entries = [
@@ -595,25 +590,95 @@ def test_the_docs_namespace_the_release_set_and_the_siblings_answer_as_they_did(
         _entry("code-w-dev", "Acme/w", "dev", git_dir="/m/w"),
         _entry("code-w-26-1", "Acme/w", "26.1", git_dir="/m/w"),
         _entry("code-w-26-3", "Acme/w", "release/26.3", git_dir="/m/w"),
+        _entry("code-w-26-4", "Acme/w", "26.4", git_dir="/m/wf", git_remote="https://f.example/w"),
+        _entry("code-w-26-2", "acme/w", "26.2", git_dir="/m/w"),  # another spelling
         _entry("code-z-b", "Acme/z", "beta", git_dir="/m/z"),
         _entry("code-z-a", "Acme/z", "alpha", git_dir="/m/z"),
         _entry("code-w-elsewhere", "Acme/w", "26.9", org="elsewhere", git_dir="/e/w"),
     ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
     docs = _was_docs_namespaces(entries)
-    ENTRIES_BEFORE = list(ENTRIES)
-    ENTRIES[:] = entries
-    try:
-        for c in entries:
-            assert repo_scope.trunk_namespace_of(c.org, c.namespace) == docs[(c.org, c.repo)]
-            assert memory_links.trunk_namespace(c.org, c.namespace) == docs[(c.org, c.repo)]
-            assert (
-                backport.resolve_branches(c.org, c.namespace, [])
-                == _was_release_namespaces(entries, c.org, c.namespace)[: backport.MAX_BRANCHES]
-            )
-            assert sorted(m.namespace for m in repos.repo_members(c.org, c.repo)) == (
-                _was_repo_siblings(entries, c.org, c.namespace)
-            )
-        assert repo_scope.trunk_namespace_of(ORG, "code-nosuch") == ""
-        assert backport.resolve_branches(ORG, "code-nosuch", []) == []
-    finally:
-        ENTRIES[:] = ENTRIES_BEFORE
+    for c in entries:
+        assert repo_scope.trunk_namespace_of(c.org, c.namespace) == docs[(c.org, c.repo)]
+        assert memory_links.trunk_namespace(c.org, c.namespace) == docs[(c.org, c.repo)]
+        assert (
+            backport.resolve_branches(c.org, c.namespace, [])
+            == _was_release_namespaces(entries, c.org, c.namespace)[: backport.MAX_BRANCHES]
+        )
+    assert repo_scope.trunk_namespace_of(ORG, "code-nosuch") == ""
+    assert backport.resolve_branches(ORG, "code-nosuch", []) == []
+
+
+class _Stop(Exception):
+    """Raised where a history read is handed its siblings: nothing after it runs."""
+
+
+def _history_siblings(monkeypatch: pytest.MonkeyPatch, op: str, ns: str) -> list[str]:
+    """The siblings `code.blame_range` or `code.first_build` hands its history reads, for
+    a call on `ns`."""
+    from types import SimpleNamespace
+
+    from server.code.app import blame, first_build
+
+    mod = blame if op == "blame_range" else first_build
+    seen: list[str] = []
+
+    def stop(*args: Any) -> Any:
+        seen.extend(c.namespace for c in next(a for a in args if isinstance(a, list)))
+        raise _Stop
+
+    async def git_dir(cfg: Any, op: str, **_k: Any) -> tuple[str, str]:
+        return cfg.git_dir, ""
+
+    async def no_head(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(mod, "require_code_intel", lambda: None)
+    monkeypatch.setattr(mod, "resolve_code_identity", lambda o, n: (ORG, ns))
+    monkeypatch.setattr(mod, "CodeRepo", lambda: object())
+    monkeypatch.setattr(mod, "history_git_dir", git_dir)
+    monkeypatch.setattr(blame, "history_enabled", lambda: True)
+    monkeypatch.setattr(blame, "_namespace_head", no_head)
+    monkeypatch.setattr(blame, "_resolve_window", stop)
+    monkeypatch.setattr(first_build, "IndexedView", stop)
+    inp = SimpleNamespace(
+        org=ORG,
+        namespace=ns,
+        sha="a" * 40,
+        pr_number=0,
+        path="a.py",
+        start_line=1,
+        end_line=2,
+        stage="",
+        to_sha="a" * 40,
+        to_version="",
+        from_sha="",
+        from_version="",
+    )
+    handler = (
+        blame.handle_code_blame_range
+        if op == "blame_range"
+        else first_build.handle_code_first_build
+    )
+    with pytest.raises(_Stop):
+        asyncio.run(handler(inp))
+    return seen
+
+
+@pytest.mark.parametrize("op", ["blame_range", "first_build"])
+def test_the_history_reads_keep_the_entries_on_their_own_clone(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A branch the operator gave its own clone is no sibling of the others: a history
+    read resolves its refs in one clone. The entries on that clone are, however the
+    repository is spelled, in the configuration's order."""
+    entries = [
+        _entry("code-x-26-1", "Acme/x", "26.1", git_dir="/m/x-own"),
+        _entry("code-x", "Acme/x", "master", git_dir="/m/x"),
+        _entry("code-x-26-2", "acme/x", "26.2", git_dir="/m/x"),
+        _entry("code-x-26-3", "Acme/x", "26.3", git_dir="/m/x"),
+        _entry("code-x", "Acme/x", "master", org="elsewhere", git_dir="/m/x"),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
+    assert _history_siblings(monkeypatch, op, "code-x") == ["code-x", "code-x-26-2", "code-x-26-3"]
+    assert _history_siblings(monkeypatch, op, "code-x-26-1") == ["code-x-26-1"]

@@ -174,7 +174,7 @@ def _cand(n: int) -> bi.Candidate:
 
 @pytest.mark.asyncio
 async def test_bisect_candidates_carry_merge_shas(mirror, git_calls, monkeypatch) -> None:
-    monkeypatch.setattr(hb, "repo_for_namespace", lambda org, ns: _Cfg(mirror["git_dir"]))
+    monkeypatch.setattr(hb.cb, "repo_siblings", lambda org, ns: (_Cfg(mirror["git_dir"]), []))
     ranked = [_cand(10), _cand(12), _cand(13), _cand(40)]
     await hb._attach_merge_shas(_Repo({40: "c" * 40}), "o", "n", ranked)
     out = {
@@ -197,7 +197,7 @@ async def test_bisect_candidates_get_no_merge_sha_from_past_the_indexed_head(
 ) -> None:
     """The namespace indexes the merge of #10; the mirror's branch has since landed #12.
     The search runs from the indexed head, so the later landing is not found."""
-    monkeypatch.setattr(hb, "repo_for_namespace", lambda org, ns: _Cfg(mirror["git_dir"]))
+    monkeypatch.setattr(hb.cb, "repo_siblings", lambda org, ns: (_Cfg(mirror["git_dir"]), []))
     ranked = [_cand(10), _cand(12)]
     await hb._attach_merge_shas(_Repo({}, head=mirror["merge"]), "o", "n", ranked)
     assert [(c.merge_commit_sha, c.merge_sha_source) for c in ranked] == [

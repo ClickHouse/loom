@@ -53,11 +53,7 @@ from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
-from server.code.domain.index.repos import (
-    default_git_dir,
-    repo_for_namespace,
-    repo_members,
-)
+from server.code.domain.index.repos import default_git_dir
 from server.code.store.index import CodeRepo
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -124,6 +120,18 @@ class Window:
 
 def _iso(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=UTC).isoformat() if ts > 0 else ""
+
+
+def repo_siblings(org: str, ns: str) -> tuple[Any, list[Any]]:
+    """(this namespace's repo config, every configured entry on the same
+    bare clone) — the release-branch namespaces share the mirror."""
+    from server.code.domain.index.repos import configured_repos
+
+    cfgs = configured_repos()
+    mine = next((c for c in cfgs if c.org == org and c.namespace == ns), None)
+    if mine is None:
+        return None, []
+    return mine, [c for c in cfgs if c.org == org and c.git_dir == mine.git_dir]
 
 
 async def history_git_dir(cfg: Any, op: str, *, head: str = "") -> tuple[str, str]:
@@ -740,8 +748,7 @@ async def handle_code_blame_range(input: Any) -> Any:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    cfg = repo_for_namespace(org, ns)
-    siblings = repo_members(org, cfg.repo) if cfg else []
+    cfg, siblings = repo_siblings(org, ns)
     # the window's default end is the indexed head: read once, for both
     head = (
         await _namespace_head(repo, org, ns)
