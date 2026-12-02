@@ -1021,8 +1021,11 @@ async def test_a_request_past_its_own_bound_is_a_timeout(pin: list[str]) -> None
     source.stall = True
     limits = MCPLimits(timeout_seconds=5, request_seconds=1)
     async with _client(source, limits=limits) as client:
+        # Well short of the session deadline: the 1 s request bound is what fired.
         with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
-            await client.read(_DOCUMENT)
+            async with asyncio.timeout(3):
+                await client.read(_DOCUMENT)
+    assert "DELETE" not in [method for _, method in source.calls]
 
 
 @pytest.mark.asyncio
@@ -1047,6 +1050,7 @@ async def test_session_deadline_cancels_stalled_read(pin: list[str]) -> None:
         with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
             await client.read(_DOCUMENT)
     assert source.read_started.is_set() and source.read_cancelled.is_set() and source.closed
+    assert "DELETE" not in [method for _, method in source.calls]
 
 
 @pytest.mark.asyncio
