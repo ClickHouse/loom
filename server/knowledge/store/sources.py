@@ -547,6 +547,7 @@ __all__ = [
     "source_revisions",
     "sources_in",
     "worker_history_exists",
+    "worker_history_owners",
     "write_state",
 ]
 
@@ -566,6 +567,25 @@ async def worker_history_exists(
             f"SELECT 1 AS present FROM {TABLE} WHERE {where} LIMIT 1", params=params
         )
     return row is not None
+
+
+async def worker_history_owners(
+    subjects: list[str], *, org: str | None = None, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The (org, owner_subject) pairs among `subjects` that own any worker-marked row, in
+    any namespace and version."""
+    where = f"{WORKER_HISTORY} AND owner_subject IN {{subjects:Array(String)}}"
+    params: dict[str, Any] = {"subjects": sorted(set(subjects))}
+    if org is not None:
+        where += " AND org = {org:String}"
+        params["org"] = org
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT org, owner_subject FROM {TABLE} WHERE {where} "
+            "ORDER BY org, owner_subject LIMIT 1000",
+            params=params,
+        )
+    return {(str(row["org"]), str(row["owner_subject"])) for row in rows}
 
 
 async def connected_history(

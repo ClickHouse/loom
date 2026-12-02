@@ -90,9 +90,11 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
           {privateSync ? (
             <span className="text-xs text-text-muted">
-              {s.owned_by_caller
-                ? "Your access to this source could not be verified"
-                : "Sync state is not available to you"}
+              {isWorkerSource(s)
+                ? "Sync state is not shown for worker sources"
+                : s.owned_by_caller
+                  ? "Your access to this source could not be verified"
+                  : "Sync state is not available to you"}
             </span>
           ) : (
             <TipTarget tip={badge.tip}>

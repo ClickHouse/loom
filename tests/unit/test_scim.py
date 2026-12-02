@@ -299,6 +299,8 @@ class _Table:
                 for s in subjects
                 for o in self.reached_in.get(s, ["acme"])
             ]
+        if "FROM loom.knowledge_sources" in sql and "owner_subject IN" in sql:
+            return []  # no owner here holds worker source history
         return self.listed(sql, params)[params["skip"] : params["skip"] + params["count"]]
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -3200,3 +3202,24 @@ async def test_requests_at_once_keep_the_invariants() -> None:
         except AssertionError as e:
             raise AssertionError(f"{groups}: {e}") from e
     assert refused_late > 10  # a deactivation landed between a sign-in's two checks
+
+
+def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
+    from server.auth import account_lifecycle
+    from server.auth import scim as scim_module
+    from server.core.errors import PreconditionFailedError
+
+    revoked: list[list[str]] = []
+
+    async def refuse(*_args, **_kw):
+        raise PreconditionFailedError("an owner has worker source history")
+
+    async def revoke_created_by(subjects, *, revoked_by):
+        revoked.append(list(subjects))
+
+    monkeypatch.setattr(account_lifecycle, "stop_connections", refuse)
+    monkeypatch.setattr(scim_module.service_accounts, "revoke_created_by", revoke_created_by)
+    row = {"subjects": ["person"], "deleted": 1}
+    with pytest.raises(PreconditionFailedError):
+        asyncio.run(scim_module._revoke_tokens(row))
+    assert revoked == [["person"]]

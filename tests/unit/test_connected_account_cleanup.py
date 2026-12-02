@@ -200,22 +200,55 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     assert not any(event[1] == worker.source_id for event in world.events)
 
 
+def _held(monkeypatch, owners: set[tuple[str, str]]) -> list[tuple[list[str], str | None]]:
+    asked: list[tuple[list[str], str | None]] = []
+
+    async def worker_history_owners(subjects, *, org=None, ch=None):
+        asked.append((subjects, org))
+        return set(owners)
+
+    async def no_namespaces(*_args, **_kw):
+        return []
+
+    monkeypatch.setattr(connections.source_store, "worker_history_owners", worker_history_owners)
+
+    async def no_late_history(*, owner=None, ch=None):
+        return False
+
+    monkeypatch.setattr(connections.source_store, "connected_owner_namespaces", no_namespaces)
+    monkeypatch.setattr(connections.source_store, "worker_history_exists", no_late_history)
+    return asked
+
+
 @pytest.mark.asyncio
-async def test_owner_erasure_refuses_worker_history_before_stopping_anything(monkeypatch):
+async def test_owner_erasure_stops_and_revokes_but_holds_worker_history(monkeypatch):
     world = _World(monkeypatch)
-    asked: list[tuple[str, str] | None] = []
-
-    async def worker_history(*, owner=None, ch=None):
-        asked.append(owner)
-        return True
-
-    monkeypatch.setattr(connections.source_store, "worker_history_exists", worker_history)
-    before = dict(world.accounts)
+    asked = _held(monkeypatch, {("team", "person")})
     with pytest.raises(PreconditionFailedError, match="worker source history"):
         await connections.stop_subjects(["person"], org="team", erase_owner=True)
-    assert asked == [("team", "person")]
-    assert world.accounts == before
-    assert not any(event[0] == "provider" for event in world.events)
+    assert asked == [(["person"], "team")]
+    # Stopped and revoked, with only its credential-free marker kept: not erased.
+    account = world.accounts["team", "person", "gdrive"]
+    assert not account.active and not account.credential_enc
+    assert ("provider", "gdrive") in world.events
+
+
+@pytest.mark.asyncio
+async def test_owner_erasure_of_a_native_only_owner_completes(monkeypatch):
+    world = _World(monkeypatch)
+    _held(monkeypatch, set())
+    await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert ("team", "person", "gdrive") not in world.accounts
+    assert ("provider", "gdrive") in world.events
+
+
+@pytest.mark.asyncio
+async def test_owner_erasure_refuses_an_owner_with_only_worker_history(monkeypatch):
+    world = _World(monkeypatch)
+    _held(monkeypatch, {("team", "worker-only")})
+    with pytest.raises(PreconditionFailedError, match="worker source history"):
+        await connections.stop_subjects(["worker-only"], org="team", erase_owner=True)
+    assert world.accounts["team", "person", "gdrive"].active
 
 
 @pytest.mark.asyncio

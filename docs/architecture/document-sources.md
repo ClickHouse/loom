@@ -1256,9 +1256,12 @@ statements and census keys against these, and its tests pin each one:
   Native account cleanup and its census match native connected rows only, never a row
   carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
   `worker`): such a row belongs to a worker connection, not to the native account. This
-  build cannot erase a worker row, so owner erasure first checks the owner's worker rows
-  in every namespace of the org and refuses with `PRECONDITION_FAILED` while one exists,
-  before it stops any account, as deployment restore refuses worker history. This build
+  build cannot erase a worker row. Owner erasure still stops and revokes every account it
+  covers, then holds back erasure for an owner with worker rows in any namespace of the
+  org, including an owner with no native account, and refuses with
+  `PRECONDITION_FAILED` after the revocations, as deployment restore refuses worker
+  history; an account the revocation cutoff leaves untouched is not erased and does not
+  refuse. SCIM deletion still revokes the user's service accounts when it refuses. This build
   creates no worker rows and only writes existing ones inactive; the build that creates
   them adds their account cleanup, and clears a worker row's credentials whenever it
   writes the row inactive, since namespace retirement rewrites active rows only.
