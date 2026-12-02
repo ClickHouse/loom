@@ -142,6 +142,7 @@ async def test_independently_cancelled_knowledge_child_is_propagated(monkeypatch
             query="cache",
             top_k=2,
             tags=[],
+            kinds_first=[],
             namespace_scope="this",
             recipe="",
             bodies="excerpt",

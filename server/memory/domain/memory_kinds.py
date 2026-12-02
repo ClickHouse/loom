@@ -43,14 +43,3 @@ def kinds_lead[HitT](
     for i, h in zip(slots, ordered, strict=True):
         out[i] = h
     return out
-
-
-def kinds_window[HitT](ranked: list[HitT], top_k: int, tags: frozenset[str]) -> list[HitT]:
-    """The `top_k` rows of `ranked` to serve, the rows of a kind in `tags` taking their
-    places first, in rank order. The window keeps rank order, so the confidence gates
-    read its best match first."""
-    if not tags:
-        return ranked[:top_k]
-    lead = [i for i, h in enumerate(ranked) if of_kind(h, tags)]
-    rest = [i for i, h in enumerate(ranked) if not of_kind(h, tags)]
-    return [ranked[i] for i in sorted((lead + rest)[:top_k])]

@@ -126,6 +126,7 @@ async def run():
         query="cache",
         top_k=2,
         tags=[],
+        kinds_first=[],
         namespace_scope="this",
         recipe="",
         bodies="excerpt",

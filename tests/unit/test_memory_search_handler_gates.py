@@ -933,6 +933,24 @@ async def test_the_iterative_retry_is_one_level_deep_and_credits_once(
     assert sorted(merged for _q, merged in finished) == [False, True]
 
 
+async def test_the_iterative_retry_merges_a_row_its_pass_served_shaped_once(search_env) -> None:
+    """The retry pass serves its rows shaped (a summary by its head under
+    short_summaries); the same stored row from both passes is served once."""
+    from dataclasses import replace
+
+    summary = replace(
+        _svc_hit("pr/1", sim=0.50, rank=1.0),
+        content_excerpt="PR#1: " + "changes " * 100,
+        tags=["kind:summary"],
+    )
+    search_env.hits = [summary, _svc_hit("other", sim=0.48, rank=0.2)]
+    search_env.judge_result = (False, "a better question")
+    out = await _run(search_env, recipe="quality", bodies="full", short_summaries=True)
+    assert len(search_env.judge_calls) == 1
+    assert [h.memory_key for h in out.results] == ["pr/1", "other"]
+    assert out.results[0].body_truncated is True
+
+
 async def test_a_re_entered_pass_never_re_reads(monkeypatch) -> None:
     import server.memory.app.search as pkg
     from server.memory.app.search.budget import SearchBudget

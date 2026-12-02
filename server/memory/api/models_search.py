@@ -179,10 +179,10 @@ class MemorySearchInput(BaseModel):
     # agent loop re-reads many of the same keys within minutes; keeping what
     # it saw lets it stop paying for them. Empty = unchanged.
     exclude_keys: list[str] = Field(default_factory=list, max_length=200)
-    # Kinds served first: a row whose `kind:<name>` tag names one of these
-    # (e.g. ["false_positive", "maintainer_preference"]) takes its place in the
-    # window before any other row and is served ahead of them, in rank order; the
-    # rest fill the window after them in rank order. Empty = rank order.
+    # Kinds served first: the served rows whose `kind:<name>` tag names one of
+    # these (e.g. ["false_positive", "maintainer_preference"]) come ahead of the
+    # others, each group in rank order. It picks no row: the window, the floors
+    # and the verdict are those of the search without it. Empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, tool tips, code-location trivia, probes, one-moment

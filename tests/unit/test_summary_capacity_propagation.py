@@ -224,6 +224,7 @@ async def test_section_gather_preserves_typed_refusal(
         query="question",
         top_k=3,
         tags=[],
+        kinds_first=[],
         namespace_scope="this",
         recipe="",
         bodies="excerpt",

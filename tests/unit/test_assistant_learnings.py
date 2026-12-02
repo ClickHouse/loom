@@ -1547,6 +1547,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
         query="refund",
         top_k=2,
         tags=[],
+        kinds_first=[],
         namespace_scope="this",
         recipe="",
         bodies="excerpt",

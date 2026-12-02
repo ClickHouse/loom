@@ -206,37 +206,38 @@ async def test_memory_search_membership_reads_all_agents(detector_agent, validat
 
 @pytest.mark.asyncio
 async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
-    """A review lesson is served ahead of a pull-request summary under `kinds_first`, and
-    `short_summaries` serves the summary by its head, the stored value one memory.get
-    away. The order and the bodies come from the rows' `kind:` tags, not their scores."""
+    """A pull-request summary close to the query outranks a review lesson; with
+    `kinds_first` the lesson is served ahead of it, and `short_summaries` serves the
+    summary by its head, the stored value one memory.get away."""
+    query = "lightweight update of TTL columns"
     summary_key = "review/summary/136432"
     lesson_key = "review/false_positive/ttl-update"
-    summary = "PR#136432 (SQL): lightweight updates refuse columns that feed a TTL. " + (
-        "supportsLightweightUpdateOfColumns checks the updated columns and the "
-        "materialized columns they recalculate against every TTL expression. " * 4
+    summary = "PR#136432 (SQL): lightweight update of TTL columns is refused. " + (
+        "The lightweight update of TTL columns checks every TTL expression. " * 4
     )
     await agent.memory.set(summary_key, summary, memory_type="semantic", tags=["kind:summary"])
     await agent.memory.set(
         lesson_key,
-        "A lightweight update of a TTL column is refused on purpose; reporting it is a "
-        "false positive.",
+        "Reporting the refusal as a bug is a false positive: the server refuses it on purpose.",
         memory_type="semantic",
         tags=["kind:false_positive"],
     )
 
     async def both_served():
-        hits = await agent.memory.search(
-            "lightweight update of TTL columns",
-            top_k=5,
-            kinds_first=["false_positive"],
-            short_summaries=True,
-        )
+        hits = await agent.memory.search(query, top_k=5)
         return hits if len(hits) == 2 else None
 
-    hits = await eventually(both_served, description="both embedding rows to be flushed")
+    ranked = await eventually(both_served, description="both embedding rows to be flushed")
+    # the control: by rank the summary leads, served as stored
+    assert [h.memory_key for h in ranked] == [summary_key, lesson_key]
+    assert ranked[0].body_truncated is False and len(ranked[0].content_excerpt) > 200
+
+    hits = await agent.memory.search(
+        query, top_k=5, kinds_first=["false_positive"], short_summaries=True
+    )
     assert [h.memory_key for h in hits] == [lesson_key, summary_key]
     short = hits[1]
-    assert "PR#136432" in short.content_excerpt and len(short.content_excerpt) <= 200
+    assert short.content_excerpt.startswith("PR#136432") and len(short.content_excerpt) <= 200
     assert short.body_truncated is True
     assert short.next == f'memory.get(memory_key="{summary_key}")'
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt

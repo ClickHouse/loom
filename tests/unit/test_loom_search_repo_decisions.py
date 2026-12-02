@@ -145,6 +145,7 @@ async def _assemble(
         query=BASE.query,
         top_k=5,
         tags=[],
+        kinds_first=[],
         namespace_scope=namespace_scope,
         recipe="",
         bodies="excerpt",

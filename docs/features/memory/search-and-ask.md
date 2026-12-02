@@ -114,7 +114,7 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                        |
 | `namespace_scope`                                              | `this` (default) or `all_mine` (also the caller's own namespaces, up to the fan-out cap; the rest come back in `namespaces_skipped`).    |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                               |
-| `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows fill the window first and are served ahead of the rest, each group in rank order.  |
+| `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest, each group in rank order ([kinds](#kinds)).          |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                            |
 | `as_of`, `as_of_basis`                                         | Point-in-time replay: `valid_time` (default) or `knowledge_time`. See [validity time](./writing.md#validity-time-valid_at-and-valid_to). |
 | `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                       |
@@ -139,22 +139,25 @@ A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
 retrieved on, so rows of one type differ by kind only in their tags. Two fields read it,
 from the tags the search legs already read with each hit:
 
-- `kinds_first`: the rows of the named kinds take their places in the window before any
-  other row and are served ahead of them; the rest fill the window after them. Each group
-  keeps rank order. A pull-request review that passes
-  `["false_positive", "maintainer_preference"]` reads its lessons before the summaries that
-  outrank them. Pinned evidence rows stay on top, rows under the similarity floor stay
-  last, the abstain and confidence gates read the window in rank order, and `next_page`
-  continues with the named kinds first. A `tags` filter serves only the named kinds
-  instead.
+- `kinds_first`: the served rows of the named kinds come ahead of the others, each group
+  in rank order. A pull-request review that passes
+  `["false_positive", "maintainer_preference"]` reads its lessons before the summaries
+  that outrank them. It orders the rows and picks none: the window, the similarity floor,
+  the abstain and confidence gates and the stale-code move are those of the same search
+  without it, so a lesson ranked past `top_k` stays on a later page, which leads with
+  the named kinds too. Rows placed by something other than their rank (computed and
+  pinned evidence, governed definitions, tier rows) and rows under the similarity floor
+  or the abstain threshold stay where the search put them. Under `bodies="unit"` the
+  body budget goes to the rows in the order they are served. A `tags` filter serves only
+  the named kinds instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
   `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
-  `next`. Every other row keeps `bodies`, a decision or constraint is served as stored,
-  and `unit` and `source` serve whole values as asked. The stored row is not changed.
-  `loom_search` and `context.pack` (the coding plugins' per-prompt recall) turn it on;
-  `memory.search` and `memory.ask` leave it off, so a reader that answers from whole
-  bodies keeps them.
+  `next` (with `namespace` for a row from another namespace). Every other row keeps
+  `bodies`, a decision or constraint is served as stored, and `unit` and `source` serve
+  whole values as asked. The stored row is not changed. `loom_search` and `context.pack`
+  (the coding plugins' per-prompt recall) turn it on; `memory.search` and `memory.ask`
+  leave it off, so a reader that answers from whole bodies keeps them.
 
 ### Ranking terms beyond relevance
 
@@ -232,7 +235,8 @@ per writer and session, so a search can serve several rows of one key, each with
 `session_id` and text. `LOOM_MEMORY_SEARCH_PER_KEY_CAP` bounds how many, except for
 aggregational and `temporal_diff` queries; 0 means no bound. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
-handle to pass as `page=`.
+handle to pass as `page=`. A page serves its rows with the `bodies`, `short_summaries`
+and `kinds_first` of the call that reads it.
 
 ### Example
 

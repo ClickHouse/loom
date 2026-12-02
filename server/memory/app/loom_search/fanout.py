@@ -35,6 +35,8 @@ from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisi
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
+from server.memory.domain.context_block import serve_kinds_first
+from server.memory.domain.memory_kinds import kind_tags
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -327,6 +329,7 @@ async def search_sections(
     query: str,
     top_k: int,
     tags: list[str],
+    kinds_first: list[str],
     namespace_scope: Literal["this", "all_mine"],
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"],
     bodies: Literal["full", "excerpt", "none", "unit"],
@@ -334,7 +337,6 @@ async def search_sections(
     explain: bool,
     repo_namespace: str,
     tracker_plan: TrackerSearchPlan | None,
-    kinds_first: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
@@ -363,7 +365,6 @@ async def search_sections(
         bodies=bodies,
         # A summary is read by its head; memory.get holds the rest.
         short_summaries=True,
-        kinds_first=list(kinds_first),
         # The agent surface always gets the "there is more" affordance.
         paging=True,
         page=page,
@@ -469,16 +470,36 @@ async def search_sections(
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
         payload = answer_first(payload, namespace, explain=explain, moved=moved)
+        served = _kinds_first(payload["memory"], models, kinds_first)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
             # the dumps hide the score_components the restatement notes read. The
             # repository's rows are labelled, unless the search is addressed to it.
-            mem = payload["memory"]
-            served = [models[id(hit)][1] for hit in mem["results"]]
             label = "" if repo_namespace == namespace else repo_namespace
-            mem["reader_block"] = render_reader_block(served, settled.query, label_namespace=label)
+            payload["memory"]["reader_block"] = render_reader_block(
+                served, settled.query, label_namespace=label
+            )
         return payload
+
+
+def _kinds_first(
+    memory: dict[str, Any],
+    models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
+    kinds_first: list[str],
+) -> list[_MemorySearchHit]:
+    """The search models of the memory rows kept (`models`, by the dumped row's id), in the
+    order they are served, with the rows of the named kinds first; the section's rows take
+    the same order. It runs on what `answer_first` kept, whose lead is the best match in
+    rank order, so a row's kind never makes it the lead."""
+    served = [models[id(d)][1] for d in memory.get("results") or []]
+    lead = kind_tags(kinds_first)
+    if not lead or not served:
+        return served
+    dump_of = {id(m): d for d, m in models.values()}
+    served = serve_kinds_first(served, lead)
+    memory["results"] = [dump_of[id(m)] for m in served]
+    return served
 
 
 def _note_code_of_served(memory: dict[str, Any]) -> None:

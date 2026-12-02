@@ -1,7 +1,7 @@
-"""The kind facet of memory.search: `kinds_first` fills the window with the requested
-kinds first and serves them ahead of the rest, the gates still reading rank order; and
-`short_summaries` serves a `kind:summary` row by its head with the rest one memory.get
-away, while every other row keeps `bodies`."""
+"""The kind facet of memory.search: `kinds_first` serves the rows of the requested kinds
+ahead of the rest and picks none, so the window, the floors and the verdict are those of the
+search without it; and `short_summaries` serves a `kind:summary` row by its head with the rest
+one memory.get away, while every other row keeps `bodies`."""
 
 from __future__ import annotations
 
@@ -14,14 +14,17 @@ import pytest
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search.payload import _apply_bodies
-from server.memory.domain.context_block import assemble_context_block, serve_kinds_first
-from server.memory.domain.memory_kinds import kind_tags, kinds_lead, kinds_window
+from server.memory.domain.context_block import serve_kinds_first
+from server.memory.domain.memory_kinds import kind_tags, kinds_lead
+from server.memory.domain.search_types import SearchHit
+from tests.unit.memory_search_fakes import install_search_fakes
 
 LESSONS = kind_tags(["false_positive", "maintainer_preference"])
+LONG_SUMMARY = "PR#136432 (SQL): lightweight updates refuse TTL columns. " + "changes " * 120
 
 
 def _hit(
-    key: str, score: float, *tags: str, source: str = "fact", text: str = ""
+    key: str, score: float, *tags: str, source: str = "fact", text: str = "", ns: str = "n"
 ) -> _MemorySearchHit:
     h = _MemorySearchHit(
         memory_key=key,
@@ -31,24 +34,14 @@ def _hit(
         similarity=score,
         rank_score=score,
         source=source,
-        namespace="n",
+        namespace=ns,
     )
     h._row_tags = tags
     return h
 
 
 def _keys(hits: list[Any]) -> list[str]:
-    return [h.memory_key for h in hits]
-
-
-def _review_pool() -> list[_MemorySearchHit]:
-    """What a pull-request review recalled: summaries outrank the lessons."""
-    summaries = [_hit(f"s{i}", 0.9 - i * 0.01, "kind:summary") for i in range(6)]
-    lessons = [
-        _hit("fp", 0.6, "kind:false_positive", "polarity:negative"),
-        _hit("mp", 0.5, "kind:maintainer_preference"),
-    ]
-    return summaries + lessons
+    return [h["memory_key"] if isinstance(h, dict) else h.memory_key for h in hits]
 
 
 # ---------------------------------------------------------------- kind tags
@@ -63,56 +56,51 @@ def test_kind_names_become_kind_tags_with_or_without_the_prefix():
     assert kind_tags([]) == frozenset()
 
 
-# ---------------------------------------------------------------- the window
+# ---------------------------------------------------------------- served order
 
 
-def test_the_window_takes_the_requested_kinds_first_and_keeps_rank_order():
-    out = assemble_context_block(_review_pool(), top_k=4, lead_kinds=LESSONS)
-    # both lessons are in, the two best summaries fill the rest, in rank order
-    assert _keys(out) == ["s0", "s1", "fp", "mp"]
+def test_the_served_rows_lead_with_the_requested_kinds_in_rank_order():
+    rows = [
+        _hit("s0", 0.9, "kind:summary"),
+        _hit("s1", 0.8, "kind:summary"),
+        _hit("fp", 0.6, "kind:false_positive"),
+        _hit("mp", 0.5, "kind:maintainer_preference"),
+    ]
+    assert _keys(serve_kinds_first(rows, LESSONS)) == ["fp", "mp", "s0", "s1"]
+    assert serve_kinds_first(rows, frozenset()) is rows
 
 
-def test_no_kinds_is_the_rank_order_window():
-    pool = _review_pool()
-    assert _keys(assemble_context_block(pool, top_k=4)) == ["s0", "s1", "s2", "s3"]
-    assert _keys(kinds_window(pool, 4, frozenset())) == ["s0", "s1", "s2", "s3"]
-
-
-def test_more_rows_of_the_kinds_than_the_window_holds_fill_it_by_rank():
-    pool = [_hit(f"l{i}", 0.5 - i * 0.01, "kind:false_positive") for i in range(5)]
-    pool.insert(0, _hit("s", 0.9, "kind:summary"))
-    assert _keys(kinds_window(pool, 3, LESSONS)) == ["l0", "l1", "l2"]
+def test_rows_placed_by_something_other_than_rank_keep_their_places():
+    derived = _hit("derived", 1.0, source="derived")
+    governed = _hit("governed", 0.0, "kind:false_positive")
+    governed.governed = True
+    tier = _hit("recent", 0.0, "kind:false_positive")
+    tier.score_components = {"recent_first": 1.0}
+    pinned = _hit("pin", 0.95, "kind:false_positive")
+    pinned.score_components = {"identifier_match": 1.0}
+    flagged = _hit("flagged", 0.2, "kind:false_positive")
+    flagged.below_threshold = True
+    sub_floor = _hit("weak", 0.1, "kind:false_positive")
+    sub_floor.score_components = {"below_floor": 1.0}
+    rows = [derived, governed, tier, pinned, _hit("s0", 0.9, "kind:summary")]
+    rows += [_hit("fp", 0.6, "kind:false_positive"), flagged, sub_floor]
+    assert _keys(serve_kinds_first(rows, LESSONS)) == [
+        "derived",
+        "governed",
+        "recent",
+        "pin",
+        "fp",
+        "s0",
+        "flagged",
+        "weak",
+    ]
 
 
 def test_a_hit_with_no_tags_read_has_no_kind():
     unread = _hit("u", 0.95)
     unread._row_tags = None
-    assert _keys(kinds_window([unread, _hit("fp", 0.4, "kind:false_positive")], 1, LESSONS)) == [
-        "fp"
-    ]
-
-
-# ---------------------------------------------------------------- served order
-
-
-def test_the_served_window_leads_with_the_requested_kinds():
-    window = assemble_context_block(_review_pool(), top_k=4, lead_kinds=LESSONS)
-    assert _keys(serve_kinds_first(window, LESSONS)) == ["fp", "mp", "s0", "s1"]
-
-
-def test_pinned_and_sub_floor_rows_keep_their_places():
-    derived = _hit("derived", 1.0, source="derived")
-    weak_lesson = _hit("weak", 0.1, "kind:false_positive")
-    weak_lesson.score_components = {"below_floor": 1.0}
-    window = [derived, _hit("s0", 0.9, "kind:summary"), _hit("fp", 0.6, "kind:false_positive")]
-    window.append(weak_lesson)
-    assert _keys(serve_kinds_first(window, LESSONS)) == ["derived", "fp", "s0", "weak"]
-
-
-def test_the_page_tail_leads_with_the_requested_kinds():
-    tail = [_hit("s2", 0.8, "kind:summary"), _hit("mp", 0.4, "kind:maintainer_preference")]
-    assert _keys(kinds_lead(tail, LESSONS)) == ["mp", "s2"]
-    assert kinds_lead(tail, frozenset()) is tail
+    rows = [unread, _hit("fp", 0.4, "kind:false_positive")]
+    assert _keys(kinds_lead(rows, LESSONS)) == ["fp", "u"]
 
 
 # ---------------------------------------------------------------- short summaries
@@ -127,14 +115,16 @@ def excerpt_chars(monkeypatch: pytest.MonkeyPatch) -> int:
 
 
 def _bodies_pool() -> list[_MemorySearchHit]:
-    summary = _hit("pr/136432", 0.9, "kind:summary", text="PR#136432 (SQL): " + "changes " * 200)
+    summary = _hit("pr/136432", 0.9, "kind:summary", text=LONG_SUMMARY)
     lesson = _hit("lesson", 0.6, "kind:false_positive", text="BUG hypothesis rejected: " * 20)
     short = _hit("short-summary", 0.5, "kind:summary", text="PR#1: a typo fix.")
     return [summary, lesson, short]
 
 
 def _input(bodies: str, short: bool) -> SimpleNamespace:
-    return SimpleNamespace(bodies=bodies, short_summaries=short, top_k=5, explain=None)
+    return SimpleNamespace(
+        bodies=bodies, short_summaries=short, top_k=5, explain=None, namespace="n"
+    )
 
 
 def test_under_full_a_summary_is_served_by_its_head_and_a_lesson_whole(excerpt_chars: int):
@@ -150,6 +140,12 @@ def test_under_full_a_summary_is_served_by_its_head_and_a_lesson_whole(excerpt_c
     assert lesson.content_excerpt == lesson_text and lesson.body_truncated is False
     assert short.content_excerpt == short_text and short.body_truncated is False
     assert short.next == ""
+
+
+def test_a_summary_from_another_namespace_names_it_in_next(excerpt_chars: int):
+    foreign = _hit("pr/1", 0.9, "kind:summary", text=LONG_SUMMARY, ns="other")
+    assert _apply_bodies([foreign], _input("full", True)) == 1
+    assert foreign.next == 'memory.get(namespace="other", memory_key="pr/1")'
 
 
 def test_under_excerpt_every_row_is_clipped_and_only_a_summary_is_marked(excerpt_chars: int):
@@ -181,14 +177,22 @@ def test_none_blanks_a_summary_without_marking_it(excerpt_chars: int):
     assert summary.content_excerpt == "" and summary.body_truncated is False
 
 
-def test_a_summary_that_is_a_decision_or_constraint_is_read_whole(excerpt_chars: int):
+def test_a_summary_that_is_a_constraint_is_read_whole(excerpt_chars: int):
     summary = _hit("c", 0.9, "kind:summary", "constraint", text="never " * 100)
     text = summary.content_excerpt
     assert _apply_bodies([summary], _input("full", True)) == 0
     assert summary.content_excerpt == text
 
 
-# ---------------------------------------------------------------- wire and callers
+def test_a_summary_that_is_a_decision_is_read_whole(excerpt_chars: int):
+    summary = _hit("d", 0.9, "kind:summary", text="we chose " * 100)
+    summary.memory_type = "decision"
+    text = summary.content_excerpt
+    assert _apply_bodies([summary], _input("full", True)) == 0
+    assert summary.content_excerpt == text and summary.body_truncated is False
+
+
+# ---------------------------------------------------------------- the wire
 
 
 def test_the_wire_fields_default_to_rank_order_and_stored_bodies():
@@ -199,87 +203,214 @@ def test_the_wire_fields_default_to_rank_order_and_stored_bodies():
         MemorySearchInput(org="o", namespace="n", query="q", kinds_first=["k"] * 17)
 
 
-def test_loom_search_reads_summaries_short_and_passes_the_kinds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+# ---------------------------------------------------------------- memory.search
+
+
+def _svc(key: str, sim: float, *tags: str, text: str = "") -> SearchHit:
+    return SearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=text or f"note {key} about lightweight updates",
+        distance=1.0 - sim,
+        rank_score=sim,
+        tags=list(tags),
+    )
+
+
+@pytest.fixture
+def search_state(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.30, raising=False)
+    return install_search_fakes(monkeypatch)
+
+
+def _search(**overrides: Any) -> MemorySearchOutput:
+    from server.memory.app.search import handle_memory_search
+
+    fields: dict[str, Any] = {
+        "org": "o",
+        "namespace": "ns",
+        "agent": "a",
+        "query": "lightweight update of TTL columns",
+        "namespace_scope": "this",
+        "auto_touch": False,
+        **overrides,
+    }
+    return asyncio.run(handle_memory_search(MemorySearchInput(**fields)))
+
+
+def _verdict(out: MemorySearchOutput) -> tuple[Any, ...]:
+    return (out.abstain, out.abstain_code, out.retrieval_confidence, out.retrieval_risk)
+
+
+def test_the_search_serves_the_kinds_first_and_keeps_its_window_and_verdict(search_state):
+    search_state.hits_by_ns["ns"] = [
+        _svc("s0", 0.62, "kind:summary"),
+        _svc("s1", 0.60, "kind:summary"),
+        _svc("fp", 0.55, "kind:false_positive"),
+        _svc("s2", 0.50, "kind:summary"),
+    ]
+    ranked = _search(top_k=3)
+    lead = _search(top_k=3, kinds_first=["false_positive"])
+    assert _keys(ranked.results) == ["s0", "s1", "fp"]
+    assert _keys(lead.results) == ["fp", "s0", "s1"]
+    assert _verdict(lead) == _verdict(ranked)
+    assert lead.retrieval_work["kinds_first_served"] == 1
+    assert "kinds_first_served" not in ranked.retrieval_work
+
+
+@pytest.mark.parametrize(("floor_mode", "top_k"), [("drop", 5), ("readmit", 8)])
+def test_a_lesson_under_the_floor_is_neither_lifted_nor_led(
+    search_state, floor_mode: str, top_k: int
+):
+    search_state.hits_by_ns["ns"] = [
+        _svc(f"s{i}", 0.60 - i * 0.02, "kind:summary") for i in range(6)
+    ] + [_svc(f"l{i}", 0.15 - i * 0.01, "kind:false_positive") for i in range(3)]
+    common = {"top_k": top_k, "min_similarity": 0.22, "floor_mode": floor_mode}
+    ranked = _search(**common)
+    lead = _search(**common, kinds_first=["false_positive"])
+    assert _keys(lead.results) == _keys(ranked.results)
+    assert _verdict(lead) == _verdict(ranked)
+    if floor_mode == "drop":
+        assert _keys(lead.results) == ["s0", "s1", "s2", "s3", "s4"]
+    else:  # the sub-floor lessons fill the ask, after the confident rows
+        assert _keys(lead.results)[-2:] == ["l0", "l1"]
+
+
+def test_the_search_serves_a_summary_by_its_head(search_state):
+    search_state.hits_by_ns["ns"] = [
+        _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
+        _svc("fp", 0.55, "kind:false_positive"),
+    ]
+    out = _search(top_k=2, bodies="full", short_summaries=True)
+    summary, lesson = out.results
+    assert summary.body_truncated is True and len(summary.content_excerpt) <= 200
+    assert summary.next == 'memory.get(memory_key="pr/136432")'
+    assert lesson.body_truncated is False
+    assert out.retrieval_work["summaries_short"] == 1
+
+
+# ---------------------------------------------------------------- loom_search and context.pack
+
+
+def _stub_loom_search_legs(monkeypatch: pytest.MonkeyPatch, conversations: list[Any]) -> None:
+    from server.knowledge.api.models_conversations import ConversationSearchOutput
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
     from server.memory.app.loom_search import fanout
-
-    seen: list[MemorySearchInput] = []
-
-    async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
-        seen.append(inp)
-        return MemorySearchOutput(results=[], embedding_model="fake")
-
-    async def prepare(inp: Any, repo_namespace: str) -> Any:
-        return None, SimpleNamespace(marked=False)
-
-    async def knowledge(prepared: Any, plan: Any) -> Any:
-        raise RuntimeError("no knowledge leg here")
+    from tests.unit.checked_repo_search_fakes import install_repo_search
 
     async def nothing(*a: Any, **k: Any) -> Any:
         return []
 
-    async def no_conversations(*a: Any, **k: Any) -> Any:
-        raise RuntimeError("no conversation leg here")
+    async def all_hits(hits: Any, *a: Any) -> Any:
+        return hits
+
+    async def conversation_leg(*a: Any) -> Any:
+        return ConversationSearchOutput(hits=conversations)
 
     async def namespaces(org: str, ns: str, scope: Any) -> tuple[list[str], list[str]]:
-        return [ns], []
+        return [ns, "other"], []
 
-    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", prepare)
-    monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
+    async def knowledge(inp: Any, *, repo_namespace: str) -> Any:
+        return KnowledgeSearchOutput(results=[], embedding_model="fake")
+
     monkeypatch.setattr(fanout, "search_profile", nothing)
-    monkeypatch.setattr(fanout, "_conversation_leg", no_conversations)
+    monkeypatch.setattr(fanout, "_conversation_leg", conversation_leg)
     monkeypatch.setattr(fanout, "tracker_leg", nothing)
+    monkeypatch.setattr(fanout, "served_hits", all_hits)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
-    monkeypatch.setattr(fanout, "answer_first", lambda payload, *a, **k: payload)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
-    asyncio.run(
-        fanout.search_sections(
-            org="o",
-            namespace="n",
-            agent="a",
-            query="review the pull request",
-            top_k=5,
-            tags=[],
-            namespace_scope="this",
-            recipe="",
-            bodies="excerpt",
-            page="",
-            explain=False,
-            repo_namespace="",
-            tracker_plan=None,
-            kinds_first=("false_positive",),
-        )
+    monkeypatch.setattr("server.memory.app.loom_search.answer_first.precision_floor", lambda: 0.0)
+    install_repo_search(monkeypatch, knowledge)
+
+
+def _sections(kinds_first: list[str], **overrides: Any) -> dict[str, Any]:
+    from server.memory.app.loom_search import fanout
+
+    args: dict[str, Any] = {
+        "org": "o",
+        "namespace": "ns",
+        "agent": "a",
+        "query": "lightweight update of TTL columns",
+        "top_k": 5,
+        "tags": [],
+        "kinds_first": kinds_first,
+        "namespace_scope": "all_mine",
+        "recipe": "",
+        "bodies": "excerpt",
+        "page": "",
+        "explain": False,
+        "repo_namespace": "",
+        "tracker_plan": None,
+        **overrides,
+    }
+    return asyncio.run(fanout.search_sections(**args))
+
+
+def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(monkeypatch):
+    """A home lesson led by kind is not the home fact `answer_first` withholds the other
+    sections for: the lead is the best match, from another namespace here."""
+    from datetime import UTC, datetime
+
+    from server.knowledge.api.models_conversations import _ConversationHit
+    from server.memory.app.loom_search import fanout
+
+    foreign = _hit("other/fact", 0.45, ns="other")
+    lesson = _hit("review/false_positive/ttl", 0.40, "kind:false_positive", ns="ns")
+    seen: list[MemorySearchInput] = []
+
+    async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+        seen.append(inp)
+        return MemorySearchOutput(results=[foreign, lesson], embedding_model="fake")
+
+    turn = _ConversationHit(
+        thread_id="t", msg_id="m", role="user", content_excerpt="ttl", ts=datetime.now(UTC)
     )
-    (inp,) = seen
-    assert inp.short_summaries is True and inp.kinds_first == ["false_positive"]
+    _stub_loom_search_legs(monkeypatch, [turn])
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
+    payload = _sections(["false_positive"])
+    assert _keys(payload["memory"]["results"]) == ["review/false_positive/ttl", "other/fact"]
+    assert "withheld" not in payload
+    assert len(payload["conversations"]["results"]) == 1
+    # the memory search ran in rank order; loom_search ordered its kept rows
+    assert [(i.kinds_first, i.short_summaries) for i in seen] == [([], True)]
 
 
-def test_context_pack_reads_summaries_short(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
+    search_state.hits_by_ns["ns"] = [
+        _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
+        _svc("fp", 0.55, "kind:false_positive"),
+    ]
+    _stub_loom_search_legs(monkeypatch, [])
+    payload = _sections(["false_positive"], namespace_scope="this", bodies="full")
+    lesson, summary = payload["memory"]["results"]
+    assert lesson["memory_key"] == "fp" and summary["memory_key"] == "pr/136432"
+    assert summary["body_truncated"] is True and len(summary["content_excerpt"]) <= 200
+    # the reader block is rendered from the short body too
+    assert "PR#136432" in payload["memory"]["reader_block"]
+    assert "changes " * 30 not in payload["memory"]["reader_block"]
+
+
+def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
-
-    seen: list[Any] = []
-
-    async def search(inp: Any) -> Any:
-        seen.append(inp)
-        return MemorySearchOutput(results=[], embedding_model="fake")
 
     async def no_procedures(inp: Any) -> Any:
         return SimpleNamespace(matches=[])
 
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", no_procedures)
-    asyncio.run(
+    search_state.hits_by_ns["ns"] = [_svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY)]
+    pack = asyncio.run(
         handle_context_pack(
             ContextPackInput(
                 org="o",
-                namespace="n",
+                namespace="ns",
                 agent="claude-code",
-                query="review the pull request",
+                query="lightweight update of TTL columns",
                 only_sections=["memories"],
             )
         )
     )
-    assert [s.short_summaries for s in seen] == [True]
+    assert "PR#136432" in pack.rendered
+    assert "changes " * 30 not in pack.rendered

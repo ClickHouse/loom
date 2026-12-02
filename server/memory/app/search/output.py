@@ -24,7 +24,6 @@ from server.memory.app.search.payload import (
     _fill_optional_hit_fields,
     _resolve_relative_words,
 )
-from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -39,6 +38,8 @@ from server.memory.app.search.tiers import (
     _prepend_recent,
 )
 from server.memory.domain import code_change
+from server.memory.domain.context_block import serve_kinds_first
+from server.memory.domain.memory_kinds import kind_tags, of_kind
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -101,8 +102,9 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     await _fill_hit_tags(hits, input)
     governed = [h for h in hits if h.governed]
     unit_counts = await _expand_unit_bodies(governed, input)
-    _apply_bodies(governed, input)
-    apply_explain_default(hits, input)
+    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did.
+    _apply_bodies(hits, input)
+    hits = _kinds_first(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
         results=hits,
@@ -266,6 +268,20 @@ def move_stale(hits: list[Any], input: Any) -> list[Any]:
     return out
 
 
+def _kinds_first(
+    hits: list[_MemorySearchHit], input: Any, work: dict[str, Any] | None = None
+) -> list[_MemorySearchHit]:
+    """`hits` with the rows of the request's `kinds_first` ahead of the others. Last of
+    the steps that order rows: the window, the floors, the verdict and the stale-code move
+    all read rank order. `work["kinds_first_served"]` counts the rows of those kinds."""
+    lead = kind_tags(getattr(input, "kinds_first", None) or ())
+    if not lead:
+        return hits
+    if work is not None:
+        work["kinds_first_served"] = sum(of_kind(h, lead) for h in hits)
+    return serve_kinds_first(hits, lead)
+
+
 async def _shape_final_hits(
     ctx: SearchContext, final_hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], tuple[int, int, int], list[str]]:
@@ -291,7 +307,7 @@ async def _shape_final_hits(
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)
         else:
-            final_hits = move_stale(final_hits, input)
+            final_hits = _kinds_first(move_stale(final_hits, input), input, actual_work)
     _unit_bodies = await _expand_unit_bodies(
         final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
     )

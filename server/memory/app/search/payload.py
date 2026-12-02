@@ -268,6 +268,15 @@ async def _fill_hit_tags(
     return filled
 
 
+def _get_call(h: Any, input: Any) -> str:
+    """The `memory.get` call that reads `h`'s whole value. A row from a namespace other than
+    the addressed one names its namespace, or the call would read the addressed one."""
+    ns = str(getattr(h, "namespace", "") or "")
+    if ns and ns != str(getattr(input, "namespace", "") or ""):
+        return f'memory.get(namespace="{ns}", memory_key="{h.memory_key}")'
+    return f'memory.get(memory_key="{h.memory_key}")'
+
+
 async def _expand_unit_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int, int]:
@@ -377,7 +386,7 @@ async def _expand_unit_bodies(
             try:
                 if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
                     h.body_truncated = True
-                    h.next = f'memory.get(memory_key="{h.memory_key}")'
+                    h.next = _get_call(h, input)
                     elided += 1
             except Exception:  # noqa: BLE001
                 pass
@@ -397,7 +406,7 @@ async def _expand_unit_bodies(
         else:
             try:
                 h.body_truncated = True
-                h.next = f'memory.get(memory_key="{h.memory_key}")'
+                h.next = _get_call(h, input)
             except Exception:  # noqa: BLE001
                 continue
             elided += 1
@@ -589,7 +598,7 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
             h.content_excerpt = new
             if summary and new:
                 h.body_truncated = True
-                h.next = f'memory.get(memory_key="{h.memory_key}")'
+                h.next = _get_call(h, input)
                 shortened += 1
         except Exception:  # noqa: BLE001
             pass

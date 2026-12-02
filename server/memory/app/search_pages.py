@@ -65,9 +65,10 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
 
 def _parked(hit: Any) -> dict[str, Any]:
     """A hit as a page stores it, with what a later page's checks read, off the wire: the
-    row's identity, which tells a shared definition, and under the Postgres authority what
-    its check reads (`row_chunk`, `row_version`, `chunk_typed`). `code_state` holds a
-    link state or none: a build that serves the page may not know another value."""
+    row's identity, which tells a shared definition, its tags, which shape its body and
+    kind, and under the Postgres authority what its check reads (`row_chunk`,
+    `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
+    serves the page may not know another value."""
     if not hasattr(hit, "model_dump"):
         return dict(hit)
     out: dict[str, Any] = hit.model_dump()
@@ -75,6 +76,8 @@ def _parked(hit: Any) -> dict[str, Any]:
         out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
         out["row_identity"] = list(hit._row_identity)
+    if getattr(hit, "_row_tags", None) is not None:
+        out["row_tags"] = list(hit._row_tags)
     if not pg.enabled():
         return out
     if getattr(hit, "_row_chunk", None) is not None:
@@ -95,6 +98,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
 
     r = dict(row)
     identity, chunk = r.pop("row_identity", None), r.pop("row_chunk", None)
+    row_tags = r.pop("row_tags", None)
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
     try:
@@ -105,6 +109,8 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
         hit._row_identity = tuple(identity)
     if chunk is not None:
         hit._row_chunk = tuple(chunk)
+    if row_tags is not None:
+        hit._row_tags = tuple(str(t) for t in row_tags)
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
     if unlinked(hit):

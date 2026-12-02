@@ -13,7 +13,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scoring import drop_rerank_trail
 from server.memory.app.search.verdict import gate_order
-from server.memory.domain.search_types import hit_sort_key
+from server.memory.domain.search_types import hit_row_key, hit_sort_key
 
 log = logging.getLogger(__package__)
 
@@ -86,18 +86,11 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 handle_memory_search(retry_input),
                 timeout=ctx.search_budget.remaining_wall_s(),
             )
-            # Merge dedup at the content-aware grain (namespace,
-            # memory_key, excerpt) — matching the sub-query / anchor merge.
-            seen_keys = {
-                (h.namespace or input.namespace, h.memory_key, h.content_excerpt)
-                for h in final_hits
-            }
+            # Merged by stored row: the retry pass served its rows shaped (bodies, dates
+            # in the text), so the same row reads differently from this pass's copy.
+            seen_keys = {hit_row_key(h, input.namespace) for h in final_hits}
             for rh in retry_out.results:
-                rh_key = (
-                    rh.namespace or input.namespace,
-                    rh.memory_key,
-                    rh.content_excerpt,
-                )
+                rh_key = hit_row_key(rh, input.namespace)
                 if rh_key not in seen_keys:
                     seen_keys.add(rh_key)
                     # A retry row's rerank trail is on the retry pool's scale.

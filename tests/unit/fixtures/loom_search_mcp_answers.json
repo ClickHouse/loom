@@ -83,13 +83,13 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   },
   {
@@ -175,13 +175,13 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -269,13 +269,13 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -365,13 +365,13 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": true,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -459,13 +459,13 @@
     "query": "q",
     "top_k": 2,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "this",
     "recipe": "",
     "bodies": "none",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -553,13 +553,13 @@
     "query": "q",
     "top_k": 100,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -649,13 +649,13 @@
     "tags": [
      "a"
     ],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "fast",
     "bodies": "excerpt",
     "page": "h",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -762,13 +762,13 @@
     "query": "crash in merge",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -805,13 +805,13 @@
     "query": "q",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -880,13 +880,13 @@
     "query": "q",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ],
@@ -974,13 +974,13 @@
     "query": "q",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": "",
-    "kinds_first": []
+    "repo_namespace": ""
    }
   }
  ]

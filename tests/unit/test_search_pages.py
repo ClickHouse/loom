@@ -220,6 +220,40 @@ async def test_serve_parked_page_slices_and_hands_back_the_next_handle(monkeypat
     assert bad.abstain_code == "page_expired"
 
 
+@pytest.mark.asyncio
+async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) -> None:
+    """A parked row keeps the tags its leg read: the page that serves it applies `bodies`,
+    `short_summaries` and `kinds_first` as the first page did."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    summary, lesson, plain = (
+        _hit("pr/1", 0.8, ns="n"),
+        _hit("fp", 0.6, ns="n"),
+        _hit("x", 0.5, ns="n"),
+    )
+    summary.content_excerpt = "PR#1: " + "changes " * 100
+    summary._row_tags, lesson._row_tags = ("kind:summary",), ("kind:false_positive",)
+    plain.content_excerpt = "words " * 100
+    content = _encode(3, 3, [summary, lesson, plain])
+    assert sp.unparked(json.loads(content)["hits"][0])._row_tags == ("kind:summary",)
+    ch = _CH(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: ch)
+    handle = sp.make_handle(sp.page_blob_key(content), 0)
+    base = {"org": "o", "namespace": "n", "agent": "*", "query": "q", "top_k": 3, "page": handle}
+
+    out = await h.handle_memory_search(
+        MemorySearchInput(
+            **base, bodies="full", short_summaries=True, kinds_first=["false_positive"]
+        )
+    )
+    assert [r.memory_key for r in out.results] == ["fp", "pr/1", "x"]
+    assert out.results[1].body_truncated is True and len(out.results[1].content_excerpt) <= 200
+    assert out.results[2].content_excerpt == plain.content_excerpt  # `full` keeps it whole
+    excerpt = await h.handle_memory_search(MemorySearchInput(**base, bodies="excerpt"))
+    assert [len(r.content_excerpt) <= 200 for r in excerpt.results] == [True, True, True]
+
+
 def _callers_namespaces(monkeypatch: pytest.MonkeyPatch, mine: list[str]) -> list[str]:
     """A caller whose fan-out is `mine` now; returns the orgs each read of it
     was made for."""
