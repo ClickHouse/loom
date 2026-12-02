@@ -91,6 +91,20 @@ def match(name: str, known: dict[str, str], *, default_branch: set[str] | None =
     return sorted(main or code, key=lambda c: (len(c), c))[0]
 
 
+def _members(org: str, repo: str) -> list[Any]:
+    """The entries of `repo` and of every other spelling of it that `match` takes for
+    the same repository (case, surrounding slashes), `repo`'s own spelling first."""
+    from server.code.domain.index.repos import configured_repos, repo_members
+
+    spellings = {
+        c.repo for c in configured_repos() if c.org == org and _norm(c.repo) == _norm(repo)
+    }
+    spellings.add(repo)
+    return [
+        m for s in sorted(spellings, key=lambda s: (s != repo, s)) for m in repo_members(org, s)
+    ]
+
+
 # A code namespace that ends in a commit hash: (the name up to it, the hash).
 _REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
 
@@ -114,11 +128,7 @@ async def resolve_branch(
     PermissionError, marked `unverified`, and the request is the server's failure
     (`server.auth.fail_closed`). The gate still authorizes the namespace this
     returns."""
-    from server.code.domain.index.repos import (
-        RegistryUnread,
-        repo_for_namespace,
-        repo_members,
-    )
+    from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
     from server.core.errors import UnknownBranchError
 
     repository, sep, branch = name.partition("@")
@@ -133,7 +143,7 @@ async def resolve_branch(
         cfg = repo_for_namespace(org, via) if via else None
         if cfg is None:
             return None
-        members = repo_members(org, cfg.repo)
+        members = _members(org, cfg.repo)
     except RegistryUnread:
         return None
     checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]

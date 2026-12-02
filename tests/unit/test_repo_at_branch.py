@@ -219,6 +219,24 @@ def test_an_entry_of_the_repository_on_a_fork_remote_stays_one_of_its_branches(
     assert _resolve("kj@26.9") == "code-kj-fork"
 
 
+def test_a_repository_configured_under_two_spellings_resolves_a_branch_of_either(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`match` finds a repository by its normalized spelling, so the branches listed
+    for it must be found the same way: an entry that spells it `acme/kj` is a branch
+    of `Acme/kj`, whichever spelling the name lands on."""
+    entries = [
+        *ENTRIES,
+        _entry("code-kj-27-1", "acme/kj", "27.1", git_dir="/m/kj"),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
+    assert _resolve("kj@27.1") == "code-kj-27-1"
+    assert _resolve("kj@26.7") == "code-kj-26-7"
+    assert _resolve("code-kj-27-1@master") == "code-kj"
+    err = _unknown_branch("kj@nope")
+    assert "27.1" in str(err) and "26.7" in str(err)
+
+
 # ------------------------------------------------------------------ both transports
 
 
