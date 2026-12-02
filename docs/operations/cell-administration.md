@@ -7,8 +7,9 @@ ClickHouse connection, server profile, or root signing secret.
 
 Every cell must be serving and enforced. A cell closed to placements remains a target. An
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
-registration refuses the run, and the command names a cell whose attach has not finished or
-that has no automation bot.
+registration refuses the run, and the command names a cell that is not serving or has no
+automation bot. A first cell serves once its attach finishes; a later cell stays `attaching`
+and blocks every run until `loom cell remove` takes it out of the directory.
 
 ## Prepare credentials
 

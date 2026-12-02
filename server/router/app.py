@@ -792,7 +792,8 @@ class Router:
                 status_code=404,
             )
         except cell_admin.NotReady as e:
-            # Not an outage: no retry passes until the cell's attach finishes.
+            # Not an outage: no retry passes while the cell is not serving (a later cell
+            # never is).
             return JSONResponse(
                 {
                     "error": "this cell is not serving and enforced yet",
