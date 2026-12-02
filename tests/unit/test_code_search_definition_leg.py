@@ -14,6 +14,7 @@ read from chunk content as whole tokens, take the places the frames and names le
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import uuid
 from typing import Any
@@ -23,6 +24,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import search as cs
+from server.code.app import search_legs
 from server.code.app.search.definitions import (
     _CONTINUED,
     _LITERAL_CHUNKS,
@@ -32,6 +34,7 @@ from server.code.app.search.definitions import (
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
     _held_definitions,
+    _literal_seconds,
     _place_definitions,
     _traces,
     frame_definitions,
@@ -1255,6 +1258,8 @@ def test_a_marked_hyphenated_token_or_a_long_option_is_a_literal() -> None:
         "too-many-branches",
         "line-too-long",
     ]
+    # a quote after a letter is a string of pasted code
+    assert marked_literals('headers[b"content-type"]', 8) == ["content-type"]
     # a long option is read as the code that reads it spells it, and as spelled only
     # where the text also quotes its name
     assert marked_literals("tool --jobs=4 --known-third-party=re src/", 8) == ["known_third_party"]
@@ -1280,6 +1285,7 @@ def test_a_marked_hyphenated_token_or_a_long_option_is_a_literal() -> None:
         "`2024-01-15` and `1-2-3456`",  # digits alone, or opening with one
         "unnecessary-lambda in the title, (unnecessary-lambda) in the output",  # not marked
         "a well-known issue: don't re-run it, it's read-only",  # apostrophes are no quotes
+        "the 'don't-care' state and the 'o'clock-ish' one",  # nor is one inside a word
         "`utf-8` and 'en-US'",  # short
         f"`{'-'.join(['word'] * 20)}`",  # longer than an id: a generated key
         "tool --verbose --jobs=4",  # a long option of one word is a plain word
@@ -1499,6 +1505,71 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
         ["pkg.a::Query::combine", "pkg.b::Raw::combine"],
         {"named_definitions": 2},
     )
+
+
+def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_names(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from server.code.app.search.definitions import _definition_leg
+
+    class _Slow(_Framed):
+        """A literal read that never returns, under the client's own wait."""
+
+        seconds = 0.0
+        client_timeouts = 0
+
+        async def literal_function_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            self.seconds = statement_timeout_var.get()
+            try:
+                # as the client waits: entered after the leg's bound, for as long
+                async with asyncio.timeout(self.seconds):
+                    await asyncio.sleep(60)
+            except TimeoutError:
+                self.client_timeouts += 1
+                raise
+            return []
+
+    class _Result:
+        legs_timed_out: list[str] = []
+        epistemic = ""
+
+    async def served(repo: _Slow, leg_ms: int) -> list[str]:
+        leg = _definition_leg(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            "m",
+            query=f"`quota-exceeded` is raised under the limit\n\n{_REPORT}",
+            run=True,
+            work=work,
+            path_prefix="",
+            scope=None,
+            leg_ms=leg_ms,
+        )
+        legs = {"definition": (leg, [])}
+        (rows,) = await search_legs.run_legs(legs, result=result, work=work, deadline_ms=leg_ms)
+        return [row["scope"] for row in rows]
+
+    # a window shorter than the read's own bound: the read gets its share of it
+    repo, result, work = _Slow(), _Result(), {}
+    with caplog.at_level(logging.INFO, logger="server.code.app.search.definitions"):
+        assert asyncio.run(served(repo, 400)) == [
+            "pkg.query::Query::_merge",
+            "pkg.query::Query::combine",
+            "pkg.query::RawQuery::combine",
+        ]
+    assert result.legs_timed_out == [] and "legs_timed_out" not in work
+    assert (work["frame_definitions"], work["named_definitions"]) == (2, 1)
+    assert repo.seconds == 0.2 and work["leg_phase_ms"] < 400
+    # the read reaching its bound is an answer: the client's wait did not end, and
+    # nothing is logged as a fault
+    assert repo.client_timeouts == 0
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, "code.search literal lookup stopped at its bound of 0.2 s")
+    ]
+    # without a window, and under a long one, the bound is the read's own
+    assert _literal_seconds(None) == _literal_seconds(5000) == _LITERAL_SECONDS
+    assert _literal_seconds(1) == 0.0005
 
 
 # ---- the leg inside search() --------------------------------------------------------

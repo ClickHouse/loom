@@ -59,12 +59,16 @@ _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # that is a table of them.
 _MAX_LITERALS = 8  # not a setting: a bound on one query's reads
 _LITERAL_CHUNKS = 16  # not a setting: the same bound, in chunks
-# How long the literal read may take on ClickHouse. No key selects its chunks: it reads
+# How long the leg waits for the literal read. No key selects its chunks: it reads
 # every chunk that holds a literal's n-grams, so a term the code is full of costs what
 # the namespace does. Such a term says nothing about where, and the frames and the
-# names are not held up for it. On 3.8 million chunks a literal one function holds
-# read in under 50 ms, and eight terms held by 2,000 granules in about 200 ms.
+# names, which the leg returns with it, wait no longer for it. On 3.8 million chunks
+# a literal one function holds read in under 50 ms, and eight terms held by 2,000
+# granules in about 200 ms.
 _LITERAL_SECONDS = 0.5  # not a setting: the bound of an additive read
+# Of a request's leg window, what the read may take: a leg still running at the end
+# of the window is dropped whole, the frames and the names with it.
+_LITERAL_WINDOW_SHARE = 0.5  # not a setting: the read ends well inside the window
 # How a Python chunk after the first of a long definition starts
 # (`server/code/domain/extract/chunker.py`; a unit test chunks one against this).
 _CONTINUED = "# … continued from "
@@ -350,6 +354,7 @@ async def _literal_leg(
     model: str,
     literals: list[str],
     *,
+    seconds: float,
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -357,22 +362,39 @@ async def _literal_leg(
     (`literal_definitions`), under `path_prefix`. A function, because a class body or a
     module-level table that holds the literal declares it. Outside test and vendored
     paths whatever the query asks for: a test that asserts on a message id is not where
-    it is emitted. One read through the n-gram index that no key bounds, so ClickHouse
-    stops it at `_LITERAL_SECONDS`: a read that runs longer fails, and its literals
-    name nothing."""
+    it is emitted. One read through the n-gram index that no key bounds, so the leg
+    waits `seconds` for it and ClickHouse stops it after as long: the literals of a
+    read that runs longer name nothing. That is an answer, not a fault of the store."""
     if not literals:
         return []
-    with statement_timeout(_LITERAL_SECONDS):
-        rows = await repo.literal_function_chunks(
-            org,
-            ns,
-            model,
-            literals,
-            per_literal=_LITERAL_CHUNKS,
-            path_prefix=path_prefix,
-            scope=scope,
-        )
+    try:
+        # Entered before the statement: the wait for a client slot counts, and the
+        # client's own wait of the same length, which reports a fault, ends later.
+        async with asyncio.timeout(seconds) as bound:
+            with statement_timeout(seconds):
+                rows = await repo.literal_function_chunks(
+                    org,
+                    ns,
+                    model,
+                    literals,
+                    per_literal=_LITERAL_CHUNKS,
+                    path_prefix=path_prefix,
+                    scope=scope,
+                )
+    except TimeoutError:
+        if not bound.expired():
+            raise
+        logger.info("code.search literal lookup stopped at its bound of %g s", seconds)
+        return []
     return literal_definitions(literals, rows)
+
+
+def _literal_seconds(leg_ms: int | None) -> float:
+    """How long the literal read may take: `_LITERAL_SECONDS`, and under a request
+    budget no more than `_LITERAL_WINDOW_SHARE` of the leg window of `leg_ms`."""
+    if not leg_ms:
+        return _LITERAL_SECONDS
+    return min(_LITERAL_SECONDS, leg_ms * _LITERAL_WINDOW_SHARE / 1000.0)
 
 
 async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -397,6 +419,7 @@ async def _definition_leg(
     work: dict[str, int],
     path_prefix: str,
     scope: SearchScope | None,
+    leg_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
@@ -406,8 +429,9 @@ async def _definition_leg(
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. Whether tests are
     asked for is read from `query`, as the ranking reads it: a place must not undo the
-    noise penalty. Keyed reads and the literal read under its own bound, no embedding;
-    `scope` is the constraint's predicate, None when unconstrained."""
+    noise penalty. Keyed reads and the literal read under its own bound, which a leg
+    window of `leg_ms` shortens (`_literal_seconds`), no embedding; `scope` is the
+    constraint's predicate, None when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)
@@ -447,16 +471,29 @@ async def _definition_leg(
             ),
             _or_nothing(
                 "literal",
-                _literal_leg(repo, org, ns, model, literals, path_prefix=path_prefix, scope=scope),
+                _literal_leg(
+                    repo,
+                    org,
+                    ns,
+                    model,
+                    literals,
+                    seconds=_literal_seconds(leg_ms),
+                    path_prefix=path_prefix,
+                    scope=scope,
+                ),
             ),
         )
         rows: list[dict[str, Any]] = []
-        for source, found in (("frame", frames), ("named", named), ("literal", held)):
+        for key, found in (
+            ("frame_definitions", frames),
+            ("named_definitions", named),
+            ("literal_definitions", held),
+        ):
             seen = {str(row["chunk_id"]) for row in rows}
             fresh = [row for row in found if str(row["chunk_id"]) not in seen]
             fresh = fresh[: _MAX_PLACES - len(rows)]
             if fresh:
-                work[f"{source}_definitions"] = len(fresh)
+                work[key] = len(fresh)
             rows += fresh
         span_attrs(sp, results=len(rows))
     return rows

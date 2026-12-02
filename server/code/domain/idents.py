@@ -90,12 +90,12 @@ _DEFINES_RE = re.compile(r"\b(?:def|class)[ \t]+$")  # `def save(` defines, it d
 # are not one, and it holds no dot. The tokenizer splits it into its words.
 _HYPHENATED = r"[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+"
 # Such a token between backticks or one kind of quote, and after the two hyphens of a
-# long option of a command line.
-_LITERAL_RE = re.compile(rf"([`'\"])({_HYPHENATED})\1|(?<![\w-])--({_HYPHENATED})(?![\w-])")
+# long option of a command line. An apostrophe inside a word opens no quote (`don't`).
+_LITERAL_RE = re.compile(rf"([`\"]|(?<!\w)')({_HYPHENATED})\1|(?<![\w-])--({_HYPHENATED})(?![\w-])")
 # A shorter one is a word pair of the prose (`utf-8`, `co-op`) more often than an id.
 # A longer one is a generated key, and its bytes are bound into the statement.
 _MIN_LITERAL_CHARS = 6
-_MAX_LITERAL_CHARS = 64
+_MAX_LITERAL_CHARS = 64  # not a setting: what an id is, not a capacity
 # The characters of a literal: one next to it makes a longer token.
 _LITERAL_CHARS = "A-Za-z0-9_-"
 
