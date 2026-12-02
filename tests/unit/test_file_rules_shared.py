@@ -652,7 +652,12 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
     # the removal footer is the team rule's, and names the team namespace alone
     assert 'memory.delete(namespace="code-x"' in lines[-1]
     assert sum("memory.delete" in ln for ln in lines) == 1
-    assert out._served_rows == [("code-x", "rule"), ("session", "mine"), ("records", "lesson")]
+    assert [(p.namespace, p.memory_key) for p in out.printed] == [
+        ("code-x", "rule"),
+        ("session", "mine"),
+        ("records", "lesson"),
+    ]
+    assert [p.line for p in out.printed] == lines[1:4]
 
 
 @pytest.mark.asyncio
@@ -776,7 +781,9 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
     assert [h.memory_key for h in tight.hits] == ["s0", "s1", "s2", "s3", "lesson"]
     assert tight.rendered.splitlines()[1:] == alone.rendered.splitlines()[1:]
     assert tight.rendered.splitlines()[0].startswith("Loom: 5 memories") and tight.truncated
-    assert tight._served_rows == [("session", f"s{i}") for i in range(4)]
+    assert [(p.namespace, p.memory_key) for p in tight.printed] == [
+        ("session", f"s{i}") for i in range(4)
+    ]
     roomy = await mff.handle_memory_for_file(_request(token_budget=180 + 60))
     assert roomy.rendered.splitlines()[-1].startswith('- lesson (namespace "records"): yyy')
     assert not roomy.truncated

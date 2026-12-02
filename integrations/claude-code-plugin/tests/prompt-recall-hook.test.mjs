@@ -327,10 +327,11 @@ test("a pack cut at the deadline adds the sections that finished", async (t) => 
 });
 
 const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
-// A record longer than the line that stands for it, as a session capture writes one.
+// A record longer than the line that stands for it, as a session capture writes one
+// and the pack carries it: its stored text as a JSON string, then its key.
 const FIX =
-  "- [memory:n/k source=fact code_state=fresh] `load_rows` dropped the last row of a file with no final " +
-  "newline. Fixed in src/loader.py. Tests: pytest tests/test_loader.py::test_last_row.";
+  '- [memory:n/k source=fact code_state=fresh] "`load_rows` dropped the last row of a file with no final ' +
+  'newline. Fixed in src/loader.py. Tests: pytest tests/test_loader.py::test_last_row." (#k)';
 const POINTER =
   "- [memory:n/k] is about src/loader.py and is not shown: read it by this key if the task touches that file.";
 /** A pack whose one record is linked to load_rows in src/loader.py of the
@@ -347,10 +348,13 @@ const linkedPack = (codeNamespace = "code-app") => ({
   },
   blocks: [{ section: "memories", label: "recall.memories", rendered: FIX, citations: ["memory:n/k"] }],
 });
-// What memory.for_file renders for the record (server/memory/app/for_file.py).
+// What memory.for_file renders for the record, and the row it names as printed
+// (server/memory/app/for_file.py).
+const ROW = "- k: `load_rows` dropped the last row";
 const FOR_FILE = {
   total: 1,
-  rendered: "Loom: 1 memory anchored to src/loader.py — read before editing:\n- k: `load_rows` dropped the last row",
+  rendered: `Loom: 1 memory anchored to src/loader.py — read before editing:\n${ROW}`,
+  printed: [{ namespace: "n", memory_key: "k", line: ROW }],
 };
 
 /** A fixture whose session runs in a git checkout that holds src/loader.py:
@@ -404,6 +408,23 @@ test("a record linked to a file of the checkout is one line at the prompt, and a
     { namespace: pack.body.namespace, asked: "src/loader.py", extra: ["code-app"] },
   );
   assert.match(tags[0], /^repo:[0-9a-f]{10}$/);
+});
+
+test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {
+  const { requests, run, start, tmp } = await checkoutFixture(t);
+  // The prompt names the record's file, so it gets the record itself.
+  assert.match(recalled(await run("why does loader.py drop a row?")), /dropped the last row of a file/);
+  const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
+  const added = await start(FILE_HOOK, "PostToolUse", { ...read, tool_response: { type: "text" } });
+  assert.deepEqual(added, { code: 0, out: "", err: "" });
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/v1/context.pack", "/v1/memory.for_file"],
+    "the file is asked about",
+  );
+  // A subagent was not given the prompt's record: its read of the file adds it.
+  const sub = await start(FILE_HOOK, "PostToolUse", { ...read, agent_id: "agent-7", tool_response: { type: "text" } });
+  assert.match(JSON.parse(sub.out).hookSpecificOutput.additionalContext, /- k: `load_rows` dropped the last row/);
 });
 
 for (const [name, prompt, switches] of [

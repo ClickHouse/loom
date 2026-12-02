@@ -19,9 +19,10 @@ from server.code.app.index import compiler_tier
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.scip_delta import ScipApplyStats, apply_delta
-from server.code.app.index.tier_health import ToolOutputError
+from server.code.app.index.tier_health import ToolOutputError, error_text
 from server.code.app.index.untrusted_files import changed_while_read, open_regular
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
@@ -64,8 +65,8 @@ def work_dir() -> str | None:
 
 
 class FullIndexFailed(ToolOutputError):
-    def __init__(self, returncode: int, tail: str) -> None:
-        super().__init__(f"harness exit {returncode}: {tail[-2000:]}")
+    def __init__(self, returncode: int, tail: str, *, kind: str = "") -> None:
+        super().__init__(f"harness exit {returncode}: {tail[-2000:]}", kind=kind)
         self.returncode = returncode
         self.tail = tail
 
@@ -108,11 +109,18 @@ async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig
 
 
 async def run_full_harness(
-    checkout: Path, scip_clang: Path, delta_path: Path, *, timeout_s: float, jobs: int = 0
-) -> tuple[int, str]:
+    checkout: Path,
+    scip_clang: Path,
+    delta_path: Path,
+    *,
+    cfg: RepoConfig,
+    timeout_s: float,
+    jobs: int = 0,
+) -> tuple[int, str, Unmasked]:
     """The full-index harness as a repository job, writing `delta_path`:
-    (exit code, end of its output), 124 on a timeout."""
+    (exit code, end of its output, its output as printed), 124 on a timeout."""
     env = {
+        **compiler_tier.passthrough_env(cfg),
         **git_config_env(),
         "PATH": "/usr/bin:/bin:/usr/local/bin",
         "PYTHON": sys.executable,
@@ -133,7 +141,9 @@ async def run_full_harness(
             readonly=tool_mounts(scip_clang),
         )
     except RuntimeError as e:  # run_harness names its timeout this way
-        return 124, str(e)
+        logger.warning("scip-full %s: harness stopped: %s", cfg.namespace, e)
+        text = error_text(e)  # the tier's own words for a timeout, else the kind only
+        return 124, text, Unmasked(text.encode())
 
 
 async def full_index(
@@ -180,11 +190,12 @@ async def _index_and_apply(
     await move_checkout(checkout, bare, target, cfg)
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
-        rc, out = await run_full_harness(
-            checkout, scip_clang, delta_path, timeout_s=timeout_s, jobs=jobs
+        rc, out, printed = await run_full_harness(
+            checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
         )
         if rc != 0:
-            raise FullIndexFailed(rc, out)
+            kind = printed.kind(f"harness exit {rc}: ", chars=compiler_tier.HARNESS_TAIL_CHARS)
+            raise FullIndexFailed(rc, out, kind=kind)
         if keep_delta:  # kept as the harness wrote it, before it is parsed
             await asyncio.to_thread(_keep, delta_path, keep_delta)
         delta = await asyncio.to_thread(open_delta, delta_path)

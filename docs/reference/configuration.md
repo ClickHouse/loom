@@ -144,7 +144,7 @@ Authentication, tokens and identity providers.
 | `LOOM_RESTRICTED_SERVE` | `bool` | `True` |  | Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues. |
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `bool` | `True` |  | Wait for the `namespace.restricted_access` audit row of each admitted restricted read before answering; false writes it beside the answer, lost if the process dies first. |
 | `LOOM_CORS_ORIGINS` | `str` | `''` |  | Comma-separated origin list. "*" allows all (acceptable when auth_required=True). Empty disables CORS entirely. |
-| `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Request-body cap, bytes, enforced by ASGI middleware before any parser (413 PAYLOAD_TOO_LARGE); uvicorn has no limit of its own. 0 disables. |
+| `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. |
 | `LOOM_HSTS_MAX_AGE_SECONDS` | `int` | `31536000` |  | Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0 sends no header. |
 | `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. |
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |
@@ -335,6 +335,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_MIRROR_GC_MARGIN_GB` | `float` | `5.0` |  | Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without it the gc waits another interval. |
 | `LOOM_CODE_MIRROR_GC_PACK_LIMIT` | `int` | `500` |  | Packs a mirror or compiler-tier checkout may hold between gcs before a geometric repack merges the small ones, under the same room check. Every mirror fetch writes a pack and a shared checkout's sandboxed job mounts each one it links (a few thousand overflow its argv); each repack makes every shared checkout run a full gc, so it stays far above git's own limit of 50. |
 | `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` | `bool` | `False` |  | Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its working tree, not a second copy. An older build's git jobs could write the shared packs: turn it on only once no older replica serves, and off before a rollback. |
+| `LOOM_CODE_TIER_ENV_PASSTHROUGH` | `str` | `''` |  | CSV of environment variable names the compiler tiers copy from the worker's own environment into the harness and dependency install of an operator entry (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A self-registered repository gets none. A name the tier sets itself keeps the tier's value. A forwarded value is masked in the job's output, as printed and URL- or base64-encoded; one of one or two bytes, which base64 text can hold unmasked, withholds that output whole. Name only credentials: a named flag or port masks its characters everywhere in that output. Empty = none. |
 
 ### Repository job sandbox
 
@@ -554,7 +555,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the churn window in code/app/risk.py. |
+| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged-PR history the code_pr_history worker and `loom code backfill-prs` read back to; matches the churn window in code/app/risk.py. |
+| `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` | `int` | `800` |  | Merged PRs an hour the code_pr_history worker walks back through for GitHub entries (two or three requests each); 0 leaves the window to `loom code backfill-prs`. |
 
 ### Embedding recovery
 
@@ -585,6 +587,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_RECONCILE_ENABLED` | `bool` | `True` |  | Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths. |
 | `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconciliation runs per namespace. |
 | `LOOM_CODE_RECONCILE_HEAL_PER_PASS` | `int` | `200` |  | Stale paths re-ingested per run. |
+| `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE` | `float` | `0.5` |  | Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget. |
 | `LOOM_CODE_RECONCILE_MAX_COMMITS` | `int` | `1000` |  | Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`). |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
@@ -661,6 +664,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_TRACE_LOG_ENABLED` | `bool` | `True` |  | Fire-and-forget code_search_trace/code_search_outcome telemetry. |
 | `LOOM_CODE_FUSION_SIGNALS` | `bool` | `True` |  | Post-fusion rank priors in code.search (path-noise penalty, query↔path stem affinity, file coherence), applied after RRF and before the outcome boost. Kill switch. |
 | `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` | `int` | `48` |  | Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off. |
+| `LOOM_CODE_SEARCH_REPORT_PROSE` | `bool` | `False` |  | Search an issue body (a question past code_search_query_max_tokens) by its prose, without the code blocks, indented code and form lines it pastes, when the prose is itself past that cap and asks for tests and documentation as the question does. The definitions the body names are read from all of it either way. false = the body is searched as sent. |
 | `LOOM_CODE_SEARCH_FILE_SATURATION` | `float` | `0.5` |  | Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by decay^excess before the cut; a file's best unit never decays. 0 = off. Skipped under path_prefix, symbol routes and test intent. |
 | `LOOM_CODE_SEARCH_VECTOR_MODELS` | `str` | `''` |  | CSV of vector-model specs a request may name as `vector_model` (e.g. "prefix:512:text-embedding-3-large"); only the vector leg switches. Empty = the override is refused. |
 | `LOOM_CODE_VECTOR_TABLES` | `str` | `''` |  | JSON {label: {"table": "loom.x", "dim": 256}}: where a label's chunk rows live (the coded vector column is fixed-width). Absent label = loom.code_chunks. Inserts and the vector leg route by it. |
@@ -1037,12 +1041,18 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_CONNECTED_LEASE_WAIT_S` | `float` | `5.0` |  | Seconds a connection change waits for another holder's account-generation lease. |
 | `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` | `int` | `4096` |  | Maximum complete owner scan; exceeding it refuses instead of stopping a subset. |
 | `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_PAGE_SIZE` | `int` | `256` |  | Registrations per page during root-secret resealing. |
+| `LOOM_KNOWLEDGE_CRAWL_DIRECTORY_MAX_RESPONSE_BYTES` | `int` | `1048576` |  | Bytes read from one delegated Directory or OAuth response; larger responses refuse. |
+| `LOOM_KNOWLEDGE_CRAWL_DIRECTORY_MAX_PAGES` | `int` | `256` |  | Directory membership pages across the entire expansion, including nested groups. |
+| `LOOM_KNOWLEDGE_CRAWL_MAX_GROUPS` | `int` | `2000` |  | Groups across one complete crawl expansion; the total-person ceiling stays fixed. |
+| `LOOM_KNOWLEDGE_CRAWL_MAX_FILES` | `int` | `10000` |  | Distinct files across every person's complete listing; a larger union publishes nothing. |
+| `LOOM_KNOWLEDGE_CRAWL_REGISTRY_SCAN_LIMIT` | `int` | `4096` |  | Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work. |
+| `LOOM_KNOWLEDGE_CRAWL_REGISTRY_PAGE_SIZE` | `int` | `256` |  | Crawl sources per root-secret reseal page. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_TIMEOUT_S` | `float` | `30.0` |  | Seconds one connected-account OAuth request may take, including its response. The caller's remaining deadline can shorten this bound. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_RESPONSE_MAX_BYTES` | `int` | `65536` |  | Bytes read from a connected-account token or identity response; larger metadata replies are refused before parsing. |
 | `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` | `int` | `8` | live | Active document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA. |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | `int` | `64` | live | Active connected sources per namespace, separate from the shared/crawl quota. |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` | `int` | `8` | live | Active connected sources one canonical person may register in one namespace. |
-| `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` | `float` | `20.0` | live | Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false. |
+| `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` | `float` | `20.0` | live | Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false; on a crawl source each of them answers BACKEND_UNAVAILABLE. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | `bool` | `False` |  | The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential, spends embedding calls on every changed document and model calls mining it for decisions. |
 | `LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED` | `bool` | `True` | live | Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth is separate: it stays on for each provider whose connect_*_client_id is set. |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` | `bool` | `False` |  | Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set. |

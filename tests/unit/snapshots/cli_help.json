@@ -300,15 +300,15 @@
  ],
  "loom entity-export": [
   "usage: loom entity-export [-h] --org ORG --namespace NAMESPACE [--format {graphml,jsonld}] [--output OUTPUT] [--all]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --format {graphml,jsonld} --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --format {graphml,jsonld} GraphML (graphml, the default) or JSON-LD (jsonld) --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
  ],
  "loom audit-namespace": [
   "usage: loom audit-namespace [-h] --org ORG --namespace NAMESPACE [--window-days WINDOW_DAYS] [--samples SAMPLES] [--json]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --window-days WINDOW_DAYS Ledger window (default 7) --samples SAMPLES Sample keys per finding (default 5) --json Dump the output model as JSON"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --window-days WINDOW_DAYS Ledger window (default 7) --samples SAMPLES Sample keys per finding (default 5) --json Dump the output model as JSON"
  ],
  "loom mentor": [
   "usage: loom mentor [-h] --org ORG --namespace NAMESPACE [--agent AGENT] [--window-days WINDOW_DAYS] [--json]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --agent AGENT Agent name (default: every hint for '-') --window-days WINDOW_DAYS Ledger window (default 7) --json"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --agent AGENT Agent name (default: every hint for '-') --window-days WINDOW_DAYS Ledger window (default 7) --json Dump the output model as JSON"
  ],
  "loom serve": [
   "usage: loom serve [-h] [--host HOST] [--port PORT] [--log-level LOG_LEVEL] [--reload]",
@@ -434,8 +434,8 @@
   "options: -h, --help show this help message and exit"
  ],
  "loom cell": [
-  "usage: loom cell [-h] {scim-token,credential,limit,which,remove,place,prepare,attach,restore,update} ...",
-  "positional arguments: {scim-token,credential,limit,which,remove,place,prepare,attach,restore,update} scim-token Generate a cell's SCIM token offline. credential Make a router credential, or rotate a cell's. limit Close, reopen or bound a cell to new orgs. which Print the lookup's cell and host for an org (the first cell if not placed). remove Remove the directory row of a cell attaching with no placement. place Place an org in this cell and record its tenancy. prepare Register this cell in the router's directory and write its rows. attach Attach the prepared first cell: place its orgs, serve. restore Repair a stopped cell's metadata before reconciliation. update Reserve configuration, finish or revert its rollout, or refresh verified addresses.",
+  "usage: loom cell [-h] {scim-token,each,automation,credential,limit,which,remove,place,prepare,attach,restore,update} ...",
+  "positional arguments: {scim-token,each,automation,credential,limit,which,remove,place,prepare,attach,restore,update} scim-token Generate a cell's SCIM token offline. each Run a supported admin command in every cell. automation Prove and register distinct automation and recovery bot keys. credential Make a router credential, or rotate a cell's. limit Close, reopen or bound a cell to new orgs. which Print the lookup's cell and host for an org (the first cell if not placed). remove Remove the directory row of a cell attaching with no placement. place Place an org in this cell and record its tenancy. prepare Register this cell in the router's directory and write its rows. attach Attach the prepared first cell: place its orgs, serve. restore Repair a stopped cell's metadata before reconciliation. update Reserve configuration, finish or revert its rollout, or refresh verified addresses.",
   "options: -h, --help show this help message and exit"
  ],
  "loom cell scim-token": [
@@ -446,6 +446,15 @@
  "loom cell scim-token new": [
   "usage: loom cell scim-token new [-h] --cell CELL",
   "options: -h, --help show this help message and exit --cell CELL The cell's exact LOOM_CELL name"
+ ],
+ "loom cell each": [
+  "usage: loom cell each [-h] --router ROUTER --credentials CREDENTIALS (--state STATE | --resume RESUME) ...",
+  "positional arguments: command Supported command after --",
+  "options: -h, --help show this help message and exit --router ROUTER Trusted public router origin --credentials CREDENTIALS Private automation key manifest --state STATE Create an exclusive private outcome file --resume RESUME Resume an existing private outcome file"
+ ],
+ "loom cell automation": [
+  "usage: loom cell automation [-h] --cell CELL [--router ROUTER] --automation-bot AUTOMATION_BOT --automation-thumbprint AUTOMATION_THUMBPRINT --automation-key AUTOMATION_KEY --recovery-bot RECOVERY_BOT --recovery-thumbprint RECOVERY_THUMBPRINT --recovery-key RECOVERY_KEY [--ca-file CA_FILE]",
+  "options: -h, --help show this help message and exit --cell CELL The serving or prepared later cell to provision --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL) --automation-bot AUTOMATION_BOT The automation bot's exact registered name --automation-thumbprint AUTOMATION_THUMBPRINT The automation bot's approved public key thumbprint --automation-key AUTOMATION_KEY The automation bot's private key file --recovery-bot RECOVERY_BOT The recovery bot's exact registered name --recovery-thumbprint RECOVERY_THUMBPRINT The recovery bot's approved public key thumbprint --recovery-key RECOVERY_KEY The recovery bot's private key file --ca-file CA_FILE Private file containing an explicit CA certificate bundle"
  ],
  "loom cell credential": [
   "usage: loom cell credential [-h] [--cell CELL] [--next SHA256] [--finish] [--revert] [--operator] [--router ROUTER] [{new}]",
@@ -503,20 +512,20 @@
  ],
  "loom tracker-feed": [
   "usage: loom tracker-feed [-h] {init,configure,sync} ...",
-  "positional arguments: {init,configure,sync}",
+  "positional arguments: {init,configure,sync} init Initialize the team's tracker record database configure Seal the provider token and enable one allowlisted repository for a source sync Import issues, pull requests and comments from an allowlisted repository into the tracker record",
   "options: -h, --help show this help message and exit"
  ],
  "loom tracker-feed init": [
   "usage: loom tracker-feed init [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --host HOST [--port PORT] --database DATABASE [--insecure]",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --host HOST --port PORT --database DATABASE --insecure Use HTTP for a private development record"
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --host HOST ClickHouse host of the record --port PORT ClickHouse port of the record (default 8443) --database DATABASE Dedicated database of the record --insecure Use HTTP for a private development record"
  ],
  "loom tracker-feed configure": [
   "usage: loom tracker-feed configure [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE --repo REPO [--provider {github,linear}] [--token-env TOKEN_ENV] [--read-only-token] [--max-pages MAX_PAGES]",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --source SOURCE --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM --provider {github,linear} Where the repository's issues come from; sync reads it from the record --token-env TOKEN_ENV Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY --read-only-token Attest the token or API key has only read permissions --max-pages MAX_PAGES Pages per stream, from 2 to 100"
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM --provider {github,linear} Where the repository's issues come from; sync reads it from the record --token-env TOKEN_ENV Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY --read-only-token Attest the token or API key has only read permissions --max-pages MAX_PAGES Pages per stream, from 2 to 100"
  ],
  "loom tracker-feed sync": [
   "usage: loom tracker-feed sync [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE --repo REPO",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --source SOURCE --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM"
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM"
  ],
  "loom namespaces-adopt": [
   "usage: loom namespaces-adopt [-h] --org ORG --owner OWNER [--prefix PREFIX] [--namespace NAMESPACE] [--kind {bench,memory}] [--apply | --dry-run] [--show SHOW]",

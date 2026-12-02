@@ -1076,6 +1076,80 @@ test("a file whose memory comes after the hook stopped waiting for it is asked a
   }
 });
 
+test("two tool calls of one turn that read the same file get its memory once", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after both hooks have started.
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE }, delays: { "memory.for_file": 500 } });
+  const call = (extra) =>
+    runLauncher(["PostToolUse"], env(box, loom.url), payload("PostToolUse", box, { session_id: "one-turn", ...extra }));
+  try {
+    const both = await Promise.all([
+      call({ tool_input: { command: "cat src/app.py" } }),
+      call({ tool_name: "Read", tool_input: { file_path: path.join(box.cwd, "src", "app.py") } }),
+    ]);
+    assert.deepEqual(
+      both.map((r) => r.stderr),
+      ["", ""],
+    );
+    const shown = both.filter((r) => r.stdout);
+    assert.equal(shown.length, 1, "one hook adds the file's memory");
+    assert.match(context(shown[0]), /f stays pure/);
+    assert.equal(loom.ops.filter((op) => op === "memory.for_file").length, 1, "and one asks for it");
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a read whose lookup outlives its two seconds gives the lookup back: the file's edit and its next read ask", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after the two seconds a read waits for it, and
+  // nothing else holds the process: it ends during the lookup.
+  const delays = { "memory.for_file": 2600 };
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE }, delays });
+  const file = path.join(box.cwd, "src", "app.py");
+  const call = (event, session, tool) =>
+    payload(event, box, { session_id: session, tool_name: tool, tool_input: { file_path: file } });
+  const alone = { script: path.join(root, "hooks", "loom-file-context.mjs") };
+  const claims = () => fs.readdirSync(box.tmp).filter((name) => name.includes("claim"));
+  try {
+    const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file"));
+    // In the launcher, which waits for this script alone after a Read.
+    const late = await runLauncher(["PostToolUse"], hookEnv, call("PostToolUse", "late-launcher", "Read"));
+    assert.equal(late.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
+    assert.equal(late.stdout, "");
+    // As a hook of its own, which ends its process after as long.
+    const own = await runLauncher(["PostToolUse"], hookEnv, call("PostToolUse", "late-alone", "Read"), alone);
+    assert.equal(own.stdout, "");
+    assert.deepEqual(claims(), [], "no lookup is left taken");
+    delays["memory.for_file"] = 0;
+    const edit = await runLauncher(
+      ["PreToolUse"],
+      env(box, loom.url),
+      call("PreToolUse", "late-launcher", "Edit"),
+      alone,
+    );
+    assert.equal(edit.stderr, "");
+    assert.match(context(edit), /f stays pure/, "the edit right after gets the file's memory");
+    const next = await runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url),
+      call("PostToolUse", "late-alone", "Read"),
+      alone,
+    );
+    assert.match(context(next), /f stays pure/, "and so does the next read");
+    assert.equal(loom.ops.filter((op) => op === "memory.for_file").length, 4);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("the recall has the request bound: one that answers after the pointers' bound still arrives", async () => {
   const box = sandbox();
   indexed(box);

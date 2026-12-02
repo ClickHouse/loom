@@ -128,10 +128,76 @@ async def test_hits_carry_their_matched_files_and_render_within_budget(
     # The hit carries the stored value whole; only the rendered block is cut.
     assert out.hits[1].value == "x" * 900
     assert all(len(line) <= mff._LINE_CHARS + 80 for line in out.rendered.splitlines())
-    # What the op records as served is the rows `rendered` prints, not every hit
-    served = [k for _ns, k in out._served_rows]
-    assert served == ["never_allocate_here", "third"]
+    # `printed` names the rows `rendered` prints, not every hit, each with its line there
+    assert [(p.namespace, p.memory_key) for p in out.printed] == [
+        ("ns", "never_allocate_here"),
+        ("ns", "third"),
+    ]
+    assert [p.line for p in out.printed] == out.rendered.splitlines()[1:3]
     assert "- mergetree_data_history" not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_printed_names_each_row_of_the_block_with_its_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader that was already given a row's line takes it out of `rendered`: a row of
+    the request's namespace, a team row and a row the caller wrote in another namespace
+    are each named with the line the block prints, and a row left out is not named. A
+    team row, a decision and a constraint are `binding`: the reader leaves those in."""
+    team = _row(
+        "rules/a/lock",
+        json.dumps("Keep the lock order."),
+        namespace="code-x",
+        actor="human:alice",
+    )
+    mine = _row("style", json.dumps("Two spaces."), namespace="ns", tags=["constraint"])
+    lesson = _row("lesson", json.dumps("The loader reads rows in batches."), namespace="ns")
+    history = _row("history", json.dumps("x" * 900), namespace="ns")
+    elsewhere = _row("fix", json.dumps("Reads the flag first."), namespace="records", own=True)
+
+    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool]:
+        return [mine, team, lesson, history], False
+
+    async def others(*_: Any) -> list[dict[str, Any]]:
+        return [elsewhere]
+
+    monkeypatch.setattr(mff, "_merged_rows", merged)
+    monkeypatch.setattr(mff, "_own_rows", others)
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(
+            org="o",
+            namespace="ns",
+            path="src/a.cpp",
+            token_budget=130,
+            extra_namespaces=["code-x"],
+        )
+    )
+    assert [(p.namespace, p.memory_key, p.binding) for p in out.printed] == [
+        ("ns", "style", True),
+        ("code-x", "rules/a/lock", True),
+        ("ns", "lesson", False),
+        ("records", "fix", False),
+    ]
+    lines = out.rendered.splitlines()
+    rows = [p.line for p in out.printed]
+    assert rows[0] == "- style [constraint]: Two spaces."
+    assert rows[1].startswith("- Team rule (by alice") and rows[1].endswith("[id: rules/a/lock]")
+    assert rows[2] == "- lesson: The loader reads rows in batches."
+    assert rows[3] == '- fix (namespace "records"): Reads the flag first.'
+    # each is a line of the block, in the block's order, and what is left without them
+    # is the header and the footers
+    assert [line for line in lines if line in rows] == rows
+    rest = [line for line in lines if line not in rows]
+    assert rest[0] == "Loom: 5 memories anchored to src/a.cpp — read before editing:"
+    assert rest[1] == '- … 1 more; memory.for_file(path="src/a.cpp") lists them.'
+    assert rest[2].startswith("- A team rule wrong or outdated? ") and len(rest) == 3
+    assert out.model_dump()["printed"][2] == {
+        "namespace": "ns",
+        "memory_key": "lesson",
+        "line": "- lesson: The loader reads rows in batches.",
+        "binding": False,
+    }
 
 
 def test_render_block_folds_a_value_to_one_capped_line() -> None:

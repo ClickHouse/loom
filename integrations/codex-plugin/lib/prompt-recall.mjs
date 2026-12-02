@@ -475,6 +475,20 @@ function cutRecord(text, max, key) {
   return `${text.slice(0, labels)}${kept}${mark}`;
 }
 
+/** Whether a record's line holds its stored text to the end: what follows its
+ *  labels, without the key the server ends it with, reads as one JSON string.
+ *  The server cuts a longer value without a mark (build_excerpt), and a value
+ *  that is no string, or one behind a note, is not read here. */
+function givenToEnd({ text, cite }) {
+  const key = ` (#${cite.slice(cite.indexOf("/") + 1)})`;
+  const body = text.slice(text.indexOf("] ") + 2);
+  try {
+    return typeof JSON.parse(body.endsWith(key) ? body.slice(0, -key.length) : body) === "string";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Render the recall records the session has not seen, in pack order, tagged by
  * plane label, inside the recalled-data block: at most `cap` blocks, and whole
@@ -490,8 +504,11 @@ function cutRecord(text, max, key) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * Returns {text, seen}; "" when no record is new, or the room is too small
- * for the first one's labels.
+ * Returns {text, seen, whole}; "" when no record is new, or the room is too
+ * small for the first one's labels. `whole` are the citations of the records
+ * added with all of their text (givenToEnd): not one that is cut, left to the
+ * file hook or restated as a fix. The file hook does not print those again
+ * (holdPromptRecords).
  */
 export function renderRecall(
   res,
@@ -500,6 +517,7 @@ export function renderRecall(
 ) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
+  const whole = [];
   const shown = (cites) => {
     for (const c of cites) {
       if (seenSet.has(c)) continue;
@@ -529,7 +547,8 @@ export function renderRecall(
         const file = memories && item.cite && record?.text === item.text ? defer(item.cite) : "";
         const pointer = file ? filePointer(item.cite, file) : "";
         // A record no longer than the line that stands for it is added whole.
-        return pointer && pointer.length < item.text.length ? { ...record, text: pointer, cut: false } : record;
+        if (pointer && pointer.length < item.text.length) return { ...record, text: pointer, cut: false };
+        return record && { ...record, whole: record.text === item.text && !record.cut && givenToEnd(item) };
       })
       .filter(Boolean);
     const part = { tag: b.label || b.section, lead, lines: [] };
@@ -542,6 +561,7 @@ export function renderRecall(
       if (!line || partText([...parts, { ...part, lines: [...part.lines, line] }]).length > room) continue;
       part.lines.push(line);
       shown(own);
+      if (record.whole && record.cite) whole.push(record.cite);
     }
     if (part.lines.length) parts.push(part);
     if (parts.length >= cap) break;
@@ -555,8 +575,8 @@ export function renderRecall(
     }
   }
   while (next.length > SEEN_CAP) next.shift();
-  if (!parts.length) return { text: "", seen: next };
-  return { text: `${header}\n${recalledDataBlock(partText(parts))}`, seen: next };
+  if (!parts.length) return { text: "", seen: next, whole };
+  return { text: `${header}\n${recalledDataBlock(partText(parts))}`, seen: next, whole };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the

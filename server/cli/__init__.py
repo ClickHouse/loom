@@ -52,6 +52,6 @@ Imports run one way: `app` imports the family modules; a family module never
 imports `app`. `dispatch` imports neither, and both may import it.
 """
 
-from server.cli.app import main
+from server.cli._entrypoint import main
 
 __all__ = ["main"]
