@@ -1018,7 +1018,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
     side, and the mixed-version gate does not check this rule.
 
-69. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+71. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
     N's worker sets the commit's slice cursor before its first row and clears it after
     `git_head` moves. N-1 sets none for a commit of one round, and clears the cursor
     before `git_head` moves, so a missing cursor does not show that N-1 has finished. A
