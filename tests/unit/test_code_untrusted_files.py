@@ -326,7 +326,10 @@ def _host(monkeypatch, tmp_path: Path, worker: Any) -> None:
     (tmp_path / "repo.git").mkdir()
     monkeypatch.setattr(worker.settings, "code_scip_checkout_dir", str(tmp_path / "checkout"))
     monkeypatch.setattr(worker.settings, "code_git_dir", str(tmp_path / "repo.git"))
-    monkeypatch.setattr(worker, "git", AsyncMock())
+    # The clang worker moves its checkout through the shared helper; the language
+    # workers still shell out to git themselves.
+    seam = "move_checkout" if hasattr(worker, "move_checkout") else "git"
+    monkeypatch.setattr(worker, seam, AsyncMock())
 
 
 def _refused(res: Any, apply: AsyncMock, repo: AsyncMock) -> None:
