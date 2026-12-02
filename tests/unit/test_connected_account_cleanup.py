@@ -289,6 +289,22 @@ async def test_a_worker_row_written_after_the_listing_still_holds_erasure(monkey
 
 
 @pytest.mark.asyncio
+async def test_an_unread_worker_listing_still_stops_and_revokes(monkeypatch):
+    world = _World(monkeypatch)
+    _held(monkeypatch, set())
+
+    async def unreadable(*, org=None, ch=None):
+        raise RuntimeError("worker_source_owner_bound")
+
+    monkeypatch.setattr(connections.source_store, "worker_history_owners", unreadable)
+    with pytest.raises(RuntimeError, match="worker_source_owner_bound"):
+        await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    account = world.accounts["team", "person", "gdrive"]
+    assert not account.active and not account.credential_enc
+    assert ("provider", "gdrive") in world.events
+
+
+@pytest.mark.asyncio
 async def test_an_owner_the_cutoff_leaves_untouched_does_not_refuse(monkeypatch):
     world = _World(monkeypatch)
     _held(monkeypatch, {("team", "person")})

@@ -536,8 +536,14 @@ async def stop_subjects(
         # stopped and revoked, only its erasure is held back, and the call refuses last.
         held: set[tuple[str, str]] = set()
         stopped_owners: set[tuple[str, str]] = set()
+        unread: Exception | None = None
         if erase_owner:
-            held = await _worker_owners_covered(subjects, found, org)
+            try:
+                held = await _worker_owners_covered(subjects, found, org)
+            except Exception as error:  # noqa: BLE001 — an unread listing must not skip revocation
+                # Hold every found owner and still stop and revoke; the error is raised last.
+                held = {(account.org, account.subject) for account in found}
+                unread = error
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)
@@ -567,8 +573,10 @@ async def stop_subjects(
         deadline = time.monotonic() + settings.knowledge_connected_revoke_timeout_s
         for account, credential in ended:
             await _revoke(account, credential=credential, deadline=deadline)
-    # A held owner refuses when this call erased its accounts or it has none here; one
-    # whose accounts the revocation cutoff left untouched is not being erased.
+    if unread is not None:
+        raise unread
+    # A held owner refuses when this call stopped one of its accounts or it has none listed
+    # here; one whose accounts the revocation cutoff left untouched is not being erased.
     listed = {(account.org, account.subject) for account in found}
     if any(owner in stopped_owners or owner not in listed for owner in held):
         raise PreconditionFailedError(_WORKER_HISTORY_HELD)

@@ -161,6 +161,24 @@ async def test_owner_worker_history_is_checked_in_every_namespace_of_the_org():
     assert "namespace" not in query.sql and query.params["owner"] == ("tenant", "reader")
 
 
+async def test_worker_owner_listing_is_bounded_and_refuses_past_the_bound(monkeypatch):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_connected_registry_scan_limit", 2)
+    rows = [{"org": "tenant", "owner_subject": f"owner-{n}"} for n in range(3)]
+    ch = RecordingCH().on("SELECT DISTINCT org, owner_subject", rows)
+    with pytest.raises(RuntimeError, match="worker_source_owner_bound"):
+        await sources.worker_history_owners(ch=ch)
+    [query] = ch.calls
+    assert "owner_subject != ''" in query.sql and "org = {org:String}" not in query.sql
+    assert query.params == {"org": "", "limit": 3}
+
+    ch = RecordingCH().on("SELECT DISTINCT org, owner_subject", rows[:2])
+    owners = await sources.worker_history_owners(org="tenant", ch=ch)
+    assert owners == [("tenant", "owner-0"), ("tenant", "owner-1")]
+    assert "org = {org:String}" in ch.calls[0].sql
+
+
 async def test_deployment_restore_refuses_worker_history_before_native_inventory():
     def worker_history(_sql, _params):
         return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []
