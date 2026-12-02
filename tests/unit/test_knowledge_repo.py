@@ -23,6 +23,7 @@ from server.knowledge.store.chunks import (
     retire_versions,
 )
 from server.settings import settings
+from tests.unit.ch_fake import server_error
 
 
 class StubCH:
@@ -267,7 +268,7 @@ async def test_a_retirement_sent_under_a_lease_starts_by_its_end(
 
     class _Late(StubCH):
         async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
-            raise RuntimeError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}")
+            raise server_error(f"{DEADLINE_MESSAGE}: while executing throwIf")
 
     with (
         rmt_carry.under_lease(time.monotonic() + 30),

@@ -2267,7 +2267,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_listings
     `source_id` String,
     `name` String,
     `started_at` DateTime64(3),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `crawl_generation` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id)
@@ -2320,7 +2321,13 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_sources
     `access` LowCardinality(String) DEFAULT 'namespace',
     `credential_mode` LowCardinality(String) DEFAULT 'shared',
     `owner_subject` String DEFAULT '',
-    `connection_id` String DEFAULT ''
+    `connection_id` String DEFAULT '',
+    `options_json` String DEFAULT '{}',
+    `registrant_subject` String DEFAULT '',
+    `approval_enc` String DEFAULT '',
+    `crawl_generation` String DEFAULT '',
+    `crawl_customer_id` String DEFAULT '',
+    `crawl_credential_hash` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
