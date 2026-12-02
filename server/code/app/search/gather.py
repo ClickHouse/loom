@@ -28,6 +28,7 @@ async def _gather_legs(
     *,
     query: str,
     report: str,
+    long_report: bool,
     embedder: Any,
     vec_embedder: Any,
     shortlist_n: int,
@@ -41,8 +42,9 @@ async def _gather_legs(
     """Route 2's evidence: plan the query, configure every leg, and run
     them beside each other; the legs' rows land on `st`. `query` is the text the
     search reads and `report` the request's text as sent, which the definition leg
-    reads. Under a request budget the legs get what it has left less the post-leg
-    reserve."""
+    reads; `long_report` says the request sent it, with a pasted block, beside a query
+    long enough to be an issue body. Under a request budget the legs get what it has
+    left less the post-leg reserve."""
     work, scope, constrained, shape, model = st.work, st.scope, st.constrained, st.shape, st.model
     # extra_terms extend the LEXICAL leg only (code.ask query expansion: proposed
     # identifiers bridge natural-language -> codebase vocabulary; the vector leg keeps
@@ -197,6 +199,7 @@ async def _gather_legs(
                     model,
                     query=query,
                     report=report,
+                    long_report=long_report,
                     run=run_lexical,
                     work=work,
                     path_prefix=path_prefix,

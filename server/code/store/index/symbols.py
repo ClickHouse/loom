@@ -735,7 +735,7 @@ class SymbolsMixin(CodeRepoBase):
     async def symbols_named(
         self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
     ) -> list[dict[str, Any]]:
-        """Live `(name, qualified_name, path)` rows whose bare name is one of `names`, at
+        """Live `(name, qualified_name, path, kind)` rows whose bare name is one of `names`, at
         most `per_name` live keys per name: a name with that many says nothing about
         where it is defined. `qualified` holds the dotted spellings a caller reads some
         of those names by (`Model.save`): the keys whose qualified name ends with one
@@ -751,7 +751,7 @@ class SymbolsMixin(CodeRepoBase):
             return []
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
-            SELECT name, qualified_name, path
+            SELECT name, qualified_name, path, kind
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name, symbol_id) IN (
