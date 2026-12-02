@@ -183,7 +183,16 @@ def test_a_failed_outside_check_blocks_registry_publication() -> None:
     assert not ran & (REGISTRIES | {"sdk-check"})
 
 
-@pytest.mark.parametrize("failed", ["pypi", "npm", "crates-io"])
+@pytest.mark.parametrize("failed", ["pypi", "npm"])
 def test_a_failed_sdk_publish_blocks_the_outside_sdk_check(failed: str) -> None:
     ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
     assert "sdk-check" not in ran
+
+
+def test_a_failed_crate_publish_still_checks_pypi_and_npm_from_outside() -> None:
+    ran = run(event="push", dry_run=None, published=False, fail=frozenset({"crates-io"}))
+    assert "sdk-check" in ran
+    # The crate is installed from crates.io only once that job passed.
+    assert JOBS["sdk-check"]["with"]["rust_sdk_version"].startswith(
+        "${{ needs.crates-io.result == 'success' && "
+    )

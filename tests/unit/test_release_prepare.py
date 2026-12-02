@@ -418,10 +418,12 @@ def test_the_notes_group_entries_in_the_templates_order() -> None:
     ) in text
     assert "### Operator steps\n\n- #4: set Y\n" in text
     assert text.count("What changed for clients") == 1
-    # The wire diff's own sections sit under the notes' section.
+    # The wire diff's own sections sit under the notes' section, and the marker
+    # release.yml reads up to ends it.
     assert text.endswith(
         "### What changed for clients since v1.1.0\n\n"
-        "#### Changed operations\n- `memory.set`: field `x` added\n"
+        "#### Changed operations\n- `memory.set`: field `x` added\n\n"
+        "<!-- end release notes -->"
     )
 
 

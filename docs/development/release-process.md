@@ -56,7 +56,12 @@ published tags fixed. Select backports according to the [supported release lines
 The run that creates the GitHub Release generates its notes from the commits since the previous final
 release's tag (`prepare.py previous`), so a final on its candidate's commit lists them too;
 a re-run keeps the published notes. What commits cannot say goes in a
-"Release notes" section of the release pull request's description, so it is reviewed before the tag:
+"Release notes" section of the release pull request's description, so it is reviewed before the tag.
+The run puts that section above the generated notes. It reads the section from the merged pull
+request titled exactly `Release X.Y.Z` whose merge commit is in the tag's history, from the line
+`## Release notes for vX.Y.Z` to the line `<!-- end release notes -->`, which `prepare.py` writes.
+A final without such a section fails before its GitHub Release is created; a candidate only warns.
+The section holds:
 the pull requests' changelog entries, grouped by their changelog category (pull requests in a
 category that needs no entry are left out), then operator steps (new settings, backfills, table
 rebuilds) and client-visible wire changes, including every removed request field and retired flag.
@@ -80,7 +85,8 @@ It fetches the upstream repository's tags itself, reads the pull requests with `
 diff through the server's registry, so it needs a signed-in `gh` and the project's environment
 (`uv sync`). `.venv/bin/python scripts/release/prepare.py notes X.Y.Z` prints the section again
 without bumping anything: run it after rebasing the release pull request just before it merges,
-and again at the commit the final tag will name if more changes have landed.
+and again at the commit the final tag will name if more changes have landed, replacing the
+section in the merged pull request's description with its output, since the final's run reads it there.
 
 ## Cutting the release
 
@@ -240,8 +246,8 @@ there costs a candidate number, not a final version.
    `sign` then signs, by digest, the index `docker-tag` made for each image, with a keyless
    signature (cosign, with the run's GitHub identity, so the certificate names `release.yml`
    and the tag); a run on a tag whose images are out signs nothing. Every run then verifies
-   both images' signatures as users do, so the GitHub Release, PyPI, npm and the MCP Registry
-   wait for a signature that checks ([a failed tag or signature](#a-failed-tag-or-signature));
+   both images' signatures as users do, so the GitHub Release, PyPI, npm, crates.io and the MCP
+   Registry wait for a signature that checks ([a failed tag or signature](#a-failed-tag-or-signature));
 7. `docker-smoke` installs the bundle with those images, on the ClickHouse release it
    names, on amd64 and arm64, checks the server image names the tag's commit, then runs
    the release's own `install.sh` and bundle as the one-liner in clean Debian, Ubuntu
@@ -249,9 +255,10 @@ there costs a candidate number, not a final version.
    one's own `sh` and `awk`, and an upgrade over the previous final release's
    installer, or, in a dry run of a commit after its version's release, over that
    release's own; `scripts/gates/installer_rehearsal.py`);
-8. `github-release` creates the GitHub Release once both images exist and are verified, with notes
-   generated from the commits since the previous final release (`prepare.py previous`, an
-   output of `version`; a candidate's notes start there too), or updates it on a re-run, keeping
+8. `github-release` creates the GitHub Release once both images exist and are verified, with the
+   reviewed [release notes](#release-notes) above notes generated from the commits since the
+   previous final release (`prepare.py previous`, an output of `version`; a candidate's notes
+   start there too), or updates it on a re-run, keeping
    its notes as they are, and attaches the verified files. A bundle the release already
    carries is kept, and so is its checksum (one the release lost is written again from
    it): replacing an asset deletes it first, and a failed upload would leave an installed
@@ -264,7 +271,7 @@ there costs a candidate number, not a final version.
    waiting one, which must then be re-run by hand (Re-run failed jobs). A refusal here
    comes after `docker-tag` pushed the tag's image tags (and `:latest` when it is the highest
    final version). A re-run keeps the run's inputs and fails again, so dispatch the tag instead,
-   which also publishes the SDKs and the MCP Registry listing. Dispatch it either with the newer
+   which goes on to publish the SDKs and the MCP Registry listing as the tag's run would. Dispatch it either with the newer
    release the error names, when that release dumps the tag's `schemas/schema.sql`:
    `gh workflow run release.yml --ref vX.Y.Z -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`;
    or accepting the downgrade:
@@ -320,7 +327,7 @@ A re-run after a partial publish is safe: each publish job skips what already ex
 exception is a tag run whose file signing failed, which [a failed tag or
 signature](#a-failed-tag-or-signature) recovers.
 
-**Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes.
+**Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes. The crate is the exception: `cargo publish` packs it again from the tag's source and the lockfile `rust-package` resolved, and a crate version crates.io already has is skipped, so a change under `sdk/rust/` reaches crates.io only with a new crate version.
 
 **Why the server is not on PyPI.** The server is deployed against ClickHouse, not imported as a library; it ships as the image. The root `pyproject.toml` is marked `Private :: Do Not Upload`, and PyPI carries only the SDK. The `pypi` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
 
@@ -342,7 +349,11 @@ A failed `docker-tag` (one image tagged, not the other) or a failed `sign` (Sigs
 
 Until that version is out, the build's moving tags still name it. Point `:latest` (if it moved) and,
 for a final, `:X.Y` back at the previous release that carried each, for both images. An `X.Y.0` has
-no earlier release carrying `:X.Y`, which names this build until `X.Y.1` is out. With
+no earlier release carrying `:X.Y`, which names this build until `X.Y.1` is out. When the build is
+also the Latest release, point Latest at the highest final below it
+(`gh release edit v<previous> -R ClickHouse/loom --latest`), and from then on never dispatch or
+re-run the bad tag: its `github-release` job makes it Latest again until a higher final is
+tagged. With
 `<previous>` that release's version, the tag moves only once that release's signature verifies:
 
 ```bash
@@ -437,6 +448,7 @@ Agents and people find Loom through these listings. Each reads files in this rep
 | MCP Registry, and the directories that copy it | `server.json`: its metadata and a remote at `https://{loom_host}/mcp` with an optional secret `Authorization` header                                                                 | the `mcp-registry` job on each final release                                                                                                                                                                                                 |
 | PyPI page of `clickhouse-loom`                 | the `[project]` metadata of `sdk/python/pyproject.toml`, and `sdk/python/README.md` as the page body                                                                                 | the `pypi` job on each release; the page shows the highest final version, or the highest candidate before the first final                                                                                                                    |
 | npm page of `@clickhouse/loom`                 | the metadata of `sdk/typescript/package.json`, and `sdk/typescript/README.md` as the page body                                                                                       | the `npm` job on each release; the page shows the version tagged `latest`, which the job sets only for the highest final                                                                                                                     |
+| crates.io page of `clickhouse-loom`            | the `[package]` metadata of `sdk/rust/Cargo.toml`, and `sdk/rust/README.md` as the page body                                                                                         | the `crates-io` job on each final release whose crate version crates.io does not have                                                                                                                                                        |
 | Claude plugin directory                        | `integrations/claude-code-plugin/.claude-plugin/plugin.json` (`displayName`, `description`, `keywords`, `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl`) and the README | submitted once in the developer portal; later versions are picked up from the tracked branch. The icon is read only on the first submission                                                                                                  |
 | Claude Code plugin suggestions                 | the `relevance` block of the `loom` entry in `.claude-plugin/marketplace.json`: the `loom` command, Loom's config files, an SDK dependency in a manifest                             | read from the marketplace on the default branch; shown only where an administrator allowlists the marketplace (`pluginSuggestionMarketplaces`)                                                                                               |
 | Cursor Marketplace                             | `.cursor-plugin/plugin.json` (`displayName`, `description`, `keywords`, `logo`, `variables`), `.cursor-plugin/marketplace.json`                                                      | not submitted; a submission at cursor.com/marketplace/publish is reviewed by hand, and so is each update                                                                                                                                     |
@@ -453,6 +465,7 @@ After changing the Claude manifest or the marketplace entry, and before pushing,
 
 - Deploy it ([upgrades](../operations/upgrades.md)). The release notes' operator steps are the deploy checklist.
 - Client plugins update through each client's plugin manager, not through a server deploy.
+- Move the SDK API checks to the published release: the tag's commit in `.github/workflows/rust-api.yml` and `.github/workflows/go-api.yml`, and `@clickhouse/loom@X.Y.Z` with its integrity in `.github/workflows/typescript-api-report.yml`.
 
 ## Related
 

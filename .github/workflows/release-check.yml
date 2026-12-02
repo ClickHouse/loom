@@ -194,6 +194,16 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           mkdir -p "$RUNNER_TEMP/npm" && cd "$RUNNER_TEMP/npm"
+          # npm can take minutes to list a version it has just accepted.
+          for attempt in {1..30}; do
+            listed=$(npm view "@clickhouse/loom@$VERSION" version --registry=https://registry.npmjs.org 2>/dev/null || true)
+            [ "$listed" = "$VERSION" ] && break
+            if [ "$attempt" -eq 30 ]; then
+              echo "::error::npm does not list @clickhouse/loom@$VERSION"
+              exit 1
+            fi
+            sleep 20
+          done
           npm init -y >/dev/null
           npm pkg set "dependencies[@clickhouse/loom]=$VERSION"
           # Each release check resolves its requested version in a fresh project.

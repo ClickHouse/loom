@@ -1,6 +1,6 @@
 ---
 name: loom-release
-description: Cuts or verifies a Loom release from one request, including urgent releases, tags, container images, SDKs and release notes. Use when asked to release, tag, publish or verify a version, or to roll back a release.
+description: Cuts or verifies a Loom release from one request, including urgent releases, tags, container images, SDKs, release notes and the announcement. Use when asked to release, tag, publish, verify or announce a version, or to roll back a release.
 argument-hint: "[X.Y.Z]"
 metadata:
   internal: true
@@ -8,21 +8,21 @@ metadata:
 
 # Releasing Loom
 
-"Release X.Y.Z" is the entry point. Publish the final as soon as the required checks pass. Use a candidate soak only when the owner asks for one. Keep GitHub's review, CI and environment rules. The owner's release request authorizes routine publication and verification for that version. Ask separately before a rollback, a public announcement or a deployment.
+"Release X.Y.Z" is the entry point. Publish the final as soon as the required checks pass. Use a candidate soak only when the owner asks for one. Keep GitHub's review, CI and environment rules. The owner's release request authorizes routine publication and verification for that version. Ask separately before a rollback, a public announcement or a deployment. The repository's settings keep tag pushes and `release.yml` dispatches with the owner: print the exact command and wait for the owner to run it.
 
 ## Prepare the release
 
 - Read [release process](../../../docs/development/release-process.md) and [supported versions](../../../docs/operations/supported-versions.md). Check remote tags and open PRs for this version. Resume existing work when its target and version match.
 - Start a major or minor from `origin/main`. Start a patch from `origin/release/X.Y`; backport any selected fixes to that line through PRs first. Use `prep/release-X.Y.Z` for the release PR unless the owner specifies a name. A repository rule that refuses a branch or tag update needs a resolution under that rule.
-- Check the latest CI on the target and a passing container scan from the past week. Run a dry build in parallel with preparing the PR. On a patch line, dispatch `docker-smoke.yml` and `release.yml -f dry_run=true` on that line. Read the dry run's prerequisite warnings.
+- Check the latest CI on the target and a passing container scan from the past week. Have the owner start a dry build (`gh workflow run release.yml -R ClickHouse/loom --ref <target> -f dry_run=true`) in parallel with preparing the PR. On a patch line, dispatch `docker-smoke.yml` on that line, and the owner the dry build there. Read the dry run's prerequisite warnings.
 - Use `.venv/bin/python scripts/release/prepare.py bump X.Y.Z` in the release worktree. The tool bumps the server, images, dashboard, Python SDK, npm SDK, Helm chart and root skills and writes `release-notes.md`. If the Rust SDK has changes since its last published version, bump its independent SemVer in `sdk/rust/Cargo.toml` and check it with `scripts/release/rust_sdk.py check-version`. A final release publishes that crate version if it is absent from crates.io.
 - Check the release notes with [loom-writing](../loom-writing/SKILL.md#release-notes-and-announcements). Resolve uncategorized entries and remove items that name no operator action. Surface upgrade steps and client breaks before details. Check whether any shipped plugin changes require raising `MIN_SERVER_VERSION` and bumping the plugin versions.
 - Open `Release X.Y.Z` using [loom-ship-pr](../loom-ship-pr/SKILL.md). Include the reviewed notes under `## Release notes for vX.Y.Z` in the PR body. Other PRs enter the release by merging into its target branch before the release PR. Refresh the notes if the base moves. Merge on green when the required reviews and threads are settled.
 
 ## Tag and monitor
 
-- **Default**. Push the final `vX.Y.Z` tag on the release PR's merge commit as soon as the checks pass. If a candidate tag already exists, the final must use the highest candidate's commit.
-- **Release with a soak**. Push `vX.Y.Z-rc.1` on the release PR's merge commit, watch its run and soak it for at least two days. Tag any fix as the next candidate after it merges to the release target and restart the soak. Push the final on the highest candidate's commit. During a Kubernetes soak, set both `image.tag` and `extractor.image.tag` to the candidate.
+- **Default**. As soon as the checks pass, the owner pushes the final `vX.Y.Z` tag on the release PR's merge commit (`git tag vX.Y.Z <commit> && git push origin vX.Y.Z`). If a candidate tag already exists, the final must use the highest candidate's commit.
+- **Release with a soak**. The owner pushes `vX.Y.Z-rc.1` on the release PR's merge commit; watch its run and soak it for at least two days. The owner tags any fix as the next candidate after it merges to the release target, and the soak restarts. The final goes on the highest candidate's commit. During a Kubernetes soak, set both `image.tag` and `extractor.image.tag` to the candidate.
 - Watch the exact tag's release run through the [registry and external checks](../../../docs/development/release-process.md#what-the-release-workflow-does). The tag starts publication to GHCR, GitHub Releases, PyPI, npm, crates.io and the MCP Registry. Candidates publish to PyPI and npm, and leave moving image tags and the MCP Registry listing alone.
 - When the run waits on environments, query `repos/ClickHouse/loom/actions/runs/<run-id>/pending_deployments`. Approve the release's pending environments with the active account when `current_user_can_approve` is true. GitHub's required reviewers take over any environments this account cannot approve. Use `gh run view` to track every job and [loom-investigate-ci](../loom-investigate-ci/SKILL.md) for failures. Rerun failed jobs where the [recovery rules](../../../docs/development/release-process.md#a-failed-tag-or-signature) allow it.
 - The first final for a line establishes `release/X.Y` at the final tag if that maintenance branch does not exist. Wait for its required commit checks and honor its branch rules. Keep tags fixed once pushed.
@@ -35,4 +35,4 @@ Draft an announcement only when requested. A public post needs authorization. Us
 
 ## Recover a release
 
-Use [a failed tag or signature](../../../docs/development/release-process.md#a-failed-tag-or-signature) and [downgrading an installer install](../../../docs/operations/upgrades.md#downgrading-an-installer-install). The owner's rollback authorization names the moving tags, release labels or registry labels to restore. Keep versioned tags and assets available to installations pinned to that version. Fix the fault in a higher version. Check the former image's signature before moving an image tag back. A PyPI yank and npm deprecation keep pinned versions installable.
+Use [a failed tag or signature](../../../docs/development/release-process.md#a-failed-tag-or-signature) and [downgrading an installer install](../../../docs/operations/upgrades.md#downgrading-an-installer-install). The owner's rollback authorization names the moving tags, release labels or registry labels to restore. Keep versioned tags and assets available to installations pinned to that version. Fix the fault in a higher version. Check the former image's signature before moving an image tag back. Once Latest is moved back, never dispatch or re-run the bad tag: its `github-release` job makes it Latest again. A PyPI yank and npm deprecation keep pinned versions installable.
