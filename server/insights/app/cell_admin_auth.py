@@ -156,11 +156,9 @@ def _router_base() -> str:
         valid = (
             is_http_url(raw)
             and parsed.port != 0
-            and parsed.username is None
-            and parsed.password is None
-            and raw == raw.strip()
+            and parsed.username is None  # a password comes with a username
             and "\\" not in raw
-            and not any(ord(char) < 33 or ord(char) == 127 for char in raw)
+            and " " not in raw  # httpx refuses the other control characters
         )
     except ValueError:
         valid = False

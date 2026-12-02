@@ -98,6 +98,12 @@ async def test_router_identity_refusal_says_whether_a_retry_may_pass(
         ("https://router.example/?", None),
         ("https://router.example/#", None),
         ("https://user@router.example", None),
+        ("https://:pw@router.example", None),
+        ("https://router.example:0", None),
+        ("https://router.example/a b", None),
+        ("https://router.example/\t", None),
+        ("https://router.example/\x7f", None),
+        ("https://router.example\\base", None),
     ],
 )
 def test_router_base_is_the_one_the_cell_calls_its_router_with(monkeypatch, url, base):
