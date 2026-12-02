@@ -231,10 +231,11 @@ class RunCompleteOutput(BaseModel):
 
 
 class RunRetractCreditInput(BaseModel):
-    """Cancel the usage credit (`used`, `evidence`, `harm`) already posted: a run's,
-    or the caller's own over a window. Each label gets an event of the opposite count,
-    so the totals net to what they were before it and the ledger keeps both. Name
-    exactly one of `run_id` and `since`."""
+    """Cancel the usage credit of a run, or of the caller's labels over a window.
+
+    Each label (`used`, `evidence`, `harm`) gets an event of the opposite count, so the
+    totals net to what they were before it and the ledger keeps both. Name exactly one
+    of `run_id` and `since`; `until` goes with `since`."""
 
     org: str
     namespace: str
@@ -259,10 +260,11 @@ class RunRetractCreditOutput(BaseModel):
     evidence_retracted: int = 0
     # Memories whose `harm` charge was cancelled.
     harm_retracted: int = 0
-    # Compensating events written (0 under dry_run, and when the credit was already cancelled).
+    # Compensating events sent (0 under dry_run, and when the credit was already cancelled).
     events_written: int = 0
     # True when more credit is left in scope than one call cancels; call again.
     more: bool = False
+    # True when the call only reported and wrote nothing.
     dry_run: bool = False
 
 

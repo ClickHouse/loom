@@ -71,6 +71,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -132,6 +133,8 @@ class _CHClient(Protocol):
         table: str,
         rows: list[dict[str, Any]],
         settings: dict[str, Any] | None = None,
+        *,
+        required_columns: AbstractSet[str] = ...,
     ) -> None: ...
 
 
@@ -335,6 +338,7 @@ def _targets(
             # (the totals view maps only `used` into used_count; `used_cited` is
             # summed from the events beside the identity read, one statement).
             used_cited_total = int(ident.get("used_cited_total") or 0)
+            retracted = int(ident.get("retractions") or 0) > 0
             # Harm counts as activity so the floor below is applied, not skipped; a
             # retraction does too, so a memory whose every credit it cancelled gets
             # its base back instead of keeping the last folded boost.
@@ -344,8 +348,11 @@ def _targets(
                 or used_total > 0
                 or used_cited_total > 0
                 or harm_total > 0
-                or int(ident.get("retractions") or 0) > 0
+                or retracted
             )
+            # A compensation is no activity: it never moves the decay clock forward, so
+            # a retraction never lifts the boost it lowers.
+            bumped = _utc(ident.get("last_credited") if retracted else row.get("bumped"))
             base_rc = int(ident.get("reinforcement_count") or 1)
             out.append(
                 _Target(
@@ -380,7 +387,7 @@ def _targets(
                     # search-side reinforcement signal; last_reinforced_at tracks
                     # the most recent reinforcing activity of either kind, which
                     # the rank's efficacy-decay term reads.
-                    last_activity=max(last_recalled, _utc(row.get("bumped"))),
+                    last_activity=max(last_recalled, bumped),
                 )
             )
     return out
@@ -515,14 +522,18 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
 # and write-time base. The totals view (memory_usage_totals_mv) maps only `used` into
 # used_count, so memory.ask's `used_cited` credit is summed here from the events table,
-# beside the count of compensations (run.retract_credit's negative labels): a memory
-# whose credit a retraction cancelled is refolded even when every total is back to 0.
+# beside run.retract_credit's compensations (its negative labels): their count, so a
+# memory whose every credit a retraction cancelled is refolded with every total at 0, and
+# the newest credit's time, which stands for the totals' `bumped_at` (a compensation's
+# own time) as the memory's last activity. The memory's events are one range of the sort
+# key, so the kinds beside `used_cited` cost no extra rows read.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
                m.reinforcement_count AS reinforcement_count,
                coalesce(c.used_cited_total, 0) AS used_cited_total,
-               coalesce(c.retractions, 0) AS retractions
+               coalesce(c.retractions, 0) AS retractions,
+               coalesce(c.last_credited, toDateTime(0)) AS last_credited
         FROM (
             SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count
             FROM loom.memory FINAL
@@ -531,9 +542,10 @@ IDENTITY_STATEMENT = f"""
         LEFT JOIN (
             SELECT org, namespace, memory_id,
                    sumIf(event_count, event_type = 'used_cited') AS used_cited_total,
-                   countIf(event_count < 0) AS retractions
+                   countIf(event_count < 0) AS retractions,
+                   maxIf(ts, event_count > 0) AS last_credited
             FROM loom.memory_usage_events
-            WHERE {_FOLD_SCOPE} AND event_type IN ('used_cited', 'used', 'evidence', 'harm')
+            WHERE {_FOLD_SCOPE}
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id
 """

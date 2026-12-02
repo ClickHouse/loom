@@ -981,54 +981,19 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
     On a run, a writer cancels the labels its own principal posted and an admin of the
     namespace every principal's; a run outside the caller's read scope answers like a
     missing one. The window form always keeps to the caller's own labels."""
-    from server.auth.authz import row_in_scope
     from server.memory.app.provenance import label_actor
     from server.memory.app.search.trace import reader_actors
-    from server.operations.base import Role
 
     run_id = named(input.run_id.strip()) or ""
     if bool(run_id) == (input.since is not None):
         raise ValidationError("pass exactly one of run_id or since")
-    actors: list[str] | None = await reader_actors(input.org, label_actor())
+    if input.until is not None and input.since is None:
+        raise ValidationError("until bounds a window: pass it with since")
+    actors = await reader_actors(input.org, label_actor())
     if run_id:
-        with sequential_reads():
-            run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
-        if run is None or not _run_in_scope(run):
-            raise NotFoundError(
-                f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
-            )
-        if await row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False):
-            actors = None
-        started = run.get("started_at")
-        # The run's labels land after it began; the bound only prunes partitions, so a
-        # day of slack costs nothing and covers another replica's clock running behind.
-        scope: dict[str, Any] = {
-            "run_id": run_id,
-            "ts_from": (
-                started - timedelta(days=1)
-                if isinstance(started, datetime)
-                else datetime(1970, 1, 1)
-            ),
-        }
+        done = await _retract_run(input, run_id, actors)
     else:
-        now = _now()
-        since = to_naive_utc(input.since)
-        until = min(to_naive_utc(input.until) or now, now)
-        if since is None or since >= until:
-            raise ValidationError("since must be before until and before now")
-        if until - since > RETRACT_WINDOW_MAX:
-            raise ValidationError(
-                f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it"
-            )
-        scope = {"since": since, "until": until, "ts_from": since}
-    done = await run_feedback.retract_credit(
-        input.org,
-        input.namespace,
-        actors=actors,
-        dry_run=input.dry_run,
-        limit=RETRACT_MAX_LABELS,
-        **scope,
-    )
+        done = await _retract_window(input, actors)
     return RunRetractCreditOutput(
         run_id=run_id,
         used_retracted=done.used,
@@ -1037,6 +1002,59 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
         events_written=done.events_written,
         more=done.more,
         dry_run=input.dry_run,
+    )
+
+
+async def _retract_run(
+    input: RunRetractCreditInput, run_id: str, actors: list[str]
+) -> run_feedback.CreditRetraction:
+    """The run's labels: the caller's own, or every principal's for a namespace admin."""
+    from server.auth.authz import row_in_scope
+    from server.operations.base import Role
+
+    with sequential_reads():
+        run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
+    if run is None or not _run_in_scope(run):
+        raise NotFoundError(
+            f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
+        )
+    admin = await row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
+    started = run.get("started_at")
+    return await run_feedback.retract_credit(
+        input.org,
+        input.namespace,
+        run_id=run_id,
+        # The run's labels land after it began; the bound only prunes partitions, so a
+        # day of slack costs nothing and covers another replica's clock running behind.
+        ts_from=(
+            started - timedelta(days=1) if isinstance(started, datetime) else datetime(1970, 1, 1)
+        ),
+        actors=None if admin else actors,
+        dry_run=input.dry_run,
+        limit=RETRACT_MAX_LABELS,
+    )
+
+
+async def _retract_window(
+    input: RunRetractCreditInput, actors: list[str]
+) -> run_feedback.CreditRetraction:
+    """The caller's own labels credited in [since, until), `until` at most now."""
+    now = _now()
+    since = to_naive_utc(input.since)
+    until = min(to_naive_utc(input.until) or now, now)
+    if since is None or since >= until:
+        raise ValidationError("since must be before until and before now")
+    if until - since > RETRACT_WINDOW_MAX:
+        raise ValidationError(f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it")
+    return await run_feedback.retract_credit(
+        input.org,
+        input.namespace,
+        since=since,
+        until=until,
+        ts_from=since,
+        actors=actors,
+        dry_run=input.dry_run,
+        limit=RETRACT_MAX_LABELS,
     )
 
 

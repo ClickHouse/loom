@@ -110,7 +110,9 @@ labels wrote: `run.complete(memories_used)`, `memory.outcome` and `memory.outcom
 under the run. Use it when a client credited memories the model never read, or when a
 run's verdict was wrong. It never deletes anything. Each label gets a compensating event
 with the negated count, so the usage totals net to zero and the history keeps both events.
-The next `usage_fold` pass writes the memory's reinforcement back from what is left.
+The next `usage_fold` pass writes the memory's reinforcement back from what is left. A
+compensation is not activity: the memory keeps the time of its last credit, so the decay a
+boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
   it, and a namespace admin cancels every principal's labels. A run the caller cannot see
@@ -124,10 +126,19 @@ The next `usage_fold` pass writes the memory's reinforcement back from what is l
 - `dry_run=true` reports the counts and writes nothing. One call cancels at most 5,000
   labels; `more=true` says some are left, and the next call continues.
 
-A retraction reaches only labels that carry a run id and a principal, never the server's
-own usage events (recalls, an answer's citations). It does not lower the `evidence_count`
-and `recall_count` kept on the memory row, which only ever grow, and it does not undo a
-quarantine that negative outcomes triggered.
+A retraction reaches only labels that carry a principal, never the server's own usage
+events (recalls, an answer's citations); a label with no principal stamped on it is out of
+reach. It leaves:
+
+- the `evidence_count` and `recall_count` kept on the memory row, which only ever grow and
+  which the list score reads;
+- a quarantine that negative outcomes triggered;
+- the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
+- a label still in another server process's write buffer, which lands within a second (the
+  process that serves the retraction lands its own buffer first).
+
+The 24-hour agent-label gauge sums the net, so it drops by what a retraction cancels, and
+reads below zero when the cancelled labels were posted before its window.
 
 ## Reflections
 

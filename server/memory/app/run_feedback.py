@@ -51,8 +51,9 @@ async def record_usage(
 
 @dataclass(frozen=True, slots=True)
 class CreditRetraction:
-    """What one retraction cancelled: distinct memories per label kind, the
-    compensating events written, and whether credit is left in scope past `limit`."""
+    """What one retraction cancelled: distinct memories per label kind whose credit it
+    took back, the compensating events sent (a retried insert of the same block lands
+    once), and whether credit is left in scope past `limit`."""
 
     used: int
     evidence: int
@@ -77,9 +78,9 @@ async def retract_credit(
     """Cancel every label in scope that still counts: a run's (`run_id`), else the
     ones credited in [since, until), only `actors`' when given. Each non-zero net gets
     one event of the opposite count, so a second call finds nothing left."""
-    # This process's buffered labels land first, so a retraction right after a
-    # run.complete on the same process cancels them too.
-    await usage_store.drain()
+    # This process's buffered labels land first, within a request's flush bound, so a
+    # retraction right after a run.complete on the same process cancels them too.
+    await usage_store.drain(background=False)
     groups = await usage_credit.net_credit(
         org,
         namespace,
@@ -97,7 +98,8 @@ async def retract_credit(
         await usage_credit.insert_compensation(rows, ch=ch)
 
     def memories(kind: str) -> int:
-        return len({str(g["mid"]) for g in groups if g["event_type"] == kind})
+        # A group below zero is a racing over-cancel put back, not a credit retracted.
+        return len({str(g["mid"]) for g in groups if g["event_type"] == kind and g["net"] > 0})
 
     return CreditRetraction(
         used=memories("used"),

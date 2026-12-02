@@ -26,6 +26,7 @@ import asyncio
 import time
 from collections.abc import Mapping
 from contextvars import ContextVar
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 # The run the calling task is inside, if any: `credit_answer` notes cited
@@ -278,6 +279,7 @@ class RunClient:
         confidence: float = 0.0,
         memories_used: list[str] | None = None,
         recalled_keys: list[str] | None = None,
+        memories_delivered: list[str] | None = None,
         outcome: Literal["", "positive", "negative", "none"] = "",
         weight: int = 1,
         duration_ms: int = 0,
@@ -289,6 +291,8 @@ class RunClient:
         `recalled_keys` = memory_keys your searches RETURNED (recorded,
         never credited — a served row is not a relied-on row;
         ≤500, the plugin's hooks send the same list).
+        `memories_delivered` = memory_keys the client put in front of the
+        model; when given, a `memories_used` key outside it earns nothing.
         `reflection` = {what_worked, what_failed, assumptions, lessons,
         improvements: list[str], confidence} — process learning stored as a
         `reflection` memory, excluded from plain recall (search it with
@@ -316,7 +320,34 @@ class RunClient:
             payload["retain"] = retain
         if recalled_keys:
             payload["recalled_keys"] = list(recalled_keys)[:500]
+        if memories_delivered is not None:
+            payload["memories_delivered"] = list(memories_delivered)
         return await self._agent.transport.post("/v1/run.complete", payload)
+
+    async def retract_credit(
+        self,
+        run_id: str = "",
+        *,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Cancel the `used`, `evidence` and `harm` credit already posted, with
+        compensating events: a run's (`run_id`), or your own labels credited in
+        [`since`, `until`) (at most 30 days; `until` defaults to now). Pass one
+        of `run_id` and `since`. Calling it twice cancels once. Returns
+        {run_id, used_retracted, evidence_retracted, harm_retracted,
+        events_written, more, dry_run}; `more` means call again."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "run_id": run_id,
+            "dry_run": dry_run,
+        }
+        for name, at in (("since", since), ("until", until)):
+            if at is not None:
+                payload[name] = at.isoformat() if isinstance(at, datetime) else at
+        return await self._agent.transport.post("/v1/run.retract_credit", payload)
 
     def scope(self, **begin_kwargs: Any) -> RunScope:
         """`async with agent.run.scope(goal=...) as run:` — see RunScope."""
@@ -433,6 +464,8 @@ class RunScope:
         self._begin_kwargs = begin_kwargs
         self.run_id: str = str(begin_kwargs.get("run_id") or "")
         self.used_keys: list[str] = []
+        # The keys the client put in front of the model (`delivered()`); None bounds nothing.
+        self.delivered_keys: list[str] | None = None
         self.final_response: str = ""
         self.confidence: float = 0.0
         self.outcome: Literal["", "positive", "negative", "none"] = ""
@@ -448,6 +481,15 @@ class RunScope:
         for k in keys:
             if k and k not in self.used_keys:
                 self.used_keys.append(k)
+
+    def delivered(self, *keys: str) -> None:
+        """Name memories the client put in front of the model. Once called, only the
+        used keys among them earn credit (a prompt that trimmed recall to fit credits
+        what it kept)."""
+        self.delivered_keys = self.delivered_keys or []
+        for k in keys:
+            if k and k not in self.delivered_keys:
+                self.delivered_keys.append(k)
 
     async def note(self, content: str, *, block_key: str = "scratchpad") -> dict[str, Any]:
         """Write the run's scratchpad block: the task's current
@@ -517,6 +559,7 @@ class RunScope:
                 final_response=self.final_response,
                 confidence=self.confidence,
                 memories_used=list(self.used_keys),
+                memories_delivered=self.delivered_keys,
                 outcome=outcome,
                 duration_ms=int((time.perf_counter() - self._t0) * 1000),
                 metadata=self.metadata or None,

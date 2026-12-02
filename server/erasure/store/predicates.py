@@ -186,6 +186,13 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A usage label the user posted: its principal (`actor`) is the user's token subject under
+# one of the user's spellings (`spellings`, lower-cased), as a person (`human:<spelling>`)
+# or as an end user (`human:user:<id>`); compared lower-cased, as the spellings are.
+LABEL_ACTOR = (
+    "has(arrayConcat(arrayMap(s -> concat('human:', s), {spellings:Array(String)}),"
+    " arrayMap(s -> concat('human:user:', s), {spellings:Array(String)})), lowerUTF8(actor))"
+)
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
 # the identity of a retired row it owes the record of.
 PAYLOAD_UID = (

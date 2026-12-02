@@ -25,6 +25,10 @@ TABLE = "loom.memory_usage_events"
 # credit), `acted` (the fold's observation) and the quarantine's `rejection` count
 # are the server's, not a label the caller posted.
 RETRACTABLE_EVENT_TYPES: tuple[str, ...] = ("used", "evidence", "harm")
+# The columns that tie a compensation to the label it cancels. The insert never projects
+# them away: a process whose cached column list predates them re-reads the table, where
+# dropping them would land a compensation no later read nets against its label.
+COMPENSATION_COLUMNS = frozenset({"run_id", "actor", "credited_at"})
 
 
 def net_credit_sql(*, by_run: bool, by_actor: bool) -> str:
@@ -94,7 +98,8 @@ def compensating_rows(
     org: str, namespace: str, groups: list[dict[str, Any]], *, now: datetime
 ) -> list[dict[str, Any]]:
     """One event of -net per group, under the group's own keys. Its `ts` is now, so
-    the totals' `bumped_at` moves and the usage fold re-folds the memory."""
+    the totals' `bumped_at` moves and the usage fold re-folds the memory; the fold
+    takes the memory's last activity from its credits, never from a compensation."""
     return [
         {
             "memory_id": str(g["mid"]),
@@ -103,10 +108,10 @@ def compensating_rows(
             "event_type": str(g["event_type"]),
             "event_count": -int(g["net"]),
             "ts": now,
-            "agent": str(g.get("agent") or ""),
-            "consumer": str(g.get("consumer") or ""),
-            "run_id": str(g.get("run_id") or ""),
-            "actor": str(g.get("actor") or ""),
+            "agent": str(g["agent"]),
+            "consumer": str(g["consumer"]),
+            "run_id": str(g["run_id"]),
+            "actor": str(g["actor"]),
             "credited_at": g["credited_at"],
         }
         for g in groups
@@ -124,9 +129,8 @@ def compensation_token(rows: list[dict[str, Any]]) -> str:
 
 
 async def insert_compensation(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
-    """Committed before the answer (no async buffer), so a retry reads them back. A
-    table without the provenance columns failed the read that built `rows`, so the
-    projected insert never drops them."""
+    """Committed before the answer (no async buffer), so a retry reads them back, with
+    `COMPENSATION_COLUMNS` required."""
     if not rows:
         return
     await (ch or _default_client()).insert(
@@ -137,10 +141,12 @@ async def insert_compensation(rows: list[dict[str, Any]], *, ch: _CHClient | Non
             "wait_for_async_insert": 1,
             "insert_deduplication_token": compensation_token(rows),
         },
+        required_columns=COMPENSATION_COLUMNS,
     )
 
 
 __all__ = [
+    "COMPENSATION_COLUMNS",
     "RETRACTABLE_EVENT_TYPES",
     "compensating_rows",
     "compensation_token",

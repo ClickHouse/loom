@@ -235,6 +235,11 @@ flowchart TD
   misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
+  agent's label, the run id and the principal that posted it. A namespace erasure deletes
+  the namespace's events. A user erasure keeps the counts, which the usage totals already
+  summed, and sets the principal and the run id to `<erased>` on the labels the user posted,
+  as a person or as an end user, under any of the user's spellings.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule

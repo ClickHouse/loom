@@ -267,7 +267,8 @@ An agent's label (`used`, `evidence` or `harm` from `run.complete`, `memory.outc
 `memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that
 posted it; the server's own events carry neither. `run.retract_credit` cancels a run's
 labels with compensating events of negated `event_count`, so the totals sum them away and
-the next fold writes the reinforcement back from what is left. `evidence_count` and
+the next fold writes the reinforcement back from what is left, keeping the time of the
+memory's last credit as its last activity. `evidence_count` and
 `recall_count` on `loom.memory` only ever grow, so a retraction lowers the search boost and
 leaves the list score. See [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
 

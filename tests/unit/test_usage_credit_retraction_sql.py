@@ -1,6 +1,8 @@
 """run.retract_credit's statements on clickhouse-local, over the events table as
 migration 120 leaves it and the totals view that sums it: a retraction nets a run's
-labels to zero in the totals, leaves every other label, and a second one writes nothing."""
+labels to zero in the totals, leaves every other label, and a second one writes nothing.
+The usage fold reads a retracted memory back to its base without counting the
+compensation as activity, and the erasure steps reach the labels' principal."""
 
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ from typing import Any
 import pytest
 
 from server.core.schema.journal import split_statements
+from server.erasure.store import steps_ledgers
+from server.erasure.store.predicates import LABEL_ACTOR
 from server.memory.app import run_feedback
 from server.memory.workers import usage_fold
 from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, KeptCH, ddl, view
@@ -174,7 +178,8 @@ async def test_a_racing_double_cancel_is_repaired_by_the_next_retraction(kept: K
     )
     assert (await _totals(kept))[M2] == (-3, 3, 0, 0)
     done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
-    assert (done.used, done.evidence, done.events_written) == (2, 2, 4)
+    # M1's used and both evidence labels are retracted; M2's used is put back, not retracted.
+    assert (done.used, done.evidence, done.events_written) == (1, 2, 4)
     assert (await _totals(kept))[M2] == (0, 0, 0, 0)
 
 
@@ -213,3 +218,87 @@ async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: 
     idents[0]["retractions"] = 0
     (untouched,) = usage_fold._targets(totals, by_id)
     assert untouched.reinforcement is None
+
+
+async def _fold_totals(kept: KeptCH, mid: str) -> dict[str, Any]:
+    """The fold's totals row of one memory, as its pass reads it."""
+    (row,) = await kept.query_all(
+        "SELECT org, namespace, toString(memory_id) AS memory_id, "
+        "sum(recall_count) AS recall_total, sum(evidence_count) AS evidence_total, "
+        "sum(used_count) AS used_total, sum(harm_count) AS harm_total, "
+        "max(last_recalled_at) AS last_recalled, max(bumped_at) AS bumped "
+        f"FROM loom.memory_usage_totals WHERE memory_id = '{mid}' "
+        "GROUP BY org, namespace, memory_id"
+    )
+    return row
+
+
+async def _target(kept: KeptCH, mid: str) -> usage_fold._Target:
+    keys = [("o", "n", mid)]
+    idents = await kept.query_all(
+        usage_fold.IDENTITY_STATEMENT, params=usage_fold._scope_params(keys)
+    )
+    (target,) = usage_fold._targets([await _fold_totals(kept, mid)], {keys[0]: idents})
+    return target
+
+
+async def test_a_retraction_never_moves_the_decay_clock(kept: KeptCH) -> None:
+    """M1 keeps r2's credit after r1 is retracted: its boost is refolded lower, and its
+    last activity stays r2's label, not the compensation written at NOW."""
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, reinforcement_count) VALUES "
+        f"('o', 'n', 'bot', '-', '-', 'k1', '{M1}', 'v', 1, 1)"
+    )
+    await _seed_run(kept)
+    before = await _target(kept, M1)
+    await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (await _fold_totals(kept, M1))["bumped"] == NOW
+    after = await _target(kept, M1)
+    assert before.last_activity == after.last_activity
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
+    assert after.reinforcement is not None and before.reinforcement is not None
+    assert after.reinforcement < before.reinforcement
+
+
+async def test_a_namespace_erasure_deletes_its_usage_events(kept: KeptCH) -> None:
+    await _seed_run(kept)
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n2', 'used', 1, 'r3', '{BOB}')"
+    )
+    n = await steps_ledgers.delete_usage_events_by_namespace("o", "n", ch=kept)
+    assert n == 8
+    rows = await kept.query_all("SELECT namespace, run_id FROM loom.memory_usage_events")
+    assert [(r["namespace"], r["run_id"]) for r in rows] == [("n2", "r3")]
+
+
+async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) -> None:
+    """An end user's labels (`human:user:<id>`) and a person's under another spelling
+    lose their principal and run id and keep their counts; nobody else's change."""
+    await _labels(
+        kept,
+        (M1, "used", 2, "r7", "human:user:U42", "2026-01-05 10:00:00"),
+        (M1, "harm", 1, "", "human:Alice@Example.com", "2026-01-05 10:00:00"),
+        (M2, "used", 1, "r8", "process:sa-bot", "2026-01-05 10:00:00"),
+        (M2, "evidence", 1, "", "", "2026-01-05 10:00:00"),
+    )
+    spellings = ["u42", "alice@example.com"]
+    residue = f"SELECT count() AS n FROM loom.memory_usage_events WHERE org = 'o' AND {LABEL_ACTOR}"
+    assert (await kept.query_all(residue, params={"spellings": spellings}))[0]["n"] == 2
+    totals = await _totals(kept)
+    n = await steps_ledgers.scrub_usage_labels_by_user("o", spellings, ch=kept)
+    assert n == 2
+    assert (await kept.query_all(residue, params={"spellings": spellings}))[0]["n"] == 0
+    rows = await kept.query_all(
+        "SELECT event_type, event_count, run_id, actor FROM loom.memory_usage_events "
+        "ORDER BY event_type, actor"
+    )
+    assert [(r["event_type"], r["event_count"], r["run_id"], r["actor"]) for r in rows] == [
+        ("evidence", 1, "", ""),
+        ("harm", 1, "", "<erased>"),
+        ("used", 2, "<erased>", "<erased>"),
+        ("used", 1, "r8", "process:sa-bot"),
+    ]
+    assert await _totals(kept) == totals

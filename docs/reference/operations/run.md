@@ -165,7 +165,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.retract_credit`
 
-Cancel the usage credit (`used`, `evidence`, `harm`) already posted: a run's, or the caller's own over a window.
+Cancel the usage credit of a run, or of the caller's labels over a window.
 
 `POST /v1/run.retract_credit` · MCP `loom_run_retract_credit` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -184,8 +184,8 @@ Cancel the usage credit (`used`, `evidence`, `harm`) already posted: a run's, or
 | `used_retracted` | `int` | Memories whose `used` credit was cancelled (or would be, under dry_run). |
 | `evidence_retracted` | `int` | Memories whose `evidence` credit was cancelled. |
 | `harm_retracted` | `int` | Memories whose `harm` charge was cancelled. |
-| `events_written` | `int` | Compensating events written (0 under dry_run, and when the credit was already cancelled). |
+| `events_written` | `int` | Compensating events sent (0 under dry_run, and when the credit was already cancelled). |
 | `more` | `bool` | True when more credit is left in scope than one call cancels; call again. |
-| `dry_run` | `bool` |  |
+| `dry_run` | `bool` | True when the call only reported and wrote nothing. |
 
 <!-- prettier-ignore-end -->

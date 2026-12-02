@@ -43,11 +43,17 @@ _USAGE_BUFFER_LOCK: asyncio.Lock | None = None
 _USAGE_BUFFER_MAX = 100
 _USAGE_FLUSH_INTERVAL_S = 0.5
 _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
+# The run and principal an agent's label carries (`run.retract_credit` finds it by them).
+# A label's insert never projects them away: a process whose cached column list predates
+# them re-reads the table, so a label lands with them or not at all. The server's own
+# events keep the projection, so a build ahead of its schema still records them.
+LABEL_COLUMNS = frozenset({"run_id", "actor"})
 
 
 async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> None:
-    """Drain the usage-event buffer in one CH insert. No-op when empty.
-    `background=False` for the flush a request waits on (the buffer is full)."""
+    """Drain the usage-event buffer: one CH insert of the server's events, one of the
+    agents' labels. No-op when empty. `background=False` for the flush a request waits
+    on (the buffer is full, a retraction reads right after)."""
     global _USAGE_BUFFER
     async with _buffer_lock():
         if not _USAGE_BUFFER:
@@ -55,29 +61,36 @@ async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bo
         batch = _USAGE_BUFFER
         _USAGE_BUFFER = []
     ch = ch or _default_client()
-    try:
-        await ch.insert(
-            "loom.memory_usage_events",
-            batch,
-            # wait=1: a rejected insert raises here and is re-queued, not lost unseen.
-            settings=async_insert_settings(background=background),
-        )
-    except Exception as e:  # noqa: BLE001 — requeue on any flush failure
-        # Re-queue on failure, but bounded: drop rather than OOM if CH stays down.
-        log.warning(
-            "usage-event flush failed (%d events): %s — re-queueing",
-            len(batch),
-            e,
-        )
-        async with _buffer_lock():
-            if len(_USAGE_BUFFER) + len(batch) <= _USAGE_BUFFER_MAX * 10:
-                _USAGE_BUFFER = batch + _USAGE_BUFFER
+    labels = [e for e in batch if e["actor"]]
+    events = [e for e in batch if not e["actor"]]
+    for rows, required in ((events, frozenset[str]()), (labels, LABEL_COLUMNS)):
+        if not rows:
+            continue
+        try:
+            await ch.insert(
+                "loom.memory_usage_events",
+                rows,
+                # wait=1: a rejected insert raises here and is re-queued, not lost unseen.
+                settings=async_insert_settings(background=background),
+                required_columns=required,
+            )
+        except Exception as e:  # noqa: BLE001 — requeue on any flush failure
+            # Re-queue on failure, but bounded: drop rather than OOM if CH stays down.
+            log.warning(
+                "usage-event flush failed (%d events): %s — re-queueing",
+                len(rows),
+                e,
+            )
+            async with _buffer_lock():
+                if len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
+                    _USAGE_BUFFER = rows + _USAGE_BUFFER
 
 
-async def drain() -> None:
+async def drain(*, background: bool = True) -> None:
     """Shutdown: the buffered labels land before the ClickHouse client goes
-    (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late."""
-    await _flush_usage_buffer_now(background=True)
+    (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. A
+    request that reads its own labels next passes `background=False`."""
+    await _flush_usage_buffer_now(background=background)
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts

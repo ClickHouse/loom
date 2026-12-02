@@ -22,6 +22,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
     NS_EQ,
@@ -321,6 +322,16 @@ _CENSUS: tuple[Substrate, ...] = (
         UID,
         "memory_exposures.delete",
         "memory_exposures.delete",
+    ),
+    # The usage ledger names, on an agent's label, the run and the principal that posted
+    # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
+    # the user posted (the counts stay, as the totals summed them).
+    Substrate(
+        "loom.memory_usage_events",
+        "1",
+        LABEL_ACTOR,
+        "memory_usage_events.delete",
+        "memory_usage_events.scrub",
     ),
     Substrate("loom.search_trace_log", "1", None, "search_trace_log.delete", None),
     Substrate(
@@ -722,10 +733,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "length (`audit.input_subject`)."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
-    "loom.memory_usage_events": (
-        "usage ledger keyed by memory_id: counts, and on an agent's label the run id and "
-        "the principal that posted it; no text."
-    ),
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",

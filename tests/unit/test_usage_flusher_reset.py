@@ -16,7 +16,9 @@ class _CH:
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
 
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+    async def insert(
+        self, table: str, rows: list[dict[str, Any]], settings: Any = None, **_: Any
+    ) -> None:
         self.inserted.append((table, rows))
 
 
@@ -64,7 +66,7 @@ async def test_the_flush_loop_tags_its_inserts(monkeypatch: pytest.MonkeyPatch) 
     tags: list[str] = []
 
     class _TagCH(_CH):
-        async def insert(self, table, rows, settings=None):
+        async def insert(self, table, rows, settings=None, **_):
             tags.append(current_query_tag())
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _TagCH())

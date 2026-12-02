@@ -18,6 +18,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store.mutations import delete_scoped, namespaces_of, tombstone_scoped
 from server.erasure.store.predicates import (
+    LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
@@ -26,6 +27,7 @@ from server.erasure.store.predicates import (
     SUPPORTED_LEARNINGS,
     UID,
 )
+from server.erasure.store.steps_memory import ERASED
 from server.erasure.store.steps_pg import delete_pg_idempotency
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
@@ -212,6 +214,36 @@ async def delete_memory_exposures_by_user(
 ) -> int:
     return await delete_scoped(
         "loom.memory_exposures", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+    )
+
+
+# The usage ledger: counts by memory id and, on an agent's label, the run id and the
+# principal that posted it. A namespace's events go with it; a user's labels keep their
+# counts, which the totals already summed, and lose the principal and the run id.
+async def delete_usage_events_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await delete_scoped(
+        "loom.memory_usage_events", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+USAGE_LABEL_SCRUB = f"UPDATE actor = '{ERASED}', run_id = if(run_id = '', '', '{ERASED}')"
+
+
+async def scrub_usage_labels_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The labels the user posted under any of their spellings (`LABEL_ACTOR`)."""
+    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.memory_usage_events",
+        count_where=where,
+        mutation=USAGE_LABEL_SCRUB,
+        mutation_where=where,
+        params={"org": org, "spellings": list(spellings)},
+        final=False,
+        ch=ch,
     )
 
 

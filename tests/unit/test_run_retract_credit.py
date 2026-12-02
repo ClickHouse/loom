@@ -1,10 +1,11 @@
 """run.retract_credit's handler, the labels the closer ops stamp so it can find
-them, and run.complete's `memories_delivered` bound. The statements themselves run
-on clickhouse-local in test_usage_credit_retraction_sql.py."""
+them, the inserts that keep those stamps through a stale column list, run.complete's
+`memories_delivered` bound and the Python SDK's wrappers. The statements themselves
+run on clickhouse-local in test_usage_credit_retraction_sql.py."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -33,8 +34,9 @@ class _FakeCH:
     async def query_all(self, sql, params=None):
         return self.all.pop(0) if self.all else []
 
-    async def insert(self, table, rows, settings=None):
+    async def insert(self, table, rows, settings=None, *, required_columns=frozenset()):
         self.inserted.append((table, rows, settings))
+        self.required = required_columns
 
     async def execute(self, sql, params=None):
         return None
@@ -146,8 +148,17 @@ async def test_a_window_ending_after_now_ends_now(env) -> None:
         {"since": NOW},
         {"since": NOW - timedelta(days=2), "until": NOW - timedelta(days=3)},
         {"since": NOW - timedelta(days=31)},
+        {"run_id": "r1", "until": NOW},
     ],
-    ids=["neither", "both", "sentinel-run", "empty-window", "reversed", "over-30-days"],
+    ids=[
+        "neither",
+        "both",
+        "sentinel-run",
+        "empty-window",
+        "reversed",
+        "over-30-days",
+        "until-without-since",
+    ],
 )
 async def test_the_scope_is_one_run_or_one_bounded_window(env, body) -> None:
     h, _, calls = env
@@ -187,6 +198,120 @@ async def test_the_compensation_is_a_committed_insert_under_its_token() -> None:
     assert table == "loom.memory_usage_events" and inserted == rows
     assert settings["async_insert"] == 0
     assert settings["insert_deduplication_token"] == usage_credit.compensation_token(rows)
+    assert ch.required == {"run_id", "actor", "credited_at"}
+
+
+# ---------------------------------------------------------------- the projection
+
+# memory_usage_events as a process cached it before migration 120, and as it is live.
+_BEFORE_120 = {
+    "memory_id": "UUID",
+    "org": "LowCardinality(String)",
+    "namespace": "LowCardinality(String)",
+    "event_type": "LowCardinality(String)",
+    "event_count": "Int32",
+    "ts": "DateTime",
+    "agent": "LowCardinality(String)",
+    "consumer": "LowCardinality(String)",
+}
+_LIVE = {
+    **_BEFORE_120,
+    "run_id": "String",
+    "actor": "LowCardinality(String)",
+    "credited_at": "DateTime",
+}
+
+
+class _Driver:
+    """The driver under CHClient, holding the live table."""
+
+    def __init__(self) -> None:
+        self.committed: list[dict[str, Any]] = []
+
+    async def query(self, sql, parameters=None, settings=None):
+        assert sql.startswith("DESCRIBE TABLE ")
+        return SimpleNamespace(column_names=["name", "type"], result_rows=list(_LIVE.items()))
+
+    async def insert(self, table, data, *, column_names, column_type_names, settings):
+        unknown = set(column_names) - _LIVE.keys()
+        if unknown:
+            raise RuntimeError(f"Code: 16. DB::Exception: No such column {sorted(unknown)[0]}")
+        self.committed.extend(dict(zip(column_names, row, strict=True)) for row in data)
+
+
+@pytest.fixture
+def stale(monkeypatch: pytest.MonkeyPatch):
+    """A CHClient whose cached column list predates migration 120: it inserted into the
+    table before the migration ran under it."""
+    from server.core import ch as ch_mod
+    from server.memory.store import usage
+
+    driver = _Driver()
+    monkeypatch.setattr(ch_mod, "_COLUMN_TYPES", {usage_credit.TABLE: dict(_BEFORE_120)})
+    monkeypatch.setattr(ch_mod, "_PROJECTION_WARNED", set())
+    monkeypatch.setattr(ch_mod, "_INSERT_OBSERVERS", [])
+    monkeypatch.setattr(ch_mod.CHClient, "client", property(lambda self: driver))
+
+    async def table_present(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", table_present)
+    usage._reset_for_tests()
+    yield driver, ch_mod.CHClient()
+    usage._reset_for_tests()
+
+
+_GROUP = {
+    "mid": "6b47c9b7-0000-0000-0000-0000000000a1",
+    "event_type": "used",
+    "net": 2,
+    "run_id": "r1",
+    "actor": "human:alice",
+    "agent": "bot",
+    "consumer": "c",
+    "credited_at": STARTED,
+}
+
+
+async def test_a_stale_column_list_never_drops_a_compensations_provenance(stale) -> None:
+    driver, client = stale
+    rows = usage_credit.compensating_rows("o", "n", [_GROUP], now=NOW)
+    await usage_credit.insert_compensation(rows, ch=client)
+    ((row),) = driver.committed
+    # The client marks the naive credit time UTC on its way to the driver.
+    assert (row["event_count"], row["run_id"], row["actor"], row["credited_at"]) == (
+        -2,
+        "r1",
+        "human:alice",
+        STARTED.replace(tzinfo=UTC),
+    )
+
+
+async def test_a_stale_column_list_keeps_a_labels_stamps_and_projects_server_events(stale) -> None:
+    from server.memory.store import usage
+
+    driver, client = stale
+    event = {
+        "memory_id": _GROUP["mid"],
+        "org": "o",
+        "namespace": "n",
+        "event_count": 1,
+        "agent": "bot",
+        "consumer": "c",
+        "ts": NOW,
+    }
+    usage._USAGE_BUFFER.extend(
+        [
+            {**event, "event_type": "recall", "run_id": "", "actor": ""},
+            {**event, "event_type": "used", "run_id": "r1", "actor": "human:alice"},
+        ]
+    )
+    await usage._flush_usage_buffer_now(client, background=False)
+    by_kind = {r["event_type"]: r for r in driver.committed}
+    # The server's event is projected onto the cached list, as before the label columns.
+    assert set(by_kind["recall"]) == set(_BEFORE_120)
+    assert (by_kind["used"]["run_id"], by_kind["used"]["actor"]) == ("r1", "human:alice")
+    assert usage._USAGE_BUFFER == []
 
 
 def test_the_net_statement_scopes_by_run_or_by_window_and_actor() -> None:
@@ -344,3 +469,58 @@ async def test_an_empty_delivered_list_credits_nothing(labels, monkeypatch) -> N
         labels, monkeypatch, memories_used=["shown"], memories_delivered=[]
     )
     assert (out.used_applied, out.undelivered) == (0, 1) and events == [] and asked == []
+
+
+# ---------------------------------------------------------------- the Python SDK
+
+
+@pytest.fixture
+async def agent():
+    from loom import Agent
+
+    a = Agent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_post(op_path, payload, idempotency_key=None, *, timeout_s=None):
+        sent.append((op_path, payload))
+        return {"run_id": "r1"}
+
+    a.transport.post = fake_post  # type: ignore[method-assign]
+    yield a, sent
+    await a.close()
+
+
+async def test_the_sdk_retracts_a_run_or_a_window(agent) -> None:
+    a, sent = agent
+    await a.run.retract_credit("r1")
+    await a.run.retract_credit(since=STARTED, until="2026-03-01T00:00:00Z", dry_run=True)
+    assert sent == [
+        (
+            "/v1/run.retract_credit",
+            {"org": "o", "namespace": "n", "run_id": "r1", "dry_run": False},
+        ),
+        (
+            "/v1/run.retract_credit",
+            {
+                "org": "o",
+                "namespace": "n",
+                "run_id": "",
+                "dry_run": True,
+                "since": STARTED.isoformat(),
+                "until": "2026-03-01T00:00:00Z",
+            },
+        ),
+    ]
+
+
+async def test_the_sdk_run_scope_sends_what_it_delivered(agent) -> None:
+    a, sent = agent
+    async with a.run.scope(goal="g") as run:
+        run.used("shown", "capped")
+        run.delivered("shown")
+    async with a.run.scope(goal="g") as run:
+        run.used("shown")
+    completes = [p for path, p in sent if path == "/v1/run.complete"]
+    assert completes[0]["memories_delivered"] == ["shown"]
+    assert completes[0]["memories_used"] == ["shown", "capped"]
+    assert "memories_delivered" not in completes[1]

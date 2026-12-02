@@ -1043,11 +1043,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `run.retract_credit` never reaches them. A compensation is an event of an existing
     `event_type` with a negative `event_count`, and every reader of the table (the totals
     view, the fold, the search payload, the label gauge) sums `event_count`, so N-1 nets it
-    as N does: nothing double counts and nothing new is parsed. One difference: an N-1 fold
-    leader skips a memory whose every total is zero after a retraction and leaves its last
-    folded boost until the memory's next event, where N counts the compensations and writes
-    the base back. `tests/unit/test_usage_credit_retraction_sql.py` checks N's side, and
-    the mixed-version gate does not check this rule.
+    as N does: nothing double counts and nothing new is parsed. Two differences while an
+    N-1 process leads the fold: it skips a memory whose every total is zero after a
+    retraction and leaves its last folded boost until the memory's next event, and it takes
+    a compensation's time as the memory's last activity, so a retracted memory's decay
+    restarts. N counts the compensations, writes the base back and keeps the time of the
+    last credit. An erasure an N-1 process runs leaves the namespace's events, or the user's
+    principal on them; erasing the scope again once N serves everywhere removes them.
+    `tests/unit/test_usage_credit_retraction_sql.py` checks N's
+    side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

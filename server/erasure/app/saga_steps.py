@@ -166,6 +166,11 @@ async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
     return await memory_steps.tombstone_documents_by_namespace(org, namespace)
 
 
+async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
+    """The usage labels the user posted, under every spelling of their principal."""
+    return await ledger_steps.scrub_usage_labels_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked
     (which moves the watermark) and then deleted; then the user's id off the
@@ -285,6 +290,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
+    ("memory_usage_events.delete", ledger_steps.delete_usage_events_by_namespace),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
@@ -356,6 +362,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("shared_embeddings.tombstone", memory_steps.tombstone_shared_embeddings_by_user),
     ("shared.tombstone", memory_steps.tombstone_shared_by_user),
     ("agent_events.scrub", memory_steps.scrub_events_by_user),
+    ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),

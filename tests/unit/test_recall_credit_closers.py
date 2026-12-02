@@ -440,7 +440,7 @@ async def test_usage_event_carries_the_consumer_column(monkeypatch: pytest.Monke
             self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
 
         async def insert(
-            self, table: str, rows: list[dict[str, Any]], settings: Any = None
+            self, table: str, rows: list[dict[str, Any]], settings: Any = None, **_: Any
         ) -> None:
             self.inserted.append((table, rows))
 

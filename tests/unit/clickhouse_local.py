@@ -157,7 +157,15 @@ class KeptCH:
         )
         run([sql], "SELECT 1", params, path=self.path)
 
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+    async def insert(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: Any = None,
+        *,
+        required_columns: Any = frozenset(),
+    ) -> None:
+        # Every column a row names is inserted: there is no projection to keep them from.
         if table in _UNREAD and table not in self.tables:
             return
         for r in rows:
