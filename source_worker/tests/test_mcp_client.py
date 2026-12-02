@@ -815,6 +815,10 @@ async def test_stateful_read_accepts_idle_notifications_and_does_not_drain_termi
         "https://source.example",
         "https://résumé.example/item",
         "https://user:password@source.example/item",
+        "https://Source.example/item",
+        "https://source.example:443/item",
+        "https://source.example/a b",
+        "file:/path",
     ],
 )
 async def test_resource_read_refuses_a_uri_the_sdk_would_rewrite(

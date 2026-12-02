@@ -237,15 +237,18 @@ DECISION_REFERENCE_DATA = {
 }
 
 
+# Scanned through git-tracked files only: `.claude/` holds worktrees and installed
+# skills, `docs/` generated site output and `source_worker/` an operator's ignored
+# configuration.
+TRACKED_ONLY_DIRS = {".claude", "docs", "source_worker"}
+
+
 def _iter_scan_files():
     for d in SCAN_DIRS:
         base = ROOT / d
         if not base.exists():
             continue
-        # `.claude/` holds worktrees and installed skills, `docs/` generated site output and
-        # `source_worker/` an operator's ignored configuration.
-        tracked_only = {".claude", "docs", "source_worker"}
-        files = (ROOT / p for p in tracked(d)) if d in tracked_only else base.rglob("*")
+        files = (ROOT / p for p in tracked(d)) if d in TRACKED_ONLY_DIRS else base.rglob("*")
         for path in sorted(files):
             if not path.is_file() or path.suffix not in SCAN_SUFFIXES:
                 continue
