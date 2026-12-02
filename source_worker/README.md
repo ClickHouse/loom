@@ -147,12 +147,12 @@ its default first:
 `max_items` (1000) and `max_string_bytes` (1,000,000), each also its ceiling.
 
 A profile without `read` reads the selected resource with `resources/read`. Its
-identity must be written exactly as the URL parser serializes it, which the MCP
-SDK sends unchanged (`urn:example:doc`, `file:///path`, `mcp://host/doc`,
-`https://host/doc`), and must not carry userinfo. For `http`, `https` and `file`
-URIs that means a lowercase host, no default port and no character the parser
-would escape. Any other spelling returns `unsupported` without sending
-`resources/read`.
+identity must be written exactly as the URL parser serializes it, which is the
+form the MCP SDK sends, and must not carry userinfo; any other spelling returns
+`unsupported` without sending `resources/read`. For example, `urn:example:doc`,
+`file:///path`, `https://host/doc` and `mcp://Host:443/doc` are read as written,
+while `https://Host/doc`, `https://host:443/doc`, `https://host`, `file:/path`
+and `mcp://host/a b` are refused.
 A profile with `read` calls one approved tool instead. Replace the profile's
 `config` above with this one to read through a `read_document` tool:
 

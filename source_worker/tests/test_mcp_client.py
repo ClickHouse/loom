@@ -819,6 +819,7 @@ async def test_stateful_read_accepts_idle_notifications_and_does_not_drain_termi
         "https://source.example:443/item",
         "https://source.example/a b",
         "file:/path",
+        "mcp://fixture/a b",
     ],
 )
 async def test_resource_read_refuses_a_uri_the_sdk_would_rewrite_or_with_userinfo(
@@ -1029,10 +1030,17 @@ async def test_refuses_invalid_post_response(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", ["file:///local/example", "urn:example:document"])
-async def test_native_resources_preserve_exact_hostless_identity(
-    pin: list[str], identity: str
-) -> None:
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "file:///local/example",
+        "urn:example:document",
+        # The parser keeps a non-special scheme's host case and port as written.
+        "mcp://Fixture/document",
+        "mcp://fixture:443/document",
+    ],
+)
+async def test_native_resources_preserve_the_exact_identity(pin: list[str], identity: str) -> None:
     source = _Source()
     source.resource_uri = identity
     async with _client(source) as client:
