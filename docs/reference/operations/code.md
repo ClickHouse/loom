@@ -1816,7 +1816,7 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 | --- | --- | --- |
 | `tests` | `list[dict[str, Any]]` | {path, ordinals, lines, confidence, same_statement}, keyword-bound matches (confidence 1.0) before call-shaped ones (0.8), then by path; with `closest`: {path, similarity, shared, missing, extra_facets} by similarity descending. |
 | `total` | `int` | Matching tests before `limit` (with `closest`, the candidates read). |
-| `truncated` | `bool` | True when `total` exceeds the rows returned. |
+| `truncated` | `bool` | True when `total` exceeds the rows returned, or when `at` left out every row read while more match. |
 | `facets` | `list[dict[str, str]]` | as resolved |
 | `verdict` | `str` | '' when rows were returned, or when `at` left out every row read while more match (`truncated`); `no_match` when the namespace holds facet rows of every asked kind but none carry these names (an answer); `not_covered` when some asked kind… |
 | `abstain` | `bool` | True only for `not_covered` (the index cannot answer; grep instead). |

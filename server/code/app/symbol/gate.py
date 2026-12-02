@@ -94,7 +94,14 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         )
         span_attrs(sp, results=len(links.impacted))
     with code_span("test_gate.tests", seeds=len(src_paths)) as sp:
-        test_map = await repo.test_map_for(org, ns, src_paths, limit=200) if src_paths else []
+        # at an older commit a coverage run counts only through `gate_inputs`, which keeps
+        # the runs the commit contains: this read does not say which run wrote a row
+        past = at is not None and at.past
+        test_map = (
+            await repo.test_map_for(org, ns, src_paths, limit=200, coverage=not past)
+            if src_paths
+            else []
+        )
         span_attrs(sp, results=len(test_map))
     seen = at_commit.FilesAt()
     if at is not None:

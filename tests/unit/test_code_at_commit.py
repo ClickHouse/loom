@@ -153,10 +153,45 @@ async def test_one_batch_names_each_revs_commit_and_a_failed_read_raises(mirror,
     git_dir, old, head = mirror["git_dir"], mirror["old"], mirror["head"]
     got = await gitrepo.commit_ids(git_dir, (old[:10], head, "main", "d" * 40))
     # an unknown rev is absent, never an error
-    assert got == {old[:10]: old, head: head, "main": head}
+    assert got == ({old[:10]: old, head: head, "main": head}, set())
     # a clone git cannot read is not a clone that lacks the rev
     with pytest.raises(gitrepo.GitError):
         await gitrepo.commit_ids(str(tmp_path / "absent.git"), (old,))
+
+
+@pytest.fixture
+def colliding(tmp_path: Path) -> tuple[str, str, str]:
+    """(a clone of 1,499 commits on `main`, its tip, a commit whose first four characters
+    another commit shares)."""
+    wt = tmp_path / "c"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    stamp = b"committer t <t@example.invalid> 1700000000 +0000\n"
+    stream = b"".join(
+        b"commit refs/heads/main\n" + stamp + b"data %d\n%s\n" % (len(m), m)
+        for m in (f"c{i}".encode() for i in range(1, 1500))
+    )
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=wt, input=stream, check=True)
+    shas = _git(wt, "rev-list", "main").split()
+    first: dict[str, str] = {}
+    one = next(first[s[:4]] for s in shas if first.setdefault(s[:4], s) != s)
+    return str(wt / ".git"), shas[0], one
+
+
+async def test_an_abbreviation_that_names_two_commits_is_refused_as_ambiguous(
+    colliding, monkeypatch
+) -> None:
+    """Two commits share their first four characters: git peels that prefix to
+    "missing", the bare name says "ambiguous", and the read asks for more characters
+    rather than call a commit the head contains one it does not."""
+    git_dir, head, one = colliding
+    named, ambiguous = await gitrepo.commit_ids(git_dir, (one[:4], one[:12]))
+    assert named == {one[:12]: one} and ambiguous == {one[:4]}
+    _serve(monkeypatch, git_dir, head=head)
+    with pytest.raises(ValidationError, match="is ambiguous on the mirror; give more"):
+        await at_commit.resolve(_State(head), "o", "n", one[:4], op="code.test_gate")
+    got = await at_commit.resolve(_State(head), "o", "n", one[:12], op="code.test_gate")
+    assert got is not None and got.sha == one
 
 
 async def test_a_batch_the_mirror_does_not_answer_is_a_retry(mirror, monkeypatch) -> None:
@@ -439,6 +474,21 @@ async def test_untested_is_empty_at_an_older_commit(intel, mirror) -> None:
     assert "no_coverage" in out.causes and out.epistemic == "lower_bound"
 
 
+async def test_the_test_maps_coverage_rows_count_only_at_the_head(intel, mirror) -> None:
+    """A coverage run wrote STEADY into the test map. The head's gate names it from the
+    map. At an older commit a run counts only where the commit contains it, and the map's
+    rows do not say which run wrote them, so the row is left out."""
+    repo = _GateRepo(mirror["head"])
+    row = {"test_path": STEADY, "src_path": SOURCE, "confidence": 0.9, "method": "coverage"}
+    repo.map_rows.append(row)
+    now = await _gate(intel, repo, diff=_DIFF)
+    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    assert ("test_map", STEADY) in {(t["why"], t["test_path"]) for t in now.tests}
+    assert STEADY not in {t["test_path"] for t in out.tests}
+    # the mined row stays: only the coverage method is a run's
+    assert MAPPED in {t["test_path"] for t in out.tests}
+
+
 async def test_a_source_file_the_same_at_both_carries_no_flag(intel, mirror) -> None:
     repo = _GateRepo(mirror["head"])
     for s in repo.symbols:
@@ -667,10 +717,39 @@ async def test_tests_for_closest_at_the_merge_scores_only_the_files_it_held(
     out = await cc.handle_code_tests_for(_In())
     assert [t["path"] for t in out.tests] == [MAPPED, STEADY]
     assert out.tests[0]["changed_since_at"] is True and "changed_since_at" not in out.tests[1]
-    # the closest read's own width (400, or `limit` when larger); `total` counts the
-    # candidates the commit held
-    assert repo.calls == [("sharing", 400)]
+    # one candidate more than the head's width (400, or `limit` when larger), to tell
+    # whether more share a facet; `total` counts the candidates the commit held
+    assert repo.calls == [("sharing", 401)]
     assert out.total == 2 and out.truncated is False and out.at["dropped"] == 1
+
+
+async def test_tests_for_closest_at_the_merge_that_leaves_out_every_candidate_is_no_answer(
+    monkeypatch, mirror
+) -> None:
+    """401 tests share a facet. The head reads the 400 that share both asked facets, and
+    the commit lacks all of them: the empty page says nothing of the one past the cut, so
+    it is `truncated`, never `no_match`."""
+    from server.code.app import coverage as cc
+
+    asked = [("setting", "dialect"), ("tag", "long")]
+    later = [
+        {"path": f"tests/queries/0_stateless/9{i:04}_later.sql", "facets": asked}
+        for i in range(400)
+    ]
+    # first in the read, which keeps no order: the cut is by facets shared, then path
+    sets = [{"path": STEADY, "facets": asked[:1]}, *later]
+    repo = _WideRepo(mirror["head"], sets=sets)
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        facets = [{"kind": k, "name": n} for k, n in asked]
+        closest = True
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert repo.calls == [("sharing", 401)]
+    assert out.tests == [] and out.total == 0 and out.truncated is True
+    assert out.verdict == "" and out.abstain is False and out.at["dropped"] == 400
 
 
 def _glob(path: str, ordinal: int = 1) -> dict[str, Any]:

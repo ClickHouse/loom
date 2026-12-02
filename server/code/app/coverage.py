@@ -1050,18 +1050,28 @@ async def _facet_tests(
     limit: int,
     closest: bool,
     at: at_commit.AtCommit | None,
-) -> tuple[list[dict[str, Any]], int, at_commit.FilesAt]:
+) -> tuple[list[dict[str, Any]], int, at_commit.FilesAt, bool]:
     """(the test rows, the matching tests before `limit`, what the commit `at` holds of
-    their files). At an older commit up to `_AT_ROWS` facet rows are read, and those and
-    the glob rows whose file the commit does not hold are left out before the cut, in one
-    mirror read. At most `limit` glob rows count, as at the head."""
-    read = _AT_ROWS if at is not None and at.past else limit
+    their files, whether `at` left out every row read while more match). At an older
+    commit up to `_AT_ROWS` facet rows are read, and those and the glob rows whose file the
+    commit does not hold are left out before the cut, in one mirror read. At most `limit`
+    glob rows count, as at the head. With `closest` an older commit reads one candidate
+    more than the head, to tell whether more share a facet, and scores the head's."""
+    past = at is not None and at.past
+    read = _AT_ROWS if past else limit
     rows: list[dict[str, Any]] = []
     tests: list[dict[str, Any]] = []
     total = 0
+    more = False
     if closest:
         # The union of candidates, scored by facet-set similarity
-        rows = await repo.facet_sets_sharing(org, ns, pairs, limit=max(400, limit))
+        cap = max(400, limit)
+        rows = await repo.facet_sets_sharing(org, ns, pairs, limit=cap + 1 if past else cap)
+        if more := len(rows) > cap:
+            # cut as the read cuts: most asked facets shared first, then the path
+            asked = set(pairs)
+            rows = sorted(rows, key=lambda r: (-len(asked & _facet_set(r)), str(r["path"])))
+            rows = rows[:cap]
     else:
         tests, total = await repo.tests_for_facets(org, ns, pairs, limit=read)
     glob_hits = await _builds_glob_leg(repo, org, ns, pairs)
@@ -1080,7 +1090,11 @@ async def _facet_tests(
         extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
         tests = (list(tests) + extra)[:limit]
         total += len(extra)
-    return seen.flag(tests, "path"), total, seen
+    return seen.flag(tests, "path"), total, seen, more and not rows
+
+
+def _facet_set(row: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(str(k), str(n)) for k, n in row.get("facets") or ()}
 
 
 async def handle_code_tests_for(input: Any) -> Any:
@@ -1096,7 +1110,7 @@ async def handle_code_tests_for(input: Any) -> Any:
     closest = bool(input.closest)
     at = await at_commit.resolve(repo, org, ns, input.at, op="code.tests_for")
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
-        tests, total, seen = await _facet_tests(
+        tests, total, seen, unread = await _facet_tests(
             repo, org, ns, pairs, limit=input.limit, closest=closest, at=at
         )
         span_attrs(
@@ -1105,9 +1119,10 @@ async def handle_code_tests_for(input: Any) -> Any:
             total=total,
             at_dropped=seen.dropped if at is not None else None,
         )
+    truncated = unread or total > len(tests)
     verdict = ""
     uncovered_kinds: list[str] = []
-    if not tests and not total:
+    if not tests and not truncated:
         # An empty page with matches left (`at` left out every row read) is no answer:
         # `truncated` says so. An empty answer names why: a kind none of the namespace's
         # lanes ever wrote = not covered for it (abstain; grep is the fallback), every
@@ -1146,7 +1161,7 @@ async def handle_code_tests_for(input: Any) -> Any:
     set_code_span_attributes(
         route="closest" if closest else "facets",
         results=len(tests),
-        truncated=total > len(tests),
+        truncated=truncated,
         abstain=not tests,
         retrieval_risk="low" if tests else "abstain",
         consumer=input.consumer,
@@ -1155,7 +1170,7 @@ async def handle_code_tests_for(input: Any) -> Any:
     return CodeTestsForOutput(
         tests=tests,
         total=total,
-        truncated=total > len(tests),
+        truncated=truncated,
         facets=[{"kind": k, "name": n} for k, n in pairs],
         verdict=verdict,
         abstain=verdict == "not_covered",

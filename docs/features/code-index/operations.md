@@ -666,9 +666,10 @@ change's source files:
   `files` alone touches every function the head holds in it. So when a changed source
   file differs between the commit and the head, its rows in `touched_symbols` and
   `unlinked` carry `changed_since_at: true`.
-- A coverage run counts only at a commit that `at` contains. `untested` is empty: only a
-  run at the indexed head counts a definition unexecuted, and the commit does not contain
-  the head.
+- A coverage run counts only at a commit that `at` contains. The test map's rows a
+  coverage run wrote are left out, as they do not say which run wrote them. `untested` is
+  empty: only a run at the indexed head counts a definition unexecuted, and the commit does
+  not contain the head.
 
 An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
 when the change has a source file (a change of test files only reads nothing of the
@@ -680,13 +681,15 @@ does without it.
 globs cover an asked `builds` path, leaves out the files the commit does not hold and flags
 the changed ones before it applies `limit`. Its `at.dropped` counts the files left out of
 what it read. When it leaves out every test it read while more match, the empty page is
-`truncated` with no `verdict`: it says nothing about the tests it did not read.
+`truncated` with no `verdict`: it says nothing about the tests it did not read. With
+`closest` it reads one candidate more than at the head to tell whether more share a facet,
+and scores the same candidates as the head.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
 namespace's mirror; `at` equal to the indexed head reads no mirror. A namespace with no
-indexed head, or a commit the mirror places outside the indexed head, is refused with a
-validation error. An entry's mirror that is still cloning, retrying a failed clone or has
+indexed head, a commit the mirror places outside the indexed head, or an abbreviation that
+matches more than one object on the mirror, is refused with a validation error. An entry's mirror that is still cloning, retrying a failed clone or has
 not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when
 this host clones or fetches it (the entry names a remote this host may reach): the read
 starts that clone or fetch. Otherwise what the mirror lacks is refused. A git call that

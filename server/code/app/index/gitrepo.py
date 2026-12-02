@@ -1366,25 +1366,31 @@ async def blob_ids_at(
     return found
 
 
-async def commit_ids(git_dir: str, revs: Sequence[str]) -> dict[str, str]:
-    """Rev -> full sha for each of `revs` (a sha, an abbreviation or a ref) that names one
-    commit on the clone: one `cat-file --batch-check`. A rev the clone does not hold, an
-    ambiguous abbreviation and one that names no commit are left out. A clone git cannot
-    read, or a call that times out, raises GitError: a failed read is never an unknown
-    rev."""
+async def commit_ids(git_dir: str, revs: Sequence[str]) -> tuple[dict[str, str], set[str]]:
+    """(rev -> full sha for each of `revs` (a sha, an abbreviation or a ref) that names one
+    commit on the clone, the abbreviations among the rest that match more than one object):
+    one `cat-file --batch-check` over each `<rev>^{commit}` and the bare rev, as git peels
+    an ambiguous `<rev>^{commit}` to "missing". A rev the clone does not hold and one that
+    names no commit are in neither. A clone git cannot read, or a call that times out,
+    raises GitError: a failed read is never an unknown rev."""
     wanted = [_rev(r) for r in dict.fromkeys(revs) if "\n" not in r and "\r" not in r]
     if not wanted:
-        return {}
-    payload = "".join(f"{r}^{{commit}}\n" for r in wanted).encode()
+        return {}, set()
+    payload = "".join(f"{r}^{{commit}}\n{r}\n" for r in wanted).encode()
     out = await _git(
         git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
     )
     lines = out.split("\n")[:-1]
-    if len(lines) != len(wanted):
-        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(wanted)} names")
+    if len(lines) != 2 * len(wanted):
+        raise GitError(
+            f"git cat-file --batch-check answered {len(lines)} of {2 * len(wanted)} names"
+        )
     found: dict[str, str] = {}
-    for rev, line in zip(wanted, lines, strict=True):
-        kind, _, oid = line.partition(" ")
+    ambiguous: set[str] = set()
+    for rev, peeled, bare in zip(wanted, lines[::2], lines[1::2], strict=True):
+        kind, _, oid = peeled.partition(" ")
         if kind == "commit" and _SHA40.fullmatch(oid):
             found[rev] = oid
-    return found
+        elif bare == f"{rev} ambiguous":
+            ambiguous.add(rev)
+    return found, ambiguous
