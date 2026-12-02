@@ -201,6 +201,8 @@ async def test_concurrent_cells_cannot_reserve_one_issuer(configured: Any) -> No
     )
     assert sum(isinstance(result, directory.Attaching) for result in results) == 1
     assert sum(isinstance(result, directory.OperatorRefused) for result in results) == 1
+    (refused,) = [result for result in results if isinstance(result, Exception)]
+    assert "shared bearer issuer reservation" in str(refused)
     # Only the first cell's change places an org.
     placed = int(isinstance(results[0], directory.Attaching))
     assert await configured.fetchval("SELECT sum(placed) FROM loom_router.cells") == placed
