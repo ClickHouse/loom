@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat,
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.applications import Starlette
 
-from ._syntax import https_origin, visible_ascii
+from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
 from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, DirectBackend
 from .http_service import create_app
@@ -49,7 +49,6 @@ _VAULT_TOKEN = Path("/run/loom-source-worker/credentials/vault-token")
 _SOCKET = Path("/run/loom-source-worker/socket/worker.sock")
 _CONFIG_BYTES = 2 * 1024 * 1024
 _MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
-_TOKEN_BYTES = 8192
 _BACKLOG = 64
 _CERTIFICATE = rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
 
@@ -63,7 +62,7 @@ class _Strict(BaseModel):
 
 
 class _Vault(_Strict):
-    origin: Annotated[str, Field(min_length=1, max_length=2048)]
+    origin: str
     mount: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")]
     timeout_seconds: Annotated[float, Field(gt=0, le=10, allow_inf_nan=False)] = 3
     custom_ca: bool = False
@@ -192,8 +191,10 @@ def _read_verifier(path: Path) -> Ed25519PublicKey:
 
 def _read_vault_token(path: Path) -> SecretStr:
     try:
-        token = _read_file(path, _TOKEN_BYTES + 1, secret=True).removesuffix(b"\n").decode("ascii")
-        if not visible_ascii(token, _TOKEN_BYTES):
+        token = (
+            _read_file(path, MAX_TOKEN_CHARS + 1, secret=True).removesuffix(b"\n").decode("ascii")
+        )
+        if not visible_ascii(token, MAX_TOKEN_CHARS):
             raise ValueError("invalid token format")
         return SecretStr(token)
     except (OSError, ValueError):

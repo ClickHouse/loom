@@ -1,6 +1,12 @@
 name: MCP source worker qualification
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mcp-source-worker.yml
+      - source_worker/**
+      - pyproject.toml
   pull_request:
     paths:
       - .github/workflows/mcp-source-worker.yml
@@ -26,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           # The root pyproject carries the lint and type-check configuration.
           sparse-checkout: |
@@ -65,7 +71,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         timeout-minutes: 2
         env:
-          QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+          QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           LOOM_SOURCE_WORKER_REAL_TLS: "1"
         run: |
           test "$GITHUB_ACTIONS" = true

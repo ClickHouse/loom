@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import httpx
 
+# Tokens are visible ASCII, so this is also their length in bytes.
+MAX_TOKEN_CHARS = 8192
+
 
 def visible_ascii(value: str, maximum: int) -> bool:
     return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)

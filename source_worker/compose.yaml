@@ -10,6 +10,18 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     stop_grace_period: 35s
+    # Healthy once the socket accepts a connection, so the proxy starts after it.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -IBc
+        - "import socket; s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/loom-source-worker/socket/worker.sock')"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
     networks: [worker-egress]
     volumes:
       - type: bind
@@ -36,7 +48,9 @@ services:
     user: "10001:10001"
     entrypoint: [nginx]
     command: [-e, /dev/null, -g, "daemon off;", -c, /etc/nginx/nginx.conf]
-    depends_on: [source-worker]
+    depends_on:
+      source-worker:
+        condition: service_healthy
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

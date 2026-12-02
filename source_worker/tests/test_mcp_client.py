@@ -291,6 +291,13 @@ async def test_resource_read_pins_origin_and_sends_only_exact_audience_bearer(
         assert request.extensions["sni_hostname"] == "source.example"
 
 
+@pytest.mark.parametrize("token", ["a b", "a\x7f", "a" * 8193])
+def test_bearer_token_must_be_bounded_visible_ascii(token: str) -> None:
+    config = MCPSourceConfig(_ENDPOINT, _AUDIENCE)
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        MCPSourceClient(config, MCPBearer(token, _AUDIENCE), validate_access=_authorized)
+
+
 @pytest.mark.asyncio
 async def test_redirect_is_not_followed(pin: list[str]) -> None:
     source = _Source()

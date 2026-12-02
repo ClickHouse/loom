@@ -1,6 +1,13 @@
 name: MCP source worker deployment smoke
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mcp-source-worker-deployment.yml
+      - source_worker/**
+      - LICENSE
+      - NOTICE
   pull_request:
     paths:
       - .github/workflows/mcp-source-worker-deployment.yml
@@ -38,7 +45,7 @@ jobs:
         run: python3 -IBu source_worker/qualification/compose_smoke.py
       - name: Build the worker image for the scan
         run: docker build -f source_worker/Dockerfile -t loom-source-worker:smoke .
-      # Only a dispatched run fails on a fixed critical CVE; a pull request reports it.
+      # Only a dispatched run fails on a fixed critical CVE; other runs report it.
       - name: Scan the worker image with the release's scan settings
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}

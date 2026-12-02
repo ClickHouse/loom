@@ -13,12 +13,11 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
-from ._syntax import https_origin, visible_ascii
+from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
 from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
 _RESPONSE_BYTES = 32_768
-_MAX_TOKEN_BYTES = 8192
 
 
 class CredentialRecord(BaseModel):
@@ -91,7 +90,7 @@ class VaultCredentialStore:
             token = self._token().get_secret_value()
         except OSError:
             raise ReadFailure("unavailable") from None
-        if not visible_ascii(token, _MAX_TOKEN_BYTES):
+        if not visible_ascii(token, MAX_TOKEN_CHARS):
             raise ReadFailure("unavailable")
         headers = {
             "X-Vault-Token": token,
@@ -141,7 +140,7 @@ class VaultCredentialStore:
                 raise ReadFailure("denied")
         elif (
             record.token is None
-            or not visible_ascii(record.token.get_secret_value(), _MAX_TOKEN_BYTES)
+            or not visible_ascii(record.token.get_secret_value(), MAX_TOKEN_CHARS)
             or record.audience is None
             or record.expires_at is None
             or record.expires_at <= time.time()

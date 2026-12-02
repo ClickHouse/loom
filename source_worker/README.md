@@ -41,12 +41,18 @@ under the worker UUID and opaque connection UUID; the record binds the owner,
 organization, profile and generation to that connection. The generation must
 match the current secret version. Rotate or revoke at the credential backend;
 do not copy the credential into a Loom registration or task. Limit egress to
-the approved credential, DNS and upstream endpoints.
+the approved credential, DNS and upstream endpoints. The worker rechecks the
+connection record with the credential backend twice before each upstream HTTP
+request and again around each MCP operation and the read, so size the backend's
+rate limits by upstream requests per read rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
 `worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names the
 permitted organizations, optional HTTPS citation origins and the approved
-client configuration. A mapped read must return the exact selected identity.
+client configuration. Write `vault.origin` and each `link_origins` entry exactly
+as `https://host[:port]`: a lowercase host, no default `:443`, and no trailing
+slash, path, query or userinfo. A mapped read must return the exact selected
+identity.
 Keep the signer and worker profile digest in agreement.
 Any account, profile, selection or authority change requires a current grant.
 An access check returns a content digest and fetch time without the body.
@@ -257,9 +263,10 @@ The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
 `409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503` for
 `unavailable`, and `504` for `timeout`. DNS resolver outages, connection
 errors, upstream 5xx and an expired stateful MCP session return `unavailable`.
-DNS timeouts return `timeout`; prohibited addresses return `denied`. Any retry
-needs current authority and a new session; the worker does not retry inside
-the failed read. The handler refuses a body or query with `400`.
+DNS timeouts return `timeout`. Prohibited addresses return `denied`, as does an
+endpoint name that does not resolve or resolves to no address. Any retry needs
+current authority and a new session; the worker does not retry inside the
+failed read. The handler refuses a body or query with `400`.
 
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When
