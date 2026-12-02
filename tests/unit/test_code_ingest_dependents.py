@@ -21,6 +21,7 @@ from server.code.app.index import dependents as d
 from server.code.app.index import ingest, ingest_parse
 from server.code.app.index.denylist import Denylist
 from server.code.store.index import CodeRepo
+from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.code_fixtures import repo_config
@@ -1194,6 +1195,24 @@ async def test_two_heals_recording_at_once_keep_each_others_paths() -> None:
         d.owe(repo, "o", "n", {"src/b.cpp": [["fb", "idB"]]}),
     )
     assert _owed(repo) == {"src/a.cpp": [["fa", "idA"]], "src/b.cpp": [["fb", "idB"]]}
+
+
+@pytest.mark.asyncio
+async def test_the_record_is_read_with_sequential_consistency_under_the_claim() -> None:
+    """The holder rebuilds the record from the row the previous holder wrote, which
+    another replica may not have yet, so both writers read it with `own_write_reads`."""
+    repo = _Repo()
+    read = repo.all_state
+    seen: list[bool] = []
+
+    async def all_state(org: str, ns: str) -> dict[str, Any]:
+        seen.append(sequential_reads_active())
+        return await read(org, ns)
+
+    repo.all_state = all_state  # type: ignore[method-assign]
+    await d.owe(repo, "o", "n", {"src/a.cpp": [["fa", "idA"]]})
+    await d.settle_owed(repo, "o", "n", {"src/a.cpp": [["fa", "idA"]]})
+    assert seen == [True, True]
 
 
 @pytest.mark.asyncio

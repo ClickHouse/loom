@@ -56,6 +56,7 @@ from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.store.index import CodeRepo, build_row
 from server.core import leases
+from server.core.ch import own_write_reads
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping
@@ -283,7 +284,9 @@ async def _rewrite_owed(
     repo: Any, org: str, ns: str, change: Callable[[dict[str, Any]], dict[str, Any]]
 ) -> None:
     async with _owed_claim(org, ns):
-        record = change(await read_owed(repo, org, ns))
+        with own_write_reads():  # the previous holder's row may sit on another replica
+            current = await read_owed(repo, org, ns)
+        record = change(current)
         await repo.rewrite_state(
             org,
             ns,
