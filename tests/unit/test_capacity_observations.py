@@ -715,9 +715,8 @@ def test_a_selected_restricted_scope_leaves_one_audit_row_and_a_refused_one_none
 
 
 def test_every_statement_of_a_selected_observation_draws_the_admins_quota_key(
-    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
+    app: FastAPI, observed: _CH
 ) -> None:
-    monkeypatch.setattr(tenancy, "is_held", AsyncMock(return_value=True))
     _selected(app)
     assert len(observed.calls) == 3  # the rate read and both scope counts
     assert observed.quota_keys == {"org:capacity-reader"}
