@@ -665,8 +665,9 @@ def test_full_pass_indexes_each_project_of_a_shared_closure_once(tmp_path: Path)
 
 
 def test_delta_indexes_the_closure_of_the_selected_member_only(tmp_path: Path) -> None:
-    """An edit in `app` runs `app` and its references; `lib`'s documents are
-    dropped from the merge, as `app`'s own process dropped them."""
+    """An edit in `app` runs `app` and `tools`. `lib` does not run: its files
+    lie in packages/lib, so the merge drops them for `app`, as it dropped the
+    copies `app`'s own process made."""
     repo = _closure_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
@@ -677,7 +678,6 @@ def test_delta_indexes_the_closure_of_the_selected_member_only(tmp_path: Path) -
     assert sorted(indexed) == [
         "packages/app/.scip-norefs.tsconfig.json",
         "packages/app/tools/tsconfig.json",
-        "packages/lib/tsconfig.json",
     ]
     assert documents == {"packages/app/indexed.ts", "packages/app/tools/indexed.ts"}
 

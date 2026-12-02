@@ -163,9 +163,13 @@ JSONEOF
   # project inside the process of every member that reaches it; the plan runs
   # each project of the closures once instead, a project with references
   # through a generated config without them, and gives the merge each run once
-  # per member whose process would have indexed it, in that order.
-  local plan kind run arg runs=() parts=() merge_args=() t
-  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" -- "${targets[@]}")
+  # per member whose process would have indexed it, in that order. A project
+  # whose documents the merge would drop for every such member does not run.
+  local plan kind run arg runs=() parts=() merge_args=() known_args=() t
+  for t in "${ALL_PROJECTS[@]}"; do
+    known_args+=(--known-project "$t")
+  done
+  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
   while IFS=$'\t' read -r kind run arg; do
     case "$kind" in
       config) on_exit "rm -f $(printf %q "$run")" ;;
@@ -182,11 +186,8 @@ JSONEOF
   done
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
-  for t in "${ALL_PROJECTS[@]}"; do
-    merge_args+=(--known-project "$t")
-  done
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
-    "${merge_args[@]}" "${parts[@]}"
+    "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
 cd "$CHECKOUT"
