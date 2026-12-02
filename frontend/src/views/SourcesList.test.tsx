@@ -2,13 +2,18 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
-import type { KnowledgeSourceList } from "../lib/knowledgeSources";
+import type { KnowledgeSource, KnowledgeSourceList } from "../lib/knowledgeSources";
+import { useStore } from "../lib/state";
 import { SourcesList } from "./SourcesList";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
 // reads them again; a reader who cannot manage the sources gets no section at all.
 
-const sources = vi.hoisted(() => ({ listKnowledgeSources: vi.fn() }));
+const sources = vi.hoisted(() => ({
+  listKnowledgeSources: vi.fn(),
+  updateKnowledgeSource: vi.fn(),
+  checkKnowledgeSource: vi.fn(),
+}));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
@@ -20,6 +25,8 @@ const LISTED: KnowledgeSourceList = {
     {
       name: "design-docs",
       kind: "gdrive",
+      credential_mode: "shared",
+      access: "namespace",
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"] },
       created_by: "alice",
       created_at: "2026-01-01T00:00:00Z",
@@ -49,10 +56,29 @@ const failure = () =>
 
 const place = { label: "acme/docs", noun: "repository" } as const;
 
+function connectedSource(name: string, owner?: string): KnowledgeSource {
+  return {
+    ...LISTED.sources[0]!,
+    name,
+    credential_mode: "connected",
+    // The server stores every connected source as mirrored.
+    access: "mirrored",
+    owner_subject: owner,
+    owned_by_caller: owner === "alice",
+    // The server answers a connected source's items only to its verified owner.
+    items: owner === "alice" ? [{ type: "folder", id: "own-folder" }] : [],
+  };
+}
+
+function writer() {
+  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["writer"] } });
+}
+
 describe("SourcesList", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
   });
 
   it("shows a failed read's error and request id, and Retry reads the sources again", async () => {
@@ -95,5 +121,617 @@ describe("SourcesList", () => {
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
     panel.remove();
+  });
+
+  it("offers Push notifications on a shared source its namespace reads", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, items: [{ type: "folder", id: "f1" }] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
+  });
+
+  it("lets a writer add a source through their own connected account", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByRole("button", { name: "Add a source" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Refresh sources" })).toBeEnabled();
+  });
+
+  it("keeps an open Add dialog's draft when the session ends, and starts nothing new", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+    const name = await screen.findByLabelText(/^Name \(2-32/);
+    await userEvent.type(name, "team-notes");
+    act(() => useStore.setState({ sessionExpired: true }));
+    expect(screen.getByLabelText(/^Name \(2-32/)).toHaveValue("team-notes");
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Add a source" })).toBeDisabled();
+  });
+
+  it("reads the list again for a reader who signs in after the session ended", async () => {
+    sources.listKnowledgeSources
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
+      .mockResolvedValueOnce(LISTED);
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    render(
+      <SourcesList org="acme" namespace="docs" place={place} manageable={false} section="Sources" panel={panel} />,
+    );
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
+    act(() => useStore.setState({ sessionExpired: true }));
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    act(() => useStore.setState({ sessionExpired: false }));
+    expect(await screen.findByRole("button", { name: /^Sources/ })).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
+    panel.remove();
+  });
+
+  it("shows the read after sign-in as busy, and no read while the session is ended", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    let finish!: (value: typeof LISTED) => void;
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce(LISTED)
+      .mockReturnValueOnce(new Promise<typeof LISTED>(() => {}))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("design-docs")).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: "Refresh sources" });
+    await userEvent.click(refresh);
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+    // The session ends during the read: it is cut short and nothing reads as busy.
+    act(() => useStore.setState({ sessionExpired: true }));
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-busy", "true"));
+    act(() => useStore.setState({ sessionExpired: false }));
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+    await act(async () => finish(LISTED));
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-busy", "true"));
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the list it showed when a re-read answers 401", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce(LISTED)
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("design-docs")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh sources" })).toBeEnabled());
+    expect(screen.getByText("design-docs")).toBeInTheDocument();
+    expect(screen.queryByText(/Join the repository/)).not.toBeInTheDocument();
+  });
+
+  it("moves the focus to the connection note each time Manage connection is picked", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...connectedSource("own-pages", "alice"), kind: "notion" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    for (let pick = 0; pick < 2; pick++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for own-pages" });
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Manage connection" }));
+      await waitFor(() => expect(screen.getByRole("link", { name: /Manage your connection/ })).toHaveFocus());
+    }
+  });
+
+  it("says to sign in again on Edit items while the session has ended", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [connectedSource("own-files", "alice")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await screen.findByRole("button", { name: "Actions for own-files" });
+    act(() => useStore.setState({ sessionExpired: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Actions for own-files" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
+    expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByText("Sign in again to edit items.")).toBeInTheDocument();
+    // The other actions say why too, and stay focusable.
+    expect(within(menu).getByRole("menuitem", { name: "Check" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByText("Sign in again to use this.")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a shared source its namespace does not read", { access: "mirrored" }],
+    ["a source of a mode this build does not know", { credential_mode: "delegated" }],
+  ])("offers only Retire on %s", async (_name, change) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, ...change, items: [{ type: "folder", id: "f1" }] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Retire"]);
+  });
+
+  it("offers a writer no Add where the deployment turned self-service off", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByText("Adding document sources is turned off on this deployment.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+  });
+
+  it("keeps a writer's own connected source manageable while self-service is off", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      self_service: false,
+      sources: [connectedSource("own-files", "alice")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-files" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Check", "Edit items", "Manage connection", "Sync now", "Retire"]);
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+  });
+
+  it("keeps refresh focused and rows visible while ignoring repeated presses until the read settles", async () => {
+    let finish!: (value: KnowledgeSourceList) => void;
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce(LISTED)
+      .mockImplementationOnce(
+        () =>
+          new Promise<KnowledgeSourceList>((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(LISTED);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const refresh = await screen.findByRole("button", { name: "Refresh sources" });
+    await userEvent.click(refresh);
+    expect(refresh).toHaveFocus();
+    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(refresh).toBeEnabled();
+    expect(screen.getByRole("list", { name: "Document sources" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    await userEvent.click(refresh);
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      finish(LISTED);
+    });
+    expect(refresh).not.toHaveAttribute("aria-busy");
+    expect(screen.getByRole("list", { name: "Document sources" })).not.toHaveAttribute("aria-busy");
+    expect(refresh).toHaveFocus();
+    await userEvent.click(refresh);
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+  });
+
+  it("clears refresh busy state after a failed read and allows recovery", async () => {
+    let fail!: (error: unknown) => void;
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce(LISTED)
+      .mockImplementationOnce(
+        () =>
+          new Promise<KnowledgeSourceList>((_resolve, reject) => {
+            fail = reject;
+          }),
+      )
+      .mockResolvedValueOnce(LISTED);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh sources" }));
+    expect(screen.getByRole("button", { name: "Refresh sources" })).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      fail(failure());
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("the store did not answer");
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "Refresh sources" })).not.toHaveAttribute("aria-busy");
+    expect(screen.getByRole("list", { name: "Document sources" })).not.toHaveAttribute("aria-busy");
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses server-proven ownership when the signed-in subject is an alias", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice-alias", org: "acme", roles: ["writer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [connectedSource("own-alias", "alice")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-alias" }));
+    expect(await screen.findByRole("menuitem", { name: "Manage connection" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Sync now" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Edit items" })).toBeInTheDocument();
+  });
+
+  it("discards the prior caller's ownership projection and reloads after a sign-in change", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValueOnce({
+      enabled: true,
+      sources: [connectedSource("private-selection", "alice")],
+    });
+    let finish!: (value: KnowledgeSourceList) => void;
+    sources.listKnowledgeSources.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await screen.findByRole("button", { name: "Actions for private-selection" });
+    await act(async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["writer"] } });
+    });
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("button", { name: "private-selection" })).not.toBeInTheDocument();
+    await act(async () => {
+      finish({
+        enabled: true,
+        sources: [{ ...connectedSource("private-selection", "alice"), owned_by_caller: false }],
+      });
+    });
+    await screen.findByRole("button", { name: "private-selection" });
+    expect(screen.queryByRole("button", { name: "Actions for private-selection" })).not.toBeInTheDocument();
+  });
+
+  it("offers no push notifications on a connected or mirrored source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("own-files", "alice"), { ...LISTED.sources[0]!, name: "mirrored", access: "mirrored" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    for (const name of ["own-files", "mirrored"]) {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      expect(within(menu).queryByRole("menuitem", { name: "Push notifications" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+    }
+  });
+
+  it("says an admin's check of another person's source reads only the connection", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("another-owner", "bob")],
+    });
+    sources.checkKnowledgeSource.mockResolvedValue({
+      name: "another-owner",
+      reachable: true,
+      summary: "the connected credential was accepted",
+      checked_at: "2026-01-01T00:00:00Z",
+      documents: 0,
+      more: false,
+      sample: [],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for another-owner" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Check" }));
+    expect(
+      await screen.findByText("The owner's connection was accepted. Only the owner's own check reads their items."),
+    ).toBeVisible();
+    expect(screen.queryByText(/Access checked for 0/)).toBeNull();
+  });
+
+  it("shows another person's connected source as synced privately, not as never synced", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const hidden = { ...connectedSource("another-owner", "bob"), sync: { ...LISTED.sources[0]!.sync, status: "" } };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("keeps an owner's own actions when the server withholds the source's details", async () => {
+    writer();
+    const own = { ...connectedSource("own-files", "alice"), items: [] };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [own] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-files" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Check", "Manage connection", "Sync now", "Retire"]);
+    expect(screen.getByText("Your access to this source could not be verified")).toBeVisible();
+  });
+
+  it("lets an admin only check, sync or retire another person's connected source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("another-owner", "bob")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for another-owner" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for another-owner" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Check", "Sync now", "Retire"]);
+  });
+
+  it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("another-owner", "bob"), LISTED.sources[0]!],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByRole("button", { name: "another-owner" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Actions for/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a source" })).toBeEnabled();
+  });
+
+  it("keeps connected source actions unavailable while the caller and owner are unknown", async () => {
+    useStore.setState({ whoami: null });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [connectedSource("owner-unknown")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByRole("button", { name: "owner-unknown" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for owner-unknown" })).not.toBeInTheDocument();
+  });
+
+  it("lets the owner check, sync and retire a connection and recover consent without a credential form", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...connectedSource("own-pages", "alice"),
+          kind: "notion",
+          sync: { ...LISTED.sources[0]!.sync, status: "credential_invalid", error: "Consent expired" },
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-pages" });
+    expect(within(menu).getByRole("menuitem", { name: "Check" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Sync now" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Retire" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "Rotate credential" })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "Push notifications" })).not.toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Manage connection" }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /Manage your connection/ })).toHaveFocus());
+    expect(await screen.findByRole("link", { name: /Manage your connection/ })).toHaveAttribute(
+      "href",
+      "/settings/connected-accounts?kind=notion",
+    );
+    expect(
+      screen.getByText(
+        "Reconnecting replaces your connection and retires the sources that use it, with their imported copies: add them again afterwards.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(/password|integration token|service account key/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: /Manage your connection/ })).toBeNull());
+  });
+
+  it.each(["connected", "shared"] as const)("uses stored mirrored policy for %s source retirement", async (mode) => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...connectedSource("own-pages", "alice"),
+          credential_mode: mode,
+          access: "mirrored",
+        },
+      ],
+    });
+    render(
+      <SourcesList org="acme" namespace="docs" place={place} manageable={mode === "shared"} connectedManageable />,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Retire" }));
+    expect(await screen.findByText(/Mirrored copies are always queued for retirement/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
+  it("preserves an admin's shared-source credential rotation without offering another person's account", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Rotate credential" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Check" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Sync now" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Retire" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "Manage connection" })).not.toBeInTheDocument();
+  });
+
+  it("shows an incomplete pass and pending request as reported, then refreshes the document counts", async () => {
+    writer();
+    const source = connectedSource("own-folder", "alice");
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce({
+        enabled: true,
+        sources: [
+          {
+            ...source,
+            sync: {
+              ...source.sync,
+              requested_at: "2026-01-01T00:11:00Z",
+              documents_seen: 6,
+              changed: 3,
+              unconverted: 2,
+              unconverted_reasons: { too_large: 2 },
+              skipped: 1,
+              error: "listing: more pages remain",
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        enabled: true,
+        sources: [{ ...source, sync: { ...source.sync, documents_seen: 8, changed: 8 } }],
+      });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByText("Incomplete")).toBeInTheDocument();
+    expect(screen.getByText("6 documents listed · 3 written · 2 not converted · 1 skipped")).toBeInTheDocument();
+    expect(screen.getByText(/sync requested/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Syncing$/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    expect(await screen.findByText("8 documents listed · 8 written")).toBeInTheDocument();
+    expect(screen.queryByText("Incomplete")).not.toBeInTheDocument();
+    expect(screen.queryByText(/sync requested/)).not.toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps Edit items off after an unconfirmed save whose re-read answers 401", async () => {
+    writer();
+    const initial = {
+      ...connectedSource("own-selection", "alice"),
+      items: [
+        { type: "file", id: "removed-file" },
+        { type: "file", id: "remaining-file" },
+      ],
+    };
+    sources.listKnowledgeSources
+      .mockReset()
+      .mockResolvedValueOnce({ enabled: true, sources: [initial] })
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
+      .mockResolvedValue({ enabled: true, sources: [initial] });
+    // The manual refresh after the failed read is held open.
+    let finish!: (value: KnowledgeSourceList) => void;
+    sources.listKnowledgeSources.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    sources.updateKnowledgeSource.mockReset().mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit items" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "File removed-file" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText(/Save could not be confirmed/);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-selection" });
+    expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByText("Refresh sources to load the current items.")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    // While that refresh runs, the item says so; a read that succeeds offers it again.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    const reading = await screen.findByRole("menu", { name: "Actions for own-selection" });
+    expect(within(reading).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(reading).getByText("Loading the current items.")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await act(async () => finish({ enabled: true, sources: [initial] }));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    expect(await screen.findByRole("menuitem", { name: "Edit items" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it.each(["settled", "pending"])("reloads current items before reopening an unconfirmed %s edit", async (outcome) => {
+    writer();
+    const initial = {
+      ...connectedSource("own-selection", "alice"),
+      items: [
+        { type: "file", id: "removed-file" },
+        { type: "file", id: "remaining-file" },
+      ],
+    };
+    let finish!: (value: KnowledgeSourceList) => void;
+    sources.listKnowledgeSources
+      .mockReset()
+      .mockResolvedValue({ enabled: true, sources: [{ ...initial, items: [] }] })
+      .mockResolvedValueOnce({ enabled: true, sources: [initial] });
+    sources.listKnowledgeSources.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    let failSave!: (error: Error) => void;
+    sources.updateKnowledgeSource.mockReset();
+    if (outcome === "pending") {
+      sources.updateKnowledgeSource.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failSave = reject;
+          }),
+      );
+    } else {
+      sources.updateKnowledgeSource.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    }
+    sources.updateKnowledgeSource.mockResolvedValueOnce({});
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit items" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "File removed-file" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    if (outcome === "pending") {
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await userEvent.keyboard("{Escape}");
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+      expect(sources.updateKnowledgeSource).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        failSave(new TypeError("Failed to fetch"));
+      });
+    }
+    await screen.findByText(/Save could not be confirmed/);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    const action = screen.getByRole("button", { name: "Actions for own-selection" });
+    await waitFor(() => expect(screen.getByRole("region", { name: "Document sources · acme/docs" })).toHaveFocus());
+    await userEvent.click(action);
+    const edit = await screen.findByRole("menuitem", { name: "Edit items" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Loading the current items.")).toBeInTheDocument();
+    await userEvent.click(edit);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sources.updateKnowledgeSource).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    await act(async () => {
+      finish({
+        enabled: true,
+        sources: [
+          {
+            ...initial,
+            items: [
+              { type: "file", id: "remaining-file" },
+              { type: "file", id: "kept-file" },
+            ],
+          },
+        ],
+      });
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit items" }));
+    expect(await screen.findByRole("checkbox", { name: "File remaining-file" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "File removed-file" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "File remaining-file" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(sources.updateKnowledgeSource).toHaveBeenNthCalledWith(
+      2,
+      { org: "acme", namespace: "docs" },
+      "own-selection",
+      { remove_items: [{ type: "file", id: "remaining-file" }] },
+    );
   });
 });
