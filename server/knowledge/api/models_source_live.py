@@ -44,10 +44,8 @@ class KnowledgeSourceLiveDocument(BaseModel):
 class KnowledgeSourceLiveOutput(BaseModel):
     status: Literal["ok", WorkerFailure] = Field(
         description=(
-            "`ok` carries the document; otherwise `denied` (no current access), `reconnect`"
-            " (re-authorize the upstream connection), `overloaded` or `timeout` (retry"
-            " later), `unavailable` (worker or source unreachable) or `unsupported` (too"
-            " large, or the source cannot serve it)."
+            "`ok` carries the document; any other value is why none was returned:"
+            " `overloaded` and `timeout` may be retried."
         )
     )
     document: KnowledgeSourceLiveDocument | None = Field(

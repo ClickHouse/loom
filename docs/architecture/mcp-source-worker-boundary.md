@@ -131,6 +131,16 @@ implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
 credential export. An agent's own integration does not establish that authority.
 
+## Live read statuses
+
+A live read answers one `status`. `ok` carries the document. `denied` means the caller
+has no current access to the selected resource, or the request is not one this build
+serves. `reconnect` means the caller's upstream connection must be authorized again.
+`overloaded` means live read capacity is full, and `timeout` means the read deadline
+passed; both may be retried. `unavailable` means the worker or the source cannot be
+reached. `unsupported` means the document is beyond the live size limits or the source
+cannot serve it.
+
 ## Worker account stores
 
 The Postgres tables hold collection approvals, worker accounts, their enrollment
