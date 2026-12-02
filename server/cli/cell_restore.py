@@ -236,9 +236,8 @@ class Restore:
         if protocol.encode({k: row[k] for k in overlap}) != protocol.encode(
             {k: descriptor[k] for k in overlap}
         ):
-            raise cell_control.refused(
-                "restore registration or fingerprints changed: stop and rerun"
-            )
+            # A mismatch between the router's own answers is a definite refusal, as on a page.
+            raise NotRestored("restore registration or fingerprints changed: stop and rerun")
         await cell_control.paired(self.conn, row)
         if claim:
             self.claimed = await cell_control.claim(self.conn, self.operator, row)
@@ -355,15 +354,12 @@ class Restore:
             except protocol.SnapshotChanged:
                 first = await self.page(None, None)
                 # A verified page that names another configuration or identity is a definite
-                # refusal, as the same change on a 409 page is.
+                # refusal, as the same change on a 409 page is; passing proves the identity
+                # that check_descriptor accepted unchanged.
                 try:
                     protocol.compare(descriptor, first["descriptor"])
                 except protocol.SnapshotChanged:
                     pass
-                except ValueError as error:
-                    raise NotRestored(str(error)) from None
-                try:
-                    stores.check_descriptor(first["descriptor"], self.recorded)
                 except ValueError as error:
                     raise NotRestored(str(error)) from None
                 await self.budget.call(self.control(first["descriptor"]))

@@ -236,7 +236,9 @@ def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
     assert "outcome may be unknown" not in err
 
 
-def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None, connect=None):
+def _restore_through_control(
+    monkeypatch, operator, *, schema=None, migrate=None, connect=None, pages=None
+):
     """Run the real restore up to its control claim against `operator`'s answers."""
     from uuid import uuid4
 
@@ -259,9 +261,12 @@ def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None
     monkeypatch.setattr(ch, "get_client", lambda: object())
     for name in ("open", "check_stores"):
         monkeypatch.setattr(cell_restore.Restore, name, AsyncMock())
-    monkeypatch.setattr(
-        cell_restore.Restore, "page", AsyncMock(return_value={"descriptor": descriptor()})
+    page = (
+        AsyncMock(side_effect=pages)
+        if pages
+        else AsyncMock(return_value={"descriptor": descriptor()})
     )
+    monkeypatch.setattr(cell_restore.Restore, "page", page)
     monkeypatch.setattr(apg, "direct_refusals", AsyncMock(return_value=[]))
     monkeypatch.setattr(apg, "encoding_refusals", AsyncMock(return_value=[]))
     monkeypatch.setattr(apg, "take_lock", AsyncMock())
@@ -352,21 +357,55 @@ def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
     assert "not restored" not in err and "outcome may be unknown" not in err
 
 
-def test_a_configuration_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "restarted", [{**descriptor(), "bucket": "different"}, {**descriptor(), "placed": 2}]
+)
+def test_a_configuration_change_on_restart_reports_partly_restored(monkeypatch, capsys, restarted):
+    from server.cli import cell_restore_triggers
+
     def operator(request, row):
+        return httpx.Response(200, json=row)
+
+    rows = {"mode": "enforced", "own": None}
+    monkeypatch.setattr(stores, "nonces", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "copy", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "compare", AsyncMock(return_value=0))
+    monkeypatch.setattr(local, "state", AsyncMock(return_value=rows))
+    monkeypatch.setattr(cell_restore_triggers, "repair", AsyncMock())
+    pages = [
+        {"descriptor": descriptor()},
+        protocol.SnapshotChanged("directory placements changed during restore"),
+        {"descriptor": restarted},
+    ]
+    assert _restore_through_control(monkeypatch, operator, pages=pages) == 1
+    err = capsys.readouterr().err
+    assert (
+        "directory configuration or identity changed during restore; "
+        "metadata may be partly restored; rerun the same command after fixing the cause"
+    ) in err
+    assert "outcome may be unknown" not in err
+
+
+def test_a_registration_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):
+    calls = []
+
+    def operator(request, row):
+        calls.append(request.method)
+        if len(calls) > 2:  # the control read after the GET and the claim
+            row = {**row, "current_fp": cell.as_value({"deployment_id": "dep-other"})}
         return httpx.Response(200, json=row)
 
     async def finish(self, first):
         await self.budget.call(self.control(first["descriptor"]))
-        raise cell_restore.NotRestored("directory configuration or identity changed during restore")
 
     monkeypatch.setattr(stores, "nonces", AsyncMock())
     monkeypatch.setattr(cell_restore.Restore, "finish", finish)
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
+    assert calls == ["GET", "POST", "GET"]
     assert (
-        "directory configuration or identity changed during restore; "
-        "metadata may be partly restored; rerun the same command after fixing the cause"
+        "restore registration or fingerprints changed: stop and rerun; "
+        "metadata may be partly restored"
     ) in err
     assert "outcome may be unknown" not in err
 

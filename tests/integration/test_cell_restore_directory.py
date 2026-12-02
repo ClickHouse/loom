@@ -89,9 +89,8 @@ async def test_configuration_change_refuses_but_limit_change_does_not(stores):
         fp = copy.deepcopy(first["descriptor"]["current_fp"])
         fp["fields"]["public_host"] = "changed.example.test"
         await conn.execute("UPDATE loom_router.cells SET current_fp=$1 WHERE cell='first'", fp)
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(cell_restore.NotRestored, match="configuration or identity changed"):
         await cell_restore._page(ROUTER, "first", "dep-first", None, first["descriptor"], 5)
-    assert not isinstance(error.value, protocol.SnapshotChanged)
 
 
 async def test_maximum_org_names_have_a_bounded_progressing_page(stores):
@@ -619,7 +618,7 @@ async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkey
             ).run(ch)
         if failure in ("pair", "type"):  # refused before the claim request
             assert isinstance(caught.value, cell_restore.NotRestored)
-            assert isinstance(caught.value.__cause__, cell_control.Refused)
+            assert "registration or fingerprints changed" in str(caught.value)
         assert "migration" not in called and "nonces" not in called and ch.writes == []
         assert await conn.fetchval("SELECT row_to_json(s)::text FROM loom.cell_self s") == before
         assert await conn.fetchval("SELECT count(*) FROM loom.tenancy") == 0
