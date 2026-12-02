@@ -239,8 +239,6 @@ async def placement_capacity() -> dict[str, object]:
     """Fresh own-cell placement evidence for the authorized opt-in health answer."""
     import httpx
 
-    from server.clients._vendor import read_capped
-
     global _capacity_reading
     unknown: dict[str, object] = {
         "status": "unknown",
@@ -266,12 +264,12 @@ async def placement_capacity() -> dict[str, object]:
             ) as response:
                 if response.status_code != 200:
                     return unknown
-                raw = await read_capped(response, _CAPACITY_MAX_BYTES)
-            answer = (
-                _placement_evidence(decode_json(raw.decode()), name, deployment_id)
-                if raw is not None
-                else None
-            )
+                body = bytearray()
+                async for piece in response.aiter_bytes():
+                    body.extend(piece)
+                    if len(body) > _CAPACITY_MAX_BYTES:
+                        return unknown  # the rest is never read
+            answer = _placement_evidence(decode_json(body.decode()), name, deployment_id)
             return (
                 {"status": "known", "source": "router", **answer} if answer is not None else unknown
             )
