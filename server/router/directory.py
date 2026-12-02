@@ -132,14 +132,13 @@ class Cell:
 
     def holds(self, presented: str) -> bool:
         """Whether `presented` (a credential's SHA-256) is this cell's, current or next."""
-        hashes = (self.credential_sha256, self.credential_next_sha256)
-        return holds(presented, [h for h in hashes if h])
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
 
 
-def holds(presented: str, hashes: Iterable[str]) -> bool:
-    """Whether `presented` (a credential's SHA-256) is one of `hashes` (each set), in
-    constant time each."""
-    return any(hmac.compare_digest(presented, h) for h in hashes)
+def holds(presented: str, hashes: Iterable[str | None]) -> bool:
+    """Whether `presented` (a credential's SHA-256) is one of `hashes`, in constant time
+    each; an unset hash (no rotation pending) matches nothing."""
+    return any(h and hmac.compare_digest(presented, h) for h in hashes)
 
 
 class Refusal(RuntimeError):
@@ -356,8 +355,7 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
             timeout=_ADMINISTRATION_READ_S,
         )
         if row is None or not holds(
-            presented,
-            [value for value in (row["credential_sha256"], row["credential_next_sha256"]) if value],
+            presented, (row["credential_sha256"], row["credential_next_sha256"])
         ):
             return None
         cell_admin.ready_host(row)
@@ -961,8 +959,7 @@ class Capacity:
     observed_at: datetime
 
     def holds(self, presented: str) -> bool:
-        hashes = (self.credential_sha256, self.credential_next_sha256)
-        return holds(presented, [h for h in hashes if h])
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
 
 
 async def capacity(cell_name: str) -> Capacity | None:
