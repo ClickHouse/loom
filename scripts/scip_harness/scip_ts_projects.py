@@ -385,13 +385,21 @@ def write_plan(checkout: Path, targets: list[str], known: list[str] | None = Non
     runs, merge = plan_project_runs(checkout, targets, known)
     lines: list[str] = []
     index: list[str] = []
-    for i, run in enumerate(runs):
-        target = run.target
-        if run.drop_references:
-            generated = _write_without_references(run.config)
-            lines.append(f"config\t{generated}")
-            target = str(generated.relative_to(checkout))
-        index.append(f"index\t{i}\t{target}\t{int(run.own)}")
+    written: list[Path] = []
+    try:
+        for i, run in enumerate(runs):
+            target = run.target
+            if run.drop_references:
+                generated = _write_without_references(run.config)
+                written.append(generated)
+                lines.append(f"config\t{generated}")
+                target = str(generated.relative_to(checkout))
+            index.append(f"index\t{i}\t{target}\t{int(run.own)}")
+    except BaseException:
+        # The caller learns of a config only from the returned plan: remove those written so far.
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
     lines.extend(index)
     lines.extend(f"merge\t{i}\t{member}" for i, member in merge)
     return lines

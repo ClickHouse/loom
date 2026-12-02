@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_ts_projects.py"
 _SPEC = importlib.util.spec_from_file_location("scip_ts_projects", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
@@ -377,6 +379,26 @@ def test_plan_writes_a_config_that_extends_the_project_without_its_references(
     assert json.loads(build.read_text()) == {"extends": "./tsconfig.build.json"}
     assert f"index\t0\t{build.relative_to(tmp_path)}\t0" in lines
     assert len(generated) == 2  # a's build and spec configs; b has no references
+
+
+def test_a_plan_that_fails_midway_removes_the_configs_it_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    targets = _closure_tree(tmp_path)
+    real = _MOD._write_without_references
+    calls: list[Path] = []
+
+    def fail_on_the_second(config: Path) -> Path:
+        if calls:
+            raise OSError("read-only directory")
+        calls.append(real(config))
+        return calls[0]
+
+    monkeypatch.setattr(_MOD, "_write_without_references", fail_on_the_second)
+    with pytest.raises(OSError, match="read-only"):
+        write_plan(tmp_path, targets)
+    assert len(calls) == 1
+    assert list(tmp_path.glob("packages/*/.scip-norefs.*")) == []
 
 
 def test_plan_walks_a_solution_config_without_running_it(tmp_path: Path) -> None:
