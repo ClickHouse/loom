@@ -22,11 +22,12 @@ vi.mock("../api/knowledgeSources", async (load) => ({
 const LINK = "https://drive.google.com/file/d/selected-file/view";
 const OTHER = "https://docs.google.com/document/d/selected-doc/edit";
 const NS = { org: "acme", namespace: "col-team" };
-const connections = (connected = true, available = true) => ({
+const connections = (connected = true, available = true, stored = connected) => ({
   connections: [
     {
       kind: "gdrive" as const,
       connected,
+      stored,
       connect_available: available,
       account_email: connected ? "reader@example.com" : null,
       scopes: [],
@@ -412,6 +413,19 @@ describe("connected account to document source", () => {
     await act(async () => resolve(connections()));
     expect(refresh).toHaveFocus();
     expect(refresh).not.toHaveAttribute("aria-busy");
+  });
+
+  it("says a stored connection the server cannot use needs reconnecting", async () => {
+    vi.mocked(listConnections).mockResolvedValue(connections(false, true, true));
+    open();
+    expect(
+      await screen.findByText(
+        "Your Google Drive connection is stored but cannot be used now: reconnect it to continue.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: /^Manage Google Drive connection/ })).toBeInTheDocument();
+    expect(screen.queryByText(/After connecting, return to this tab/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
   });
 
   it("shows an actionable operator requirement without asking for OAuth app secrets", async () => {

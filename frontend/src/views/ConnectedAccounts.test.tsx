@@ -225,6 +225,29 @@ describe("Connected accounts", () => {
     expect(api.disconnectConnection).toHaveBeenCalledWith("acme", "gdrive", { signal: expect.any(AbortSignal) });
   });
 
+  it("offers only Disconnect for a stored connection whose provider is not configured", async () => {
+    vi.mocked(api.listConnections).mockResolvedValue({
+      connections: [
+        {
+          kind: "gdrive",
+          connected: false,
+          stored: true,
+          connect_available: false,
+          account_email: null,
+          scopes: [],
+          connect_url: "/settings/connected-accounts?kind=gdrive",
+        },
+      ],
+    });
+    render(<ConnectedAccounts />);
+    expect(
+      await screen.findByText("This connection is stored but cannot be used now. You can disconnect it."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reconnect Google Drive" })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect Google Drive" }));
+    expect(api.disconnectConnection).toHaveBeenCalledWith("acme", "gdrive", { signal: expect.any(AbortSignal) });
+  });
+
   it("starts no consent when the reconnect is not confirmed", async () => {
     vi.mocked(confirmAction).mockResolvedValue(false);
     render(<ConnectedAccounts />);
@@ -252,7 +275,8 @@ describe("Connected accounts", () => {
     await screen.findByRole("button", { name: "Disconnect Google Drive" });
     vi.mocked(api.listConnections).mockReturnValueOnce(new Promise(() => {}));
     await userEvent.click(screen.getByRole("button", { name: "Disconnect Google Drive" }));
-    expect(await screen.findAllByText("Not connected")).not.toHaveLength(0);
+    // Google Drive joins the two providers that were never connected.
+    await waitFor(() => expect(screen.getAllByText("Not connected", { exact: true })).toHaveLength(3));
     expect(screen.queryByText("Not usable")).not.toBeInTheDocument();
   });
 

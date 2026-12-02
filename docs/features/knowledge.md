@@ -157,10 +157,11 @@ dashboard to see its status. An account email appears only when the provider sup
 one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your document
 sources that use that connection and retire their imported copies, so add the sources
 again after reconnecting. A connection that is stored but cannot be used now shows as Not
-usable and offers both, since connecting again replaces it the same way. Connections
-belong to your signed-in account in the current organization, independently of the
-namespace selected in the dashboard. The deployment must have that provider's OAuth
-application configured; consent requires a personal primary sign-in session.
+usable and offers Disconnect, and Reconnect where the provider is configured, since
+connecting again replaces it the same way. Connections belong to your signed-in account
+in the current organization, independently of the namespace selected in the dashboard.
+The deployment must have that provider's OAuth application configured; consent requires a
+personal primary sign-in session.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the

@@ -185,7 +185,7 @@ describe("SourcesList", () => {
     expect(within(menu).getByText("Sign in again to use this.")).toBeInTheDocument();
   });
 
-  it("offers no Edit items on a shared source its namespace does not read", async () => {
+  it("offers only Retire on a shared source its namespace does not read", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -194,8 +194,11 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
     const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
-    expect(within(menu).getByRole("menuitem", { name: "Check" })).toBeInTheDocument();
-    expect(within(menu).queryByRole("menuitem", { name: "Edit items" })).not.toBeInTheDocument();
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Retire"]);
   });
 
   it("offers a writer no Add where the deployment turned self-service off", async () => {
