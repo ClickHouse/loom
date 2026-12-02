@@ -48,6 +48,7 @@ describe("SourceDetailsDialog", () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       credential_mode: "connected",
+      access: "mirrored",
       owned_by_caller: false,
       created_by: "",
       items: [],

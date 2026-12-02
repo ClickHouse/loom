@@ -58,6 +58,7 @@ const LISTED = {
       credential_mode: "shared",
       access: "namespace",
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"] },
+      items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
       created_by: "alice",
       created_at: "2026-01-01T00:00:00Z",
       sync: {

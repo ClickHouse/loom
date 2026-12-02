@@ -40,6 +40,7 @@ const SOURCES = vi.hoisted(() => [
     credential_mode: "shared",
     access: "namespace",
     config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs"] },
+    items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
     created_by: "maintainer@example.com",
     created_at: "2026-10-01T00:00:00Z",
     sync: {

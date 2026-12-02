@@ -127,7 +127,7 @@ describe("SourcesList", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
-      sources: [{ ...LISTED.sources[0]!, access: "namespace", items: [{ type: "folder", id: "f1" }] }],
+      sources: [{ ...LISTED.sources[0]!, items: [{ type: "folder", id: "f1" }] }],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
@@ -425,7 +425,7 @@ describe("SourcesList", () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
-      sources: [connectedSource("another-owner", "bob"), { ...LISTED.sources[0]!, credential_mode: "shared" }],
+      sources: [connectedSource("another-owner", "bob"), LISTED.sources[0]!],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
     expect(await screen.findByRole("button", { name: "another-owner" })).toBeInTheDocument();
