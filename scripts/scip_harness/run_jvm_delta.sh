@@ -137,6 +137,23 @@ command -v "$SCIP_JAVA" >/dev/null || {
 # Maven and scip-java run the repository's own build code. Strip the
 # uploader's environment down to what a JVM build needs — deployment
 # credentials (the writer token was only one of them) stay with the uploader.
+M2="$WORK/m2"
+mkdir -p "$M2"
+
+# In DELTA_OUT mode the in-server worker has already sandboxed the whole
+# harness (`run_harness`); nesting another sandbox there would fail. Upload
+# mode has no outer sandbox, so route each build through a repository job.
+run_build() {
+  local cwd=$1 work=$2
+  shift 2
+  if [[ -n "${DELTA_OUT:-}" ]]; then
+    (cd "$cwd" && "${BUILD_ENV[@]}" "$@")
+  else
+    "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
+      --cwd "$cwd" --checkout "$CHECKOUT" --writable "$WORK" --writable "$work" \
+      --m2 "$M2" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- "$@"
+  fi
+}
 BUILD_ENV=(
   env -i
   "PATH=$PATH"
@@ -268,9 +285,8 @@ fi
 jvm_files=$(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
-  if ! "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
-    --cwd "$CHECKOUT" --work "$WORK" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- \
-    "$MAVEN" -B -ntp install -DskipTests >"$WORK/mvn.log" 2>&1; then
+  if ! run_build "$CHECKOUT" "$WORK" "$MAVEN" -B -ntp install -DskipTests \
+    >"$WORK/mvn.log" 2>&1; then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
     ROOT_BUILD_OK=0
   fi
@@ -326,10 +342,9 @@ build_module() {
   # never sees the writer token. Exiting 0 without an index is a Scala-only
   # module's norm; a module with Java sources and no index is a failure.
   if ((n_java > 0)); then
-    if "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
-      --cwd "$CHECKOUT/$dir" --work "$work" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- \
-      "$SCIP_JAVA" index --build-tool=Maven --output "$work/mod.scip" \
-      >"$work/scip-java.log" 2>&1 && [[ -e "$work/mod.scip" ]]; then
+    if run_build "$CHECKOUT/$dir" "$work" "$SCIP_JAVA" index --build-tool=Maven \
+      --output "$work/mod.scip" >"$work/scip-java.log" 2>&1 \
+      && [[ -e "$work/mod.scip" ]]; then
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
         --sourceroot "$CHECKOUT" --out "$INDEX" --merge-from "$work/mod.scip" \
         --prefix "$prefix" >"$work/merge.log" 2>&1; then

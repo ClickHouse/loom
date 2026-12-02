@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Run one JVM build command as a repository job.
 
-The JVM harness executes the repository's own Maven build plugins, so the
-build is a repository job: `run_job` puts it inside the sandbox when the host
-has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and the host
-does not. The caller passes an already allowlisted environment (no writer
-token, no deployment credentials); this module never widens it.
+The upload-mode harness executes the repository's own Maven build plugins,
+so the build is a repository job: `run_job` puts it inside the sandbox when
+the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
+the host does not. The whole checkout is mounted writable so a module build
+can read its parent pom and sibling modules, with its `.git` read-only. The
+caller passes an already allowlisted environment (no writer token, no
+deployment credentials); this module never widens it. The worker path does
+not use this helper — `run_harness` already sandboxes the entire pass.
 
-    jvm_build.py --cwd DIR --work DIR --timeout SECONDS -- <command> [args...]
+    jvm_build.py --cwd DIR --checkout DIR --writable DIR --m2 DIR
+        --timeout SECONDS -- <command> [args...]
 """
 
 from __future__ import annotations
@@ -18,15 +22,22 @@ import os
 import sys
 from pathlib import Path
 
-# The repository job runs with the checkout as cwd, so the server package is
-# not on the default path. The helper lives in scripts/scip_harness/.
+# The repository job runs with the module directory as cwd, so the server
+# package is not on the default path. The helper lives in scripts/scip_harness/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--cwd", required=True, help="the module directory, mounted writable")
-    ap.add_argument("--work", required=True, help="the harness work dir, mounted writable")
+    ap.add_argument("--cwd", required=True, help="the module directory the build runs in")
+    ap.add_argument("--checkout", required=True, help="the whole checkout, mounted writable")
+    ap.add_argument(
+        "--writable",
+        action="append",
+        default=[],
+        help="another writable path (the harness work dir, a module's temp dir)",
+    )
+    ap.add_argument("--m2", required=True, help="the Maven local repository, shared by every build")
     ap.add_argument("--timeout", type=float, default=7200.0)
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()
@@ -54,13 +65,15 @@ def main() -> int:
         )
         return 2
 
-    cwd, work = Path(args.cwd), Path(args.work)
-    writable = [cwd, work]
-    readonly = [cwd / ".git", Path(__file__).resolve().parent]
-    # Maven writes its local repository and compiler output. Inside the
-    # sandbox HOME is a scratch dir, so point Maven at a writable path.
+    cwd, checkout = Path(args.cwd), Path(args.checkout)
+    writable = [checkout, *(Path(p) for p in args.writable)]
+    readonly = [checkout / ".git", Path(__file__).resolve().parent]
     env = dict(os.environ)
-    env["MAVEN_OPTS"] = (env.get("MAVEN_OPTS", "") + f" -Dmaven.repo.local={work / 'm2'}").strip()
+    # Every build in the pass shares one local repository: the root
+    # `mvn install` publishes sibling artifacts there for module builds to
+    # resolve. An operator's MAVEN_OPTS (the worker's per-entry cache) wins.
+    if "maven.repo.local" not in env.get("MAVEN_OPTS", ""):
+        env["MAVEN_OPTS"] = (env.get("MAVEN_OPTS", "") + f" -Dmaven.repo.local={args.m2}").strip()
     try:
         result = asyncio.run(
             run_job(
@@ -78,8 +91,10 @@ def main() -> int:
         print(f"jvm_build.py: {e}", file=sys.stderr)
         return 2
     if result.returncode != 0:
-        tail = result.stderr.decode("utf-8", "replace")[-2000:]
-        print(f"jvm_build.py: {argv[0]} failed: {tail}", file=sys.stderr)
+        # merge_stderr=True puts the merged stream on stdout; report both so
+        # the compiler diagnostic reaches the harness's log either way.
+        out = (result.stdout + b"\n" + result.stderr).decode("utf-8", "replace")[-2000:]
+        print(f"jvm_build.py: {argv[0]} failed: {out}", file=sys.stderr)
         return result.returncode
     return 0
 
