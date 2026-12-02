@@ -114,19 +114,22 @@ Save the worker configuration as `config.json`:
 (default 3, at most 10), and `custom_ca`, which switches the credential service
 TLS roots from the system store to `vault-ca.pem` (default `false`).
 
-A profile's `config` may lower these `limits`, each shown with its default and
-ceiling:
+A profile's `config` may set these `limits` up to the ceiling shown, each with
+its default first:
 
-- `timeout_seconds` (30, 120) and `request_seconds` (10, 30): the read and each
-  upstream request.
-- `max_pages` (8, 32) and `max_results` (100, 1000): `tools/list` discovery.
+- `timeout_seconds` (30, 120) and `request_seconds` (10, 30): the MCP session
+  and each upstream request. A read never runs longer than
+  `read_limits.timeout_seconds` (at most 30) or its grant.
+- `max_pages` (8, 32): `tools/list` discovery pages.
+- `max_results` (100, 1000): tools in discovery, per page and in total, content parts of a
+  `resources/read` reply, and approved resource IDs.
 - `max_content_bytes` (1,000,000, 4,000,000): the document text.
-- `max_wire_bytes` (4,000,000, 16,000,000): one upstream response.
+- `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
+  read. At the default, the 16 MiB budget above allows at most four concurrent
+  reads.
 - `max_requests` (64, 256): upstream HTTP requests per read, not counting the
   closing `DELETE`.
 
-`max_wire_bytes` times `read_limits.concurrent` must fit the worker's 16 MiB
-budget, so the default `max_wire_bytes` allows at most four concurrent reads.
 `data_policy` caps the parser: `max_nodes` (4096), `max_depth` (16),
 `max_items` (1000) and `max_string_bytes` (1,000,000), each also its ceiling.
 

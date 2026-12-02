@@ -535,6 +535,36 @@ async def test_stream_rejects_over_budget_or_compressed_data(
     assert source.closed
 
 
+class _MeasuredSource(_Source):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sizes: list[int] = []
+
+    async def respond(self, request: httpx.Request) -> httpx.Response:
+        response = await super().respond(request)
+        stream = response.stream
+        self.sizes.append(len(stream.content) if isinstance(stream, _Body) else 0)
+        return response
+
+
+@pytest.mark.asyncio
+async def test_wire_budget_counts_every_response_of_a_read(pin: list[str]) -> None:
+    measured = _MeasuredSource()
+    async with _client(measured, approved_resource_ids=(_DOCUMENT,)) as client:
+        await client.read(_DOCUMENT)
+    total = sum(measured.sizes)
+    assert max(measured.sizes) < total - 1
+    for budget, refused in ((total - 1, True), (total, False)):
+        source = _Source()
+        limits = MCPLimits(max_wire_bytes=budget)
+        async with _client(source, approved_resource_ids=(_DOCUMENT,), limits=limits) as client:
+            if refused:
+                with pytest.raises(MCPSourceError, match="^MCP source limit$"):
+                    await client.read(_DOCUMENT)
+            else:
+                await client.read(_DOCUMENT)
+
+
 @pytest.mark.asyncio
 async def test_revalidation_refusal_prevents_more_requests(pin: list[str]) -> None:
     source = _Source()
