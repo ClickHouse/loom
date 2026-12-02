@@ -43,7 +43,8 @@ class _Client:
 
 @pytest.fixture
 def reader(monkeypatch: pytest.MonkeyPatch) -> _MCPReader:
-    _Client.reads = []
+    monkeypatch.setattr(_Client, "reads", [])
+    monkeypatch.setattr(_Client, "item", _Client.item)
     monkeypatch.setattr(direct_backend, "MCPSourceClient", _Client)
     profile = ApprovedProfile(
         MCPSourceConfig(_ENDPOINT, bearer_audience=_ENDPOINT),
@@ -88,10 +89,7 @@ async def test_an_approved_origin_becomes_the_citation_link(reader: _MCPReader) 
 )
 async def test_any_other_origin_reads_without_a_link(reader: _MCPReader, uri: str) -> None:
     _Client.item = MCPEvidence(_DOC, uri, "Title", "text")
-    try:
-        document = await _read(reader)
-    finally:
-        _Client.item = MCPEvidence(_DOC, "https://docs.example.test/page", "Title", "text")
+    document = await _read(reader)
     assert document.source_link is None and document.text == "text"
 
 
@@ -102,11 +100,8 @@ async def test_a_reply_that_echoes_the_credential_is_unsupported(
 ) -> None:
     base = {"resource_id": _DOC, "uri": "https://docs.example.test/page", "title": "Title"}
     _Client.item = MCPEvidence(**{**base, "text": "text", field: f"leak {_TOKEN}"})
-    try:
-        with pytest.raises(ReadFailure, match="^unsupported$"):
-            await _read(reader)
-    finally:
-        _Client.item = MCPEvidence(_DOC, "https://docs.example.test/page", "Title", "text")
+    with pytest.raises(ReadFailure, match="^unsupported$"):
+        await _read(reader)
 
 
 @pytest.mark.asyncio
@@ -115,4 +110,24 @@ async def test_a_resource_id_holding_the_credential_reaches_no_upstream(
 ) -> None:
     with pytest.raises(ReadFailure, match="^denied$"):
         await _read(reader, f"urn:fixture:{_TOKEN}")
+    assert _Client.reads == []
+
+
+@pytest.mark.asyncio
+async def test_an_anonymous_record_on_a_bearer_profile_reaches_no_upstream(
+    reader: _MCPReader,
+) -> None:
+    anonymous = reader.record.model_copy(
+        update={"auth": "anonymous", "audience": None, "token": None, "expires_at": None}
+    )
+    with pytest.raises(ReadFailure, match="^denied$"):
+        await _read(_MCPReader(anonymous, reader.profile))
+    assert _Client.reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_token_for_another_audience_reaches_no_upstream(reader: _MCPReader) -> None:
+    elsewhere = reader.record.model_copy(update={"audience": "https://other.example.test/mcp"})
+    with pytest.raises(ReadFailure, match="^denied$"):
+        await _read(_MCPReader(elsewhere, reader.profile))
     assert _Client.reads == []

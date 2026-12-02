@@ -98,6 +98,32 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ReadFailure, "^denied$"):
             await store.get(self.binding.connection_id)
 
+    async def test_an_anonymous_record_with_bearer_fields_is_denied(self) -> None:
+        anonymous = {k: v for k, v in self.record.items() if k not in {"audience", "token"}}
+        anonymous = {**anonymous, "auth": "anonymous"}
+        anonymous.pop("expires_at")
+        for extra in (
+            {"token": "synthetic"},
+            {"audience": "https://a.example.test"},
+            {"expires_at": 9},
+        ):
+            with self.subTest(extra=extra):
+                self.record = {**anonymous, **extra}
+                store = self._store()
+                self.addAsyncCleanup(store.aclose)
+                with self.assertRaisesRegex(ReadFailure, "^denied$"):
+                    await store.get(self.binding.connection_id)
+
+    async def test_a_bearer_record_without_its_token_or_audience_reconnects(self) -> None:
+        complete = self.record
+        for missing in ("token", "audience"):
+            with self.subTest(missing=missing):
+                self.record = {k: v for k, v in complete.items() if k != missing}
+                store = self._store()
+                self.addAsyncCleanup(store.aclose)
+                with self.assertRaisesRegex(ReadFailure, "^reconnect$"):
+                    await store.get(self.binding.connection_id)
+
     async def test_a_version_due_for_automatic_deletion_is_still_live(self) -> None:
         self.metadata = {**self.metadata, "deletion_time": "2999-01-01T00:00:00.123456789Z"}
         store = self._store()

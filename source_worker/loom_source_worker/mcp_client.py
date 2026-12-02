@@ -1094,7 +1094,7 @@ class MCPSourceClient:
         # Discovery and the mapped call share one terminal transport result.
         epoch = await self._discover(session, mapping)
         arguments = dict(mapping.fixed_arguments)
-        arguments[mapping.argument_name] = _string(value, 4096)
+        arguments[mapping.argument_name] = value  # checked by read()
         _validate(mapping.input_schema, arguments, 32_768, self._config.data_policy)
         # Methods run one at a time (see the class), so one dispatch window is open at most.
         self._check_state(require_session=True)

@@ -69,16 +69,25 @@ def test_a_printed_profile_digest_is_the_one_the_worker_accepts(config):
             return object()
 
     backend = DirectBackend(Store(), _parse_settings(raw).profiles)
-    accepted = ReadBinding.model_construct(
-        org="tenant", connection_id=uuid4(), profile_digest=digest
-    )
-    _, profile = asyncio.run(backend._resolve(accepted))
-    assert profile.digest == digest
-    other = ReadBinding.model_construct(
-        org="tenant", connection_id=uuid4(), profile_digest="0" * 64
-    )
+
+    def binding(profile_digest: str) -> ReadBinding:
+        return ReadBinding(
+            worker_id=uuid4(),
+            org="tenant",
+            namespace="team",
+            source_id=uuid4(),
+            selection_generation=1,
+            requester="alice",
+            connection_id=uuid4(),
+            connection_generation=1,
+            profile_digest=profile_digest,
+            resource_id="urn:fixture:doc",
+        )
+
+    reader = asyncio.run(backend.resolve(binding(digest)))
+    assert reader.profile.digest == digest  # type: ignore[attr-defined]
     with pytest.raises(ReadFailure, match="denied"):
-        asyncio.run(backend._resolve(other))
+        asyncio.run(backend.resolve(binding("0" * 64)))
     with pytest.raises(StartupError, match="^invalid worker configuration$"):
         profile_digests(b"{}")
 
