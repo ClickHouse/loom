@@ -142,8 +142,21 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
                     await channel.run(self.scope, require_current=self._authorized)
 
-    async def test_a_status_the_table_omits_fails_closed_by_class(self) -> None:
-        for status, reason in ((500, "unavailable"), (502, "unavailable"), (400, "denied")):
+    async def test_each_worker_status_keeps_its_own_outcome(self) -> None:
+        # A server error the table does not name reads as unavailable; any other as denied.
+        cases = (
+            (401, "denied"),
+            (403, "denied"),
+            (409, "reconnect"),
+            (422, "unsupported"),
+            (429, "overloaded"),
+            (503, "unavailable"),
+            (504, "timeout"),
+            (500, "unavailable"),
+            (502, "unavailable"),
+            (400, "denied"),
+        )
+        for status, reason in cases:
             with self.subTest(status=status):
                 transport = httpx.MockTransport(lambda request, s=status: httpx.Response(s))
                 with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):

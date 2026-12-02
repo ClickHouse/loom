@@ -40,7 +40,6 @@ _STATUSES: dict[int, WorkerFailure] = {
     409: "reconnect",
     422: "unsupported",
     429: "overloaded",
-    503: "unavailable",
     504: "timeout",
 }
 

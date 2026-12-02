@@ -139,8 +139,8 @@ has no current access to the selected resource, or the request is not one this b
 serves. `reconnect` means the caller's upstream connection must be authorized again.
 `overloaded` means live read capacity is full, and `timeout` means the read deadline
 passed; both may be retried. `unavailable` means the worker or the source cannot be
-reached. `unsupported` means the document is beyond the live size limits or the source
-cannot serve it.
+reached or failed to answer. `unsupported` means the document is beyond the live size
+limits or the source cannot serve it.
 
 ## Worker account stores
 
