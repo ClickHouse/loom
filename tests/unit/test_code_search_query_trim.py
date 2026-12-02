@@ -244,9 +244,27 @@ def test_prose_reads_a_block_opener_only_at_a_line_start() -> None:
         assert qt.prose(f"{mention} not rendered\nby the widget") == (
             f"{mention} not rendered by the widget"
         )
-    # at a line start, indented by up to three spaces, it opens a block
+    # at a line start, indented or not, it opens a block
     assert qt.prose("the title\n   <!-- zz_note -->\n{{{\nzz_a\n}}}\nthe rest") == (
         "the title the rest"
+    )
+
+
+def test_prose_drops_a_block_and_a_prompt_indented_under_a_list_item() -> None:
+    # a fence indented as the item's text is, by more than three spaces too
+    steps = "- run the script:\n    ```python\n    zz_call(zz_arg)\n    ```\n- see the error"
+    assert qt.prose(steps) == "- run the script: - see the error"
+    assert qt.prose("1. expand:\n    <details>\n    zz_versions\n    </details>\n2. read") == (
+        "1. expand: 2. read"
+    )
+    # a run deeper than the opener's indent is the block's own text and does not close it
+    nested = "- the file:\n  ```\n  zz_a\n        ```\n  zz_b\n  ```\n- the rest"
+    assert qt.prose(nested) == "- the file: - the rest"
+    # a prompt line and its continuation, under an item and under a sentence
+    session = "- in a shell:\n  >>> zz_call(\n  ...     zz_arg)\n  3\n- see the error"
+    assert qt.prose(session) == "- in a shell: 3 - see the error"
+    assert qt.prose("I ran:\n  >>> zz_call()\n  ValueError\nand it failed") == (
+        "I ran: ValueError and it failed"
     )
 
 

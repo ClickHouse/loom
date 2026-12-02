@@ -126,6 +126,8 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("query_trim.prose unclosed details", query_trim.prose, "", "<details>\n"),
     ("query_trim.prose unclosed wiki blocks", query_trim.prose, "", "{{{\n"),
     ("query_trim.prose unclosed comments", query_trim.prose, "", "<!--\n"),
+    ("query_trim.prose indented fence runs", query_trim.prose, "  ````\n", "      ```\n"),
+    ("query_trim.prose indented prompt lines", query_trim.prose, "", "  >>> a\n  ... a\n"),
     ("similar.TRACE_SYMBOL_RE", _finditer(similar, "TRACE_SYMBOL_RE"), "", "a_"),
     ("similar.TRACE_FILELINE_RE", _finditer(similar, "TRACE_FILELINE_RE"), "", "a/"),
     ("similar._TRACE_LINE_RE words", _match(similar, "_TRACE_LINE_RE"), "", "a::a"),

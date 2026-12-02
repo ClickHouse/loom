@@ -82,26 +82,28 @@ _QUALIFIED_RE = re.compile(
 # commit / fiddle hash (letters a–f with at least one digit, 4+ chars).
 _NOISE_RE = re.compile(r"^(?:[0-9]+|(?=.*[0-9])[0-9a-f]{4,})$")
 # What a report pastes beside its prose: a fenced block, a `{{{ }}}` block, a
-# `<details>` block and an HTML comment, each opened at the start of a line. Inside a
+# `<details>` block and an HTML comment, each opened at the start of a line, at any
+# indent: under a list item the block is indented as the item's text is. Inside a
 # line the same characters are a mention ("the <details> element is not rendered") or
 # inline code. A fence is a run of three or more backticks with no other backtick on
-# its line, or three tildes, and it closes at a line that starts with the same run: a
-# longer run of tildes is a reStructuredText underline, and a run with text and a
-# backtick after it is inline code. A block with no close runs to the end of the text
-# (a text cut inside one), which also keeps the scan to one pass.
+# its line, or three tildes, and it closes at a line that starts with the same run, no
+# more than three columns past the opener's indent or the margin: a deeper run is the
+# block's own text, a longer run of tildes is a reStructuredText underline, and a run
+# with text and a backtick after it is inline code. A block with no close runs to the
+# end of the text (a text cut inside one), which also keeps the scan to one pass.
 _PASTED_BLOCK_RE = re.compile(
-    r"^[ \t]{0,3}(?:"
-    r"(`{3,}(?=[^`\n]*$)|~~~(?!~)).*?(?:^[ \t]{0,3}\1|\Z)"
+    r"^([ \t]*+)(?:"
+    r"(`{3,}(?=[^`\n]*$)|~~~(?!~)).*?(?:^(?:\1)?[ \t]{0,3}\2|\Z)"
     r"|\{\{\{.*?(?:\}\}\}|\Z)"
     r"|<details\b.*?(?:</details>|\Z)"
     r"|<!--.*?(?:-->|\Z)"
     r")",
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
 )
-# An interpreter prompt line, the line that continues its statement, and a task-list
-# line.
-_PROMPT_LINE_RE = re.compile(r">>>(?:[ \t]|$)")
-_PROMPT_MORE_RE = re.compile(r"\.\.\.(?:[ \t]|$)")
+# An interpreter prompt line and the line that continues its statement, at any indent
+# (a session pasted under a list item), and a task-list line.
+_PROMPT_LINE_RE = re.compile(r"[ \t]*+>>>(?:[ \t]|$)")
+_PROMPT_MORE_RE = re.compile(r"[ \t]*+\.\.\.(?:[ \t]|$)")
 _TASK_LINE_RE = re.compile(r"\s*[-*] \[[ xX]\]")
 # A quote line one or two levels deep. In a text that holds one, a `>>>` line is a
 # quote three levels deep and not a prompt.
