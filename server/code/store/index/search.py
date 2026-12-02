@@ -278,9 +278,11 @@ class SearchMixin(CodeRepoBase):
         from server.core.vectors.code_tables import code_vector_table
 
         table = code_vector_table(model)
+        # The aggregate's alias must not share the column's name: the WHERE would then read
+        # the aggregate, which ClickHouse refuses (ILLEGAL_AGGREGATION).
         docs = await self._ch.query_all(
             """
-            SELECT symbol_id, any(doc_comment) AS doc_comment
+            SELECT symbol_id, any(doc_comment) AS doc
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
@@ -291,7 +293,7 @@ class SearchMixin(CodeRepoBase):
             """,
             {"org": org, "ns": ns, "limit": documented},
         )
-        doc_of = {str(r["symbol_id"]): str(r["doc_comment"]) for r in docs}
+        doc_of = {str(r["symbol_id"]): str(r["doc"]) for r in docs}
         chunk_filter = f"""
             FROM {table} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}

@@ -273,7 +273,7 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
 
     text = "a/x.py · a\nf()\n---\ndef f():\n    pass\n"
     ch = RecordingCH()
-    ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "doc_comment": "Sum each row."}])
+    ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "doc": "Sum each row."}])
     ch.on("symbol_ids[1] IN", [{"path": "a/x.py", "context_text": text, "symbol_id": "s1"}])
     ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
     units, pool = await CodeRepo(ch).calibration_units("org", "ns", "m", documented=10, pool=7)
