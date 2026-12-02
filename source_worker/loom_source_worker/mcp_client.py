@@ -1110,7 +1110,6 @@ class MCPSourceClient:
         self._check_state(require_session=True)
         self._tool_dispatch_epoch = epoch
         try:
-            self._check_tool_dispatch()
             # Public SDK RPC path lets independent data bounds precede schema validation.
             result = await session.send_request(
                 types.ClientRequest(

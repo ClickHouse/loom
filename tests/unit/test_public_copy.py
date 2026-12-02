@@ -174,6 +174,7 @@ SCAN_DIRS = (
     "deploy",
     "skills",
     "examples",
+    "source_worker",
     ".github",
     ".claude-plugin",
     ".agents/plugins",

@@ -115,13 +115,14 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
         store = self._store()
         self.addAsyncCleanup(store.aclose)
         past = "2000-01-01T00:00:00.000000000Z"
-        # A mismatched version is denied; a deleted one reconnects, as Vault's 404 does.
+        # A mismatched version is denied; a deleted one reconnects, as Vault's 404 does;
+        # an unreadable deletion time is a backend fault.
         for metadata_patch, expected in (
             ({"version": 3}, "denied"),
             ({"destroyed": True}, "reconnect"),
             ({"deletion_time": past}, "reconnect"),
-            ({"deletion_time": "not a time"}, "reconnect"),
-            ({"deletion_time": "2999-01-01T00:00:00.123456789"}, "reconnect"),
+            ({"deletion_time": "not a time"}, "unavailable"),
+            ({"deletion_time": "2999-01-01T00:00:00.123456789"}, "unavailable"),
         ):
             original = self.metadata
             self.metadata = {**original, **metadata_patch}

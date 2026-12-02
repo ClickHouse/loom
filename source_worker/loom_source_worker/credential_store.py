@@ -56,14 +56,17 @@ class _Reply(BaseModel):
 
 def _deleted(deletion_time: str) -> bool:
     """Whether a KV v2 version's deletion time has passed. Automatic version deletion
-    gives every live version a future time; an unreadable one counts as deleted."""
+    gives every live version a future time. A time without a zone, or one that cannot be
+    read, is a malformed backend reply and answers unavailable."""
     if not deletion_time:
         return False
     try:
         when = datetime.fromisoformat(deletion_time)
     except ValueError:
-        return True
-    return when.tzinfo is None or when.timestamp() <= time.time()
+        raise ReadFailure("unavailable") from None
+    if when.tzinfo is None:
+        raise ReadFailure("unavailable")
+    return when.timestamp() <= time.time()
 
 
 class VaultCredentialStore:
