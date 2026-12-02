@@ -155,10 +155,15 @@ def _plane_default(op: Operation, org: str | None) -> str:
         return ""
 
 
+def org_for_op(op_name: str, org: Any, auth: AuthInfo | None) -> str | None:
+    """The org a call to the op named `op_name` acts in: the request's, else the op's
+    plane default (code.* / tracker.*), else the verified token's own single org."""
+    return present(org) or present(plane_org_for(op_name)) or _token_org(auth)
+
+
 def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
-    """The org a call acts in: the request's, else the op's plane default
-    (code.* / tracker.*), else the verified token's own single org."""
-    return present(org) or present(plane_org_for(op.name)) or _token_org(auth)
+    """`org_for_op` of `op`."""
+    return org_for_op(op.name, org, auth)
 
 
 def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:

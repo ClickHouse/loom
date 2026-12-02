@@ -682,3 +682,46 @@ def test_the_history_reads_keep_the_entries_on_their_own_clone(
     monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
     assert _history_siblings(monkeypatch, op, "code-x") == ["code-x", "code-x-26-2", "code-x-26-3"]
     assert _history_siblings(monkeypatch, op, "code-x-26-1") == ["code-x-26-1"]
+
+
+def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A code call that names no org acts in the code plane's, not the token's: the
+    branch resolves there and the namespace it names is read there, on HTTP (the
+    resolver the transport calls) and on the MCP screen."""
+    from server.transport import mcp_auth
+
+    plane = "plane"
+    entries = [
+        *ENTRIES,
+        _entry("code-pl-26-7", "Acme/pl", "26.7", org=plane, git_dir="/p/pl"),
+        _entry("code-pl", "Acme/pl", "master", org=plane, git_dir="/p/pl"),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
+    monkeypatch.setattr(settings, "code_org", plane)
+    reads: list[tuple[str, str]] = []
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        reads.append((org, ns))
+        return True, False
+
+    monkeypatch.setattr(gates, "may_read", may_read, raising=False)
+
+    op = OPERATIONS_BY_NAME["code.search"]
+    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _Auth()))  # type: ignore[arg-type]
+    http_reads = list(reads)
+    reads.clear()
+
+    args = {"namespace": "pl@26.7", "query": "q"}
+    req = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"name": "loom_code_search", "arguments": args},
+    }
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert http["namespace"] == args["namespace"] == "code-pl-26-7"
+    # the screen then reads the namespace it resolved to: in that org too, never the token's
+    assert reads[: len(http_reads)] == http_reads and reads[-1] == (plane, "code-pl-26-7")
+    assert {org for org, _ in reads} == {plane}

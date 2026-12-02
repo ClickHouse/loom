@@ -462,6 +462,7 @@ async def _branch_namespace(
     args: dict[str, Any],
     auth: AuthInfo,
     target_org: str,
+    org: str,
     req_ns: str,
     consumer: str,
 ) -> str | dict[str, Any] | None:
@@ -469,17 +470,18 @@ async def _branch_namespace(
     `gates.with_branch_name` reads it on every transport): the namespace of that
     branch, written into `args`; the UNKNOWN_BRANCH result, ledgered, for a branch the
     caller cannot read; the refusal of the name given, ledgered as the server's, when
-    a read check could not run; None for any other name."""
+    a read check could not run; None for any other name. `org` is the one the branch
+    resolves in, `gates.org_for_op`'s, as on HTTP."""
     from server.transport import namespace_resolve as nr
 
     if "@" not in req_ns or not str(tool_name or "").startswith("loom_code_"):
         return None
 
     async def readable(ns: str) -> tuple[bool, bool]:
-        return await _may_read(auth, target_org, ns)
+        return await _may_read(auth, org, ns)
 
     try:
-        to = await nr.resolve_branch(target_org, req_ns.strip(), readable)
+        to = await nr.resolve_branch(org, req_ns.strip(), readable)
     except UnknownBranchError as e:
         from server.transport.mcp_refusals import refusal_result
 
@@ -509,11 +511,19 @@ async def _screen_namespace(
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
     the refusal, ledgered."""
-    branch = await _branch_namespace(req, tool_name, args, auth, target_org, req_ns, consumer)
+    from server.transport import gates
+
+    # A code call that omits `org` acts in the code plane's, as on HTTP: the org its
+    # branch resolves in and the namespace it names is then read in.
+    branch_org = gates.org_for_op("code.", args.get("org"), auth) or target_org
+    branch = await _branch_namespace(
+        req, tool_name, args, auth, target_org, branch_org, req_ns, consumer
+    )
     if isinstance(branch, dict):
         return branch  # UNKNOWN_BRANCH
+    read_org = branch_org if branch else target_org
     req_ns = branch or req_ns
-    allowed, given_unverified = await _may_read(auth, target_org, req_ns)
+    allowed, given_unverified = await _may_read(auth, read_org, req_ns)
     if not allowed:
         # A code/tracker tool's `namespace` that is not a namespace resolves
         # to one or says so — never the claim text meant for a real refusal.
