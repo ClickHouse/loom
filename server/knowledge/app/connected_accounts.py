@@ -407,6 +407,13 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
 _WORKER_HISTORY_HELD = "an owner has worker source history; erasure needs worker-aware cleanup"
 
 
+class WorkerHistoryHeld(PreconditionFailedError):
+    """An owner erasure held back for source worker history this build cannot erase."""
+
+    def __init__(self) -> None:
+        super().__init__(_WORKER_HISTORY_HELD)
+
+
 async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None:
     from server.erasure.app.connected_accounts import require_erased, require_sources_erased
     from server.knowledge.app import sources as source_ops
@@ -423,7 +430,7 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
         # Owner erasure deletes native rows only; this build cannot erase a worker row,
         # so the owner's worker history, in any namespace, refuses erasure until it can.
         if await source_store.worker_history_exists(owner=(account.org, account.subject)):
-            raise PreconditionFailedError(_WORKER_HISTORY_HELD)
+            raise WorkerHistoryHeld()
         for namespace in await source_store.connected_owner_namespaces(
             account.org, account.subject, account.kind
         ):
@@ -583,7 +590,7 @@ async def _erase_stopped_owners(
                     continue
                 try:
                     await _erase_locked(current, keep_marker=False)
-                except PreconditionFailedError:
+                except WorkerHistoryHeld:
                     # Worker history written since the listing: hold it too.
                     held.add(owner)
                 except ValidationError as e:
@@ -594,7 +601,7 @@ async def _erase_stopped_owners(
     listed = {(account.org, account.subject) for account in found}
     stopped_owners = {(account.org, account.subject) for account in stopped_accounts}
     if any(owner in stopped_owners or owner not in listed for owner in held):
-        raise PreconditionFailedError(_WORKER_HISTORY_HELD)
+        raise WorkerHistoryHeld()
     if refused is not None:
         raise refused
 
