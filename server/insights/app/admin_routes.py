@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
+from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
@@ -778,7 +779,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:
-        log.exception("prompt eval: Langfuse read failed for %s", tag)
+        log.exception("prompt eval: Langfuse read failed for %s", log_value(tag))
         raise HTTPException(
             status_code=502,
             detail={

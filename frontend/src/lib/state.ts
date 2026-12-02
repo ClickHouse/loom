@@ -359,7 +359,7 @@ export interface AdminBadges {
   newAgents: number;
 }
 
-interface AppState {
+export interface AppState {
   authed: boolean;
   whoami: WhoAmI | null;
   identity: Identity | null;

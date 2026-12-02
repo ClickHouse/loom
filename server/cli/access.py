@@ -17,6 +17,7 @@ from typing import Any
 
 from server.cli._ch import OrgFree, reads, revokes, run_connected, writes
 from server.cli._client import token_path
+from server.core import principals
 from server.core.pg import AuthorityMismatch
 from server.core.retirement import unfinished
 
@@ -566,7 +567,7 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         return 2
     subject = (args.subject or "").strip()
     end_user_org = org_of_end_user_revocation(subject)
-    problem = subject_revocation.refusal(subject) if args.subject is not None else None
+    problem = principals.revocation_refusal(subject) if args.subject is not None else None
     if problem:
         print(f"  ✗ {problem}", file=sys.stderr)
         return 2

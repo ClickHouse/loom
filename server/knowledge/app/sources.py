@@ -1,13 +1,15 @@
-"""knowledge.source.* — the document sources a namespace's admins register for
-Loom to pull from.
+"""knowledge.source.* — the document sources a namespace's admins, or its writers
+from their own connected accounts, register for Loom to pull from.
 
 Every op is addressed by the namespace the source's documents live in, so the
-transport's namespace gate decides who may call:
-readers list and inspect and parse links, the namespace's admins add, update,
-check, rotate, remove and ask for a sync. The credential is sealed at rest under
-its own purpose (one for a source a build without items can read, another for the
-rest, see `store`), held in memory only for a probe, and never returned or
-audited.
+transport's namespace gate decides who may call: readers list and inspect and parse
+links, and writers add, update, check, remove and ask for a sync. A shared source also
+needs the namespace's admin for each of those. A connected source needs its owner, or
+that admin for check, sync and remove; only an admin rotates. A crawl source needs, for
+every op but list and inspect, a namespace admin who is also an org admin (see
+`crawl_sources`). The credential is sealed at rest under its own purpose (one for a
+source a build without items can read, another for the rest, see `store`), held in
+memory only for a probe, and never returned or audited.
 
 Nothing here fetches documents: the sync worker does, outside the request path
 (`server.knowledge.app.source_sync`). `sync_now` records what the worker should do
@@ -412,26 +414,60 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
 
 
-async def _details_allowed(src: KnowledgeSource) -> bool:
+class _Caller:
+    """The caller's canonical (org, subject), read at most once per request, inside private
+    work, and only once a connected source needs it."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._owner: tuple[str, str] | None = None
+
+    async def owner(self) -> tuple[str, str] | None:
+        if not self._read:
+            self._read = True
+            from server.knowledge.app import connected_accounts as accounts
+
+            with private_work():
+                try:
+                    self._owner = await accounts.own_subject(current_auth())
+                except Exception:  # noqa: BLE001 — an unverifiable caller owns nothing
+                    self._owner = None
+        return self._owner
+
+
+async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, bool]:
+    """(owned, details) for the caller. `owned`: the caller is a connected source's canonical
+    owner. `details`: its private details may be shown, which also needs the account's
+    standing; a shared source's details are the namespace's, and a crawl source's a
+    current operator's (`crawl_sources.require_operator`); a crawl source is never owned."""
     if src.credential_mode == "shared":
-        return True
+        return False, True
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator
+
+        with private_work():
+            try:
+                # Deciding what a listing shows keeps the org's grant caches.
+                await require_operator(src, fresh=False)
+                return False, True
+            except Exception:  # noqa: BLE001 — unverifiable crawl selectors remain private
+                return False, False
     if src.credential_mode != "connected" or not request_work.mark_mirrored():
-        return False
+        return False, False
+    if await caller.owner() != (src.org, src.owner_subject):
+        return False, False
     from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import connected_accounts as account_store
 
     with private_work():
         try:
-            org, owner = await accounts.own_subject(current_auth())
-            if org != src.org or owner != src.owner_subject:
-                return False
-            account = await account_store.get(org, owner, src.kind)
+            account = await account_store.get(src.org, src.owner_subject, src.kind)
             if account is None:
-                return False
+                return True, False
             await accounts._source_standing(src, account)
-            return True
+            return True, True
         except Exception:  # noqa: BLE001 — unverifiable personal-source details stay private
-            return False
+            return True, False
 
 
 async def handle_knowledge_source_list(
@@ -441,8 +477,9 @@ async def handle_knowledge_source_list(
     found = await store.list_sources(input.org, input.namespace)
     states = await store.read_states(input.org, input.namespace, [s.name for s in found])
     entries = []
+    caller = _Caller()
     for s in found:
-        details = await _details_allowed(s)
+        owned, details = await _source_access(s, caller)
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -450,6 +487,8 @@ async def handle_knowledge_source_list(
                 credential_mode=s.credential_mode,
                 access=s.access,
                 owner_subject=s.owner_subject if details else "",
+                crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
+                owned_by_caller=owned,
                 items=s.items if details else [],
                 include=_answered_include(s) if details else [],
                 config=(domain.id_list_config(s) or {}) if details else {},
@@ -473,13 +512,15 @@ async def handle_knowledge_source_inspect(
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         states = await store.read_states(src.org, src.namespace, [src.name])
-        details = await _details_allowed(src)
+        owned, details = await _source_access(src, _Caller())
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=src.kind,
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=src.owner_subject if details else "",
+            crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
+            owned_by_caller=owned,
             items=src.items if details else [],
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},
@@ -528,6 +569,12 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     _require_kind(kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
+    if input.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import add as add_crawl
+
+        return await add_crawl(input, name=name, kind=kind, config=config, items=items)
+    if input.crawl_options is not None:
+        raise BadConfigError("crawl_options requires crawl credential mode")
     if input.credential_mode == "connected":
         from server.knowledge.app.connected_sources import add
 
@@ -604,7 +651,11 @@ async def sources_lease(
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
     async with leases.holding(
-        _sources_lease_name(org, namespace), ttl_s=60.0, wait_s=wait_s, ch=ch
+        _sources_lease_name(org, namespace),
+        ttl_s=60.0,
+        wait_s=wait_s,
+        ch=ch,
+        settle_writes=True,
     ) as held:
         if not held:
             raise OverloadedError(
@@ -683,6 +734,10 @@ async def handle_knowledge_source_check(
     input: KnowledgeSourceCheckInput,
 ) -> KnowledgeSourceCheckOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import check
+
+        return await check(src)
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import check
 
@@ -734,6 +789,10 @@ async def handle_knowledge_source_rotate(
 ) -> KnowledgeSourceRotateOutput:
     _require_self_service()
     src = await _source_or_404(input.org, input.namespace, input.name)
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import rotate
+
+        return await rotate(src, input.credential)
     _require_served(src)
     _require_supported_recording_provider(src)
     if not input.credential.strip():
@@ -773,6 +832,12 @@ async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import update
+
+        return await update(src, input)
+    if input.crawl_options is not None:
+        raise BadConfigError("crawl_options requires crawl credential mode")
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import update
 
@@ -1039,6 +1104,10 @@ async def handle_knowledge_source_remove(
                 from server.knowledge.app.connected_sources import require_operator
 
                 await require_operator(src)
+            elif src.credential_mode == "crawl":
+                from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+                await crawl_operator(src)
             elif not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
                 raise AuthInsufficientError(
                     "a namespace administrator is required for a shared source"
@@ -1055,13 +1124,7 @@ async def handle_knowledge_source_remove(
         pending_delete = input.delete_documents
         if src.access == domain.MIRRORED_ACCESS:
             pending_delete = await _queue_retirement(src)
-        retired = dataclasses.replace(
-            src,
-            active=False,
-            credential_enc="",
-            secret_enc="",
-            pending_delete=pending_delete,
-        )
+        retired = _retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
 
         await retire(src)
@@ -1077,6 +1140,10 @@ async def handle_knowledge_source_sync_now(
         from server.knowledge.app.connected_sources import require_operator
 
         await require_operator(src)
+    elif src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
     else:
         if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
             raise AuthInsufficientError("a namespace administrator is required for a shared source")
@@ -1095,6 +1162,8 @@ async def handle_knowledge_source_sync_now(
             )
         if fresh.credential_mode == "connected":
             await require_operator(fresh)
+        elif fresh.credential_mode == "crawl":
+            await crawl_operator(fresh)
         state = await _read_state(fresh)
         # A full request waiting (an update's) already asks for more: a plain sync now
         # leaves it as it is, neither narrowed nor started over.
@@ -1159,16 +1228,21 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     for src in found:
         pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False
         await retire(src)
-        await store.insert_source(
-            dataclasses.replace(
-                src,
-                active=False,
-                credential_enc="",
-                secret_enc="",
-                pending_delete=pending or src.pending_delete,
-            )
-        )
+        await store.insert_source(_retired(src, pending or src.pending_delete))
     return sorted(src.name for src in found)
+
+
+def _retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
+    """The inactive row a retired source leaves. It holds no credential, and a crawl's
+    selected addresses, approval and registrant go with it: retirement needs none."""
+    retired = dataclasses.replace(
+        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
+    )
+    if src.credential_mode == "crawl":
+        retired = dataclasses.replace(
+            retired, crawl_options={}, approval_enc="", registrant_subject=""
+        )
+    return retired
 
 
 async def _queue_retirement(src: KnowledgeSource) -> bool:
@@ -1229,6 +1303,16 @@ async def _wait_until_free(lease_name: str, deadline: float, busy: str) -> None:
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
     """What an add's audit row records: the source as stored, never the
     credential. `loom.audit_log` outlives the source and must hold no secret."""
+    if input.credential_mode == "crawl":
+        return {
+            "org": input.org,
+            "namespace": input.namespace,
+            "name": response["name"],
+            "kind": response["kind"],
+            "credential_mode": "crawl",
+            "dry_run": input.dry_run,
+            "delegation": response["crawl_proof"],
+        }
     if input.credential_mode == "connected":
         return {
             "org": input.org,
@@ -1252,6 +1336,15 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
 
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
     """Which source changed and the items added and removed, never the credential."""
+    if response.get("crawl_proof") is not None:
+        return {
+            "org": input.org,
+            "namespace": input.namespace,
+            "name": response["name"],
+            "delegation": response["crawl_proof"],
+            "items_added": len(response.get("added") or []),
+            "items_removed": len(response.get("removed") or []),
+        }
     if request_work.mirror_marked():
         return {"org": input.org, "namespace": input.namespace, "name": response["name"]}
     return {
@@ -1266,7 +1359,10 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
 
 def source_rotate_audit_subject(input: KnowledgeSourceRotateInput, response: Any) -> dict[str, Any]:
     """Which source's credential was replaced, never the credential."""
-    return {"org": input.org, "namespace": input.namespace, "name": response["name"]}
+    subject = {"org": input.org, "namespace": input.namespace, "name": response["name"]}
+    if response.get("crawl_proof") is not None:
+        subject["delegation"] = response["crawl_proof"]
+    return subject
 
 
 __all__ = [
