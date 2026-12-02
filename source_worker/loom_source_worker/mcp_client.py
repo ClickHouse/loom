@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, Literal, TypeVar, get_args
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
 import anyio
@@ -49,8 +49,6 @@ class MCPSourceError(Exception):
     """Only a fixed code may cross the client boundary."""
 
     def __init__(self, code: ErrorCode) -> None:
-        if code not in get_args(ErrorCode):
-            code = "protocol"
         self.code = code
         super().__init__("MCP source " + code)
 
