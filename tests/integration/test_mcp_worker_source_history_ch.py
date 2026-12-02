@@ -124,6 +124,14 @@ async def registry() -> AsyncIterator[Registry]:
             await ch.disconnect()
 
 
+def _unchanged(before: dict[str, Any], after: dict[str, Any], *changed: str) -> bool:
+    """Every column but the named ones and the write's own version and time is kept."""
+    skip = {*changed, "version", "updated_at"}
+    return {k: v for k, v in after.items() if k not in skip} == {
+        k: v for k, v in before.items() if k not in skip
+    }
+
+
 async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
     registry: Registry,
 ) -> None:
@@ -131,12 +139,13 @@ async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
     namespace = "retiring"
     await registry.seed("target", worker=True, namespace=namespace, active=True, sealed=True)
 
+    before = await registry.raw("target", namespace)
     async with sources_lease(registry.org, namespace, ch=registry.ch):
         assert await sources_app.deactivate_namespace_sources(registry.org, namespace) == ["target"]
     raw = await registry.raw("target", namespace)
-    assert raw is not None
+    assert before is not None and raw is not None
     assert not raw["active"] and not raw["credential_enc"] and not raw["secret_enc"]
-    assert (raw["config_json"], raw["items_json"]) == (RAW_CONFIG, RAW_ITEMS)
+    assert _unchanged(before, raw, "active", "credential_enc", "secret_enc")
 
 
 async def test_worker_source_payload_survives_native_owner_erasure(registry: Registry) -> None:
@@ -148,11 +157,13 @@ async def test_worker_source_payload_survives_native_owner_erasure(registry: Reg
         source = await sources.latest_source(registry.org, NAMESPACE, "target", ch=registry.ch)
         assert source is not None and source.source_id == source_id
         assert not served(source) and not mirror_synced(source)
+        before = await registry.raw("target")
         await sources.insert_source(source, ch=registry.ch)
         raw = await registry.raw("target")
-        assert raw is not None
+        assert before is not None and raw is not None
         assert (raw["config_json"], raw["items_json"]) == (RAW_CONFIG, RAW_ITEMS)
         assert not raw["credential_enc"] and not raw["secret_enc"] and not raw["active"]
+        assert _unchanged(before, raw)
 
     native = (registry.org, NAMESPACE, OWNER, "notion")
     # The real driver answers the UUID column with uuid.UUID; restore needs strings.

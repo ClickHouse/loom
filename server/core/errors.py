@@ -102,8 +102,8 @@ class PreconditionFailedError(LoomServerError):
     during a `namespace.restore`, or an owner erasure held for worker history. A
     mismatch returns the live hash so the caller can retry without a separate read; for
     `approved_sha256`, show the current text again and approve that, never resend the
-    returned hash unseen. A SCIM delete gets the held owner erasure, which carries no
-    hash and clears only on a build that can erase that history."""
+    returned hash unseen. The held owner erasure (SCIM delete) carries no hash; it clears
+    only on a build that can erase worker history."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
