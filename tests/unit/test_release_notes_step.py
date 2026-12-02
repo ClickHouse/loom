@@ -36,11 +36,18 @@ def run_script(
     title: str = "Release 1.4.0",
     prerelease: str = "false",
     in_history: bool = True,
+    others: tuple[dict[str, object], ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     stubs = tmp / "bin"
     stubs.mkdir(parents=True)
     pulls = tmp / "pulls.json"
-    pulls.write_text(json.dumps([{"title": title, "body": body, "mergeCommit": {"oid": "a" * 40}}]))
+    pull = {
+        "title": title,
+        "body": body,
+        "mergeCommit": {"oid": "a" * 40},
+        "isCrossRepository": False,
+    }
+    pulls.write_text(json.dumps([*others, pull]))
     gh = 'while [ $# -gt 0 ]; do [ "$1" = --jq ] && { shift; f=$1; }; shift; done\n'
     (stubs / "gh").write_text(f'#!/bin/sh\n{gh}jq -c "$f" "{pulls}"\n')
     (stubs / "git").write_text(f"#!/bin/sh\nexit {0 if in_history else 1}\n")
@@ -111,6 +118,29 @@ def test_a_final_without_reviewed_notes_fails_and_a_candidate_warns(
     assert candidate.returncode == 0, candidate.stdout
     assert "::warning::No reviewed release notes for v1.4.0" in candidate.stdout
     assert notes == ""
+
+
+@pytest.mark.parametrize(
+    ("other", "read"),
+    [
+        ({"isCrossRepository": True}, True),
+        ({"isCrossRepository": False}, False),
+    ],
+    ids=["a fork's pull request retitled after merge", "two from this repository"],
+)
+def test_only_one_pull_request_from_this_repository_gives_the_notes(
+    tmp_path: Path, other: dict[str, object], read: bool
+) -> None:
+    """A title can be edited after merge: a fork's pull request so titled is not
+    read, and two from this repository give none, so a final fails."""
+    forged = {
+        "title": "Release 1.4.0",
+        "body": SECTION.replace("One thing", "Forged"),
+        "mergeCommit": {"oid": "b" * 40},
+    }
+    done, notes = run_script(tmp_path, SECTION, others=({**forged, **other},))
+    assert (done.returncode == 0) == read, done.stdout
+    assert notes == (f"\n{NOTES}\n" if read else "")
 
 
 def test_a_tags_first_run_checks_the_notes_before_any_image_is_tagged() -> None:

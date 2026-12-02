@@ -3,7 +3,9 @@
 # pull request titled exactly "Release FINAL", whose merge commit is in HEAD's
 # history, from the line "## Release notes for vFINAL" to the line
 # "<!-- end release notes -->" (prepare.py writes it), so no template text
-# after the section reaches the release. Without them a final fails and a
+# after the section reaches the release. A title can be edited after merge, so
+# only a pull request from a branch of this repository counts, which needs write
+# access, and two such pull requests count as none. Without them a final fails and a
 # candidate (PRERELEASE true) warns. Needs gh signed in and the history fetched.
 #
 # Usage: reviewed_notes.sh FINAL PRERELEASE OUT
@@ -13,8 +15,8 @@ final=$1 prerelease=$2 out=$3
 title="Release $final"
 : >"$out"
 pull=$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged \
-  --search "\"$title\" in:title" --json title,body,mergeCommit \
-  --jq "map(select(.title == \"$title\")) | first // empty")
+  --search "\"$title\" in:title" --json title,body,mergeCommit,isCrossRepository \
+  --jq "map(select(.title == \"$title\" and (.isCrossRepository | not))) | if length == 1 then .[0] else empty end")
 if [ -n "$pull" ] && git merge-base --is-ancestor "$(jq -r '.mergeCommit.oid' <<<"$pull")" HEAD; then
   # A file, not a pipe: awk stops at the marker, and a writer still sending would fail.
   body=$(mktemp)
