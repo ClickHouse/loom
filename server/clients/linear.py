@@ -476,6 +476,8 @@ __all__ = [
     "document",
     "document_state",
     "documents_page",
+    "graphql",
+    "pause",
     "project_documents",
     "project_ids",
     "search_documents",
