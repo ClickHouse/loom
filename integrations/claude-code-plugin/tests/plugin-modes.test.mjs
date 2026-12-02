@@ -110,7 +110,9 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // context SessionStart publishes).
   for (const s of [both, unset, code]) {
     assert.equal(s.promptContext, "");
-    assert.ok(s.startText === "" || /^# Loom code index: [^\n]*\n$/.test(s.startText), s.startText);
+    const scopeLine =
+      /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n$/;
+    assert.ok(s.startText === "" || scopeLine.test(s.startText), s.startText);
   }
   assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
   assert.equal(memory.promptContext, "");
