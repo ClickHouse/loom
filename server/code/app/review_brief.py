@@ -138,7 +138,9 @@ async def handle_code_review_brief(input: Any) -> Any:
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
         # Over every section the brief holds, the tier's or not, and this read's rationale
         answer = rb.brief_verdict(
-            served.get("sections") or {}, overlay_note=str(payload.get("overlay_note") or "")
+            served.get("sections") or {},
+            overlay_note=str(payload.get("overlay_note") or ""),
+            version=int(payload.get("v") or 0),
         )
         pr_number = int(payload.get("pr_number") or pr_number)
         merge_sha = "" if is_open else str(payload.get("merge_sha") or merge_sha)

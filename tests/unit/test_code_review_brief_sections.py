@@ -212,6 +212,9 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "unsettled",
         ["overlay:partial"],
     )
+    # a brief stored before its caps and failed reads were recorded cannot settle
+    assert rb.brief_verdict(secs(), version=1) == ("unsettled", ["brief:v1"])
+    assert rb.brief_verdict(secs(tests="uncovered"), version=1) == ("gaps", ["uncovered_symbol"])
     # a check that raised, was cut or did not run is open: never `nothing_to_check`
     assert rb.brief_verdict(secs(tests=("no_subjects", ["coverage_claim:TimeoutError"]))) == (
         "unsettled",

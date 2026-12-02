@@ -70,7 +70,10 @@ from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
 
-PAYLOAD_VERSION = 1
+# The payload's shape. A stored brief is served as it was built, and one of a lower
+# version does not record its fan-out caps or the reads that raised, so its verdict
+# cannot settle (`brief_verdict`).
+PAYLOAD_VERSION = 2
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -552,7 +555,10 @@ _UNREAD_SYMBOLS = frozenset({"unknown", "not_covered", "no_match"})
 
 
 def brief_verdict(
-    sections: dict[str, dict[str, Any]], *, overlay_note: str = ""
+    sections: dict[str, dict[str, Any]],
+    *,
+    overlay_note: str = "",
+    version: int = PAYLOAD_VERSION,
 ) -> tuple[BriefVerdict, list[str]]:
     """(verdict, causes) of a brief over every section it holds, served or not, in order:
 
@@ -564,7 +570,8 @@ def brief_verdict(
       (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
       could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
       or was cut (`symbols:not_read:<n>`), an open PR's partial overlay
-      (`overlay:partial`);
+      (`overlay:partial`), a brief stored at an older payload `version`, which records
+      no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
@@ -603,6 +610,8 @@ def brief_verdict(
     ]
     if overlay_note:
         unread.append("overlay:partial")
+    if version < PAYLOAD_VERSION:
+        unread.append(f"brief:v{version}")
     if unread:
         return "unsettled", list(dict.fromkeys(unread))
     if v["paths"] in ("test_only", "no_src"):
