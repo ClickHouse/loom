@@ -1,8 +1,11 @@
+import asyncio
 import json
+import re
 import ssl
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from cryptography import x509
@@ -13,6 +16,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
+from loom_source_worker.direct_backend import DirectBackend
 from loom_source_worker.main import (
     _CONFIG_BYTES,
     StartupError,
@@ -23,6 +27,8 @@ from loom_source_worker.main import (
     _vault_tls,
     profile_digests,
 )
+from loom_source_worker.protocol import ReadBinding
+from loom_source_worker.read_service import ReadFailure
 from starlette.applications import Starlette
 
 
@@ -52,9 +58,26 @@ def config():
     }
 
 
-def test_profile_digests_match_the_parsed_profiles_and_refuse_bad_input(config):
+def test_a_printed_profile_digest_is_the_one_the_worker_accepts(config):
     raw = json.dumps(config).encode()
-    assert profile_digests(raw) == [profile.digest for profile in _parse_settings(raw).profiles]
+    [digest] = profile_digests(raw)
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+
+    class Store:
+        async def get(self, connection_id):
+            return object()
+
+    backend = DirectBackend(Store(), _parse_settings(raw).profiles)
+    accepted = ReadBinding.model_construct(
+        org="tenant", connection_id=uuid4(), profile_digest=digest
+    )
+    _, profile = asyncio.run(backend._resolve(accepted))
+    assert profile.digest == digest
+    other = ReadBinding.model_construct(
+        org="tenant", connection_id=uuid4(), profile_digest="0" * 64
+    )
+    with pytest.raises(ReadFailure, match="denied"):
+        asyncio.run(backend._resolve(other))
     with pytest.raises(StartupError, match="^invalid worker configuration$"):
         profile_digests(b"{}")
 

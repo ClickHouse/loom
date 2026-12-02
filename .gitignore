@@ -216,3 +216,5 @@ skills-lock.json
 
 # The documentation site build (mkdocs build)
 /site/
+# Operator secrets for the source worker Compose profile.
+/source_worker/operator/

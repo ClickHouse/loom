@@ -37,11 +37,17 @@ jobs:
           version: "0.12.19"
           enable-cache: false
       - name: Build and install the worker wheel
+        # The tests run against the dependency set the image ships: exactly the lock.
         run: |
           uv build --wheel source_worker --out-dir "$RUNNER_TEMP/source-worker-wheel"
           uv venv "$RUNNER_TEMP/source-worker"
+          uv export --frozen --project source_worker --no-emit-project \
+            -o "$RUNNER_TEMP/source-worker-locked.txt"
           uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" \
-            "$RUNNER_TEMP/source-worker-wheel"/*.whl pytest pytest-asyncio \
+            -r "$RUNNER_TEMP/source-worker-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" --no-deps \
+            "$RUNNER_TEMP/source-worker-wheel"/*.whl
+          uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" pytest pytest-asyncio \
             ruff==0.16.9 mypy==2.3.1 types-jsonschema==4.26.0.20261006
       - name: Lint and type-check the worker
         run: |

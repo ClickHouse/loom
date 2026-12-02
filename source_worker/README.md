@@ -117,10 +117,11 @@ PYTHON
 Because a digest covers parsed defaults, a worker version that adds a
 configuration field or changes a default changes every digest, and records and
 grants bound to the old digest are refused as `denied`. Before switching
-versions, compute the new digests with the new version, rewrite each record
-under its new digest (which bumps its generation), and update the approvals
-Loom holds for them; then switch the worker. Reads are refused from the rewrite
-until the new version is serving, so make the switch straight after it.
+versions, compute the new digests with the new version, rewrite each record at
+its existing path with the new `profile_digest` and the next `generation`, and
+have the issuer sign grants with the new digest and generation; then switch the
+worker. Reads are refused from the rewrite until the new version is serving, so
+make the switch straight after it.
 
 For a first secret version, write this record under
 `83d061b4-2542-4db7-adc0-4b81b3280c08/507d2572-b7e0-4a8c-8b87-195dd473ca29`
