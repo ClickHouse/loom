@@ -591,7 +591,7 @@ def _after(created: Any, wall: datetime | None) -> bool:
 
 
 def _row_view(r: dict[str, Any], wall: datetime | None) -> dict[str, Any]:
-    """title and state (as of the wall) of a text row; its `url` is the record's own."""
+    """title and state (as of the wall) of a text row."""
     closed = r.get("closed_at")
     is_closed = isinstance(closed, datetime) and (
         wall is None or closed.replace(tzinfo=None) < wall.replace(tzinfo=None)

@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.clients import github_feed as provider
-from server.clients.github_feed import FeedProviderError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient
 from server.core.secrets_at_rest import resealed, seal, unseal
@@ -26,8 +25,6 @@ TURN_TIMEOUT_S = 120  # not a setting: execution ceiling for one operator CLI tu
 # Version 2 adds feed_providers; a version-1 record holds only GitHub repositories.
 SCHEMA_VERSION = 2
 _GITHUB_ACTOR = "process:tracker-github-feed"
-
-_Records = dict[str, list[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -212,7 +209,7 @@ async def configure(
         raise domain.FeedInputError("repository is configured for another provider")
     try:
         proof = await _observe(ch, spec, repo, token)
-    except (FeedProviderError, domain.FeedInputError):
+    except (provider.FeedProviderError, domain.FeedInputError):
         if snapshot:
             await _hide(ch, snapshot, target, owner_uuid, spec.purpose)
         raise
@@ -272,12 +269,13 @@ async def _hide(
             await _invalidate(ch, current, uncertain, purpose)
 
 
-async def _fetch(
-    row: dict[str, Any], stream: str, since: datetime | None, token: str
-) -> tuple[provider.Batch, _Records]:
+async def _github_fetch(
+    row: dict[str, Any], stream: str, state: Any, token: str, context: str
+) -> domain.Scan:
+    since = domain.timestamp(state) if state is not None else None
     repo = row["repository"]
     batch = await provider.pages(repo, token, stream, since, max_pages=row["max_pages"])
-    records: _Records = {}
+    records: dict[str, list[dict[str, Any]]] = {}
     for item in batch.items:
         if stream == "items":
             is_pr = "pull_request" in item
@@ -292,14 +290,6 @@ async def _fetch(
             record = domain.comment_row(repo, item, review=stream == "review_comments")
             table = "feed_comments"
         records.setdefault(table, []).append(record)
-    return batch, records
-
-
-async def _github_fetch(
-    row: dict[str, Any], stream: str, state: Any, token: str, context: str
-) -> domain.Scan:
-    since = domain.timestamp(state) if state is not None else None
-    batch, records = await _fetch(row, stream, since, token)
     cursor = domain.next_cursor(batch.items, complete=batch.complete, previous=since)
     return domain.Scan(
         len(batch.items), records, [], cursor.isoformat() if cursor is not None else None
