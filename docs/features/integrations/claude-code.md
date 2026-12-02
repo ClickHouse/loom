@@ -1049,7 +1049,11 @@ characters of the prompt, secrets redacted, to the server, and what comes back i
 to the request as additional context. The code search also sends a prompt of more lines
 or characters with its lines, redacted and cut at 20,000 characters: the index reads the
 frames of a pasted traceback and the names a prompt spells as code from that text. A
-server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
+long prompt that pastes a code block is read as a bug report, where a class or a struct
+written alone is a noun and gets no place of its own: spell the class with its module
+(`quota.QuotaCache`) to have it placed
+([the same block as the plugins](../../guides/issue-code-pointers.md#the-same-block-as-the-plugins)).
+A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
 prose of that text, without the code it pastes.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |

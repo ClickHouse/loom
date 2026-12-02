@@ -186,13 +186,15 @@ What the plugins do and the SDKs do not:
   (a request of several lines, or of more than 2,000 characters) a plugin sends up to
   20,000 characters of the request with its line breaks, credentials replaced
   (`report`). The index reads the definitions the text names from it: the frames of a
-  pasted traceback and the names spelled as code. When the query is itself an issue
-  body (more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`), a class or a struct
-  the text names without an owner (`a Dataset with ...`) is not one of them, and
-  neither is its constructor: a report names the class as a noun, and its skeleton
-  does not say where the fault is. A shorter request of several lines keeps the class
-  it names. With `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by
-  the prose of that text, whose line breaks tell a pasted code block from a sentence
+  pasted traceback and the names spelled as code. When the text pastes a block (a
+  fenced block, `{{{ }}}`, `<details>` or an HTML comment) and the query is itself an
+  issue body (more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`), a class or a
+  struct the text names without an owner (`a Dataset with ...`) is not one of them,
+  and neither is its constructor: a bug report names the class as a noun, and its
+  skeleton does not say where the fault is. A request written in prose alone, and a
+  shorter one, keep the class they name. With `LOOM_CODE_SEARCH_REPORT_PROSE` on it
+  also searches a long report by the prose of that text, whose line breaks tell a
+  pasted code block from a sentence
   ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
   SDKs send the query alone, so for such a task the two searches can answer
   differently.

@@ -5,7 +5,7 @@ the query spells out as code, read from the symbol table: each name written with
 owner, then the first other name. A name the text only calls in a fenced Python block
 names no method of a Python file. The lexical leg scores a chunk that defines a name
 like any chunk that calls it. A caller that searches with the opening of a longer
-text hands the leg the whole text (`report`); when that text is an issue body, a name
+text hands the leg the whole text (`report`); when that text is a bug report, a name
 it writes without an owner places no class."""
 
 from __future__ import annotations
@@ -368,8 +368,9 @@ async def _definition_leg(
     (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. `long_report` says
-    the request sent `report` beside a query long enough to be an issue body
-    (`priors._is_long`): a bare name then places no class. Whether tests are asked for
+    the request sent a bug report: a `report` that pastes a block
+    (`query_trim.pastes_block`) beside a query long enough to be an issue body
+    (`priors._is_long`). A bare name then places no class. Whether tests are asked for
     is read from `query`, as the ranking reads it: a place must not undo the noise
     penalty. Keyed reads, no embedding; `scope` is the constraint's predicate, None
     when unconstrained."""

@@ -1255,11 +1255,14 @@ def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_cl
         ("app/Store.java", "app.Store::Outer.Queue"),
         ("app/Store.java", "app.Store::Outer.Queue.Queue"),
         ("app/Store.java", "app.Store::Outer.Queue.drain"),
+        ("quota/limiter.go", "quota::Limiter"),
+        ("quota/limiter.go", "quota::Limiter::Allow"),
         kinds={
             "src.retry::DEFAULT_RETRY_OPTIONS": "const",
             "log::my_macro": "macro",
             "DB::StorageS3Queue": "class",
             "app.Store::Outer.Queue": "class",
+            "quota::Limiter": "struct",
         },
     )
 
@@ -1275,6 +1278,10 @@ def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_cl
     table = "A StorageS3Queue table loses rows in processFiles()."
     assert served(table) == ["DB::StorageS3Queue::processFiles"]
     assert served("A `Queue` loses rows in drain().") == ["app.Store::Outer.Queue.drain"]
+    # a struct is the class of its language
+    limiter = "A `Limiter` with no burst blocks in Allow()."
+    assert served(limiter) == ["quota::Limiter::Allow"]
+    assert served(limiter, long_report=False) == ["quota::Limiter"]
     assert served(table, long_report=False) == [
         "DB::StorageS3Queue::StorageS3Queue",
         "DB::StorageS3Queue",
@@ -1436,12 +1443,19 @@ def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_long_repor
         return [u.unit_id for u in res.units], res.retrieval_work.get("named_definitions", 0)
 
     mention = "A `Quota` with no interval is never enforced."
-    body = " ".join(f"word{i}" for i in range(50))  # an issue body
-    # an issue body sent as a report beside its opening: the class it names takes no place
-    assert served(f"{body} {mention}", f"{body}\n\n{mention}") == (["a", "c", "b"], 0)
-    # a question of two lines is sent as a report too, and gets the class it names
-    question = "What does `Quota` hold?\nI need to extend it."
-    assert served(" ".join(question.split()), question) == (["a", "d", "c", "b"], 1)
+    body = " ".join(f"word{i}" for i in range(50))  # as long as an issue body
+    pasted = "```python\nquota = load()\n```"
+
+    def sent(text: str) -> tuple[list[str], int]:
+        return served(" ".join(text.split()), text)  # as a plugin sends a text of several lines
+
+    # a bug report, long and with a pasted block: the class it names takes no place
+    assert sent(f"{body}\n\n{mention}\n\n{pasted}") == (["a", "c", "b"], 0)
+    # a task of that length written in prose names the class it changes, and gets it
+    assert sent(f"Add a timeout to `Quota`.\n\n{body}") == (["a", "d", "c", "b"], 1)
+    # as does a short question, with a pasted block or without
+    assert sent(f"What does `Quota` hold?\n\n{pasted}") == (["a", "d", "c", "b"], 1)
+    assert sent("What does `Quota` hold?\nI need to extend it.") == (["a", "d", "c", "b"], 1)
     # as does a text that is the whole query, at either length
     assert served(mention) == (["a", "d", "c", "b"], 1)
     assert served(f"{body} {mention}") == (["a", "d", "c", "b"], 1)
