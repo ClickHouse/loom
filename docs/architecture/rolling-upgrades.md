@@ -1033,24 +1033,29 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     alone cannot show that its apply of the file completed, and a read keeps counting the
     mark: after N-1 refreshes the file, and after an N-1 retry whose edge insert failed
     followed by an N-1 watermark write over a window with no change, the file reads stale
-    and constructor coverage incomplete. N empties the mark when it applies the file,
-    once every round of that apply has landed, or in its worker's next pass of the tier,
-    which runs for every entry the tier owns, current or not, once N-1's apply is
-    published (`retire_published_marks` in `server/code/app/index/scip_delta.py`): the
-    file holds a compiler-tier row written after the mark, and the tier's watermark holds
-    another blob of the file than the mark's commit in the entry's mirror. Each build
-    moves a watermark only after a whole apply of the window from the one before, and
-    N-1 fails a run on a document it cannot read, so that watermark is a completed apply
-    of the file's current content. A file that never changes again therefore reads fresh
-    after one pass of N. A watermark written over a window with no change of the file
-    still holds the mark's blob, so the failed retry above keeps its mark until N applies
-    the file. The Go tier keeps its marks while it owes a module retry
-    (`scip_commit_go_retry`), since its watermark passed a module that did not build, and
-    a mirror that cannot answer keeps every mark. A rollback and a roll forward do the
-    same. A marked file that N-1 deletes is never applied by N again, so N's next apply of the
-    tier empties its mark when the entry's mirror holds the delta's commit and the
-    commit has no blob at that path; a mirror that cannot be read, or lacks the commit,
-    keeps the mark.
+    and constructor coverage incomplete. N empties the mark when it applies the file, once
+    every round of that apply has landed. For an entry whose tier this build's worker runs
+    and whose mirror holds both commits, its next pass of the tier also empties the mark,
+    current entry or not, once N-1's apply is published (`retire_published_marks` in
+    `server/code/app/index/scip_delta.py`): the file holds a compiler-tier row written after
+    the mark, and the tier's watermark holds another blob of the file than the mark's commit
+    in the entry's mirror. The Python, TypeScript and C++ tiers move a watermark only after
+    a whole apply of the window from the one before, and N-1 fails a run on a document it
+    cannot read, so that watermark is a completed apply of the file's current content, and
+    for such an entry a file that never changes again reads fresh after one pass of N. A
+    namespace whose compiler tier arrives by upload alone has no mirror to prove the refresh
+    with: `code_scip_apply` (`server/code/workers/scip_apply.py`) writes its marks and moves
+    its watermark but never runs the pass, so that namespace keeps the mark until N applies
+    the file. A watermark written over a window with no change of the file still holds the
+    mark's blob, so the failed retry above keeps its mark until N applies the file. The Go
+    tier keeps its marks while it owes a module retry (`scip_commit_go_retry`); a module it
+    could not fetch is passed without one, so only a partly failed apply before it could
+    empty a mark wrongly. A mirror that lacks the watermark's commit, or a read that fails,
+    keeps every mark; one that lacks a mark's commit keeps that mark. A rollback and a roll
+    forward do the same. A marked file that N-1 deletes is never applied by N again, so N's
+    next apply of the tier empties its mark when the entry's mirror holds the delta's commit
+    and the commit has no blob at that path; a mirror that cannot be read, or lacks the
+    commit, keeps the mark.
     `tests/integration/test_code_scip_stale_mark.py` applies these orders. A kept delta
     file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's CLI
     applies a retained version-2 file as version 1, so a skipped file's partial entry

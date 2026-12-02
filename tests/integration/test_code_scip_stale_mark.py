@@ -1,7 +1,8 @@
 """A file whose compiler-tier document a delta skipped reads as stale, although the
 tier's watermark moved past the file's last change, until a later delta of this build
-applies it or a pass of this build's worker finds a later apply of it published. The
-marks stay out of the whole-namespace state reads."""
+applies it or, for an entry whose tier this build's worker runs, a pass of that worker
+finds a later apply of it published. The marks stay out of the whole-namespace state
+reads."""
 
 from __future__ import annotations
 

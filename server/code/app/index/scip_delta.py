@@ -351,15 +351,19 @@ async def retire_published_marks(
     repo: Any, org: str, ns: str, tier: str, watermark: str
 ) -> set[str]:
     """Empty `tier`'s marks whose file an apply has published since the mark, and return
-    their paths. The previous build writes no marks, so its refresh of a marked file
-    leaves the mark counting; this is how such a mark ends when the file never changes
-    again. A file is published when it holds a compiler-tier row written after the mark
-    and the tier's `watermark` holds another blob of it than the mark's commit. A build
-    moves the watermark only after a whole apply of the window from the one before, and
-    the previous build fails a run on a document it cannot read, so that watermark is a
+    their paths. The previous build writes no marks, so its refresh of a marked file leaves
+    the mark counting; for an entry whose tier this build's worker runs, this is how such a
+    mark ends when the file never changes again. `code_scip_apply` never calls it, so a
+    namespace fed by uploads alone keeps the mark until this build applies the file. A file is
+    published when it holds a compiler-tier row written after the mark and the tier's
+    `watermark` holds another blob of it than the mark's commit. The Python, TypeScript and
+    C++ tiers move the watermark only after a whole apply of the window from the one before,
+    and the previous build fails a run on a document it cannot read, so that watermark is a
     completed apply of the file's current content. A tier that owes a retry
-    (`<watermark>_retry`: a Go module that did not build, whose files the watermark
-    passed) keeps its marks, as does a read that fails."""
+    (`<watermark>_retry`: a Go module that did not build, whose files the watermark passed)
+    keeps its marks, as does a read that fails; a Go module that could not be fetched is
+    passed without a retry. A mirror that lacks the watermark's commit keeps every mark, one
+    that lacks a mark's commit that mark."""
     try:
         published = await _published(repo, org, ns, tier, watermark)
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
