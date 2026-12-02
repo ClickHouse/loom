@@ -813,7 +813,7 @@
           "maximum": 1000,
           "minimum": 20,
           "type": "integer",
-          "description": "Query/answer probes `code.calibrate` samples from a namespace's documented functions. Each costs three embeddings (query, unit, distractor) and no LLM call, counting the embedding cache: with `embedding_cache_size` 0 it is six, because the unit is embedded twice and the query three times. A namespace with fewer than 20 usable probes is calibrated on the fixed corpus; 1000 bounds the concurrent fan-out."
+          "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each and no LLM call; under 20 usable probes it uses the fixed corpus."
         },
         "code_callers_candidate_min_confidence": {
           "default": 0.2,
