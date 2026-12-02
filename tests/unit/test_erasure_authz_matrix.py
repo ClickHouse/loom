@@ -28,7 +28,7 @@ from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import LoomServerError
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.erasure.api.erasure import (
     ErasureExportInput,
     ErasureListInput,
@@ -207,7 +207,7 @@ async def _list(ch: _ListCH) -> str:
     sql, params = ch.calls[-1]
     if "nslist" in params:
         return f"ns:{params['nslist']}"
-    # The wildcard view adds the bare term; NOT_ONLY_MIRRORS names it inside a NOT.
+    # The wildcard view adds the bare term; NOT_ONLY_RESERVED names it inside a NOT.
     return "ns:*" if " AND scope_type = 'namespace'" in sql else "org"
 
 
@@ -362,7 +362,7 @@ async def test_no_export_names_a_mirror(world: Any, principal: str | None, scope
 
 def test_an_export_never_shows_a_mirror() -> None:
     sql, _ = erasure_exports.Shown(hidden=("x",)).clause()
-    assert not_mirror_sql() in sql
+    assert not_reserved_sql() in sql
 
 
 @pytest.mark.parametrize("scope", [("namespace", MIRROR), ("namespace_list", f'["{MIRROR}"]')])
@@ -413,7 +413,7 @@ async def test_the_list_leaves_out_exactly_the_sagas_naming_only_mirrors() -> No
         "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
         " tupleElement(s, 2) AS scope_value"
         " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String))}) AS s))"
-        f" WHERE 1 {erasure_ledger.NOT_ONLY_MIRRORS}",
+        f" WHERE 1 {erasure_ledger.NOT_ONLY_RESERVED}",
         {"sagas": [(t, v) for t, v, _ in sagas]},
     )
     assert sorted(r["scope_value"] for r in rows) == sorted(v for _, v, kept in sagas if kept)
@@ -455,7 +455,7 @@ async def test_the_list_leaves_out_mirror_only_sagas_but_for_a_platform_admin(
     set_current_auth(PRINCIPALS[who] if who else None)
     await handlers.handle_erasure_list(ErasureListInput(org="o"))
     sql, _ = world.calls[-1]
-    assert (erasure_ledger.NOT_ONLY_MIRRORS in sql) is filtered
+    assert (erasure_ledger.NOT_ONLY_RESERVED in sql) is filtered
 
 
 # A platform-admin role on a scoped token: its authority is its namespaces, so it is no

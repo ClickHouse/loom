@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
-from server.core.naming import MIRROR_REFUSED, is_mirror_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -208,17 +208,17 @@ async def admin_workers_status() -> WorkersStatusOutput:
 # ============================================================
 
 
-def _refuse_mirror(namespace: str | None) -> None:
+def _refuse_reserved(namespace: str | None) -> None:
     """These reads run outside the gate (with auth off, for anyone), so they refuse a
-    mirror's name themselves; their statements leave mirrors out besides."""
-    if namespace and is_mirror_name(namespace):
-        raise AuthInsufficientError(MIRROR_REFUSED)
+    mirror's or a code store's name themselves; their statements leave both out besides."""
+    if namespace and is_reserved_name(namespace):
+        raise AuthInsufficientError(RESERVED_REFUSED)
 
 
 @admin_router.post("/v1/admin/audit.summary")
 async def admin_audit_summary(input: AuditSummaryInput) -> AuditSummaryOutput:
     """Aggregate audit_log by event_type in a window."""
-    _refuse_mirror(input.namespace)
+    _refuse_reserved(input.namespace)
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
@@ -247,7 +247,7 @@ async def admin_events_tail(
     input: EventsTailInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> EventsTailOutput:
     """Recent rows from `loom.agent_events` for live debugging."""
-    _refuse_mirror(input.namespace)
+    _refuse_reserved(input.namespace)
     filters: dict[str, str | bool] = {}
     for key in ("org", "namespace", "agent", "operation"):
         val = getattr(input, key)
