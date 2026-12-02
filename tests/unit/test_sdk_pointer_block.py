@@ -94,6 +94,18 @@ def test_a_query_is_read_for_tests_and_documents_as_the_index_reads_it() -> None
     assert sorted(pointers.DOC_WORDS) == intent["doc_words"]
     assert pointers.LONG_QUERY_LEXEMES == intent["long_query_lexemes"]
     assert pointers.INTENT_HEAD_LEXEMES == intent["intent_head_lexemes"]
+    # A test and a document no case names: the block holds each only when asked for.
+    test, document = "tests/probe/test_zeta.py", "docs/zeta.md"
+    units = [
+        {"path": test, "start_line": 3, "end_line": 9, "kind": "function"},
+        {"path": document, "start_line": 1, "end_line": 9, "kind": "other"},
+    ]
+    reply = {"abstain": False, "retrieval_risk": "low", "results": units}
+    for case in intent["intent"]:
+        query = case["query"]
+        block = pointers.block_for(query, {"query": query, "top_k": 5}, reply)
+        assert (test in block) == case["tests"], query
+        assert (document in block) == case["docs"], query
 
 
 def test_the_cut_never_sends_half_a_character() -> None:

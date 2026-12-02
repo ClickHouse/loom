@@ -18,7 +18,7 @@ from server.code.app import fan_in as code_fan_in
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.idents import _path_runs, embedded_idents
+from server.code.domain.idents import embedded_idents, path_runs
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -246,8 +246,8 @@ _TEST_INTENT_TOKENS = frozenset(
 # application called `test1`, a traceback path, `pytest: 7.1` in a version listing, a
 # `docs.` host, "the following test fails"), so only its opening can ask for tests or
 # documentation: the title of a report, or the request a long prompt starts with. A
-# title fits in 16 lexemes. The opening is of the question as sent, less the path words
-# no question is read for (`_asked_text`): a template heading
+# title fits in 16 lexemes. The opening is of the question as sent, less its absolute
+# paths (`_asked_text`): a template heading
 # before the title (`Describe what's wrong`) spends lexemes of it, where the long
 # question trim reads the text without its headings, so a templated body is more often
 # ranked as a report. The prose of a report is searched in its place only when its
@@ -264,36 +264,24 @@ def _is_long(tokens: list[str]) -> bool:
 
 
 # Where an absolute path starts in a path run: at a slash, or at the `~/` of a home
-# directory, that no part of a path comes before. Neither slash of a URL's `://` is one.
-_ABSOLUTE_PATH_RE = re.compile(r"(?<![\w.~/-])~?/(?!/)")
-
-
-def _cut(text: str, spans: Iterable[tuple[int, int]]) -> str:
-    """`text` with a space in place of each of `spans`, which are in text order."""
-    kept, at = [], 0
-    for start, end in spans:
-        kept.append(text[at:start])
-        at = end
-    return " ".join([*kept, text[at:]])
+# directory, that opens the run or follows `=`, `:`, a quote or an opening bracket.
+# Neither slash of a URL's `://` is one, and neither is the slash after a glob or a
+# placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path.
+_ABSOLUTE_PATH_RE = re.compile(r"(?<![^\s=:\"'`(\[{])~?/(?!/)")
 
 
 def _asked_text(query: str) -> str:
-    """`query` without the words that say where a file is, which are not what it asks
-    for: an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`, `~/docs/notes`) to
-    the end of its run, a place on the machine of whoever wrote the question, and the
-    base name of a file mention (`test.py`, the `test_io.py` of `tests/test_io.py`),
-    which names a file whatever is asked about it. A directory of a relative path is
-    kept: `why does tests/test_io.py fail` asks about a test."""
-    absolute = (
-        (found.start(), end)
-        for start, end in _path_runs(query)
-        if (found := _ABSOLUTE_PATH_RE.search(query, start, end))
-    )
-    text = _cut(query, absolute)
-    names = (
-        (m.start(1) + m.group(1).rfind("/") + 1, m.end(1)) for m in _FILE_MENTION_RE.finditer(text)
-    )
-    return _cut(text, names)
+    """`query` without its absolute paths (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
+    `~/docs/notes`), each to the end of its run: one says where a file is on a machine,
+    not what is asked. A relative path and a file's base name are kept, so `why does
+    tests/test_io.py fail` and `why does test_io.py fail` ask about a test. An absolute
+    path into the indexed checkout is cut like any other."""
+    kept, at = [], 0
+    for start, end in path_runs(query):
+        if found := _ABSOLUTE_PATH_RE.search(query, start, end):
+            kept.append(query[at : found.start()])
+            at = end
+    return " ".join([*kept, query[at:]])
 
 
 def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:

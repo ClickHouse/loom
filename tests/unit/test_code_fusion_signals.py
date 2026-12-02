@@ -215,24 +215,28 @@ def test_a_report_that_mentions_a_test_and_a_release_keeps_both_path_penalties()
     assert request[-1].path == impl.path
 
 
-def test_a_path_word_is_not_what_a_question_asks_for() -> None:
-    """An absolute path is a place on the machine of whoever wrote the question, and a
-    file's base name names a file whatever is asked about it."""
+def test_an_absolute_path_is_not_what_a_question_asks_for() -> None:
+    """An absolute path says where a file is on a machine, to the end of its run."""
     assert not asks_for_tests("the linter ignores the option: lint --order=strict /tmp/test.py")
     assert not asks_for_tests('File "/srv/ci/runner/app.py", line 3, in upload')
     assert not asks_for_tests("the run with --rcfile=/tmp/tests/lintrc ignores the option")
     assert not asks_for_docs("open ~/docs/notes.txt and compare the totals")
-    assert not asks_for_tests("python test.py prints the wrong total")
-    assert not asks_for_tests("./test.py:12 prints the wrong total")
-    assert not asks_for_docs("the retry default in README.md is wrong")
+    # one into the indexed checkout is cut like any other
+    assert not asks_for_tests("why does /srv/app/tests/test_io.py fail")
 
 
-def test_a_question_asks_by_a_directory_or_by_a_word_outside_a_path() -> None:
+def test_a_question_asks_by_a_relative_path_a_base_name_or_a_word_outside_a_path() -> None:
     assert asks_for_tests("why does tests/test_io.py fail")
+    assert asks_for_tests("why does test_io.py fail")
     assert asks_for_docs("what does docs/conf.py set")
+    assert asks_for_docs("the retry default in README.md is wrong")
     assert asks_for_tests("the test in /tmp/test.py fails")
     # two alternatives, not a path
     assert asks_for_tests("why do test_put()/test_get() both time out")
+    # a slash after a glob or a placeholder is in a relative path
+    assert asks_for_tests("which files match **/tests/** here")
+    assert asks_for_tests("why does <repo>/tests/test_io.py fail")
+    assert asks_for_docs("what does ${ROOT}/docs/guide.md say about retries")
 
 
 def test_a_reproducer_path_keeps_the_test_path_penalty() -> None:
@@ -244,15 +248,13 @@ def test_a_reproducer_path_keeps_the_test_path_penalty() -> None:
     assert asked[0].path == test.path
 
 
-def test_the_opening_of_an_issue_body_is_counted_without_its_path_words(monkeypatch) -> None:
+def test_the_opening_of_an_issue_body_is_counted_without_its_absolute_paths(monkeypatch) -> None:
     monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
     last = _INTENT_HEAD_LEXEMES - 1
     opening, body = " ".join(_WORDS[:last]), " ".join(_WORDS[last:])
     assert asks_for_tests(f"/tmp/repro/check.py:12 {opening} tests {body}")
-    # a directory and the line number after a file's base name are lexemes of the opening
-    opening = " ".join(_WORDS[: last - 1])
-    assert asks_for_tests(f"check.py {opening} tests {body}")
-    assert not asks_for_tests(f"tools/check.py:12 {opening} tests {body}")
+    # the words of a relative path are lexemes of the opening
+    assert not asks_for_tests(f"repro/check.py:12 {opening} tests {body}")
 
 
 def test_prose_paths_are_matched_by_file_not_by_directory_word() -> None:

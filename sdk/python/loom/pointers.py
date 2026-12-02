@@ -483,22 +483,16 @@ _LETTERS_OR_DIGITS = re.compile(r"[A-Za-z]+|[0-9]+")
 _WORD = "A-Za-z0-9_"
 
 
-# The index's reading of a path and of a file mention, which are left out of a query
-# before it is read for what it asks for.
+# The index's reading of a path, which says whether a run holds an absolute path that
+# is left out of a query before it is read for what it asks for.
 _RUN = re.compile(r"\S+")
 _WORD_CHAR = re.compile(r"\w")
 _EXTENSION = re.compile(r"\.\w+(?![\w(])")
 # Where an absolute path starts in a path: at a slash, or at the `~/` of a home
-# directory, that no part of a path comes before. Neither slash of a URL's `://` is one.
-_ABSOLUTE_PATH = re.compile(r"(?<![\w.~/-])~?/(?!/)")
-# A file name with a code extension, the directories written before it and the line
-# number after it.
-_FILE_MENTION = re.compile(
-    r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
-    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml))"
-    r"(?::\d+)?(?=$|[\s\"'`),;:?!])",
-    re.I,
-)
+# directory, that opens the run or follows `=`, `:`, a quote or an opening bracket.
+# Neither slash of a URL's `://` is one, and neither is the slash after a glob or a
+# placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path.
+_ABSOLUTE_PATH = re.compile(r"(?<![^\s=:\"'`(\[{])~?/(?!/)")
 
 
 def _is_path(run: str) -> bool:
@@ -512,22 +506,16 @@ def _is_path(run: str) -> bool:
 
 
 def _asked_text(query: str) -> str:
-    """`query` without the words that say where a file is, which are not what it asks
-    for: an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`, `~/docs/notes`) to
-    the end of its run, a place on the machine of whoever wrote the question, and the
-    base name of a file mention (`test.py`, the `test_io.py` of `tests/test_io.py`),
-    which names a file whatever is asked about it. A directory of a relative path is
-    kept: `why does tests/test_io.py fail` asks about a test."""
+    """`query` without its absolute paths (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
+    `~/docs/notes`), each to the end of its run: one says where a file is on a machine,
+    not what is asked. A relative path and a file's base name are kept, so `why does
+    tests/test_io.py fail` and `why does test_io.py fail` ask about a test."""
 
     def without_absolute(run: re.Match[str]) -> str:
         found = _ABSOLUTE_PATH.search(run[0]) if _is_path(run[0]) else None
         return run[0][: found.start()] + " " if found else run[0]
 
-    def without_base_name(found: re.Match[str]) -> str:
-        at = found.start(1) - found.start() + found[1].rfind("/") + 1
-        return found[0][:at] + " " + found[0][found.end(1) - found.start() :]
-
-    return _FILE_MENTION.sub(without_base_name, _RUN.sub(without_absolute, query))
+    return _RUN.sub(without_absolute, query)
 
 
 def _lexemes(query: str) -> list[str]:

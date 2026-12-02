@@ -812,10 +812,10 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
-      "name": "a reproducer's absolute path and a file's base name ask for nothing",
-      "prompt": "The upload retry gives up after one timeout. Reproduce with: python /tmp/test.py --attempts=3, or save the script as test.py and run it.",
+      "name": "a reproducer's absolute path asks for nothing",
+      "prompt": "The upload retry gives up after one timeout. Reproduce with: python /tmp/test.py --attempts=3",
       "top_k": 5,
-      "query": "The upload retry gives up after one timeout. Reproduce with: python /tmp/test.py --attempts=3, or save the script as test.py and run it.",
+      "query": "The upload retry gives up after one timeout. Reproduce with: python /tmp/test.py --attempts=3",
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",

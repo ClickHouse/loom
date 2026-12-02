@@ -610,10 +610,9 @@ pytest fixture in `conftest.py` and a CI definition written as assignments are
 module-level code outside any test directory. The hook reads whether a request asks for
 tests as the search ranking does: from every search term (a word or a part of an
 identifier) of a request of at most 48 terms, and from the first 16 of a longer one, so
-an issue that names a test where the fault showed does not ask for tests. A word that
-says where a file is is not such a term: an absolute path (`/tmp/test.py`) and the base
-name of a file named with a code extension (`test.py`) are left out, and a directory of a
-relative path (`tests/test_io.py`) is read. Whether a
+an issue that names a test where the fault showed does not ask for tests. The words of
+an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`) are not such terms; those of a
+relative path (`tests/test_io.py`) and of a file's base name (`test_io.py`) are. Whether a
 request asks for documentation is read from the same terms: one of `doc`, `docs`,
 `documentation`, `documented`, `readme`, `changelog`, `release`, `releases`, `guide`,
 `tutorial` and `manual`, the words for which the search ranking lifts its penalty on

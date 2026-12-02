@@ -482,19 +482,18 @@ function lexemes(query) {
   return [...seen];
 }
 
-// The index's reading of a path and of a file mention, which the hook leaves
-// out of a query before it reads what the query asks for. A word character is
-// a letter, a digit or an underscore of any script, as in the index's patterns.
+// The index's reading of a path, which says whether a run holds an absolute
+// path the hook leaves out of a query before it reads what the query asks
+// for. A word character is a letter, a digit or an underscore of any script,
+// as in the index's patterns.
 const WORD_RE = /[\p{L}\p{N}_]/u;
 const EXTENSION_RE = /\.[\p{L}\p{N}_]+(?![\p{L}\p{N}_(])/u;
 // Where an absolute path starts in a path: at a slash, or at the `~/` of a
-// home directory, that no part of a path comes before. Neither slash of a
-// URL's `://` is one.
-const ABSOLUTE_PATH_RE = /(?<![\p{L}\p{N}_.~/-])~?\/(?!\/)/u;
-// A file name with a code extension, the directories written before it and
-// the line number after it.
-const FILE_MENTION_RE =
-  /(?:^|[\s"'`(])((?:[\p{L}\p{N}_./-]*\/)?[\p{L}\p{N}_.-]+\.(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml))(?::\d+)?(?=$|[\s"'`),;:?!])/giu;
+// home directory, that opens the run or follows `=`, `:`, a quote or an
+// opening bracket. Neither slash of a URL's `://` is one, and neither is the
+// slash after a glob or a placeholder (`**/tests/**`,
+// `<repo>/tests/test_io.py`), which is in a relative path.
+const ABSOLUTE_PATH_RE = /(?<![^\s=:"'`([{])~?\/(?!\/)/;
 
 /** Whether a run of text without white space is a path: it has two slashes
  *  (`pkg/db/models`, a URL), a file extension after its slash
@@ -508,21 +507,15 @@ function isPath(run) {
   return head.includes("/") || !(WORD_RE.test(head) && WORD_RE.test(tail)) || EXTENSION_RE.test(tail);
 }
 
-/** `query` without the words that say where a file is, which are not what it
- *  asks for: an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
- *  `~/docs/notes`) to the end of its run, a place on the machine of whoever
- *  wrote the question, and the base name of a file mention (`test.py`, the
- *  `test_io.py` of `tests/test_io.py`), which names a file whatever is asked
- *  about it. A directory of a relative path is kept: `why does
- *  tests/test_io.py fail` asks about a test. */
+/** `query` without its absolute paths (`/tmp/test.py`,
+ *  `--rcfile=/etc/lint/rc`, `~/docs/notes`), each to the end of its run: one
+ *  says where a file is on a machine, not what is asked. A relative path and
+ *  a file's base name are kept, so `why does tests/test_io.py fail` and `why
+ *  does test_io.py fail` ask about a test. */
 function askedText(query) {
-  const text = String(query || "").replace(/\S+/g, (run) => {
+  return String(query || "").replace(/\S+/g, (run) => {
     const at = isPath(run) ? run.search(ABSOLUTE_PATH_RE) : -1;
     return at < 0 ? run : `${run.slice(0, at)} `;
-  });
-  return text.replace(FILE_MENTION_RE, (found, path) => {
-    const at = found.indexOf(path);
-    return `${found.slice(0, at + path.lastIndexOf("/") + 1)} ${found.slice(at + path.length)}`;
   });
 }
 

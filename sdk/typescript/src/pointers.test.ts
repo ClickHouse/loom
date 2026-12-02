@@ -70,6 +70,21 @@ describe("the pointer block", () => {
     expect([...DOC_WORDS].sort()).toEqual(intent.doc_words);
     expect(LONG_QUERY_LEXEMES).toBe(intent.long_query_lexemes);
     expect(INTENT_HEAD_LEXEMES).toBe(intent.intent_head_lexemes);
+    // A test and a document no case names: the block holds each only when asked for.
+    const [test, document] = ["tests/probe/test_zeta.py", "docs/zeta.md"];
+    const reply: PointerReply = {
+      abstain: false,
+      retrieval_risk: "low",
+      results: [
+        { path: test, start_line: 3, end_line: 9, kind: "function" },
+        { path: document, start_line: 1, end_line: 9, kind: "other" },
+      ],
+    };
+    for (const { query, tests, docs } of intent.intent as Array<{ query: string; tests: boolean; docs: boolean }>) {
+      const block = pointerBlockFor(query, { query, top_k: 5 }, reply);
+      expect(block.includes(test), query).toBe(tests);
+      expect(block.includes(document), query).toBe(docs);
+    }
   });
 
   it("sends one search on the named code namespace and returns the block", async () => {

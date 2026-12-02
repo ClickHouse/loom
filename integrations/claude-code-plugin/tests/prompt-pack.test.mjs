@@ -422,7 +422,7 @@ test("the wrapped request is the query that is read", () => {
   assert.equal(speaks(onlyTests, "<task>fix the bucket name check and its tests</task>"), true);
 });
 
-test("a reproducer's path and a file's base name do not make a report ask for tests", () => {
+test("a reproducer's absolute path does not make a report ask for tests", () => {
   // The measured answer: a module-level table of messages and the headers of two test files.
   const answer = [
     { ...unit("other", "pkg/checkers/imports.py"), start_line: 227, end_line: 317 },
@@ -431,8 +431,7 @@ test("a reproducer's path and a file's base name do not make a report ask for te
   ];
   const report = "The import order option is ignored. Run as: lint --order=strict /tmp/test.py";
   assert.deepEqual(sent(answer, report), []);
-  assert.deepEqual(sent(answer, "The import order option is ignored when test.py is linted with --order=strict"), []);
-  // A request for tests, in words or by a directory of a relative path, keeps them.
+  // A request for tests, in words or by a relative path, keeps them.
   assert.equal(sent(answer, `${report}. Which test covers that?`).length, 3);
   assert.equal(sent(answer, "Why does tests/functional/order.py report nothing with --order=strict?").length, 3);
 });
