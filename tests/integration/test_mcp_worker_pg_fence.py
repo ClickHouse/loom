@@ -342,6 +342,16 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
     )
     other = approvals.ApprovalKey(scope.org, "elsewhere", reader.worker_id, reader.profile_digest)
     async with approvals.scope_transaction(other) as conn:
+        # As Loom's own flow requires, the other collection has a current approval first.
+        approval = await approvals.replace_on(
+            conn,
+            other,
+            expected_generation=0,
+            modes=approvals.LIVE,
+            team_access=True,
+            owner=case.approver,
+        )
+        assert approval is not None
         issued_at = await conn.fetchval(
             "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
         )

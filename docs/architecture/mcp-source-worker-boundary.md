@@ -130,10 +130,11 @@ credential export. An agent's own integration does not establish that authority.
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a
-short challenge for its exact organization, collection, owner, worker, profile,
-nonce, opaque connection ID and generation; the collection must be the one whose
-approval it checks. The worker has a separate key for signing its statement about
-the current account. Neither the challenge nor the statement includes the token or
+short challenge for its exact organization, owner, worker, profile, nonce, opaque
+connection ID and generation, and records it under the collection whose approval it
+checks; neither the challenge the worker receives nor its signed statement names the
+collection. The worker has a separate key for signing its statement about the
+current account. Neither the challenge nor the statement includes the token or
 endpoint. Loom verifies the statement and checks approval again under the same store
 locks as it consumes the challenge. A retired generation cannot be restored by
 replaying a proof. Team readers still enroll their own accounts separately for the
