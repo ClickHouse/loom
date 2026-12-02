@@ -638,3 +638,56 @@ def test_umbrella_member_named_by_its_config_file_gets_the_paths(tmp_path: Path)
     assert indexed["packages/app/tsconfig.json"] == {"include": ["src", "test"]}
     # Every file the rewrite touched is back, and no backup is left behind.
     assert _git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
+
+
+def _commit_tree_files(repo: Path, parent: str, files: dict[bytes, bytes]) -> str:
+    """Commit `files` on top of `parent` with Git plumbing and return the new sha.
+
+    Nothing is written to the working tree, so a name that is not valid UTF-8
+    reaches Git without the filesystem (macOS rejects it) having to create it.
+    """
+    for name, content in files.items():
+        blob = subprocess.run(
+            ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+            input=content,
+            check=True,
+            capture_output=True,
+        ).stdout.strip()
+        entry = b"100644," + blob + b"," + name
+        _git(repo, "update-index", "--add", "--cacheinfo", os.fsdecode(entry))
+    tree = _git(repo, "write-tree")
+    return _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit-tree",
+        tree,
+        "-p",
+        parent,
+        "-m",
+        "latin-1 name",
+    )
+
+
+def test_delta_with_a_non_utf8_file_name_in_the_window(tmp_path: Path) -> None:
+    """git prints a name as the tree stores it; a Latin-1 byte must not fail the pass."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    head = _commit_tree_files(
+        repo,
+        base,
+        {
+            b"packages/app/src/a.ts": b"export const a = 2;\n",
+            b"packages/lib/caf\xe9.md": b"notes\n",
+        },
+    )
+    window = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.quotePath=false", "diff", "--name-only", base, head],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert b"packages/lib/caf\xe9.md" in window.split(b"\n")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]

@@ -517,7 +517,7 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 | Table                                                  | Writer                                                      | Holds                                                                                              |
 | ------------------------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub REST, cursor on `updated_at`)     | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST)                  | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
 | `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand             | Per-PR context pack and reviewer's brief.                                                          |
 | `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)     | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
 | `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`           | Test↔source map, symbol fan-in, per-unit risk.                                                     |
@@ -744,13 +744,17 @@ function with no index at all, so the gain on private code is unconfirmed.
 
 For a question about the implementation, ranking multiplies the score of a test,
 example, fuzzer or benchmark path by 0.35 and the score of a prose file by
-`LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. The prose
-penalty is off for a search constrained to paths and for a symbol lookup.
+`LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. A
+generated file is multiplied by `LOOM_CODE_SEARCH_GENERATED_PENALTY` (1.0, off, by
+default): a path shape `code.symbol` also ranks last (`*.pb.go`, `*_pb2.py`, `*.gen.ts`,
+a `generated/` directory) or a path one of `LOOM_CODE_SEARCH_GENERATED_GLOBS` matches.
+The prose and generated-file penalties are off for a search constrained to paths and for
+a symbol lookup.
 
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
-`tutorial`). Test intent turns off the test-path penalty, the fan-in prior, the kind
-prior and per-file saturation, and lets the definition leg return a definition on a
+`tutorial`). Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
+prior, the kind prior and per-file saturation, and lets the definition leg return a definition on a
 test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
 where such a word names where a fault showed: a traceback path, a version listing, a

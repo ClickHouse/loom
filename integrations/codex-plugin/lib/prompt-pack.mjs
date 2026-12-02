@@ -10,11 +10,15 @@ import { redactHead, redactSecrets } from "./loom-client.mjs";
 
 export const MIN_PROMPT_CHARS = 12;
 
-/** Skip short prompts ("yes", "continue", "/compact") and slash commands. */
+// What a host opens a turn with that it writes itself, when a command it ran in the
+// background ends: nobody asked anything, and its words name scripts, not the task.
+const HOST_NOTICE = "<task-notification>";
+
+/** Skip short prompts ("yes", "continue", "/compact"), slash commands and a host's own notice. */
 export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const p = String(prompt || "").trim();
   if (p.length < minChars) return false;
-  if (p.startsWith("/")) return false;
+  if (p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
@@ -42,7 +46,8 @@ export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
   const p = String(prompt || "").trim();
   const query = searchQuery(p);
-  return p.length >= MIN_PROMPT_CHARS && !p.startsWith("/") && !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
+  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
 const MEMORY_QUERY_RES = [
@@ -158,25 +163,70 @@ const CARD_REQUEST_RE =
  *  code the request is about. A card's lead-in and other fields are not
  *  searched either: a file name there stops the index ranking definitions
  *  ahead of a file's other chunks, a word like `manual` reads as asking for
- *  documentation, and an id or a commit hash takes a search term. */
+ *  documentation, and an id or a commit hash takes a search term. The
+ *  headings of a filled-in form are not searched (`withoutFormLines`), unless
+ *  what they leave is no request: under MIN_PROMPT_CHARS, or one word. */
 export function searchQuery(prompt) {
-  const q = oneLine(requestText(prompt));
+  const body = requestBody(prompt);
+  const asked = oneLine(withoutInstructions(withoutFormLines(body)));
+  const q = asked.length >= MIN_PROMPT_CHARS && asked.includes(" ") ? asked : oneLine(withoutInstructions(body));
   return q.length >= MIN_PROMPT_CHARS ? q : String(prompt || "").trim();
 }
 
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 
 /** The request of `searchQuery` as it is written: the same sentences, each
- *  with the whitespace that follows it, so the text keeps its lines. */
+ *  with the whitespace that follows it, so the text keeps its lines, and a
+ *  form's headings with them. */
 function requestText(prompt) {
+  return withoutInstructions(requestBody(prompt));
+}
+
+/** The request inside a prompt: a wrapper block's text or a card's request
+ *  field, when it is long enough to be one, else the prompt. */
+function requestBody(prompt) {
   const p = String(prompt || "");
   const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
-  const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
+  return long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
+}
+
+/** `body` without the sentences that only instruct the agent, trimmed. */
+function withoutInstructions(body) {
   const parts = body.split(/((?<=[.!?])\s+|\n{2,})/);
   let kept = "";
   for (let at = 0; at < parts.length; at += 2)
     if (!INSTRUCTION_RE.test(parts[at])) kept += parts[at] + (parts[at + 1] ?? "");
   return kept.trim();
+}
+
+// A Markdown heading line (`#` to `######`, then text), a form field left empty, and
+// the line that opens or closes a fenced block.
+const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/;
+const EMPTY_FIELD_RE = /^[ \t]*_No response_[ \t\r]*$/;
+const FENCE_RE = /^[ \t]{0,3}(```|~~~)/;
+// A text with this many heading lines is a filled-in form: a tracker's issue form
+// puts one above every field.
+const FORM_MIN_HEADINGS = 3;
+
+/** `text` without the heading lines of a filled-in form and the fields left
+ *  empty. A repository keeps the same headings in its issue template and in
+ *  the code that writes a report for one, and the search ranks those first.
+ *  A `#` line inside a fenced block is a comment of the code pasted there
+ *  and stays, as does all of a text with fewer headings. */
+function withoutFormLines(text) {
+  const kept = [];
+  let headings = 0;
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = FENCE_RE.exec(line)?.[1];
+    if (mark && (!fence || mark === fence)) fence = fence ? "" : mark;
+    else if (!fence && HEADING_LINE_RE.test(line)) {
+      headings += 1;
+      continue;
+    } else if (!fence && EMPTY_FIELD_RE.test(line)) continue;
+    kept.push(line);
+  }
+  return headings >= FORM_MIN_HEADINGS ? kept.join("\n") : text;
 }
 
 // The most of a request sent beside the query: the server reads no more of one.
