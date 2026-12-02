@@ -263,6 +263,26 @@ async def _retry(repo: CodeRepo, cfg: RepoConfig) -> dict[str, str]:
     return {str(k): str(v) for k, v in owed.items()} if isinstance(owed, dict) else {}
 
 
+async def _known_retry(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, retry: dict[str, str]
+) -> dict[str, str]:
+    """The stored retry map without the keys that are no `go.mod` dir of the checkout.
+    A build that ran beside this one can have stored a name such as `../x`, and every
+    retry pass would select it again. The map is rewritten without them; the log
+    counts them and does not name them."""
+    known = {d or "." for d in await _module_dirs(checkout)}
+    kept = {m: base for m, base in retry.items() if m in known}
+    if dropped := len(retry) - len(kept):
+        logger.warning(
+            "code_scip_go_delta: %s: %d stored retry keys are not modules of the checkout; dropped",
+            cfg.namespace,
+            dropped,
+        )
+        value = json.dumps(kept, sort_keys=True) if kept else ""
+        await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
+    return kept
+
+
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
     module failure or an `unavailable` note stands, it just noted one, or a held run's
@@ -297,6 +317,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         return False
     await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
     await git(checkout, "checkout", "--force", target)
+    retry = await _known_retry(repo, cfg, checkout, retry)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.

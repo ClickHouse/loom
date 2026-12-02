@@ -963,6 +963,7 @@ async def test_a_held_retry_fails_a_record_another_writer_cleared(
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
     p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
     with p1, p2:
         await w.run_pass()  # the retry's delta is refused: its run is held from now on
@@ -1310,3 +1311,60 @@ async def test_the_retry_map_admits_only_the_modules_this_run_selected(
     with p1, p2:
         await w.run_pass()  # no new commit: the next pass builds what the map names
     assert [modules for _, _, modules in calls] == [["lib", "svc"], ["lib", "svc"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", [{"../x": "a" * 40, "lib": "a" * 40}, {"../x": "a" * 40}])
+async def test_a_stored_retry_map_keeps_only_the_modules_of_the_checkout(
+    monkeypatch, tmp_path: Path, owed: dict[str, str]
+) -> None:
+    # a build that ran beside this one can have stored a name that is no module
+    state = {
+        "git_head": "b" * 40,
+        "scip_commit_go": "a" * 40,
+        "scip_commit_go_retry": json.dumps(owed),
+    }
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return Unmasked(b"done\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    # the harness is never asked for `../x`, and the map is rewritten without it
+    assert calls == ([("a" * 40, "b" * 40, ["lib"])] if "lib" in owed else [])
+    assert "../x" not in state["scip_commit_go_retry"]
+    assert state["scip_commit_go"] == "b" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_stored_retry_map_names_the_root_module_as_a_dot(
+    monkeypatch, tmp_path: Path
+) -> None:
+    state = {
+        "git_head": "b" * 40,
+        "scip_commit_go": "a" * 40,
+        "scip_commit_go_retry": json.dumps({".": "a" * 40}),
+    }
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return Unmasked(b"done\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=[""]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    assert calls == [("a" * 40, "b" * 40, ["."])]
