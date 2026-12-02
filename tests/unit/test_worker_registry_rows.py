@@ -161,7 +161,7 @@ def test_a_compiler_tiers_pass_deadline_covers_its_checkout_move(
     monkeypatch.setattr(settings, harness_setting, 3500.0)
     monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 3600.0)
     spec = registry._spec_for(_row(name))
-    assert spec.max_pass_seconds == 3500.0 + registry._TIER_HEADROOM_S + steps * 3600.0
+    assert spec.deadline_seconds() == 3500.0 + registry._TIER_HEADROOM_S + steps * 3600.0
 
 
 def test_the_extraction_queue_keeps_four_intervals_while_its_deadline_is_unset(

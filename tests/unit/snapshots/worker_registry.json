@@ -4,10 +4,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "embedding_worker",
    "owned_tables": [],
@@ -19,10 +19,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "audit_verifier",
    "owned_tables": [],
@@ -36,10 +36,10 @@
    "first_pass_due": {
     "id": "server.insights.workers.adoption_telemetry:first_pass_due"
    },
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "adoption_telemetry",
    "owned_tables": [],
@@ -51,10 +51,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 604800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "recalibration",
    "owned_tables": [],
@@ -66,10 +66,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "erasure_recovery",
    "owned_tables": [],
@@ -81,10 +81,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "erasure_reclaim",
    "owned_tables": [],
@@ -96,10 +96,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "retention_reconcile",
    "owned_tables": [],
@@ -111,10 +111,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "document_blob_gc",
    "owned_tables": [],
@@ -126,21 +126,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 15,
    "interval_seconds": 0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='knowledge_ingest', module='server.knowledge.workers.ingest', enabled='knowledge_ingest_enabled', interval='knowledge_ingest_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='knowledge_ingest_idle_interval_seconds', max_pass_setting='knowledge_ingest_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "knowledge_ingest",
    "owned_tables": [],
@@ -152,10 +141,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "namespace_gc",
    "owned_tables": [],
@@ -167,10 +156,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "projection_repair",
    "owned_tables": [],
@@ -182,10 +171,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 10,
    "interval_seconds": 2,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "pg_delivery",
    "owned_tables": [],
@@ -197,10 +186,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 10,
    "interval_seconds": 2,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "knowledge_pg_delivery",
    "owned_tables": [],
@@ -212,10 +201,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "pg_payload_clear",
    "owned_tables": [],
@@ -227,10 +216,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "usage_fold",
    "owned_tables": [],
@@ -242,10 +231,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600.0,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "keeper_sweep",
    "owned_tables": [],
@@ -257,21 +246,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 10.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='conflict_resolver', module='server.memory.workers.conflict_resolver', enabled='memory_conflict_resolver_enabled', interval='memory_conflict_resolver_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='memory_conflict_resolver_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "conflict_resolver",
    "owned_tables": [],
@@ -283,10 +261,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "orphan_vector_reconcile",
    "owned_tables": [],
@@ -298,10 +276,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 86400,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "sensitivity_sweep",
    "owned_tables": [],
@@ -313,10 +291,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "conversation_titler",
    "owned_tables": [],
@@ -328,21 +306,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='query_history', module='server.knowledge.workers.query_history', enabled='knowledge_query_history_enabled', interval='knowledge_query_history_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='knowledge_query_history_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 120.0,
    "name": "query_history",
    "owned_tables": [],
@@ -356,21 +323,10 @@
    "first_pass_due": {
     "id": "server.knowledge.workers.knowledge_gaps:first_pass_due"
    },
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 86400,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='knowledge_gaps', module='server.knowledge.workers.knowledge_gaps', enabled='knowledge_gaps_enabled', interval='knowledge_gaps_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='knowledge_gaps_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due='first_pass_due', owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "knowledge_gaps",
    "owned_tables": [],
@@ -382,10 +338,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 21600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "profile_consolidation",
    "owned_tables": [],
@@ -397,21 +353,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 600,
    "interval_seconds": 120,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='structured_profile', module='server.memory.workers.structured_profile', enabled='structured_profile_enabled', interval='structured_profile_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='structured_profile_idle_interval_seconds', max_pass_setting='structured_profile_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "structured_profile",
    "owned_tables": [],
@@ -423,10 +368,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "reflection_distill",
    "owned_tables": [],
@@ -438,10 +383,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "entity_extractor",
    "owned_tables": [],
@@ -453,21 +398,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='memory_code_links', module='server.memory.workers.code_links', enabled='memory_code_links_enabled', interval='memory_code_links_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='memory_code_links_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "memory_code_links",
    "owned_tables": [],
@@ -479,10 +413,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "memory_expiry_sweep",
    "owned_tables": [],
@@ -494,10 +428,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "delete_version_check",
    "owned_tables": [],
@@ -509,21 +443,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='observe_extract', module='server.memory.workers.observe_extract', enabled='observe_extract_enabled', interval='observe_extract_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='observe_extract_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "observe_extract",
    "owned_tables": [],
@@ -535,21 +458,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 15,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='extraction_queue', module='server.memory.workers.extraction_queue', enabled='extraction_queue_enabled', interval='extraction_queue_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='extraction_queue_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 0.0,
    "name": "extraction_queue",
    "owned_tables": [],
@@ -561,21 +473,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 120,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_ingest', module='server.code.workers.ingest', enabled='code_ingest_enabled', interval='code_ingest_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_ingest_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "code_ingest",
    "owned_tables": [],
@@ -587,10 +488,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_scip_apply",
    "owned_tables": [],
@@ -602,22 +503,11 @@
    "deadline_seconds()": 27000.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 6,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_delta', module='server.code.workers.scip_delta', enabled='code_scip_delta_enabled', interval='code_scip_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=6, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 27000.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -628,22 +518,11 @@
    "deadline_seconds()": 12600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_ts_delta', module='server.code.workers.scip_ts_delta', enabled='code_scip_ts_delta_enabled', interval='code_scip_ts_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_ts_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 12600.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_ts_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -654,22 +533,11 @@
    "deadline_seconds()": 12600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_py_delta', module='server.code.workers.scip_py_delta', enabled='code_scip_py_delta_enabled', interval='code_scip_py_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_py_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 12600.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_py_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -680,22 +548,11 @@
    "deadline_seconds()": 16200.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_go_delta', module='server.code.workers.scip_go_delta', enabled='code_scip_go_delta_enabled', interval='code_scip_go_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_go_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 16200.0,
+   "max_pass_seconds": 9000.0,
    "name": "code_scip_go_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -706,21 +563,10 @@
    "deadline_seconds()": 50400.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_full', module='server.code.workers.scip_full', enabled='code_scip_full_enabled', interval='code_scip_full_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_full_timeout_seconds', max_pass_headroom=21600.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 50400.0,
    "name": "code_scip_full",
    "owned_tables": [],
@@ -732,10 +578,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_crossref",
    "owned_tables": [],
@@ -747,10 +593,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_pr_history",
    "owned_tables": [],
@@ -762,21 +608,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 1800,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='knowledge_source_sync', module='server.knowledge.workers.source_sync', enabled='knowledge_source_sync_enabled', interval='knowledge_source_sync_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='knowledge_source_sync_idle_interval_seconds', max_pass_setting='knowledge_source_sync_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "knowledge_source_sync",
    "owned_tables": [],
@@ -788,10 +623,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 1800,
    "interval_seconds": 900,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 60.0,
    "name": "knowledge_source_retire",
    "owned_tables": [],
@@ -803,21 +638,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='knowledge_source_push', module='server.knowledge.workers.source_push', enabled='knowledge_source_push_enabled', interval='knowledge_source_push_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='knowledge_source_push_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 120.0,
    "name": "knowledge_source_push",
    "owned_tables": [],
@@ -829,10 +653,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 120,
    "interval_seconds": 30,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_embed_recovery",
    "owned_tables": [],
@@ -844,10 +668,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 21600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "entity_communities",
    "owned_tables": [],
@@ -861,21 +685,10 @@
    "first_pass_due": {
     "id": "server.code.workers.graph_stats:first_pass_due"
    },
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 604800,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_graph_stats', module='server.code.workers.graph_stats', enabled='code_graph_stats_enabled', interval='code_graph_stats_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_graph_stats_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due='first_pass_due', owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "code_graph_stats",
    "owned_tables": [],
@@ -889,21 +702,10 @@
     "id": "server.tracker.workers.test_daily:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_test_daily', module='server.tracker.workers.test_daily', enabled='tracker_test_daily_enabled', interval='tracker_test_daily_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_test_daily_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "tracker_test_daily",
    "owned_tables": [
@@ -918,10 +720,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 604800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_summary",
    "owned_tables": [],
@@ -933,10 +735,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "task_lease_sweep",
    "owned_tables": [],
@@ -948,10 +750,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "oauth_signin_state_sweep",
    "owned_tables": [],
@@ -963,10 +765,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 240.0,
    "name": "mcp_session_run_sweep",
    "owned_tables": [],
@@ -978,10 +780,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 120.0,
    "name": "task_webhook_deliver",
    "owned_tables": [],
@@ -993,21 +795,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='memory_webhook_deliver', module='server.memory.workers.webhook_deliver', enabled='memory_webhook_deliver_enabled', interval='memory_webhook_deliver_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='memory_webhook_deliver_idle_interval_seconds', max_pass_setting='memory_webhook_deliver_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 120.0,
    "name": "memory_webhook_deliver",
    "owned_tables": [],
@@ -1021,21 +812,10 @@
     "id": "server.tracker.workers.links:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 86400.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_links', module='server.tracker.workers.links', enabled='tracker_links_enabled', interval='tracker_links_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_links_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "tracker_links",
    "owned_tables": [
@@ -1051,21 +831,10 @@
     "id": "server.tracker.workers.embed:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 1800.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_embed', module='server.tracker.workers.embed', enabled='tracker_embed_enabled', interval='tracker_embed_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_embed_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "tracker_embed",
    "owned_tables": [
@@ -1079,21 +848,10 @@
    "deadline_seconds()": 3600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 86400.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_backport_gaps', module='server.code.workers.backport_gaps', enabled='code_backport_gaps_enabled', interval='code_backport_gaps_interval_seconds', pass_attr='run_pass', also_requires='code_pr_history_enabled', idle_interval=None, max_pass_setting='code_backport_gaps_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "code_backport_gaps",
    "owned_tables": [],
@@ -1105,10 +863,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 120,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_coverage_notify",
    "owned_tables": [],
@@ -1120,21 +878,10 @@
    "deadline_seconds()": 7200.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 86400.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_coverage_import', module='server.code.workers.coverage_import', enabled='code_coverage_import_enabled', interval='code_coverage_import_interval_seconds', pass_attr='run_pass', also_requires='code_intel_enabled', idle_interval=None, max_pass_setting='code_coverage_import_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 7200.0,
    "name": "code_coverage_import",
    "owned_tables": [],
@@ -1148,10 +895,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "embedding_worker",
    "owned_tables": [],
@@ -1163,10 +910,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "audit_verifier",
    "owned_tables": [],
@@ -1180,10 +927,10 @@
    "first_pass_due": {
     "id": "server.insights.workers.adoption_telemetry:first_pass_due"
    },
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "adoption_telemetry",
    "owned_tables": [],
@@ -1195,10 +942,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 604800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "recalibration",
    "owned_tables": [],
@@ -1210,10 +957,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "erasure_recovery",
    "owned_tables": [],
@@ -1225,10 +972,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "erasure_reclaim",
    "owned_tables": [],
@@ -1240,10 +987,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "retention_reconcile",
    "owned_tables": [],
@@ -1255,10 +1002,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "document_blob_gc",
    "owned_tables": [],
@@ -1270,21 +1017,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 15,
    "interval_seconds": 0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='knowledge_ingest', module='server.knowledge.workers.ingest', enabled='knowledge_ingest_enabled', interval='knowledge_ingest_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='knowledge_ingest_idle_interval_seconds', max_pass_setting='knowledge_ingest_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "knowledge_ingest",
    "owned_tables": [],
@@ -1296,10 +1032,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "namespace_gc",
    "owned_tables": [],
@@ -1311,10 +1047,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "projection_repair",
    "owned_tables": [],
@@ -1326,10 +1062,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 10,
    "interval_seconds": 2,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "pg_delivery",
    "owned_tables": [],
@@ -1341,10 +1077,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 10,
    "interval_seconds": 2,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "knowledge_pg_delivery",
    "owned_tables": [],
@@ -1356,10 +1092,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "usage_fold",
    "owned_tables": [],
@@ -1371,10 +1107,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600.0,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "keeper_sweep",
    "owned_tables": [],
@@ -1386,10 +1122,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "orphan_vector_reconcile",
    "owned_tables": [],
@@ -1401,10 +1137,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 86400,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "sensitivity_sweep",
    "owned_tables": [],
@@ -1416,10 +1152,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "conversation_titler",
    "owned_tables": [],
@@ -1431,21 +1167,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 600,
    "interval_seconds": 120,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='structured_profile', module='server.memory.workers.structured_profile', enabled='structured_profile_enabled', interval='structured_profile_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='structured_profile_idle_interval_seconds', max_pass_setting='structured_profile_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "structured_profile",
    "owned_tables": [],
@@ -1457,10 +1182,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "entity_extractor",
    "owned_tables": [],
@@ -1472,21 +1197,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='memory_code_links', module='server.memory.workers.code_links', enabled='memory_code_links_enabled', interval='memory_code_links_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='memory_code_links_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "memory_code_links",
    "owned_tables": [],
@@ -1498,10 +1212,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "memory_expiry_sweep",
    "owned_tables": [],
@@ -1513,10 +1227,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "delete_version_check",
    "owned_tables": [],
@@ -1528,21 +1242,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 15,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='extraction_queue', module='server.memory.workers.extraction_queue', enabled='extraction_queue_enabled', interval='extraction_queue_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='extraction_queue_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 0.0,
    "name": "extraction_queue",
    "owned_tables": [],
@@ -1554,21 +1257,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 120,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_ingest', module='server.code.workers.ingest', enabled='code_ingest_enabled', interval='code_ingest_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_ingest_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "code_ingest",
    "owned_tables": [],
@@ -1580,22 +1272,11 @@
    "deadline_seconds()": 27000.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 6,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_delta', module='server.code.workers.scip_delta', enabled='code_scip_delta_enabled', interval='code_scip_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=6, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 27000.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -1606,22 +1287,11 @@
    "deadline_seconds()": 12600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_ts_delta', module='server.code.workers.scip_ts_delta', enabled='code_scip_ts_delta_enabled', interval='code_scip_ts_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_ts_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 12600.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_ts_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -1632,22 +1302,11 @@
    "deadline_seconds()": 12600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_py_delta', module='server.code.workers.scip_py_delta', enabled='code_scip_py_delta_enabled', interval='code_scip_py_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_py_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 12600.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_py_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -1658,22 +1317,11 @@
    "deadline_seconds()": 16200.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_go_delta', module='server.code.workers.scip_go_delta', enabled='code_scip_go_delta_enabled', interval='code_scip_go_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_go_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 16200.0,
+   "max_pass_seconds": 9000.0,
    "name": "code_scip_go_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -1684,21 +1332,10 @@
    "deadline_seconds()": 50400.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_full', module='server.code.workers.scip_full', enabled='code_scip_full_enabled', interval='code_scip_full_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_full_timeout_seconds', max_pass_headroom=21600.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 50400.0,
    "name": "code_scip_full",
    "owned_tables": [],
@@ -1710,10 +1347,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_crossref",
    "owned_tables": [],
@@ -1725,10 +1362,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 1800,
    "interval_seconds": 900,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 60.0,
    "name": "knowledge_source_retire",
    "owned_tables": [],
@@ -1742,21 +1379,10 @@
     "id": "server.tracker.workers.test_daily:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_test_daily', module='server.tracker.workers.test_daily', enabled='tracker_test_daily_enabled', interval='tracker_test_daily_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_test_daily_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "tracker_test_daily",
    "owned_tables": [
@@ -1771,10 +1397,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "task_lease_sweep",
    "owned_tables": [],
@@ -1786,10 +1412,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "oauth_signin_state_sweep",
    "owned_tables": [],
@@ -1801,10 +1427,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 240.0,
    "name": "mcp_session_run_sweep",
    "owned_tables": [],
@@ -1816,10 +1442,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 120.0,
    "name": "task_webhook_deliver",
    "owned_tables": [],
@@ -1831,21 +1457,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='memory_webhook_deliver', module='server.memory.workers.webhook_deliver', enabled='memory_webhook_deliver_enabled', interval='memory_webhook_deliver_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='memory_webhook_deliver_idle_interval_seconds', max_pass_setting='memory_webhook_deliver_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 120.0,
    "name": "memory_webhook_deliver",
    "owned_tables": [],
@@ -1859,21 +1474,10 @@
     "id": "server.tracker.workers.links:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 86400.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_links', module='server.tracker.workers.links', enabled='tracker_links_enabled', interval='tracker_links_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_links_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "tracker_links",
    "owned_tables": [
@@ -1889,21 +1493,10 @@
     "id": "server.tracker.workers.embed:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 1800.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_embed', module='server.tracker.workers.embed', enabled='tracker_embed_enabled', interval='tracker_embed_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_embed_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "tracker_embed",
    "owned_tables": [
@@ -1917,10 +1510,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 120,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_coverage_notify",
    "owned_tables": [],
@@ -1934,10 +1527,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "embedding_worker",
    "owned_tables": [],
@@ -1949,10 +1542,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "audit_verifier",
    "owned_tables": [],
@@ -1966,10 +1559,10 @@
    "first_pass_due": {
     "id": "server.insights.workers.adoption_telemetry:first_pass_due"
    },
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "adoption_telemetry",
    "owned_tables": [],
@@ -1981,10 +1574,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 604800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "recalibration",
    "owned_tables": [],
@@ -1996,10 +1589,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "erasure_recovery",
    "owned_tables": [],
@@ -2011,10 +1604,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "erasure_reclaim",
    "owned_tables": [],
@@ -2026,10 +1619,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "retention_reconcile",
    "owned_tables": [],
@@ -2041,10 +1634,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "document_blob_gc",
    "owned_tables": [],
@@ -2056,21 +1649,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 15,
    "interval_seconds": 0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='knowledge_ingest', module='server.knowledge.workers.ingest', enabled='knowledge_ingest_enabled', interval='knowledge_ingest_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='knowledge_ingest_idle_interval_seconds', max_pass_setting='knowledge_ingest_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "knowledge_ingest",
    "owned_tables": [],
@@ -2082,10 +1664,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "namespace_gc",
    "owned_tables": [],
@@ -2097,10 +1679,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "projection_repair",
    "owned_tables": [],
@@ -2112,10 +1694,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 10,
    "interval_seconds": 2,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "pg_delivery",
    "owned_tables": [],
@@ -2127,10 +1709,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 10,
    "interval_seconds": 2,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "knowledge_pg_delivery",
    "owned_tables": [],
@@ -2142,10 +1724,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "usage_fold",
    "owned_tables": [],
@@ -2157,10 +1739,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600.0,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "keeper_sweep",
    "owned_tables": [],
@@ -2172,21 +1754,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 10.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='conflict_resolver', module='server.memory.workers.conflict_resolver', enabled='memory_conflict_resolver_enabled', interval='memory_conflict_resolver_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='memory_conflict_resolver_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "conflict_resolver",
    "owned_tables": [],
@@ -2198,10 +1769,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "orphan_vector_reconcile",
    "owned_tables": [],
@@ -2213,10 +1784,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 86400,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "sensitivity_sweep",
    "owned_tables": [],
@@ -2228,10 +1799,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "conversation_titler",
    "owned_tables": [],
@@ -2243,21 +1814,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 600,
    "interval_seconds": 120,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='structured_profile', module='server.memory.workers.structured_profile', enabled='structured_profile_enabled', interval='structured_profile_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='structured_profile_idle_interval_seconds', max_pass_setting='structured_profile_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "structured_profile",
    "owned_tables": [],
@@ -2269,10 +1829,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "reflection_distill",
    "owned_tables": [],
@@ -2284,10 +1844,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "entity_extractor",
    "owned_tables": [],
@@ -2299,21 +1859,10 @@
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='memory_code_links', module='server.memory.workers.code_links', enabled='memory_code_links_enabled', interval='memory_code_links_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='memory_code_links_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 600.0,
    "name": "memory_code_links",
    "owned_tables": [],
@@ -2325,10 +1874,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "memory_expiry_sweep",
    "owned_tables": [],
@@ -2340,10 +1889,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "delete_version_check",
    "owned_tables": [],
@@ -2355,21 +1904,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='observe_extract', module='server.memory.workers.observe_extract', enabled='observe_extract_enabled', interval='observe_extract_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='observe_extract_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "observe_extract",
    "owned_tables": [],
@@ -2381,21 +1919,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 15,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='extraction_queue', module='server.memory.workers.extraction_queue', enabled='extraction_queue_enabled', interval='extraction_queue_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='extraction_queue_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 0.0,
    "name": "extraction_queue",
    "owned_tables": [],
@@ -2407,21 +1934,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 120,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_ingest', module='server.code.workers.ingest', enabled='code_ingest_enabled', interval='code_ingest_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_ingest_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "code_ingest",
    "owned_tables": [],
@@ -2433,10 +1949,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_scip_apply",
    "owned_tables": [],
@@ -2448,22 +1964,11 @@
    "deadline_seconds()": 27000.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 6,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_delta', module='server.code.workers.scip_delta', enabled='code_scip_delta_enabled', interval='code_scip_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=6, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 27000.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -2474,22 +1979,11 @@
    "deadline_seconds()": 12600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_ts_delta', module='server.code.workers.scip_ts_delta', enabled='code_scip_ts_delta_enabled', interval='code_scip_ts_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_ts_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 12600.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_ts_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -2500,22 +1994,11 @@
    "deadline_seconds()": 12600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 600,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_py_delta', module='server.code.workers.scip_py_delta', enabled='code_scip_py_delta_enabled', interval='code_scip_py_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_py_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 12600.0,
+   "max_pass_seconds": 5400.0,
    "name": "code_scip_py_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -2526,22 +2009,11 @@
    "deadline_seconds()": 16200.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 2,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_go_delta', module='server.code.workers.scip_go_delta', enabled='code_scip_go_delta_enabled', interval='code_scip_go_delta_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_go_delta_timeout_seconds', max_pass_headroom=1800.0, max_pass_fetch_budgets=2, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
-   "max_pass_seconds": 16200.0,
+   "max_pass_seconds": 9000.0,
    "name": "code_scip_go_delta",
    "owned_tables": [],
    "pass_callable": {
@@ -2552,21 +2024,10 @@
    "deadline_seconds()": 50400.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_scip_full', module='server.code.workers.scip_full', enabled='code_scip_full_enabled', interval='code_scip_full_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_scip_full_timeout_seconds', max_pass_headroom=21600.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 50400.0,
    "name": "code_scip_full",
    "owned_tables": [],
@@ -2578,10 +2039,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_crossref",
    "owned_tables": [],
@@ -2593,10 +2054,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 900,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_pr_history",
    "owned_tables": [],
@@ -2608,10 +2069,10 @@
    "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 1800,
    "interval_seconds": 900,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 60.0,
    "name": "knowledge_source_retire",
    "owned_tables": [],
@@ -2623,10 +2084,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 120,
    "interval_seconds": 30,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_embed_recovery",
    "owned_tables": [],
@@ -2638,10 +2099,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 21600,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "entity_communities",
    "owned_tables": [],
@@ -2655,21 +2116,10 @@
    "first_pass_due": {
     "id": "server.code.workers.graph_stats:first_pass_due"
    },
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 604800,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_graph_stats', module='server.code.workers.graph_stats', enabled='code_graph_stats_enabled', interval='code_graph_stats_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='code_graph_stats_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due='first_pass_due', owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "code_graph_stats",
    "owned_tables": [],
@@ -2683,21 +2133,10 @@
     "id": "server.tracker.workers.test_daily:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 1800,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_test_daily', module='server.tracker.workers.test_daily', enabled='tracker_test_daily_enabled', interval='tracker_test_daily_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_test_daily_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "tracker_test_daily",
    "owned_tables": [
@@ -2712,10 +2151,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 300,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "task_lease_sweep",
    "owned_tables": [],
@@ -2727,10 +2166,10 @@
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "oauth_signin_state_sweep",
    "owned_tables": [],
@@ -2742,10 +2181,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 240.0,
    "name": "mcp_session_run_sweep",
    "owned_tables": [],
@@ -2757,10 +2196,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": 120.0,
    "name": "task_webhook_deliver",
    "owned_tables": [],
@@ -2772,21 +2211,10 @@
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 30,
    "interval_seconds": 5,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='memory_webhook_deliver', module='server.memory.workers.webhook_deliver', enabled='memory_webhook_deliver_enabled', interval='memory_webhook_deliver_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval='memory_webhook_deliver_idle_interval_seconds', max_pass_setting='memory_webhook_deliver_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 120.0,
    "name": "memory_webhook_deliver",
    "owned_tables": [],
@@ -2800,21 +2228,10 @@
     "id": "server.tracker.workers.links:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 86400.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_links', module='server.tracker.workers.links', enabled='tracker_links_enabled', interval='tracker_links_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_links_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "tracker_links",
    "owned_tables": [
@@ -2830,21 +2247,10 @@
     "id": "server.tracker.workers.embed:due_scope"
    },
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 1800.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='tracker_embed', module='server.tracker.workers.embed', enabled='tracker_embed_enabled', interval='tracker_embed_interval_seconds', pass_attr='run_pass', also_requires=None, idle_interval=None, max_pass_setting='tracker_embed_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=True)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 900.0,
    "name": "tracker_embed",
    "owned_tables": [
@@ -2858,21 +2264,10 @@
    "deadline_seconds()": 3600.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 86400.0,
-   "live_max_pass_seconds": {
-    "cells": [
-     "_Worker(name='code_backport_gaps', module='server.code.workers.backport_gaps', enabled='code_backport_gaps_enabled', interval='code_backport_gaps_interval_seconds', pass_attr='run_pass', also_requires='code_pr_history_enabled', idle_interval=None, max_pass_setting='code_backport_gaps_max_pass_seconds', max_pass_headroom=0.0, max_pass_fetch_budgets=0, max_pass_attr=None, first_pass_due=None, owned_tables=False)"
-    ],
-    "freevars": [
-     "row"
-    ],
-    "id": "server.workers.registry:live",
-    "names": [
-     "_setting_deadline"
-    ]
-   },
    "max_pass_seconds": 3600.0,
    "name": "code_backport_gaps",
    "owned_tables": [],
@@ -2884,10 +2279,10 @@
    "deadline_seconds()": 240.0,
    "due_scope": null,
    "first_pass_due": null,
+   "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": 120,
    "interval_seconds": 60,
-   "live_max_pass_seconds": null,
    "max_pass_seconds": null,
    "name": "code_coverage_notify",
    "owned_tables": [],
