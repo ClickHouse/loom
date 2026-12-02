@@ -19,9 +19,9 @@ The plugin mounts its MCP tools at the complete `server_url` option through
 `${user_config.server_url}`. The default appends
 `/mcp?toolset=coding&schema_profile=plugin` to `$LOOM_BASE_URL`, or to
 `http://localhost:7777` if unset. An explicit endpoint is used as supplied. The `plugin`
-profile lists the selected tools in compact shapes, without the tools the hooks and the
-startup instructions make redundant, and declares no resources. A server that does not
-recognize the profile uses its default listing.
+profile lists the selected tools in compact shapes. On a toolset with a `coding` part it
+leaves out the tools the hooks and the startup instructions make redundant and declares
+no resources. A server that does not recognize the profile uses its default listing.
 
 The `headersHelper` (`bin/loom-mcp-headers.mjs`) sends the [saved bearer
 token](#where-the-token-is-read) and, when the session's checkout resolves to an indexed
@@ -45,13 +45,14 @@ clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 context, bisect candidates, PR check and blast radius, `loom_search`, `loom_op`), about
 5k tokens per `tools/list` in the plugin's compact shapes, of which a session whose
 connection carries the checkout's scope loads one schema up front
-(`loom_code_edit_context`) and any other session none; every other op runs through `loom_op {op, arguments}`. The entry leaves
-out three tools whose op a hook runs for the session: `loom_context_pack` (SessionStart
-and the prompt hook load the pack), `loom_working_memory_set` (Stop and PreCompact write
-the note) and `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
-record; it needs the code plane, so memory mode keeps the tool). Each op still runs
-through `loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`. The
-listing follows the entry's URL, not the session's hooks: where a hook is switched off
+(`loom_code_edit_context`) and any other session none; every other op runs through
+`loom_op {op, arguments}`. The entry leaves out three tools whose op a hook runs for the
+session: `loom_context_pack` (SessionStart and the prompt hook load the pack),
+`loom_working_memory_set` (Stop and PreCompact write the note) and
+`loom_tracker_duplicate_check` (the issue-search redirect asks the tracker record; it
+needs the code plane, so memory mode keeps the tool). Each op still runs through
+`loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`. The listing
+follows the entry's URL, not the session's hooks: where a hook is switched off
 (`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`, `LOOM_WORKING_MEMORY=off`,
 `LOOM_TRACKER_SHUNT=off`, `LOOM_CODE_SHUNT=off`), and for the redirect in a checkout
 that is not indexed or under `claude --bare`, no hook runs the op and `loom_op` is the
