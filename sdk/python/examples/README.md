@@ -285,7 +285,7 @@ The script needs no `LOOM_API_KEY`: every call runs as one of its two end users,
 
 1. `collection.create`, `grants.create`, `knowledge.add` ×2 as the lead: two shared collections, each granted to the person and holding one document.
 2. `knowledge.add` in `@me` as the person: their own note.
-3. A private request: `collection.list` as the person, then `knowledge.search` naming the personal collection and both shared ones. A replica may not yet hold the new grants, so the request repeats, for up to 10 s, until the note and both collections come back.
+3. A private request: `collection.list` as the person, then `knowledge.search` naming the personal collection and both shared ones. A server process may not yet hold the new grants, so the request repeats, for up to 10 s, until the note and both collections come back.
 4. A shared request for `channel:support`: the same two ops, with the search naming the support collection alone, repeated the same way until that collection comes back.
 5. Six tool calls that try to widen the shared request, and a private reply sent to the shared conversation: the host refuses each without a request.
 6. A destination the host cannot resolve and one the person is not known to be in: no search.

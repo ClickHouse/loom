@@ -202,6 +202,7 @@ async def test_a_grant_that_never_arrives_fails_the_private_request(
 ) -> None:
     example = load_example(monkeypatch)
     monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
+    # More listings than one run makes: the finance grant never reaches the process.
     server = Server(stale_listings=frozenset(range(100)))
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
