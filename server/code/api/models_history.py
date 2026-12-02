@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from server.code.api.models_common import _CodeIdentity, _git_sha, _trim_namespaces
+from server.code.domain import pr_reviews
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
@@ -705,8 +706,8 @@ class CodeHistoryInput(_CodeIdentity):
     # the same reads code.search's history section uses. Takes precedence over name /
     # symbol_id / path.
     numbers: list[int] = Field(default_factory=list, max_length=3)
-    # At most this many PRs (1–50; the review comments are read for 50 PRs at most).
-    limit: int = Field(default=5, ge=1, le=50)
+    # At most this many PRs (1–50).
+    limit: int = Field(default=5, ge=1, le=pr_reviews.MAX_PRS)
     # Path / symbol lookups: skip this many of the newest PRs (0–10,000), to page back
     # `limit` at a time; a ledger change between two pages can shift a row across them.
     offset: int = Field(default=0, ge=0, le=10_000)

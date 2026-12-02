@@ -47,7 +47,7 @@ async def test_pages_cover_every_pr_of_the_file_once_newest_first() -> None:
     assert pages == [[5, 4], [3, 2], [1], []]
 
 
-def test_limit_reaches_50_and_offset_is_not_negative() -> None:
+def test_limit_reaches_50_and_offset_stays_within_0_to_10000() -> None:
     assert CodeHistoryInput(path="a.py", limit=50, offset=40).limit == 50
     for bad in ({"limit": 51}, {"offset": -1}, {"offset": 10_001}):
         with pytest.raises(ValidationError):

@@ -7,6 +7,7 @@ from typing import Any
 
 from server.code.api.models_history import CodeHistoryInput, CodeHistoryOutput
 from server.code.app.common import (
+    answer_args,
     new_trace_run_id,
     repo_relative,
     require_code_intel,
@@ -148,6 +149,7 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
         consumer=input.consumer,
         agent=input.agent,
         user_id=input.user_id,
+        args=answer_args(input, "offset"),
     )
     set_code_span_attributes(
         route="history_prs",

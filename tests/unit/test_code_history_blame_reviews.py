@@ -185,9 +185,14 @@ async def test_history_rows_carry_reviews_from_one_read(history: _HistoryRepo) -
 
 
 @pytest.mark.asyncio
-async def test_history_reads_the_page_it_is_asked_for(history: _HistoryRepo) -> None:
+async def test_history_reads_and_traces_the_page_it_is_asked_for(
+    history: _HistoryRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    traced: list[dict[str, Any]] = []
+    monkeypatch.setattr(hs, "schedule_code_trace", lambda **kw: traced.append(kw))
     await hs.handle_code_history(CodeHistoryInput(path=PATH, limit=20, offset=40))
     assert history.pages == [(20, 40)]
+    assert traced[0]["top_k"] == 20 and traced[0]["args"] == {"offset": 40}
 
 
 @pytest.mark.asyncio
