@@ -213,7 +213,7 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
           credentialMode === "connected"
             ? "Your account connection stopped working. Reconnecting replaces it and retires the sources that use it, this one included, with their imported copies: add them again afterwards."
             : credentialMode === "crawl"
-              ? "The delegated credential no longer works: an org admin replaces it with knowledge.source.rotate."
+              ? "The delegated access was refused. Check the source and its delegation; a key that no longer works is replaced with knowledge.source.rotate."
               : "The stored credential no longer works: rotate it.",
       };
     case "failed":

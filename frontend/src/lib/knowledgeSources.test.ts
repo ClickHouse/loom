@@ -55,6 +55,12 @@ describe("syncBadge", () => {
     expect(syncBadge(sync({ status: "failed", error: "http_403" })).tip).toContain("http_403");
   });
 
+  it("asks a refused crawl to be checked before its key is replaced", () => {
+    const tip = syncBadge(sync({ status: "credential_invalid" }), "crawl").tip;
+    expect(tip).toContain("Check the source and its delegation");
+    expect(tip).toContain("knowledge.source.rotate");
+  });
+
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
     expect(syncBadge(sync({ status: "provider_removed" }))).toEqual({
       text: "Meet sync retired",
