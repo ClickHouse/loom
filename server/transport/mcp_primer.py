@@ -41,7 +41,6 @@ from server.transport.mcp_identity import (
 from server.transport.mcp_op import keep_first_marks
 from server.transport.mcp_op import reachable as loom_op_reachable
 from server.transport.mcp_schemas import (
-    PLUGIN_SCHEMA_PROFILES,
     loads_on_demand,
     plugin_plane,
     resolve_schema_profile,
@@ -54,6 +53,7 @@ from server.transport.mcp_tools import (
     mentor_text_for_toolset,
     name_ops_for_toolset,
     on_demand_upfront,
+    plugin_listing,
     upfront_ops,
 )
 
@@ -577,7 +577,7 @@ async def _initialize_instructions(
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
     defaults = await _caller_defaults(auth)
     coding = "coding" in toolset_parts(toolset)
-    if coding and _plugin_connection(schema_profile):
+    if plugin_listing(toolset, schema_profile):
         inlined = auth is not None and inlines_profile(toolset, schema_profile)
         profile = await _profile_section(auth, defaults) if inlined else ""
         return _plugin_instructions(toolset, defaults, schema_profile) + profile
@@ -615,12 +615,9 @@ def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
     memory at `initialize`."""
     if assistant_connection(toolset):
         return False
-    return not (_plugin_connection(schema_profile) and code_only_listing(toolset, schema_profile))
-
-
-def _plugin_connection(schema_profile: str | None) -> bool:
-    """Whether the URL names the plugin profile: a coding-agent plugin's connection."""
-    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    return not (
+        plugin_listing(toolset, schema_profile) and code_only_listing(toolset, schema_profile)
+    )
 
 
 # What a plugin connection's code tools are for. It names no tool to call first.

@@ -9,7 +9,7 @@ be:
 
 - for a registry op: a valid instance of the op's output model, with no key
   outside the model;
-- for a synthetic tool (`loom_search`, `loom_activate`): an object matching
+- for a synthetic tool (`loom_search`, `loom_op`): an object matching
   the `outputSchema` its MCP descriptor declares: required keys present,
   declared types, no undeclared key.
 

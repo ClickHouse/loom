@@ -636,9 +636,10 @@ def _plugin_names(mode: str, toolset: str = "coding") -> set[str]:
 
 
 def test_a_plugin_connection_lists_only_the_memory_tools_its_hooks_do_not_run() -> None:
-    """A coding-agent plugin's hooks hand the session the primer and the context pack,
-    write its working-memory note and ask the tracker record for duplicates, so its
-    listing leaves those four tools out. The tools a hook's text sends the agent to
+    """A coding-agent plugin's hooks hand the session the context pack, write its
+    working-memory note and ask the tracker record for duplicates, and its `initialize`
+    instructions carry the profile `loom_activate` returns, so its listing leaves
+    those four tools out. The tools a hook's text sends the agent to
     (read, revise and delete a memory) stay listed."""
     coding = _names(_listing("coding", False))
     both = _plugin_names("both")
@@ -671,7 +672,7 @@ def test_a_plugin_connection_lists_only_the_memory_tools_its_hooks_do_not_run() 
 def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: str) -> None:
     """On the URL the Claude Code plugin ships, each op its listing leaves out runs by
     its tool name and through `loom_op`, and the primer is read by name. The connection
-    declares no resources: the session-start hook delivers the primer."""
+    declares no resources: its `initialize` instructions carry the profile."""
     seen: list[str] = []
 
     def stub(name: str) -> None:

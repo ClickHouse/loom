@@ -404,7 +404,8 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 # plugin   — the compact shapes for a coding-agent plugin whose hooks carry the
 #            routing: the listing is the same with or without the repository
 #            header, and a toolset with a `coding` part lists its roster without
-#            the tools the hooks run (`mcp_tools.plugin_listing`), declares no
+#            the tools its hooks and instructions make redundant
+#            (`mcp_tools.plugin_listing`), declares no
 #            resources and gets startup instructions of one paragraph.
 #            Only a URL names it (`?schema_profile=plugin`); a server that does
 #            not know the value answers with its default profile.
@@ -423,6 +424,12 @@ PLUGIN_SCHEMA_PROFILE = "plugin"
 # The plugin profile of a connection that lists one plane, by the URL's `?mode=`.
 PLUGIN_PLANE_PROFILES = {"memory": "plugin-memory", "code": "plugin-code"}
 PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values())
+
+
+def names_plugin_profile(schema_profile: str | None) -> bool:
+    """Whether a URL's profile, with its mode folded in (`plugin_profile`), is a
+    coding-agent plugin's."""
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
 
 
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
@@ -447,7 +454,7 @@ def loads_on_demand(schema_profile: str | None) -> bool:
     the client's tool search, all but the one `mcp_tools.on_demand_upfront` names.
     Only a plugin profile reads the header: the other profiles' instructions name
     their upfront tools whatever a client sends."""
-    return _ON_DEMAND.get() and str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    return _ON_DEMAND.get() and names_plugin_profile(schema_profile)
 
 
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:

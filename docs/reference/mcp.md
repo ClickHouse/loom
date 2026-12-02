@@ -31,11 +31,12 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   argument tree). A URL may also name `plugin`, the profile of a coding-agent
   plugin whose hooks carry the routing: the compact shapes, the same listing
   with the repository header or without it, and, on a toolset with a `coding`
-  part, startup instructions of one paragraph, no `resources` capability and
-  the `coding` roster without the tools the plugin's hooks run: `loom_activate`,
-  `loom_context_pack`, `loom_working_memory_set` and
-  `loom_tracker_duplicate_check`. A roster joined to `coding` that names one of
-  them lists it, and each stays callable by name and through `loom_op`. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
+  part, startup instructions of one paragraph, no `resources` capability, no
+  `loom_activate` (those instructions carry the profile it returns) and the
+  `coding` roster without the tools the plugin's hooks run: `loom_context_pack`,
+  `loom_working_memory_set` and `loom_tracker_duplicate_check`. A roster joined
+  to `coding` that names one of those three lists it and each runs through
+  `loom_op`; all four stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
   plane, for a plugin installed in that mode. `memory` lists that listing without
   its `code.*` tools and loads none up front. `code` lists the `code.*` tools
@@ -358,7 +359,9 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   call time is the boundary.
 
 Three synthetic tools are listed on every toolset but `assistant`, except on the
-listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by name:
+listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by name.
+A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
+of every listing, callable by name:
 
 | Tool            | Does                                                                                                                                                                                                                 |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

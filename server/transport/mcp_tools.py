@@ -64,7 +64,6 @@ from server.transport.mcp_op import (
     routes_writes,
 )
 from server.transport.mcp_schemas import (
-    PLUGIN_SCHEMA_PROFILES,
     _shape_schema,
     _strip_blob_fields_from_knowledge,
     _strip_org_from_input_schema,
@@ -72,6 +71,7 @@ from server.transport.mcp_schemas import (
     compact_shapes,
     loads_on_demand,
     model_schema,
+    names_plugin_profile,
     plugin_plane,
     resolve_schema_profile,
     strip_model_docstring,
@@ -471,7 +471,7 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
     the code tools alone, `memory` every tool but those. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run,
-    and no `loom_activate`, whose primer the session-start hook delivers."""
+    and no `loom_activate`, whose profile the `initialize` instructions carry."""
     ops = listed_ops(resolved, plugin=plugin)
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
@@ -552,7 +552,7 @@ def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
         names = {"code.edit_context", "code.grep"}
-        if profile in PLUGIN_SCHEMA_PROFILES:
+        if names_plugin_profile(profile):
             # A plugin connection that does not ask for on-demand loading may come
             # from a project whose instruction block names the search as a task's
             # first lookup: an agent skips a call whose schema it has to load.
@@ -634,13 +634,14 @@ def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
 def plugin_listing(toolset: str | None, schema_profile: str | None) -> bool:
     """Whether this is a coding-agent plugin's connection: its URL names the plugin
     profile, in any mode, on a toolset with a `coding` part. Its hooks hand the
-    session the primer and the context pack and write its working-memory note, so
-    the listing leaves out the tools that do the same and the connection declares
-    no resource. ``schema_profile`` is the URL's own value. Every tool stays
-    callable by name and through `loom_op`."""
+    session the context pack and write its working-memory note, and its
+    `initialize` instructions are one paragraph and the profile (`mcp_primer`), so
+    the listing leaves out the tools that do the same, `loom_activate` among them,
+    and the connection declares no resource. ``schema_profile`` is the URL's own
+    value. Every tool stays callable by name, and every op through `loom_op`."""
     from server.settings import settings
 
-    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES and (
+    return names_plugin_profile(schema_profile) and (
         "coding" in toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
     )
 
@@ -664,7 +665,7 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     schemas a plugin connection's listing marks to load upfront (`loads_on_demand`,
     `on_demand_upfront`). The headers are the request's, so no shared cache may keep
     any answer."""
-    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    return names_plugin_profile(schema_profile)
 
 
 async def _tools_descriptor(
@@ -729,7 +730,7 @@ async def _tools_descriptor(
             input_schema = _without(
                 input_schema,
                 _PLUGIN_GREP_OMITTED_ARGS
-                if profile in PLUGIN_SCHEMA_PROFILES
+                if names_plugin_profile(profile)
                 else _CODE_ONLY_GREP_OMITTED_ARGS
                 if code_only
                 else _COMPACT_CODING_GREP_OMITTED_ARGS,

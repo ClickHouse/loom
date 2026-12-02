@@ -191,7 +191,7 @@ record: the run and its usage counters.
 
 | Mode     | Planes               | The plugin's MCP entry lists           | Ops a session can send                                     |
 | -------- | -------------------- | -------------------------------------- | ---------------------------------------------------------- |
-| `both`   | memory, code, ledger | `coding`, less what the hooks run      | every op in the events table                               |
+| `both`   | memory, code, ledger | `coding`, less four of its tools       | every op in the events table                               |
 | `memory` | memory, ledger       | the listing without its code tools     | no `code.*`                                                |
 | `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
@@ -224,13 +224,15 @@ record: the run and its usage counters.
   namespace to ask and covers the person's own. A first prompt that names a
   definition gets the recall, which a session with the code plane leaves to
   the code index.
-- **The MCP entry lists no tool a hook runs for the session.** In `both` and
-  `memory` it leaves out `loom_activate` (loom-session-start delivers the
-  primer), `loom_context_pack` (loom-session-start and loom-prompt-recall
-  load the pack), `loom_working_memory_set` (loom-working-memory writes the
-  note) and `loom_tracker_duplicate_check` (loom-code-shunt asks the tracker
-  record for an issue search), and it declares no MCP resources. Each op
-  still runs through `loom_op`.
+- **The MCP entry leaves four tools out of the `coding` toolset.** In `both` and
+  `memory` it leaves out `loom_context_pack` (loom-session-start and
+  loom-prompt-recall load the pack), `loom_working_memory_set`
+  (loom-working-memory writes the note) and `loom_tracker_duplicate_check`
+  (loom-code-shunt asks the tracker record for an issue search). Each op
+  still runs through `loom_op`. It also lists no `loom_activate` and declares
+  no MCP resources: the entry's startup instructions carry the profile that
+  tool and the `loom://primer` resource return, and one paragraph in place of
+  their rules.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
