@@ -968,6 +968,18 @@ class CodeSettings(BaseModel):
     # A touched function is "widely called" when its hop-1 callers span more
     # than this many `src/<dir>` directories (rule wide_callers_untested).
     code_conventions_wide_caller_dirs: int = 5
+    # --- code.branch.diff ---
+    # Files one side's manifest may hold under the path prefix before the call asks for
+    # a narrower `path_prefix` (the largest indexed repository holds about 40 thousand).
+    code_branch_diff_max_manifest_files: int = Field(default=200_000, ge=1)
+    # Differing paths whose definitions are read; the rest are counted and the answer
+    # says `definitions_complete: false`.
+    code_branch_diff_max_definition_paths: int = Field(default=2_000, ge=1)
+    # Readable sibling namespaces `overlaps` compares; the rest are named `over_cap`.
+    code_branch_diff_max_overlap_namespaces: int = Field(default=16, ge=1)
+    # Seconds each git read of `divergence` (the merge-base and the ahead/behind
+    # count) may take before the answer is `unknown`.
+    code_branch_diff_divergence_timeout_s: float = Field(default=2.0, gt=0)
     # --- multi-repo and self-service ---
     # Multi-repo: JSON array of repo configs (code/domain/index/repos.py);
     # empty = the scalar single-repo settings. Missing per-entry fields fall

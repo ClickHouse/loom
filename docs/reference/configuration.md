@@ -306,6 +306,15 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_CONVENTIONS_DIFF_MAX_BYTES` | `int` | `1500000` |  | Max bytes of a PR patch code.conventions reads from the mirror; a longer patch is cut at a file boundary and flagged `diff_truncated`. |
 | `LOOM_CODE_CONVENTIONS_WIDE_CALLER_DIRS` | `int` | `5` |  | A touched function is "widely called" when its hop-1 callers span more than this many `src/<dir>` directories (rule wide_callers_untested). |
 
+### code.branch.diff
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_CODE_BRANCH_DIFF_MAX_MANIFEST_FILES` | `int` | `200000` |  | Files one side's manifest may hold under the path prefix before the call asks for a narrower `path_prefix` (the largest indexed repository holds about 40 thousand). |
+| `LOOM_CODE_BRANCH_DIFF_MAX_DEFINITION_PATHS` | `int` | `2000` |  | Differing paths whose definitions are read; the rest are counted and the answer says `definitions_complete: false`. |
+| `LOOM_CODE_BRANCH_DIFF_MAX_OVERLAP_NAMESPACES` | `int` | `16` |  | Readable sibling namespaces `overlaps` compares; the rest are named `over_cap`. |
+| `LOOM_CODE_BRANCH_DIFF_DIVERGENCE_TIMEOUT_S` | `float` | `2.0` |  | Seconds each git read of `divergence` (the merge-base and the ahead/behind count) may take before the answer is `unknown`. |
+
 ### Multi-repo and self-service
 
 | Variable | Type | Default | Live | Meaning |

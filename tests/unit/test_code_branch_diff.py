@@ -22,6 +22,7 @@ from server.code.domain.index.branch_diff import (
 )
 from server.code.domain.index.repos import RepoConfig
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.settings import settings
 
 ORG = "acme"
 TRUNK, FEATURE, OTHER, THIRD = "code-w-main", "code-w-feature", "code-w-other", "code-w-third"
@@ -586,7 +587,7 @@ async def test_each_list_is_cut_at_the_limit_with_its_total(world) -> None:
 
 @pytest.mark.asyncio
 async def test_the_definition_read_stops_at_its_path_cap_and_says_so(world, monkeypatch) -> None:
-    monkeypatch.setattr(branch_diff, "MAX_DEFINITION_PATHS", 1)
+    monkeypatch.setattr(settings, "code_branch_diff_max_definition_paths", 1)
     out = await branch_diff.handle_code_branch_diff(call())
     assert not out.definitions_complete
     assert {d.path for d in out.definitions} == {"lib.py"}
@@ -595,7 +596,7 @@ async def test_the_definition_read_stops_at_its_path_cap_and_says_so(world, monk
 
 @pytest.mark.asyncio
 async def test_a_manifest_over_its_cap_asks_for_a_narrower_prefix(world, monkeypatch) -> None:
-    monkeypatch.setattr(branch_diff, "MAX_MANIFEST_FILES", 3)
+    monkeypatch.setattr(settings, "code_branch_diff_max_manifest_files", 3)
     with pytest.raises(ValidationError, match="path_prefix"):
         await branch_diff.handle_code_branch_diff(call())
 
@@ -674,7 +675,7 @@ async def test_a_sibling_without_an_index_is_disclosed(world) -> None:
 
 @pytest.mark.asyncio
 async def test_siblings_beyond_the_cap_are_disclosed(world, monkeypatch) -> None:
-    monkeypatch.setattr(branch_diff, "MAX_OVERLAP_NAMESPACES", 1)
+    monkeypatch.setattr(settings, "code_branch_diff_max_overlap_namespaces", 1)
     out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
     assert {"namespace": THIRD, "reason": "over_cap"} in out.overlaps_skipped
     assert [o.namespace for o in out.overlaps] == [OTHER]
@@ -683,7 +684,7 @@ async def test_siblings_beyond_the_cap_are_disclosed(world, monkeypatch) -> None
 @pytest.mark.asyncio
 async def test_the_cap_counts_only_readable_siblings(world, monkeypatch) -> None:
     _, readable = world
-    monkeypatch.setattr(branch_diff, "MAX_OVERLAP_NAMESPACES", 1)
+    monkeypatch.setattr(settings, "code_branch_diff_max_overlap_namespaces", 1)
     # OTHER sorts first and is unreadable: THIRD, readable, takes the one slot
     readable.discard(OTHER)
     out = await branch_diff.handle_code_branch_diff(call(overlaps=True))

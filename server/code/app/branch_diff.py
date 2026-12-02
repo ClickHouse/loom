@@ -50,16 +50,8 @@ from server.code.domain.index.branch_diff import (
 )
 from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
+from server.settings import settings
 
-# Rows one side's manifest may hold before the call asks for a narrower `path_prefix`
-# (the largest indexed repository holds about 40 thousand files).
-MAX_MANIFEST_FILES = 200_000
-# Differing paths whose definitions are read; the rest are counted and disclosed.
-MAX_DEFINITION_PATHS = 2_000
-# Namespaces the overlap read compares.
-MAX_OVERLAP_NAMESPACES = 16
-# Bound on each git read of the divergence (the merge-base and the ahead/behind count).
-DIVERGENCE_TIMEOUT_S = 2.0
 COMPARES = (
     "the two indexed heads, tip to tip: each namespace's own index at the commit pinned "
     "in `head` and `base`. It is not a merge-base diff and does not say what a merge "
@@ -98,7 +90,7 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             sp, added=len(files.added), removed=len(files.removed), changed=len(files.changed)
         )
     paths = files.paths
-    read_paths = paths[:MAX_DEFINITION_PATHS]
+    read_paths = paths[: settings.code_branch_diff_max_definition_paths]
     model = _chunk_model()
     with code_span("branch_diff.definitions", route="branch_diff") as sp:
         head_symbols, base_symbols, head_fps, base_fps = await asyncio.gather(
@@ -144,7 +136,7 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         definitions=[_definition(c) for c in changes[:limit]],
         definitions_total=len(changes),
         definitions_moved=moved,
-        definitions_complete=len(paths) <= MAX_DEFINITION_PATHS,
+        definitions_complete=len(paths) <= settings.code_branch_diff_max_definition_paths,
         truncated=_truncated(files, len(changes), limit, overlaps),
         overlaps=overlaps,
         overlaps_skipped=skipped,
@@ -216,8 +208,8 @@ async def _divergence(
 ) -> BranchDiffDivergence:
     """The two heads' merge-base and how many commits each has that the other lacks, from
     the mirror both namespaces share on this process: two git reads, gathered, each bounded
-    by `DIVERGENCE_TIMEOUT_S`. It never clones or fetches; anything it cannot read answers
-    as unknown with the reason and never fails the call."""
+    by `code_branch_diff_divergence_timeout_s`. It never clones or fetches; anything it
+    cannot read answers as unknown with the reason and never fails the call."""
     from server.code.app.index import gitrepo, mirrors
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -227,10 +219,11 @@ async def _divergence(
     git_dir = await mirrors.present_dir(here)
     if not git_dir:
         return _unknown("no_git_mirror: this process holds no mirror of the repository")
+    timeout_s = settings.code_branch_diff_divergence_timeout_s
     try:
         merge_base, (ahead, behind) = await asyncio.gather(
-            gitrepo.merge_base(git_dir, head, base, timeout_s=DIVERGENCE_TIMEOUT_S),
-            gitrepo.ahead_behind(git_dir, head, base, timeout_s=DIVERGENCE_TIMEOUT_S),
+            gitrepo.merge_base(git_dir, head, base, timeout_s=timeout_s),
+            gitrepo.ahead_behind(git_dir, head, base, timeout_s=timeout_s),
         )
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: divergence of %s and %s: %s", ns, against, e)
@@ -281,12 +274,11 @@ async def _manifest(
 ) -> Manifest:
     from server.core.errors import ValidationError
 
-    rows = await repo.file_manifest(
-        org, ns, prefix=prefix, paths=paths, limit=MAX_MANIFEST_FILES + 1
-    )
-    if len(rows) > MAX_MANIFEST_FILES:
+    cap = settings.code_branch_diff_max_manifest_files
+    rows = await repo.file_manifest(org, ns, prefix=prefix, paths=paths, limit=cap + 1)
+    if len(rows) > cap:
         raise ValidationError(
-            f"code.branch.diff: {ns} holds more than {MAX_MANIFEST_FILES} files under "
+            f"code.branch.diff: {ns} holds more than {cap} files under "
             f"{prefix!r}; name a narrower path_prefix"
         )
     return rows
@@ -339,11 +331,12 @@ async def _overlaps(
     # Readability first: an unreadable sibling takes no slot under the cap and is
     # named only as not readable.
     readable, skipped = await readable_subset(org, _siblings(org, ns, against))
-    if len(readable) > MAX_OVERLAP_NAMESPACES:
+    if len(readable) > settings.code_branch_diff_max_overlap_namespaces:
         skipped.extend(
-            {"namespace": n, "reason": "over_cap"} for n in readable[MAX_OVERLAP_NAMESPACES:]
+            {"namespace": n, "reason": "over_cap"}
+            for n in readable[settings.code_branch_diff_max_overlap_namespaces :]
         )
-        readable = readable[:MAX_OVERLAP_NAMESPACES]
+        readable = readable[: settings.code_branch_diff_max_overlap_namespaces]
     if not here or not readable:
         return [], skipped, True
     results = await asyncio.gather(
@@ -394,7 +387,7 @@ async def _overlap_with(
     (head,), publishing = await _published_heads(repo, org, [sibling])
     if not head:
         return None
-    wanted = paths[:MAX_DEFINITION_PATHS]
+    wanted = paths[: settings.code_branch_diff_max_definition_paths]
     theirs = await _manifest(repo, org, sibling, "", wanted)
     differing = [
         p

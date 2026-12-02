@@ -808,6 +808,30 @@
           "type": "string",
           "description": "Comma-separated GitHub logins of autonomous agents that author pull requests or issues in the indexed repositories, beyond the generic bots (dependabot, github-actions, …). They are never suggested as owners, their names are not tracker entities, and bisect ignores the lines they sign."
         },
+        "code_branch_diff_divergence_timeout_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds each git read of `divergence` (the merge-base and the ahead/behind count) may take before the answer is `unknown`."
+        },
+        "code_branch_diff_max_definition_paths": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Differing paths whose definitions are read; the rest are counted and the answer says `definitions_complete: false`."
+        },
+        "code_branch_diff_max_manifest_files": {
+          "default": 200000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Files one side's manifest may hold under the path prefix before the call asks for a narrower `path_prefix` (the largest indexed repository holds about 40 thousand)."
+        },
+        "code_branch_diff_max_overlap_namespaces": {
+          "default": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Readable sibling namespaces `overlaps` compares; the rest are named `over_cap`."
+        },
         "code_callers_candidate_min_confidence": {
           "default": 0.2,
           "type": "number",
