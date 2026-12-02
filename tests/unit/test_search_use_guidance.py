@@ -535,3 +535,50 @@ async def test_a_tier_hit_inherits_review_only_when_the_served_body_is_the_revie
         assert kept == []
     else:
         assert hit.use_guidance is not None and hit.use_guidance.review == review
+
+
+@pytest.mark.parametrize("parked", [False, True])
+async def test_a_live_shared_hit_stays_served_without_guidance_when_a_newer_head_holds_other_content(
+    monkeypatch, parked
+):
+    """A re-promoted shared row is still the hit's own revision for a reader: the hit is
+    kept, but the newer head's lifecycle is not read as its review."""
+    head = {"version": 42, "content_sha256": "a" * 64}
+    heads = {"row": head}
+
+    async def shared_heads(org, keys):
+        return {("n", _KEY[-1]): heads["row"]}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    hit = _hit()
+    hit._row_identity = ("_shared", "-", "-")
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    served = search_pages.unparked(search_pages._parked(hit)) if parked else hit
+    assert served is not None
+    heads["row"] = {"version": 43, "content_sha256": "b" * 64}
+    # A parked page keeps a fact body only while its head still serves it, as for a private row.
+    kept = await guidance.attach_search_guidance(_INPUT, [served], parked=parked)
+    assert kept == ([] if parked else [served])
+    assert served.use_guidance is None or served.use_guidance.review == "unknown"
+    heads["row"] = {"version": 42, "content_sha256": "b" * 64}
+    assert await guidance.attach_search_guidance(_INPUT, [served], parked=parked) == []
+
+
+@pytest.mark.parametrize("value", [{}, [], "", 0, False, None])
+async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from(
+    monkeypatch, value
+):
+    import json
+
+    from server.core.hashing import sha256_value
+    from server.memory.store import shared
+
+    row = {"namespace": "n", "memory_key": "k", "value": json.dumps(value), "version": 1}
+
+    async def rows(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    monkeypatch.setattr(shared, "query_all_sliced", rows)
+    monkeypatch.setattr(shared, "_default_client", lambda: None)
+    heads = await shared.guidance_heads("o", [("n", "k")])
+    assert heads[("n", "k")]["content_sha256"] == sha256_value(value)

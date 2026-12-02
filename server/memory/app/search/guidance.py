@@ -43,6 +43,18 @@ def _digest_diverges(head_digest: str, served_digest: str) -> bool:
     return is_content_hash(served_digest) and head_digest != served_digest
 
 
+def _head_holds_hit(
+    head_version: int, hit_version: int, digest: str, served: str, *, replay: bool
+) -> bool | None:
+    """Whether the head is the revision the hit served: None for another revision, False
+    for the same revision holding a replaced body, True for the revision as served."""
+    if head_version != hit_version and not (
+        not replay and is_content_hash(digest) and digest == served
+    ):
+        return None
+    return not _digest_diverges(digest, served)
+
+
 def _status_kept(
     status: str, hit: _MemorySearchHit, input: MemorySearchInput, *, parked: bool
 ) -> bool:
@@ -129,12 +141,12 @@ def _memory_evidence(
             continue
         digest = hash_text(row.get("content_sha256"))
         served_digest = _served_digest(hit, parked)
-        if int(row.get("version") or 0) == version or (
-            not replay and is_content_hash(digest) and digest == served_digest
-        ):
-            if _digest_diverges(digest, served_digest):
-                denied.add(i)
-                continue
+        held = _head_holds_hit(
+            int(row.get("version") or 0), version, digest, served_digest, replay=replay
+        )
+        if held is False:
+            denied.add(i)
+        elif held:
             evidence[i] = dict(row, namespace=key[1], user_id=key[3])
             if (
                 not parked
@@ -196,20 +208,23 @@ def _shared_evidence(
     now = naive_utc_now()
     for i, key in keys.items():
         row = rows.get(key)
-        if (
-            row is None
-            or not _current(row, now, replay=replay)
-            or row.get("superseded_by")
-            or _digest_diverges(
-                hash_text(row.get("content_sha256")), _served_digest(hits[i], parked)
-            )
-        ):
+        if row is None or not _current(row, now, replay=replay) or row.get("superseded_by"):
             denied.add(i)
-        elif int(row.get("version") or 0) == doc_version(hits[i]):
+            continue
+        digest = hash_text(row.get("content_sha256"))
+        held = _head_holds_hit(
+            int(row.get("version") or 0),
+            doc_version(hits[i]),
+            digest,
+            _served_digest(hits[i], parked),
+            replay=replay,
+        )
+        if held is False:
+            denied.add(i)
+        elif held:
             # A promoted row has its own lifecycle. Its private contributors' review
             # does not attest the shared copy and may not be readable here.
             evidence[i] = {"status": "active", "source_class": hits[i].source_class}
-            digest = hash_text(row.get("content_sha256"))
             if (
                 not parked
                 and hits[i]._row_chunk is None
