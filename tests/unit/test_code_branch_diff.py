@@ -884,3 +884,24 @@ async def test_a_head_that_could_pass_for_an_option_is_refused_before_the_diverg
     assert [a[0] for a in ran if a[0] != "cat-file"] == []
     # the tip-to-tip comparison is answered all the same
     assert out.files_changed == ["lib.py"]
+
+
+@pytest.mark.asyncio
+async def test_provenance_names_only_the_pinned_head(world) -> None:
+    """`index_as_of` serves a namespace from a 30 s cache. Warmed at FEATURE's previous
+    commit, it would name that commit beside the head the comparison pinned; a block of
+    the pinned head itself is kept."""
+    from server.code.app import common
+
+    def block(commit: str) -> dict[str, Any]:
+        return {"commit": commit, "branch": "", "lag_commits": 0, "stale": False}
+
+    common._AS_OF_CACHE.put((ORG, FEATURE), block("9" * 40))
+    common._AS_OF_CACHE.put((ORG, TRUNK), block(H[TRUNK]))
+    try:
+        out = await branch_diff.handle_code_branch_diff(call())
+    finally:
+        common._AS_OF_CACHE.pop((ORG, FEATURE))
+        common._AS_OF_CACHE.pop((ORG, TRUNK))
+    assert out.head.git_head == H[FEATURE] and out.as_of == {}
+    assert out.against_as_of["commit"] == H[TRUNK]

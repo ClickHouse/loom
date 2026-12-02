@@ -140,8 +140,8 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         truncated=_truncated(files, len(changes), limit, overlaps),
         overlaps=overlaps,
         overlaps_skipped=skipped,
-        as_of=await index_as_of(repo, org, ns),
-        against_as_of=await index_as_of(repo, org, against),
+        as_of=await _as_of(repo, org, ns, head_commit),
+        against_as_of=await _as_of(repo, org, against, base_commit),
     )
     set_code_span_attributes(
         route="branch_diff",
@@ -197,6 +197,14 @@ async def _settled(repo: CodeRepo, org: str, heads: dict[str, str], prefix: str)
         *(repo.rows_after_head(org, n, head, prefix) for n, head in heads.items())
     )
     return not any(unnamed)
+
+
+async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:
+    """The namespace's provenance block when it names `commit`, the head the answer
+    pinned, and {} otherwise: `index_as_of` serves from a 30 s cache, which can still
+    name the commit before that head."""
+    block = await index_as_of(repo, org, ns)
+    return block if block.get("commit") == commit else {}
 
 
 def _truncated(
