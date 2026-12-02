@@ -245,7 +245,8 @@ async def resolve_heal_dependents(
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
     `dependents_pending` for the next reconcile to drain. None when nothing ran; with
-    `reraise`, a failed step raises once it is recorded."""
+    `reraise`, a failed step raises once it is recorded. A failure reading what the step
+    needs (the denylist, the embedder) is recorded the same way."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -254,6 +255,15 @@ async def resolve_heal_dependents(
     from server.code.app.index.pass_commit import resolve_dependents
     from server.embedding.embedder import get_embedder
 
+    try:
+        embedding_model = get_embedder().model_name
+        denylist = await load_denylist(cfg, head, gitrepo.show_file)
+    except Exception as e:
+        result.errors.append(f"{head[:12]} dependents: {type(e).__name__}: {e}")
+        logger.warning("reconcile: dependents at %s failed: %s: %s", head[:12], type(e).__name__, e)
+        if reraise:
+            raise
+        return None
     return await resolve_dependents(
         repo,
         cfg.org,
@@ -262,10 +272,10 @@ async def resolve_heal_dependents(
         head,
         list(stats),
         {s.path for s in stats if s.path},
-        embedding_model=get_embedder().model_name,
+        embedding_model=embedding_model,
         gitrepo=gitrepo,
         ingest_file=ingest_file,
-        denylist=await load_denylist(cfg, head, gitrepo.show_file),
+        denylist=denylist,
         result=result,
         stop_after=stop_after,
         reraise=reraise,

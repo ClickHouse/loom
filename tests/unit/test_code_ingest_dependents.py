@@ -1076,6 +1076,54 @@ async def test_a_reconcile_that_changed_no_name_resolves_nothing(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps_the_record(
+    monkeypatch, caplog
+) -> None:
+    """A step that fails before it reaches `run_for_commit` (the denylist read raising)
+    is recorded and logged like a step that fails inside it, and the record stays for
+    the next reconcile to run the step again."""
+    import logging
+
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    repo = _Repo()
+    repo.symbols = {
+        "src/a.cpp": [{"name": "kept", "symbol_id": "idK"}, {"name": "added", "symbol_id": "idA"}]
+    }
+    owed = {"src/a.cpp": [["kept", "idK"]]}
+    await d.write_pending(repo, "o", "n", [], head=SHA, owed=owed)
+
+    async def denylist_fails(*a: Any, **k: Any) -> Any:
+        raise OSError("denylist read")
+
+    ran: list[int] = []
+
+    async def fake_run(*a: Any, **k: Any) -> Any:
+        ran.append(1)
+
+    class _Emb:
+        model_name = "m"
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    result = ingest_budget.CodeIngestResult()
+    with (
+        patch("server.code.app.index.denylist.load_denylist", new=denylist_fails),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
+        caplog.at_level(logging.WARNING, logger="loom.code_index.reconcile"),
+    ):
+        got = await resolve_owed_dependents(repo, cfg, SHA, owed, result=result)
+
+    assert got is None and ran == []
+    assert _owed(repo) == owed, "the record stays for the next reconcile"
+    assert len(result.errors) == 1 and "OSError: denylist read" in result.errors[0]
+    assert any("denylist read" in r.getMessage() for r in caplog.records), "logged"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stale", "missing", "share", "drain_budget", "heal_budget"),
     [
