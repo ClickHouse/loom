@@ -365,24 +365,32 @@ in the present tense, and what was changed after it, in its "Fixed in" clause. W
 cut at 220 characters falls before the end of that clause, the line opens with a lead and
 the record's text follows it inside the same 220 characters, so the cause does not read
 as a defect the file still has. A record whose line holds the clause, one that opens
-with "Fixed in", and a row tagged `fix-record` whose text has no such clause print as
-stored. The lead is one of two:
+with "Fixed in", and a row tagged `fix-record` whose text, read whole, has no such clause
+print as stored. The lead is one of three:
 
 - `fixed earlier in Reader.load_rows (lines 12-40); before the fix: ` when the record is
   linked to a definition that its "Fixed in" clause names and the index finds it in the
-  file (state `fresh`, `moved` or `changed`). Those names are linked only once the
-  indexed repository shows the record's change. A definition that only the cause names
-  is never in the lead. It names up to two definitions, in the file's order, each by its
-  name in the file and its lines as indexed, and without their lines when the lines
-  would take it to 90 characters.
+  file (state `fresh`, `moved` or `changed`). The names of the clause are held back
+  from linking until the indexed repository shows the record's change, each under the
+  spelling the clause gives it, so this lead is for a record whose text spells them no
+  other way. A definition that only the cause names is never in the lead. It names up
+  to two definitions, in the file's order, each by its name in the file and its lines
+  as indexed, and without their lines when the lines would take it to 90 characters.
 - `fix recorded in commit 0123456789ab, not seen in the file as indexed; before the fix: `
-  otherwise, with the first twelve characters of the commit the record names, or
-  `fix recorded, not seen …` for a record that names none. The change has not reached
-  the indexed repository, or it is in another file, or the block read the record only
-  up to a point before the end of its clause (it reads 600 bytes of a row that is no
-  decision or constraint). Whether the caller's checkout holds that commit is the
-  [second comparison](../features/memory/extraction.md#facts-the-sessions-change-ended)
-  only the caller can make.
+  when that comparison finds no such link: the change has not reached the indexed
+  repository, or it is in another file.
+- `fix recorded in commit 0123456789ab; before the fix: ` when there is nothing to
+  compare, whatever the record is linked to. Either the part of the row the block read
+  (600 bytes of a row that is no decision or constraint) does not hold the clause to its
+  end, so the block does not know the names; or the record's text names a definition of
+  the clause by another spelling too (`load_rows` beside `Reader.load_rows`), and that
+  spelling is linked whether or not the change is there.
+
+The last two give the first twelve characters of the commit the record names, and
+`fix recorded` alone for a record that names none. Whether the caller's checkout holds
+that commit is the
+[second comparison](../features/memory/extraction.md#facts-the-sessions-change-ended)
+only the caller can make.
 
 Decisions and constraints share one ceiling, `memory_for_file_whole_tokens` (1,500
 tokens, about 6,000 characters), so a file governed by dozens of them cannot flood the

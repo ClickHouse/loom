@@ -486,9 +486,9 @@ def fixed_clause(value: str) -> str:
     return value[found[-1].start() :].strip() if found else ""
 
 
-def change_stated(value: str) -> str:
-    """A record's text through what its "Fixed in" clause says was changed, without the
-    test commands that follow it; '' for a text without the phrase."""
+def through_clause(value: str) -> str:
+    """A record's text up to the test commands: its cause and what its "Fixed in" clause
+    says was changed. '' for a text without the phrase."""
     found = list(_FIXED_IN.finditer(value))
     if not found:
         return ""
@@ -517,6 +517,23 @@ def waiting_names(tags: Sequence[Any], value: str) -> frozenset[str]:
     if FIX_RECORD_TAG not in [str(t).lower() for t in tags]:
         return frozenset()
     return frozenset(m.name for m in mentions(_parts(value)[1], cap=64) if not m.in_prose)
+
+
+def respelled(tags: Sequence[Any], value: str) -> bool:
+    """Whether a fix record's text names one of its waiting names (`waiting_names`) by
+    another spelling too: `load_rows` in its cause, or as a word of its prose, beside
+    `Reader.load_rows` after "Fixed in". The link pass holds a name back by its spelling,
+    so the other one is linked to the definition as trunk has it before the change, and
+    a link of such a record does not show its change."""
+    held = waiting_names(tags, value)
+    dotted = [n.replace("::", ".") for n in held]
+    for m in mentions(value, cap=64):
+        other = m.name.replace("::", ".")
+        if m.name not in held and any(
+            other == n or other.endswith("." + n) or n.endswith("." + other) for n in dotted
+        ):
+            return True
+    return False
 
 
 def waiting_files(tags: Sequence[Any], value: str) -> frozenset[str]:

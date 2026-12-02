@@ -242,23 +242,28 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
     """What opens a fix record's capped line when the cut falls before the end of what its
     "Fixed in" clause says was changed, so that its cause does not read as a defect the
     file still has: `fixed earlier in` the clause's definitions the row's links are at
-    (trunk has then shown the change, `code_links.change_shown`), else that a fix is
-    recorded, with its commit, and not seen. '' for any other row."""
+    (trunk has then shown the change, `code_links.change_shown`); that a fix is recorded,
+    with its commit, and not seen when no link is at one; and only that a fix is recorded
+    when the links cannot tell, because the clause was not read to its end or a link may
+    be older than the change (`fix_record.respelled`). '' for any other row."""
+    tags = hit.get("tags") or []
     if not fix_record.is_fix_record(hit) or fix_record.opens_fixed(text):
         return ""
+    through = fix_record.through_clause(text)
     cut = bool(hit.get("value_truncated"))
-    stated = fix_record.change_stated(text)
+    if not through and not cut:
+        return ""  # a row someone tagged by hand: its text states no fix
     # The clause is all in the text read: no cut, or what follows the clause is there.
-    whole = bool(stated) and (not cut or len(stated) < len(text))
-    shown = whole and _one_line(text, _LINE_CHARS).startswith(" ".join(stated.split()))
-    if shown or not (stated or cut):
-        return ""
+    read = bool(through) and (not cut or len(through) < len(text))
+    if read and _one_line(text, _LINE_CHARS).startswith(" ".join(through.split())):
+        return ""  # the line itself says where the fix was
     before = "; before the fix: "
-    names = fix_record.waiting_names(hit.get("tags") or [], text) if whole else ()
-    places = _fix_places(hit, names)
+    commit = session_change.commit_of(tags)[:12]
+    recorded = f"fix recorded in commit {commit}" if commit else "fix recorded"
+    if not read or fix_record.respelled(tags, through):
+        return recorded + before
+    places = _fix_places(hit, fix_record.waiting_names(tags, through))
     if not places:
-        commit = session_change.commit_of(hit.get("tags"))[:12]
-        recorded = f"fix recorded in commit {commit}" if commit else "fix recorded"
         return f"{recorded}, not seen in the file as indexed{before}"
     plain = [name for name, _ in places]
     for named in ([lined for _, lined in places], plain):

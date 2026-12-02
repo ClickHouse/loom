@@ -1294,6 +1294,9 @@ _TESTS = " Tests passed after the change: `pytest tests/test_reader.py`."
 _FIXED = " Fixed in `Reader.load_rows` in src/store/reader.py." + _TESTS
 _BEFORE = "; before the fix: "
 _UNSEEN = "fix recorded, not seen in the file as indexed" + _BEFORE
+# The lead of a record whose links cannot tell whether the index shows its change.
+_RECORDED = "fix recorded" + _BEFORE
+_COMMIT_TAGS = ["fix-record", "code", "session-change", "change:0123456789ab" + "c" * 28]
 
 
 def _link(name: str, start: int = 0, end: int = 0, state: str = "fresh") -> dict[str, Any]:
@@ -1357,21 +1360,25 @@ def test_a_fix_record_names_only_the_definitions_its_fixed_in_clause_names() -> 
 
 def test_a_fix_record_names_two_of_its_definitions_in_the_files_order() -> None:
     rows, close, stop = _link("load_rows", 12, 40), _link("close", 44, 60), _link("stop", 70, 90)
-    three = _fixed_in("stop", "load_rows", "close")
+    # the cause names the function as the clause does
+    three = {
+        "cause": _CAUSE.replace("Reader.load_rows", "load_rows") + ".",
+        "fixed": _fixed_in("stop", "load_rows", "close"),
+    }
     both = "fixed earlier in load_rows (lines 12-40) and close (lines 44-60)" + _BEFORE
-    assert _fix_body(close, rows, fixed=three).startswith(both + "`Reader.load_rows`")
-    assert _fix_body(stop, close, rows, fixed=three).startswith(both + "`Reader.load_rows`")
+    assert _fix_body(close, rows, **three).startswith(both + "`load_rows` in")
+    assert _fix_body(stop, close, rows, **three).startswith(both + "`load_rows` in")
     # two names whose lines would take the lead to its length are named without them
     methods = [_link("Reader.load_rows", 2268, 2331), _link("Reader.close_cursor", 2340, 2390)]
     lead = "fixed earlier in Reader.load_rows and Reader.close_cursor" + _BEFORE
     two = _fixed_in("Reader.load_rows", "Reader.close_cursor")
     assert _fix_body(*methods, fixed=two).startswith(lead + "`Reader.load_rows`")
     # a link the index gives no lines for is named alone, after the ones it gives lines for
-    assert _fix_body(_link("stop"), close, fixed=three).startswith(
+    assert _fix_body(_link("stop"), close, **three).startswith(
         "fixed earlier in close (lines 44-60) and stop" + _BEFORE
     )
     # a definition two trunks both hold is named once
-    assert _fix_body(rows, rows, fixed=three).startswith(
+    assert _fix_body(rows, rows, **three).startswith(
         "fixed earlier in load_rows (lines 12-40)" + _BEFORE
     )
 
@@ -1402,20 +1409,61 @@ def test_a_fix_record_the_links_do_not_show_is_a_recorded_fix_with_its_commit(
     body = _fix_body(*links)
     assert body.startswith(_UNSEEN + "`Reader.load_rows` in src/store/reader.py")
     assert len(body) <= mff._LINE_CHARS and "fixed earlier" not in body
-    commit = "0123456789ab" + "c" * 28
-    tags = ["fix-record", "code", "session-change", f"change:{commit}"]
     lead = "fix recorded in commit 0123456789ab, not seen in the file as indexed" + _BEFORE
     assert len(lead) < mff._FIX_LEAD_CHARS
-    assert _fix_body(*links, tags=tags).startswith(lead + "`Reader.load_rows` in")
+    assert _fix_body(*links, tags=_COMMIT_TAGS).startswith(lead + "`Reader.load_rows` in")
 
 
-def test_a_fix_record_cut_at_the_read_names_a_place_only_with_its_whole_clause() -> None:
+@pytest.mark.parametrize(
+    ("cause", "fixed"),
+    [
+        # the cause names the method without its class
+        (_CAUSE.replace("`Reader.load_rows`", "`load_rows`"), _FIXED),
+        # as a word of its prose
+        (_CAUSE + ", because load_rows keeps the cursor", _FIXED),
+        # with the class the clause leaves out
+        (_CAUSE, _fixed_in("load_rows")),
+        # with the other separator
+        (_CAUSE.replace("Reader.load_rows", "Reader::load_rows"), _FIXED),
+    ],
+)
+def test_a_fix_record_that_names_a_fixed_definition_two_ways_claims_no_state(
+    cause: str, fixed: str
+) -> None:
+    """The link pass holds back the clause's spelling only: the other one is linked at
+    once, to the definition as the index has it before the change."""
     link = _link("Reader.load_rows", 12, 40)
-    # the cut falls in the cause: the names after "Fixed in" were not read
+    body = _fix_body(link, cause=cause + ".", fixed=fixed)
+    assert body.startswith(_RECORDED + cause[:24]) and len(body) <= mff._LINE_CHARS
+    lead = "fix recorded in commit 0123456789ab" + _BEFORE
+    assert _fix_body(link, cause=cause + ".", fixed=fixed, tags=_COMMIT_TAGS).startswith(lead)
+    # with no link either: the record's links are not what tells
+    assert _fix_body(cause=cause + ".", fixed=fixed).startswith(_RECORDED)
+
+
+def test_a_fix_record_cut_at_the_read_claims_a_state_only_with_its_whole_clause() -> None:
+    link = _link("Reader.load_rows", 12, 40)
+    # the cut falls in the cause: the names after "Fixed in" were not read, so the link
+    # is compared with nothing
     long = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".")
     cut = long | {"value": long["value"][: mff._VALUE_BYTES], "value_truncated": True}
     assert "Fixed in" not in cut["value"]
-    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_UNSEEN + "`Reader.load_rows` in")
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    named = cut | {"tags": _COMMIT_TAGS}
+    assert (
+        _lines([named])[-1]
+        .split("): ", 1)[1]
+        .startswith("fix recorded in commit 0123456789ab" + _BEFORE + "`Reader.load_rows` in")
+    )
+    # the cut falls in the clause
+    inside = long["value"][: mff._VALUE_BYTES - 40] + " Fixed in `Reader.load_rows` in src/sto"
+    cut = long | {"value": inside, "value_truncated": True}
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    # a row tagged by hand that states no fix reads the same once it is cut: the part
+    # read does not tell it from a record whose clause is past the cut
+    plain = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".", fixed="")
+    cut = plain | {"value": plain["value"][: mff._VALUE_BYTES], "value_truncated": True}
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
     # the cut falls in the test commands: the clause was read whole
     tests = _fix(link, fixed=_FIXED[:-2] + " -k page" * 40 + "`.")
     cut = tests | {"value": tests["value"][: mff._VALUE_BYTES], "value_truncated": True}
