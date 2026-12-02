@@ -177,6 +177,7 @@ async def _heal_owing(
     ran = dict.fromkeys(("candidates", "reingested", "queued"), 0)
     outcome = CodeIngestResult()
     size = max(1, int(settings.code_reconcile_heal_per_pass))
+    stopped = False
     for start in range(0, max(len(todo), 1), size):
         batch = todo[start : start + size]
         await owe_dependents(repo, cfg, owed, batch)
@@ -189,7 +190,8 @@ async def _heal_owing(
             deps = await resolve_owed_dependents(
                 repo, cfg, head, owed, result=outcome, reraise=True
             )
-        except Exception:  # noqa: BLE001 — recorded in outcome.errors
+        except Exception:  # noqa: BLE001 — a failed read or clear of the record included
+            stopped = True
             break  # its record stays for the next run
         ran = {k: n + (int(getattr(deps, k)) if deps else 0) for k, n in ran.items()}
         owed = {}
@@ -203,7 +205,7 @@ async def _heal_owing(
         f"closure_bound={outcome.closure_resolved} queued={ran['queued']} "
         f"errors={len(outcome.errors)}"
     )
-    return 0 if healed["errors"] == 0 and not outcome.errors else 1
+    return 0 if healed["errors"] == 0 and not outcome.errors and not stopped else 1
 
 
 async def _reembed(args: argparse.Namespace) -> int:

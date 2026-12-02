@@ -608,14 +608,14 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     )
 
 
-@pytest.mark.parametrize("outright", [False, True])
+@pytest.mark.parametrize("failure", ["partial", "outright", "settle"])
 def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
-    monkeypatch: pytest.MonkeyPatch, outright: bool
+    monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """A dependents step that ran but failed on some of its paths queued them and
     cleared the batch's record, so `loom code reconcile --heal` goes on to its next
-    batch; it still exits 1. Only a step that failed outright stops the run, its
-    record kept for the next."""
+    batch; it still exits 1. Only a step that failed outright, or failed to clear its
+    record, stops the run, its record kept for the next, and exits 1 too."""
     import argparse
     import types
     from unittest.mock import AsyncMock
@@ -641,9 +641,11 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
         )
 
     async def resolve(_repo: Any, _cfg: Any, _head: str, _stats: Any, **kw: Any) -> Any:
-        if outright:
+        if failure == "outright":
             kw["result"].errors.append(f"{head[:12]} dependents: RuntimeError")
             raise RuntimeError("ch down")
+        if failure == "settle":
+            return dependents.DependentsResult(candidates=2, reingested=2)
         kw["result"].errors.append(f"{head[:12]} dependents: 1 path(s) failed")
         return dependents.DependentsResult(candidates=2, reingested=1, queued=1)
 
@@ -660,10 +662,16 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     monkeypatch.setattr(
         embedder_mod, "get_embedder", lambda: types.SimpleNamespace(model_name="m-real")
     )
+
+    async def no_settle(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("ch down")
+
+    if failure == "settle":
+        monkeypatch.setattr(dependents, "settle_owed", no_settle)
     args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
 
     assert asyncio.run(code_maintenance._reconcile(args)) == 1, "the failure is reported"
-    if outright:
+    if failure != "partial":
         assert heals == [["src/a.py"]], "the run stops at the failed step"
         assert list(json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"]) == [
             "src/a.py"

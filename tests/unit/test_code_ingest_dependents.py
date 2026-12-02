@@ -1169,6 +1169,28 @@ async def test_a_queue_write_keeps_a_record_made_while_it_ran(writer: str) -> No
 
 
 @pytest.mark.asyncio
+async def test_two_heals_recording_at_once_keep_each_others_paths() -> None:
+    """Each writer of the record rewrites it from what it read. Two heals of different
+    paths that record at once, such as `loom code reconcile --heal` beside the worker's
+    reconcile, take the record's claim in turn, so neither drops the other's path."""
+    repo = _Repo()
+    read = repo.all_state
+
+    async def all_state(org: str, ns: str) -> dict[str, Any]:
+        state: dict[str, Any] = json.loads(json.dumps(await read(org, ns)))
+        for _ in range(3):
+            await asyncio.sleep(0)  # the other heal runs here
+        return state
+
+    repo.all_state = all_state  # type: ignore[method-assign]
+    await asyncio.gather(
+        d.owe(repo, "o", "n", {"src/a.cpp": [["fa", "idA"]]}),
+        d.owe(repo, "o", "n", {"src/b.cpp": [["fb", "idB"]]}),
+    )
+    assert _owed(repo) == {"src/a.cpp": [["fa", "idA"]], "src/b.cpp": [["fb", "idB"]]}
+
+
+@pytest.mark.asyncio
 async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeypatch) -> None:
     """Two reconciles of one namespace overlap only past a stale lease. The one that
     records second keeps the first one's paths, and the one that clears drops only

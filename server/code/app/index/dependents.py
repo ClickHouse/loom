@@ -43,8 +43,10 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
@@ -53,9 +55,10 @@ from server.code.domain.extract.edges_treesitter import (
 from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.store.index import CodeRepo, build_row
+from server.core import leases
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import AsyncIterator, Callable, Mapping
 
     from server.code.app.index.denylist import Denylist
 
@@ -264,17 +267,30 @@ async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any])
     )
 
 
+@asynccontextmanager
+async def _owed_claim(org: str, ns: str) -> AsyncIterator[None]:
+    """The record's writers, one at a time in every process (the worker's reconcile,
+    `loom code reconcile --heal`): each rewrites the row from what it read, so two that
+    read it together would each drop the other's paths."""
+    name = f"code.dependents_owed/{quote(org, safe='')}/{quote(ns, safe='')}"
+    async with leases.holding(name, ttl_s=30, wait_s=10) as held:
+        if not held:
+            raise leases.LeaseBusy(name)
+        yield
+
+
 async def _rewrite_owed(
     repo: Any, org: str, ns: str, change: Callable[[dict[str, Any]], dict[str, Any]]
 ) -> None:
-    record = change(await read_owed(repo, org, ns))
-    await repo.set_state(
-        org,
-        ns,
-        OWED_KEY,
-        str(len(record)),
-        detail=json.dumps({"at": int(time.time()), "paths": record}),
-    )
+    async with _owed_claim(org, ns):
+        record = change(await read_owed(repo, org, ns))
+        await repo.set_state(
+            org,
+            ns,
+            OWED_KEY,
+            str(len(record)),
+            detail=json.dumps({"at": int(time.time()), "paths": record}),
+        )
 
 
 async def enqueue_pending(
