@@ -157,8 +157,8 @@ transaction. Registration reruns preserve this pair.
 Each action awaits a strict started audit, its owning business helper, and a strict
 completed audit. The business helper is the ordinary owner the admin routes, the op or the
 CLI call, not a copy of it: the route runs it inside one bounded context, the action's
-thirty-second deadline with a time limit on each ClickHouse statement that sets none of its
-own and memory, rows-read and result ceilings on each ClickHouse read
+thirty-second deadline, a two-second limit on each ClickHouse statement that sets no limit
+of its own, and memory, rows-read and result ceilings on each ClickHouse read
 (`server.core.ch.statement_ceilings`); inserts, the audits included, get only the time
 limit. The result must fit 2 MiB. A ceiling fails the action; it never truncates a read.
 Display truncation of long reasons and setting values happens on the ordinary rows after
