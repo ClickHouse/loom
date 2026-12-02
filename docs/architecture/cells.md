@@ -108,15 +108,81 @@ below; each cell adds a check that it holds the org a request addresses.
 What spans orgs becomes per cell:
 
 - a token is valid in the cell that minted it and no other;
-- deployment-wide rows are per cell: the global blacklist (`org='*'`), runtime settings
-  and overrides, policy rules, rate-limit and budget overrides, signing-key rotation, a
+- deployment-wide rows are per cell: the global blacklist (`org='*'`), runtime settings and
+  overrides, policy rules, rate-limit and budget overrides, signing-key rotation, a
   subject's revocation. `loom cell each -- <command>` runs an org-free admin command in
-  every cell with a short-lived credential per cell, records each cell's outcome,
-  resumes the cells that failed, and fails until all succeed; `loom doctor` compares the
-  cells' settings and configuration fingerprints and names what differs;
+  every cell with a short-lived credential per cell, records each cell's outcome, stops at
+  the first cell that does not complete and resumes from it, refusing to resume past an
+  uncertain mutation; `loom doctor` compares the cells' settings and configuration
+  fingerprints and names what differs;
 - the code and tracker orgs (`LOOM_CODE_ORG`, `LOOM_TRACKER_ORG`) are each cell's own:
   each cell indexes its own repositories, at the ingest cost of each;
 - an operator's platform view and the dashboard are per cell, at the cell's host.
+
+## Administration across cells
+
+`loom cell each` is a serial HTTP coordinator with a closed command list. It does not start
+a command in a cell or select a store. It supports live settings, signing keys, an exact
+subject's revocation, namespace-name rate limits, operation and consumer latency budgets,
+and global blacklist entries. Tenant policy and org-limit sweeps are outside this command.
+See [cell administration](../operations/cell-administration.md).
+
+The operator authenticates a bounded directory census once before the run, reads each target
+again before its attempt, and compares a final whole census. Every registered cell must be
+serving, enforced and supported; closing placements does not exclude a cell. Identity
+includes the deployment, public origin, control generation, complete configuration digests
+and separate automation and recovery public identities. A changed target refuses
+continuation. Fingerprint digests are SHA-256 over the complete stored Postgres JSONB text,
+rather than the shortened fingerprint printed for operators.
+
+The coordinator reads an explicitly named private key for each cell and proves that its
+public thumbprint matches the automation identity before signing an OAuth assertion. Each
+exchange requests a sixty-second access token. Credentials travel only to their exact HTTPS
+origin, with ordinary certificate verification and without redirects, proxy discovery or
+automatic retries. The recovery key is never a fallback.
+
+The cell applies its ordinary request lifecycle and authentication gates, then requires a
+current registered automation platform-admin bot. The bot has one approved public key and no
+alternate workload trust. A fresh read authenticated with that cell's own router credential
+supplies the authoritative public pair; request text cannot select an automation identity.
+Empty or malformed directory metadata refuses. This is a fresh admission check, not an
+atomic transaction with later directory changes.
+
+`loom cell automation` provisions the public pair after proving both explicit keys against
+that cell's current bot registrations. It uses the existing native cell control owner,
+registration comparison and directory generation claim. The directory stores only the two
+purposes, names and public thumbprints in `break_glass`, with an operator audit in the same
+transaction. Registration reruns preserve this pair. A later cell, which stays `attaching`,
+may provision when it is enforced, holds no placements, and its complete local accepted pair
+matches the exact registration. Its separate canonical main and probe origins must already
+be published. The fenced directory mutation repeats the directory-side checks and requires
+the first cell serving and enforced. This does not admit a later cell to `loom cell each`.
+
+Each action awaits a strict started audit, its owning business helper, and a strict
+completed audit. The business helper is the ordinary owner the admin routes, the op or the
+CLI call, not a copy of it: the route runs it inside one bounded context, the action's
+thirty-second deadline, a two-second limit on each ClickHouse statement that sets no limit
+of its own, and memory, rows-read and result ceilings on each ClickHouse read
+(`server.core.ch.statement_ceilings`); inserts, the audits included, get only the time
+limit. The result must fit 2 MiB. A ceiling fails the action; it never truncates a read.
+Display truncation of long reasons and setting values happens on the ordinary rows after
+they are read. Arguments the cell can refuse before business work (an invalid value, a key
+it does not hold, a rotation the CLI would refuse) refuse before the started audit; every
+failure after it is unsettled.
+
+Correlation fields do not provide idempotency. Before a mutating request can leave the
+coordinator, its private durable state records `dispatching`. The run stops at the first
+cell that does not complete; an ambiguous response becomes `UNSETTLED`. Resume refuses this
+uncertainty before reading credentials or opening a network connection. Completed outcomes
+remain immutable; an explicit correlated refusal before business work may be retried. There
+is no receipt lookup or automatic replay of an uncertain mutation.
+
+The census is limited to 4,096 cells and four MiB, with one KiB per public target.
+Individual action bodies are capped at 64 KiB before JSON parsing, including when the global
+request limit is disabled. A run has a one-hour deadline and each server action has thirty
+seconds. Local state is capped at 32 MiB, protected by one lifetime file lock, and replaced
+with file and directory synchronization. These bounds refuse excess work rather than
+silently truncating a fleet, result or security read.
 
 ## The router
 
@@ -233,6 +299,32 @@ credential, answered only for the cell the directory's unique index names first 
 accepted only when the credential's SHA-256 is one of the hashes the directory records
 for `<cell>`, within `LOOM_CELL_ROUTER_TIMEOUT_S` (default 5 s, the placement call's
 timeout); a refused, failed or late answer counts as unreadable.
+
+A cell reads its placement capacity with `GET /cells/v1/cells/<cell>/capacity` and its own
+router credential. Current and next credentials are accepted only for the named cell, and
+checked again against the freshly read directory row. The response contains only `cell`,
+`deployment_id`, `placed_orgs`, `placements_max`, `closed` and `observed_at`, the database
+statement's observation time. A null placement maximum means no placement quota; a closed
+cell still reports its limits. Every response carries `Cache-Control: no-store`. These reads
+share the administration read's per-cell budget, counted after authentication, and its
+`Retry-After` refusal. Each router process admits one capacity read per cell at a time,
+refusing a concurrent read of the same cell at once, before it spends any budget, instead of
+queuing it. Reads use the directory's existing connection and statement bounds. A missing or
+revoked cell credential refuses; an unreadable directory answers 503 without reporting a
+count. The read neither places an org nor changes a limit.
+
+An unscoped, verified platform admin requests this cell's placement evidence with `GET
+/v1/health?include=capacity`. Its `capacity.placement` block reports `status: known`,
+`source: router` and the six fields above only after both cell and deployment identity match
+this process's recorded identity. Missing configuration, a failed router read, an older
+router without the capacity route, an invalid answer or a concurrent observation reports
+`status: unknown` with a fixed reason and no count or quota fields. Reads use this cell's
+router credential, the configured router timeout, an 8 KiB response-body bound (a compressed
+reply reports `unknown`) and one observation per process without a waiter queue. Responses
+carry `Cache-Control: no-store`. Anonymous, invalid, revoked and namespace-scoped tokens
+receive no capacity block and trigger no capacity read. Default health and readiness probes
+are unchanged. This block reports placement limits; it contains no write rates, namespace
+row counts, footprint estimates or vector admission metrics.
 
 With the directory unreachable, rules 1 to 4 route from the router's cached cells; a
 lookup of an org it has not cached and a placement answer 503.
@@ -1111,13 +1203,13 @@ read-only scope, lists any tenancy row the directory does not place.
   replicas never pass it; past the rate, every placement call of the cell answers 503 with
   `Retry-After`; past the quota, a call for an org the directory does not place yet answers
   503 as for a closed cell (an operator's `loom cell place` is exempt from the rate, as
-  above); and each cell's placements are reported in `/v1/health?include=capacity` and by
-  `loom doctor`, which names a cell with no quota. Every org the first cell's attach places
-  (step 2's snapshot, its configured orgs included, and step 4's) is counted but never
-  refused by quota or a closed cell, since the cell already serves it and refusing it would
-  strand its data (one past `ORG_MAX_BYTES` the directory refuses, below); every other
-  placement of an org the directory does not place yet, a configured org `loom cell update`
-  changes included, passes the gate, a closed cell and `placements_max` included.
+  above); and each cell's placements are reported in `/v1/health?include=capacity` to an
+  unscoped, verified platform admin. Every org the first cell's attach places (step 2's
+  snapshot, its configured orgs included, and step 4's) is counted but never refused by
+  quota or a closed cell, since the cell already serves it and refusing it would strand its
+  data (one past `ORG_MAX_BYTES` the directory refuses, below); every other placement of an
+  org the directory does not place yet, a configured org `loom cell update` changes
+  included, passes the gate, a closed cell and `placements_max` included.
 - **The first cell records until `enforced` as a single deployment does.** In `recording`,
   which lasts until step 3 writes `enforced` to the cell's mode (the mode only rises after
   it), a verified request for a new org writes a tenancy row with no placement call, so the
@@ -1549,6 +1641,7 @@ entry points and the named exceptions:
 | `cell_attach_pg._mode_transaction`                                                      | Attach's claim, supervised mode try, recording/first/fingerprint comparison, exact lock backend                                                                                                                |
 | `cell_restore` schema, tenancy, state and trigger repair                                | Fresh claim before repair, same lock backend, retained generation at restart and final acknowledgement                                                                                                         |
 | `cell_control.backout`                                                                  | Fresh claim, fenced close and zero-placement read, observed local rows, exact lock backend                                                                                                                     |
+| `cell_automation.provision`, `directory.set_administration`                             | Fresh claim, paired authority, two live bot proofs, fenced public metadata and operator audit                                                                                                                  |
 | `cell_update_pg.write.change`                                                           | Fresh directory claim; owner's bounded transaction on the exact ATTACH backend, paired registration and exact observed local identity/pair before tenancy repair and acceptance write                          |
 | `directory.attach_begin`, `attach_place`, `attach_enforced`, `attach_serving`, `remove` | Claimed generation, full registration and exact pair, including retries/no-ops                                                                                                                                 |
 | `directory.update_addresses`                                                            | Claimed generation, full registration and exact pair under directory/row locks; commit-time address check, audit and synchronous WAL acknowledgement in one bounded transaction                                |
@@ -1725,9 +1818,6 @@ expiry cannot prove that every process is stopped.
   orgs, its identity provider OIDC client and SCIM token, and its router credential
   (`LOOM_CELL_ROUTER_URL`, `LOOM_CELL_ROUTER_TOKEN`, which its pods hold, and
   `LOOM_CELL_ROUTER_TIMEOUT_S`).
-- Each cell reports writes per second, rows per namespace and bytes per key in
-  `/v1/health?include=capacity`, against about 13.6 KB a key in ClickHouse and 6.8 KB in
-  Postgres ([Memory at scale](../benchmarks/results.md#memory-at-scale)).
 - **An org stays in its cell.** Moving an org between cells is a design of its own: it
   needs the org's writes fenced in every process of the cell, a copy of every store that
   counts nothing twice, and a verified removal.

@@ -39,8 +39,10 @@ async def _gather_legs(
     llm_legs: str | None,
 ) -> None:
     """Route 2's evidence: plan the query, configure every leg, and run
-    them beside each other; the legs' rows land on `st`. Under a request
-    budget the legs get what it has left less the post-leg reserve."""
+    them beside each other; the legs' rows land on `st`. `query` is the text the
+    search reads and `report` the request's text as sent, which the definition leg
+    reads. Under a request budget the legs get what it has left less the post-leg
+    reserve."""
     work, scope, constrained, shape, model = st.work, st.scope, st.constrained, st.shape, st.model
     # extra_terms extend the LEXICAL leg only (code.ask query expansion: proposed
     # identifiers bridge natural-language -> codebase vocabulary; the vector leg keeps
@@ -199,6 +201,7 @@ async def _gather_legs(
                     work=work,
                     path_prefix=path_prefix,
                     scope=scope if constrained else None,
+                    leg_ms=leg_ms,
                 ),
                 [],
             ),

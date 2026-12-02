@@ -390,9 +390,9 @@ async def health(request: Request, response: Response, include: str = "") -> dic
     does not**, so a probe that reads only the code (Docker's healthcheck,
     a load balancer, an uptime monitor) sees the outage.
 
-    `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres` opts
-    in to per-subsystem checks, each reported independently: only
-    `clickhouse` makes the whole response degraded.
+    `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
+    opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
+    the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
@@ -453,6 +453,10 @@ async def health(request: Request, response: Response, include: str = "") -> dic
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
         out["mirrors"] = await _mirrors_block()
+    if "capacity" in requested and platform_admin:
+        from server.core import cell_router
+
+        out["capacity"] = {"placement": await cell_router.placement_capacity()}
     out.update(_included_blocks(requested))
     return out
 
