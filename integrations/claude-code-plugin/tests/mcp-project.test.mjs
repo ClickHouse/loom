@@ -88,6 +88,11 @@ test("an exited client's old context file is removed, a live one's refreshed, a 
     for (const name of files()) fs.utimesSync(path.join(tmp, name), dayAgo, dayAgo);
     removeExitedProjects({ tmp, identity: () => null });
     assert.equal(files().length, 1);
+    // ...and is not queried again until it is old again.
+    let again = 0;
+    removeExitedProjects({ tmp, identity: () => (again++, null) });
+    assert.equal(again, 0);
+    for (const name of files()) fs.utimesSync(path.join(tmp, name), dayAgo, dayAgo);
     removeExitedProjects({ tmp, identity: (pid) => ({ pid, gone: true }) });
     assert.equal(files().length, 0);
   } finally {

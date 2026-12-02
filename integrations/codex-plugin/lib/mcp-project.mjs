@@ -144,11 +144,11 @@ export function removeExitedProjects({
       continue;
     }
     const answer = identity(client.pid);
-    if (answer?.born === client.born) touchPrivateFile(file);
     // Another creation marker is a reused PID, and `gone` the OS saying none
-    // runs. A query that failed (null: a `ps` or WMI timeout) leaves the file
-    // for the next start.
-    else if (answer) removeFile(file);
+    // runs. A live client and a query that failed (null: a `ps` or WMI
+    // timeout) both keep the file, checked again in CHECK_AFTER_MS.
+    if (answer && answer.born !== client.born) removeFile(file);
+    else touchPrivateFile(file);
   }
 }
 

@@ -368,7 +368,10 @@ in.
   from the endpoint, the prompt pointers setting, the `prompt_context` and
   `prompt_recall` options as written, and whether it ran for the plugin. The status
   script reads these from `loom-install-<hash>.json` because its shell does not
-  receive the install options.
+  receive the install options. For an invalid endpoint it saves only that mark
+  (`invalid`) and the plugin flag: the status script then reports `server` FAIL,
+  setup writes nothing, and `loom-brief` and job replays stop with the endpoint's
+  message.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
