@@ -54,8 +54,9 @@ write without placing an org twice.
 
 New configured placements obey the cell's closed flag and quota. Existing winners
 in that cell remain valid while closed or full. An org held elsewhere refuses the
-whole reservation. A later cell still attaching refuses configured-org changes;
-a first cell attaching after begin accepts them through the normal placement gate.
+whole reservation. A later cell, which stays `attaching`, refuses configured-org
+changes; a first cell attaching after begin accepts them through the normal placement
+gate.
 
 A first cell's pair stays local until attach/begin records it in the directory:
 before then, update claims the registration's generation and changes only the local
