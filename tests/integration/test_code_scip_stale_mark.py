@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,8 @@ from server.code.app.index.scip_delta import (
 )
 from server.code.app.symbol.coverage import _ctor_edge_coverage
 from server.code.store.index import CodeRepo
+from server.code.workers import scip_apply, scip_py_delta
 from server.code.workers import scip_delta as delta_worker
-from server.code.workers import scip_py_delta
 from server.core.ch import get_client
 from server.workers import pass_context
 from tests.integration._resources import unique_org
@@ -487,9 +488,9 @@ PY_BAD = "src/bad.py"
 PY_OTHER = "src/other.py"
 
 
-def _py_mirror(tmp_path: Path) -> tuple[str, str, str]:
-    """A git dir whose first commit holds `PY_BAD` and `PY_OTHER` and whose second
-    changes `PY_BAD` alone: (git dir, first commit, second commit)."""
+def _py_mirror(tmp_path: Path) -> tuple[str, list[str]]:
+    """A git dir whose first commit holds `PY_BAD` and `PY_OTHER`, whose second changes
+    `PY_BAD` alone and whose third `PY_OTHER` alone: (git dir, the three commits)."""
     work = tmp_path / "py-mirror"
     (work / "src").mkdir(parents=True)
 
@@ -511,7 +512,10 @@ def _py_mirror(tmp_path: Path) -> tuple[str, str, str]:
     first = git("rev-parse", "HEAD")
     (work / PY_BAD).write_text("x = 2\n")
     git("commit", "-q", "-am", "two")
-    return str(work / ".git"), first, git("rev-parse", "HEAD")
+    second = git("rev-parse", "HEAD")
+    (work / PY_OTHER).write_text("y = 2\n")
+    git("commit", "-q", "-am", "three")
+    return str(work / ".git"), [first, second, git("rev-parse", "HEAD")]
 
 
 def _py_file(path: str) -> ScipFile:
@@ -554,7 +558,7 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
     The next pass of this build's Python worker, with nothing to index, empties the mark
     of `PY_BAD`, which the watermark holds published, and keeps the other."""
     org, ns = unique_org("scip-stale-retire"), "code-stale-retire"
-    git_dir, first, second = _py_mirror(tmp_path)
+    git_dir, (first, second, _) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     repo = await _repo(ch_client, org, ns, [PY_BAD, PY_OTHER])
@@ -580,3 +584,105 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
     await _python_pass(cfg, monkeypatch)
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_OTHER}
     assert await repo.scip_stale_paths(org, ns, [PY_BAD, PY_OTHER]) == {PY_OTHER}
+
+
+@pytest.mark.asyncio
+async def test_a_pass_retires_a_mark_the_previous_build_published_without_rewriting_a_row(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This build applies `PY_BAD`, then a delta of the same commit skips it. The
+    previous build applies the next commit, which changes a function body alone: the
+    file's symbols and edges are the rows it already holds, so the apply rewrites none,
+    and it moves the watermark. The next pass of this build's Python worker empties the
+    mark."""
+    org, ns = unique_org("scip-stale-body"), "code-stale-body"
+    git_dir, (first, second, _) = _py_mirror(tmp_path)
+    cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
+    repo = await _repo(ch_client, org, ns, [PY_BAD])
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit=first, files=[_py_file(PY_BAD)]), tier="python"
+    )
+    await apply_delta(repo, org, ns, ScipDelta(commit=first, skipped_files=[PY_BAD]), tier="python")
+    await repo.set_state(org, ns, "scip_commit_py", first)
+    symbols = await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip")
+    edges = await repo.live_edges_for_paths(org, ns, [PY_BAD], "scip")
+
+    async def no_marks(*a: Any) -> None:
+        return None
+
+    with monkeypatch.context() as previous_build:
+        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
+        body = ScipDelta(commit=second, files=[_py_file(PY_BAD)])
+        await apply_delta(repo, org, ns, body, tier="python")
+    await repo.set_state(org, ns, "scip_commit_py", second)
+    assert await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip") == symbols
+    assert await repo.live_edges_for_paths(org, ns, [PY_BAD], "scip") == edges
+    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
+
+    await _python_pass(cfg, monkeypatch)
+    assert await repo.scip_stale_marks(org, ns, "python") == set()
+    assert await repo.scip_stale_paths(org, ns, [PY_BAD]) == set()
+
+
+async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:
+    """One complete upload batch of `delta` from the Python producer."""
+    repo, batch_id = CodeRepo(), str(uuid.uuid4())
+    await repo.insert_scip_part(org, ns, batch_id, 0, delta.model_dump_json(), "")
+    await repo.upsert_scip_batch(
+        org,
+        ns,
+        batch_id,
+        commit_sha=delta.commit,
+        base_sha=base,
+        total_parts=1,
+        producer="scip-python",
+    )
+
+
+async def _apply_uploads() -> scip_apply.CodeScipApplyResult:
+    pass_context.begin("code_scip_apply")
+    try:
+        return await scip_apply.run_pass()
+    finally:
+        pass_context.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_watermark(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An upload marks `PY_BAD` skipped. The next batch changes `PY_BAD`; its symbols
+    land and its edge insert fails, so `code_scip_apply` records it failed and leaves the
+    watermark. A later batch changes `PY_OTHER` alone and moves the watermark past the
+    change of `PY_BAD`, whose apply never completed: a pass of this build's Python worker
+    keeps the mark."""
+    org, ns = unique_org("scip-stale-upload"), "code-stale-upload"
+    git_dir, (first, second, third) = _py_mirror(tmp_path)
+    cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
+    repo = await _repo(ch_client, org, ns, [PY_BAD, PY_OTHER])
+    await _upload(org, ns, "", ScipDelta(delta_version=2, commit=first, skipped_files=[PY_BAD]))
+    assert (await _apply_uploads()).batches_applied == 1
+    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
+
+    await _upload(org, ns, first, ScipDelta(commit=second, files=[_py_file(PY_BAD)]))
+    insert_rows = CodeRepo.insert_rows
+
+    async def edges_fail(self: CodeRepo, table: str, rows: list[dict[str, Any]]) -> None:
+        if table == "code_edges":
+            raise ConnectionError("edge insert failed")
+        await insert_rows(self, table, rows)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(CodeRepo, "insert_rows", edges_fail)
+        assert (await _apply_uploads()).batches_failed == 1
+    assert (await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip")).get(PY_BAD)
+    assert await repo.get_state(org, ns, "scip_commit_py") == first
+
+    await _upload(org, ns, second, ScipDelta(commit=third, files=[_py_file(PY_OTHER)]))
+    assert (await _apply_uploads()).batches_applied == 1
+    assert await repo.get_state(org, ns, "scip_commit_py") == third
+
+    await _python_pass(cfg, monkeypatch)
+    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}

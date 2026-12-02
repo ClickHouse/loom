@@ -1037,21 +1037,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     every round of that apply has landed. For an entry whose tier this build's worker runs
     and whose mirror holds both commits, its next pass of the tier also empties the mark,
     current entry or not, once N-1's apply is published (`retire_published_marks` in
-    `server/code/app/index/scip_delta.py`): the file holds a compiler-tier row written after
-    the mark, and the tier's watermark holds another blob of the file than the mark's commit
-    in the entry's mirror. The Python, TypeScript and C++ tiers move a watermark only after
-    a whole apply of the window from the one before, and N-1 fails a run on a document it
-    cannot read, so that watermark is a completed apply of the file's current content, and
-    for such an entry a file that never changes again reads fresh after one pass of N. A
-    namespace whose compiler tier arrives by upload alone has no mirror to prove the refresh
-    with: `code_scip_apply` (`server/code/workers/scip_apply.py`) writes its marks and moves
-    its watermark but never runs the pass, so that namespace keeps the mark until N applies
-    the file. A watermark written over a window with no change of the file still holds the
+    `server/code/app/index/scip_delta.py`): the tier's watermark holds another blob of the
+    file than the mark's commit in the entry's mirror. The Python, TypeScript and C++
+    workers move a watermark only after a whole apply of the window from the one before,
+    and N-1 fails a run on a document it cannot read, so that watermark is a completed apply
+    of the file's current content, whether or not the apply rewrote a row of the file (a
+    change to a function body alone rewrites none). For such an entry a file that never
+    changes again reads fresh after one pass of N. An upload batch whose apply fails is
+    recorded `failed` and leaves the watermark, and a later batch moves it without applying
+    the failed one's files, so the pass keeps every mark older than the namespace's newest
+    failed batch until N applies the file; batch records expire after 30 days. A namespace
+    whose compiler tier arrives by upload alone has no mirror to prove the refresh with:
+    `code_scip_apply` (`server/code/workers/scip_apply.py`) writes its marks and moves its
+    watermark but never runs the pass, so that namespace keeps the mark until N applies the
+    file. A watermark written over a window with no change of the file still holds the
     mark's blob, so the failed retry above keeps its mark until N applies the file. The Go
-    tier keeps its marks while it owes a module retry (`scip_commit_go_retry`); a module it
-    could not fetch is passed without one, so only a partly failed apply before it could
-    empty a mark wrongly. A mirror that lacks the watermark's commit, or a read that fails,
-    keeps every mark; one that lacks a mark's commit keeps that mark. A rollback and a roll
+    worker passes a module it could not fetch without a retry, so for the Go tier the pass
+    also needs a compiler-tier row of the file written after the mark, and an N-1 refresh
+    that rewrites no row keeps the mark until N applies the file. The Go tier keeps its
+    marks while it owes a module retry (`scip_commit_go_retry`). A mirror that lacks the
+    watermark's commit, or a read that fails, keeps every mark; one that lacks a mark's
+    commit keeps that mark. A rollback and a roll
     forward do the same. A marked file that N-1 deletes is never applied by N again, so N's
     next apply of the tier empties its mark when the entry's mirror holds the delta's commit
     and the commit has no blob at that path; a mirror that cannot be read, or lacks the

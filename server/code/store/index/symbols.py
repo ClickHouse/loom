@@ -624,10 +624,13 @@ class SymbolsMixin(CodeRepoBase):
         )
         return {str(r["path"]) for r in rows}
 
-    async def scip_marks_rewritten(self, org: str, ns: str, tier: str) -> dict[str, str]:
-        """`tier`'s marks in force whose file holds a compiler-tier symbol or edge row
-        written after the mark, each path with the commit its mark holds: the marked files
-        an apply has written since, by either build (`retire_published_marks`)."""
+    async def scip_marks_retirable(
+        self, org: str, ns: str, tier: str, *, rewritten: bool
+    ) -> dict[str, str]:
+        """`tier`'s marks in force written after the namespace's newest failed upload batch
+        (`code_scip_apply`), each path with the commit its mark holds; with `rewritten`, only
+        those whose file holds a compiler-tier symbol or edge row written after the mark
+        (`retire_published_marks`)."""
         rows = await self._ch.query_all(
             """
             WITH marks AS (
@@ -650,12 +653,23 @@ class SymbolsMixin(CodeRepoBase):
                       AND path IN (SELECT path FROM marks)
                 )
                 GROUP BY path
+            ),
+            failed AS (
+                -- 0 when no batch failed; a batch retried and applied since is no row here
+                SELECT max(version) AS at FROM loom.code_scip_batches FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND status = 'failed'
             )
             SELECT marks.path AS path, marks.mark_commit AS mark_commit
-            FROM marks INNER JOIN written ON written.path = marks.path
-            WHERE written.rewritten > marks.marked
+            FROM marks LEFT JOIN written ON written.path = marks.path
+            WHERE marks.marked > (SELECT at FROM failed)
+              AND ({rewritten:UInt8} = 0 OR written.rewritten > marks.marked)
             """,
-            {"org": org, "ns": ns, "mark": f"{SCIP_STALE_PREFIX}{tier}:"},
+            {
+                "org": org,
+                "ns": ns,
+                "mark": f"{SCIP_STALE_PREFIX}{tier}:",
+                "rewritten": int(rewritten),
+            },
         )
         return {str(r["path"]): str(r["mark_commit"]) for r in rows}
 
