@@ -317,7 +317,7 @@ async def test_a_later_attaching_cell_updates_with_its_configured_orgs_unplaced(
 async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_any_write(
     coordinator, monkeypatch, orgs
 ):
-    """Until it serves, a later cell keeps its configured orgs: a target naming others
+    """A later cell keeps the configured orgs it registered: a target naming others
     refuses before the directory publish and before the local write, so no finish is
     left to be refused after the cell's Postgres moved."""
     run, _events = coordinator
