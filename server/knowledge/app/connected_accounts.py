@@ -565,7 +565,7 @@ async def _erase_stopped_owners(
 ) -> None:
     """Erase the owners whose accounts this call stopped and revoked, holding back an owner
     with worker history this build cannot erase; then refuse if any owner was held. It
-    runs after revocation, so neither a slow listing nor a refusal skips one."""
+    runs after every revocation, so a slow listing or a refusal never skips one."""
     refused: ValidationError | None = None
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         # A listing that cannot be read erases nothing; the stops and revocations stand.

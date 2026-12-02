@@ -436,8 +436,9 @@ async def erase_connected_owner(
 
 
 def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
-    """The columns whose bytes another build may own. A worker row writes its history
-    back unchanged, and only inactive."""
+    """The columns whose bytes another build may own. A worker row is written only
+    inactive, with its history unchanged except a crawl row's selected addresses, which
+    retirement clears as it does a native crawl's."""
     if is_worker_source(src):
         history = src.worker_history
         if src.active or history is None:
@@ -447,7 +448,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             "source_kind": history.source_kind,
             "config_json": history.config_json,
             "items_json": history.items_json,
-            "options_json": history.options_json,
+            "options_json": "{}" if src.credential_mode == "crawl" else history.options_json,
         }
     # A live crawl source's options are written strictly; retirement and restore write a
     # retired one with none.
