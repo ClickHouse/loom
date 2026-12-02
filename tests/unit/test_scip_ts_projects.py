@@ -285,10 +285,10 @@ def test_plan_runs_each_project_once_for_the_members_that_keep_its_documents(
     packages/b, which a's members do not own, so b runs for itself only."""
     targets = _closure_tree(tmp_path)
     runs, merge = plan_project_runs(tmp_path, targets)
-    assert [run.target for run in runs] == [
-        "packages/a/.scip-norefs.tsconfig.build.json",
-        "packages/a/.scip-norefs.tsconfig.spec.json",
-        "packages/b/tsconfig.build.json",
+    assert [(run.target, run.drop_references) for run in runs] == [
+        ("packages/a/tsconfig.build.json", True),
+        ("packages/a/tsconfig.spec.json", True),
+        ("packages/b/tsconfig.build.json", False),
     ]
     a_build, a_spec, b_build = targets
     assert merge == [(0, a_build), (0, a_spec), (1, a_spec), (2, b_build)]
@@ -315,9 +315,9 @@ def test_plan_skips_package_references_of_a_root_level_member(tmp_path: Path) ->
     _write(tmp_path, "tsconfig.spec.json", json.dumps({"include": ["vitest.config.mts"]}))
     known = [*targets, "tsconfig.repo.json"]
     runs, merge = plan_project_runs(tmp_path, ["tsconfig.repo.json"], known)
-    assert [run.target for run in runs] == [
-        str(tmp_path / "tsconfig.spec.json"),
-        ".scip-norefs.tsconfig.repo.json",
+    assert [(run.target, run.drop_references) for run in runs] == [
+        (str(tmp_path / "tsconfig.spec.json"), False),
+        ("tsconfig.repo.json", True),
     ]
     assert merge == [(0, "tsconfig.repo.json"), (1, "tsconfig.repo.json")]
 
@@ -342,10 +342,10 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
     )
     known = ["packages/app", "packages/lib", "packages/util"]
     runs, merge = plan_project_runs(tmp_path, ["packages/app"], known)
-    assert [run.target for run in runs] == [
-        str(tmp_path / "packages/lib"),
-        str(tmp_path / "packages/util"),
-        "packages/app/.scip-norefs.tsconfig.json",
+    assert [(run.target, run.drop_references) for run in runs] == [
+        (str(tmp_path / "packages/lib"), False),
+        (str(tmp_path / "packages/util"), False),
+        ("packages/app", True),
     ]
     assert merge == [(0, "packages/app"), (1, "packages/app"), (2, "packages/app")]
 
@@ -368,10 +368,15 @@ def test_plan_writes_a_config_that_extends_the_project_without_its_references(
 ) -> None:
     targets = _closure_tree(tmp_path)
     lines = write_plan(tmp_path, targets)
-    generated = tmp_path / "packages/a/.scip-norefs.tsconfig.build.json"
-    assert f"config\t{generated}" in lines
-    assert json.loads(generated.read_text()) == {"extends": "./tsconfig.build.json"}
-    assert not (tmp_path / "packages/b/.scip-norefs.tsconfig.build.json").exists()
+    generated = sorted(tmp_path.glob("packages/*/.scip-norefs.*"))
+    assert sorted(line for line in lines if line.startswith("config")) == sorted(
+        f"config\t{path}" for path in generated
+    )
+    build = next(path for path in generated if path.name.endswith(".tsconfig.build.json"))
+    assert build.parent == tmp_path / "packages/a"
+    assert json.loads(build.read_text()) == {"extends": "./tsconfig.build.json"}
+    assert f"index\t0\t{build.relative_to(tmp_path)}\t0" in lines
+    assert len(generated) == 2  # a's build and spec configs; b has no references
 
 
 def test_plan_walks_a_solution_config_without_running_it(tmp_path: Path) -> None:
@@ -388,9 +393,9 @@ def test_plan_walks_a_solution_config_without_running_it(tmp_path: Path) -> None
     )
     _write(tmp_path, "packages/app/tools/tsconfig.build.json", json.dumps({"include": ["*.ts"]}))
     runs, merge = plan_project_runs(tmp_path, ["packages/app"])
-    assert [run.target for run in runs] == [
-        str(tmp_path / "packages/app/tools/tsconfig.build.json"),
-        "packages/app/.scip-norefs.tsconfig.json",
+    assert [(run.target, run.drop_references) for run in runs] == [
+        (str(tmp_path / "packages/app/tools/tsconfig.build.json"), False),
+        ("packages/app", True),
     ]
     assert merge == [(0, "packages/app"), (1, "packages/app")]
 
@@ -404,7 +409,7 @@ def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
     )
     _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
     runs, _ = plan_project_runs(tmp_path, ["web/jsconfig.json", "lib"])
-    assert [(run.target, run.no_references) for run in runs] == [
-        ("web/jsconfig.json", None),
-        ("lib", None),
+    assert [(run.target, run.drop_references) for run in runs] == [
+        ("web/jsconfig.json", False),
+        ("lib", False),
     ]

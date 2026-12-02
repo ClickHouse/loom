@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -656,7 +657,12 @@ def _run_indexing(
 
     index = scip_pb2.Index()
     index.ParseFromString(merged.read_bytes())
-    return indexed.read_text().splitlines(), {doc.relative_path for doc in index.documents}
+    # A generated config has a fresh name on every pass.
+    indexed_configs = [
+        re.sub(r"\.scip-norefs\.\w{8}\.", ".scip-norefs.*.", line)
+        for line in indexed.read_text().splitlines()
+    ]
+    return indexed_configs, {doc.relative_path for doc in index.documents}
 
 
 def test_full_pass_indexes_each_project_of_a_shared_closure_once(tmp_path: Path) -> None:
@@ -666,7 +672,7 @@ def test_full_pass_indexes_each_project_of_a_shared_closure_once(tmp_path: Path)
     head = _git(repo, "rev-parse", "HEAD")
     indexed, documents = _run_indexing(tmp_path, repo, "--full", head)
     assert sorted(indexed) == [
-        "packages/app/.scip-norefs.tsconfig.json",
+        "packages/app/.scip-norefs.*.tsconfig.json",
         "packages/app/tools/tsconfig.json",
         "packages/lib/tsconfig.json",
     ]
@@ -690,7 +696,7 @@ def test_delta_indexes_the_closure_of_the_selected_member_only(tmp_path: Path) -
     head = _git(repo, "rev-parse", "HEAD")
     indexed, documents = _run_indexing(tmp_path, repo, base, head)
     assert sorted(indexed) == [
-        "packages/app/.scip-norefs.tsconfig.json",
+        "packages/app/.scip-norefs.*.tsconfig.json",
         "packages/app/tools/tsconfig.json",
     ]
     assert documents == {"packages/app/indexed.ts", "packages/app/tools/indexed.ts"}
@@ -729,7 +735,7 @@ def test_a_referenced_project_that_matches_no_file_does_not_fail_the_pass(
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(repo, "rev-parse", "HEAD")
     indexed, documents = _run_indexing(tmp_path, repo, "--full", head)
-    assert indexed == ["packages/app/.scip-norefs.tsconfig.json"]
+    assert indexed == ["packages/app/.scip-norefs.*.tsconfig.json"]
     assert documents == {"packages/app/indexed.ts"}
     assert _git(repo, "status", "--porcelain", "--ignored") == ""
 
@@ -743,3 +749,22 @@ def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: 
         _run_indexing(tmp_path, repo, "--full", head, kill_project="tools")
     assert failed.value.returncode == 137
     assert "convert" not in (tmp_path / "calls").read_text()
+
+
+def test_a_tracked_file_with_the_generated_config_name_is_left_as_it_is(
+    tmp_path: Path,
+) -> None:
+    repo = _closure_repo(tmp_path)
+    tracked = repo / "packages/app/.scip-norefs.tsconfig.json"
+    tracked.write_text('{"compilerOptions": {"strict": true}}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tracked")
+    head = _git(repo, "rev-parse", "HEAD")
+    _, documents = _run_indexing(tmp_path, repo, "--full", head)
+    assert tracked.read_bytes() == b'{"compilerOptions": {"strict": true}}\n'
+    assert _git(repo, "status", "--porcelain", "--ignored") == ""
+    assert documents == {
+        "packages/app/indexed.ts",
+        "packages/app/tools/indexed.ts",
+        "packages/lib/indexed.ts",
+    }

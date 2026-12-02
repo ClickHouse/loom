@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -53,8 +54,9 @@ ROOT_SHARED_NAMES = {
 
 _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 
-# A generated config beside the one it extends: `include` and `${configDir}`
-# resolve from the same directory, and the leading dot keeps it out of `*` globs.
+# A generated config beside the one it extends, under a fresh name: `include`
+# and `${configDir}` resolve from the same directory, and the leading dot keeps
+# it out of `*` globs.
 NO_REFERENCES_PREFIX = ".scip-norefs."
 _CONFIG_DIR = "${configdir}"
 _GLOB_CHARS = re.compile(r"[*?]")
@@ -206,13 +208,13 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
 
 
 class ProjectRun(NamedTuple):
-    """One scip-typescript process: `target` is the argument it gets, `config`
-    the tsconfig behind it, and `no_references` the generated config to write
-    first, or None when the project has no references."""
+    """One scip-typescript process over the project of `config`, named by
+    `target`. With `drop_references` the process gets instead a generated config
+    that extends `config` without its references, which `write_plan` creates."""
 
     target: str
     config: Path
-    no_references: Path | None
+    drop_references: bool = False
     own: bool = False
 
 
@@ -352,16 +354,26 @@ def plan_project_runs(
                 target_of_run = member_of.get(config, root)
                 run = _project_run(checkout, target_of_run, config, has_references)
                 # Only a member without references ran alone before: an empty one failed then too.
-                runs.append(run._replace(own=config in member_of and run.no_references is None))
+                runs.append(run._replace(own=config in member_of and not run.drop_references))
             merge.append((run_of[config], target))
     return runs, merge
 
 
 def _project_run(checkout: Path, target: str, config: Path, has_references: bool) -> ProjectRun:
-    if not has_references or config.name == "jsconfig.json" or not config.is_relative_to(checkout):
-        return ProjectRun(target, config, None)
-    generated = config.with_name(NO_REFERENCES_PREFIX + config.name)
-    return ProjectRun(str(generated.relative_to(checkout)), config, generated)
+    drop = has_references and config.name != "jsconfig.json" and config.is_relative_to(checkout)
+    return ProjectRun(target, config, drop)
+
+
+def _write_without_references(config: Path) -> Path:
+    """Create a config that extends `config`, beside it under a fresh name: a
+    file already in the tree is never overwritten, and the harness removes only
+    the file created here."""
+    fd, name = tempfile.mkstemp(
+        prefix=NO_REFERENCES_PREFIX, suffix=f".{config.name}", dir=config.parent
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(json.dumps({"extends": f"./{config.name}"}) + "\n")
+    return Path(name)
 
 
 def write_plan(checkout: Path, targets: list[str], known: list[str] | None = None) -> list[str]:
@@ -369,13 +381,18 @@ def write_plan(checkout: Path, targets: list[str], known: list[str] | None = Non
     `config <path>` for each file written, `index <run> <target> <own>` for each run
     (own is 1 for a member that ran alone before, whose empty run still fails the
     pass) and `merge <run> <member>` in merge order."""
+    checkout = Path(os.path.abspath(checkout))
     runs, merge = plan_project_runs(checkout, targets, known)
     lines: list[str] = []
-    for run in runs:
-        if run.no_references is not None:
-            run.no_references.write_text(json.dumps({"extends": f"./{run.config.name}"}) + "\n")
-            lines.append(f"config\t{run.no_references}")
-    lines.extend(f"index\t{i}\t{run.target}\t{int(run.own)}" for i, run in enumerate(runs))
+    index: list[str] = []
+    for i, run in enumerate(runs):
+        target = run.target
+        if run.drop_references:
+            generated = _write_without_references(run.config)
+            lines.append(f"config\t{generated}")
+            target = str(generated.relative_to(checkout))
+        index.append(f"index\t{i}\t{target}\t{int(run.own)}")
+    lines.extend(index)
     lines.extend(f"merge\t{i}\t{member}" for i, member in merge)
     return lines
 
