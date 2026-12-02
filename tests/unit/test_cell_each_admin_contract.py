@@ -270,6 +270,38 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     audit.assert_not_awaited()
 
 
+async def test_a_regex_past_the_global_program_budget_refuses_before_the_started_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from server.insights.app import cell_admin_actions as actions
+    from server.insights.app import cell_admin_routes as routes
+    from server.memory.app import blacklist
+
+    monkeypatch.setattr(
+        blacklist, "scope_program", AsyncMock(return_value=blacklist.REGEX_PROGRAM_PER_SCOPE)
+    )
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+    body = models.CellBlacklistGlobalAddInput.model_validate(
+        {
+            "context": _context(),
+            "pattern_id": "6f1c2b9e-4a3d-4f8e-9b7a-2c5d8e1f0a3b",
+            "pattern": "a+b",
+            "pattern_type": "regex",
+            "reason": "",
+        }
+    )
+    with pytest.raises(HTTPException) as caught:
+        await actions.check_arguments(body)
+    refusal = routes._refusal(body.context, "blacklist_global_add", caught.value)
+    assert refusal.status_code == 422
+    assert b'"phase":"before_business"' in refusal.body
+    assert b'"code":"invalid_arguments"' in refusal.body
+
+
 def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:
     from server.core.hashing import sha256_value
     from server.insights.app import cell_admin_routes as routes

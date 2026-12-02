@@ -40,7 +40,7 @@ from server.insights.app.admin_models import (
     SettingRow,
     SettingSetOutput,
 )
-from server.memory.app.blacklist_guard import compile_regex
+from server.memory.app import blacklist
 from server.settings import Settings, settings
 from server.settings._env import is_secret_field
 from server.settings._live import is_live, to_json
@@ -90,7 +90,8 @@ async def check_arguments(input: CellActionInput) -> None:
             if problem := await keyring.retire_refusal(input.kid, ch=get_client()):
                 raise ValidationError(problem)
         elif isinstance(input, CellBlacklistGlobalAddInput) and input.pattern_type == "regex":
-            compile_regex(input.pattern)
+            # The add's own 422, the global scope's RE2 program budget included.
+            await blacklist.reject_bad_regex(input.pattern, "global", "*", "*")
     except (ValidationError, ValueError, TypeError, OverflowError) as error:
         raise HTTPException(422, detail={"code": "invalid_arguments"}) from error
 
