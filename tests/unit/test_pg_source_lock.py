@@ -85,7 +85,7 @@ async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
     inside = False
 
     @asynccontextmanager
-    async def lease(name, *, ttl_s, wait_s, ch):
+    async def lease(name, *, ttl_s, wait_s, ch, **_kw):
         now[0] += 0.2  # the lease wait spends part of wait_s
         yield True
 

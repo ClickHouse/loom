@@ -342,6 +342,15 @@ class SettingsListOutput(BaseModel):
     settings: list[SettingRow]
 
 
+class CellSettingRow(SettingRow):
+    # True: `value` is the first characters of a longer text value.
+    value_truncated: bool
+
+
+class CellSettingsListOutput(BaseModel):
+    settings: list[CellSettingRow]
+
+
 class SettingsHistoryInput(BaseModel):
     # One setting's changes; "" = every setting's.
     name: str = Field(default="", max_length=128)
@@ -365,6 +374,16 @@ class SettingChange(BaseModel):
 class SettingsHistoryOutput(BaseModel):
     # Newest first.
     changes: list[SettingChange]
+
+
+class CellSettingChange(SettingChange):
+    # True: `value` (or `previous`) is the first characters of its longer JSON text.
+    value_truncated: bool
+    previous_truncated: bool
+
+
+class CellSettingsHistoryOutput(BaseModel):
+    changes: list[CellSettingChange]
 
 
 class SettingSetOutput(BaseModel):
