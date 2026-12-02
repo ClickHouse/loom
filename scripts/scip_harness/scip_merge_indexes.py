@@ -40,6 +40,7 @@ def _load_ts_projects() -> Any:
 _ts_projects = _load_ts_projects()
 project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
+posix_path = _ts_projects.posix_path
 
 
 def _ensure_scip_pb2() -> Any:
@@ -63,26 +64,51 @@ def _scope_specificity(project: str) -> int:
     return len(scope)
 
 
-def _preferred_owner(projects: list[str], relpath: str) -> str | None:
+def _preferred_owners(projects: list[str], relpath: str) -> list[str]:
+    """The owners of `relpath` with the longest scope: one member, or sibling
+    explicit tsconfigs that share a directory."""
     owners = [project for project in projects if project_owns(project, relpath)]
     if not owners:
-        return None
+        return []
     best_scope = max(_scope_specificity(project) for project in owners)
-    tied = [project for project in owners if _scope_specificity(project) == best_scope]
+    return [project for project in owners if _scope_specificity(project) == best_scope]
+
+
+def _preferred_owner(projects: list[str], relpath: str) -> str | None:
+    tied = _preferred_owners(projects, relpath)
     # Sibling explicit tsconfigs share a directory scope. Returning one of
     # them still lets each sibling keep its documents (scopes match) while
     # a shorter ancestor, such as a root tsconfig, is dropped.
-    return tied[0]
+    return tied[0] if tied else None
 
 
-def owned_by(paths: list[str], members: list[str], known_projects: list[str]) -> list[str]:
-    """The paths whose document the merge would take from one of `members`: the
-    files of a member whose indexer failed, which no other part may stand in for."""
-    scopes = {project_scope(member) for member in members}
+def _member_id(project: str) -> str:
+    """A member as --known-project names it: the harness indexes a directory
+    without a tsconfig through a generated dir/tsconfig.scip.json."""
+    path = posix_path(project).rstrip("/")
+    if path == "tsconfig.scip.json" or path.endswith("/tsconfig.scip.json"):
+        return str(project_scope(path))
+    return path or "."
+
+
+def owned_by(
+    paths: list[str],
+    members: list[str],
+    known_projects: list[str],
+    kept: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
+    """The paths a member whose indexer failed would have given the merge: one of
+    `members` is among the path's preferred owners and no part kept its document
+    (`kept`, from `merge_indexes`). Sibling tsconfigs share a scope, so a sibling
+    that indexed a file stands in for one that failed; the rest of the failed
+    sibling's files stay failed."""
+    failed = {_member_id(member) for member in members}
     out = []
     for path in paths:
-        owner = _preferred_owner(known_projects, path)
-        if owner is not None and project_scope(owner) in scopes:
+        if path in kept:
+            continue
+        owners = _preferred_owners(known_projects, path)
+        if any(_member_id(owner) in failed for owner in owners):
             out.append(path)
     return out
 
@@ -92,7 +118,8 @@ def merge_indexes(
     output: Path,
     projects: list[str] | None = None,
     known_projects: list[str] | None = None,
-) -> None:
+) -> set[str]:
+    """Write the merged index; return the paths whose document it holds."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     scip_pb2 = _ensure_scip_pb2()
@@ -134,10 +161,11 @@ def merge_indexes(
         has_payload = True
     if not has_payload:
         output.write_bytes(b"")
-        return
+        return set()
     for doc in documents.values():
         merged.documents.append(doc)
     output.write_bytes(merged.SerializeToString())
+    return set(documents)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     projects = args.project or None
     known = args.known_project or None
+    kept = merge_indexes(args.indexes, args.output, projects, known)
     if args.failed_paths is not None:
         # git prints a name that is not UTF-8 as its raw bytes
         text = (
@@ -178,11 +207,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         lines = text.splitlines()
         candidates = [line for line in lines if line]
-        failed = owned_by(candidates, args.failed_project, known or args.failed_project)
+        failed = owned_by(candidates, args.failed_project, known or args.failed_project, kept)
         args.failed_paths.write_text(
             "".join(f"{path}\n" for path in failed), encoding="utf-8", errors="surrogateescape"
         )
-    merge_indexes(args.indexes, args.output, projects, known)
     return 0
 
 

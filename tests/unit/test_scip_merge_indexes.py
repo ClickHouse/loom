@@ -327,3 +327,32 @@ def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
     assert _MOD.owned_by(paths, ["src"], known) == ["src/main.ts"]
     assert _MOD.owned_by(paths, ["pkg/tsconfig.scip.json"], known) == ["pkg/a.ts"]
     assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
+
+
+def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> str:
+    """Root `tsconfig.app.json` and `tsconfig.node.json`, one indexed, one failed."""
+    part = tmp_path / "part.scip"
+    part.write_bytes(_index_with_docs(docs))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_text("src/main.ts\nsrc/App.tsx\nvite.config.ts\n")
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", indexed]
+    args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
+    args += ["--failed-project", failed, "--paths", str(candidates), "--failed-paths", str(out)]
+    assert _MOD.main([*args, str(part)]) == 0
+    return out.read_text()
+
+
+def test_a_failing_sibling_tsconfig_fails_only_the_files_no_sibling_indexed(
+    tmp_path: Path,
+) -> None:
+    """Sibling tsconfigs share the scope '.': a file is failed only when the failed
+    sibling is among its owners and no sibling that indexed holds its document."""
+    app_failed = _failed_paths(
+        tmp_path, "tsconfig.node.json", "tsconfig.app.json", ["vite.config.ts"]
+    )
+    assert app_failed == "src/main.ts\nsrc/App.tsx\n"
+    node_failed = _failed_paths(
+        tmp_path, "tsconfig.app.json", "tsconfig.node.json", ["src/main.ts", "src/App.tsx"]
+    )
+    assert node_failed == "vite.config.ts\n"
