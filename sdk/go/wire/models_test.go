@@ -2,6 +2,7 @@ package wire_test
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/ClickHouse/loom/sdk/go/wire"
@@ -84,6 +85,28 @@ func TestDecodeProjectedMemoryGet(t *testing.T) {
 	}
 	if got := string(out.Value); got != "[null,1]" {
 		t.Errorf("value = %q, want [null,1]", got)
+	}
+}
+
+func TestDecodeKnowledgeReportsAtTheLargestTargetVersion(t *testing.T) {
+	// target_version is a ClickHouse UInt64, so the API accepts up to its maximum.
+	var got wire.KnowledgeReportsGetOutput
+	if err := json.Unmarshal([]byte(`{"found":true,"report":{"target_version":18446744073709551615}}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	report, ok := got.Report.Get()
+	if !ok || report.TargetVersion == nil || *report.TargetVersion != math.MaxUint64 {
+		t.Fatal("get lost the largest target version")
+	}
+	var list wire.KnowledgeReportsListOutput
+	if err := json.Unmarshal([]byte(`{"reports":[{"target_version":18446744073709551615}]}`), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Reports == nil || len(*list.Reports) != 1 {
+		t.Fatal("list lost its report")
+	}
+	if v := (*list.Reports)[0].TargetVersion; v == nil || *v != math.MaxUint64 {
+		t.Fatal("list lost the largest target version")
 	}
 }
 

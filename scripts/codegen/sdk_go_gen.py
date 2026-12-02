@@ -86,11 +86,15 @@ _NO_IDENTITY_DEFAULTS = {
     "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
 }
 _SNAPSHOT_KEY = "NamespaceSnapshotOutput"
-# conflicts.list reads and compares the memory row's ClickHouse UInt64 version.
+# conflicts.list compares the memory row's ClickHouse UInt64 version, and a report's
+# target_version is a UInt64 column; both overflow int64.
 _UINT64_FIELDS = {
-    "ConflictsListInput": "before_version",
-    "ConflictsListOutput": "next_before_version",
-    "_ConflictRow": "version",
+    ("server.memory.api.models_conflicts", "ConflictsListInput"): "before_version",
+    ("server.memory.api.models_conflicts", "ConflictsListOutput"): "next_before_version",
+    ("server.memory.api.models_conflicts", "_ConflictRow"): "version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportsSubmitInput"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReport"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportDetail"): "target_version",
 }
 # Keep the existing Client.Search method and SearchHit result type.
 _GROUP_NAMES = {"search": "LoomSearch"}
@@ -186,9 +190,8 @@ class WireSchema(GenerateJsonSchema):
             result.pop("required", None)
         if defaults := _factory_defaults(model):
             result["x-loom-factory-defaults"] = self.encode_default(defaults)
-        if model.__module__ == "server.memory.api.models_conflicts":
-            if field := _UINT64_FIELDS.get(model.__name__):
-                result["properties"][field]["x-loom-go-uint64"] = True
+        if field := _UINT64_FIELDS.get((model.__module__, model.__name__)):
+            result["properties"][field]["x-loom-go-uint64"] = True
         return result
 
 
