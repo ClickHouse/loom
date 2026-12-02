@@ -459,8 +459,7 @@ export function optionBase(value) {
   if (!value) return "";
   try {
     return parseEndpoint(value).base;
-  } catch (error) {
-    if (!(error instanceof EndpointError)) throw error;
+  } catch {
     return value;
   }
 }

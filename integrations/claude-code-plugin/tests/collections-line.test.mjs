@@ -2,7 +2,7 @@ import "./temp-home.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_NAMED, READ, listBody, renderCollectionsLine, toolsetAllows } from "../lib/collections-line.mjs";
+import { MAX_NAMED, READ, listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 
 const col = (namespace, over = {}) => ({
   namespace,
@@ -183,12 +183,12 @@ test("keeps emoji whole and zero-width non-joiners between letters", () => {
   assert.equal(shown("می‌خواهم"), "می‌خواهم");
 });
 
-test("the toolset decides: none on assistant alone, no writes on readonly, as the server reads it", () => {
-  assert.equal(toolsetAllows("assistant"), null);
-  assert.deepEqual(toolsetAllows("readonly"), { writes: false });
-  assert.deepEqual(toolsetAllows("core+coding"), { writes: true });
-  assert.equal(toolsetAllows(null), null);
-  assert.equal(toolsetAllows(undefined), null);
+test("the toolset decides: no collections line on assistant alone or an unknown roster, as the server reads it", () => {
+  assert.equal(listsCollections("assistant"), false);
+  assert.equal(listsCollections("readonly"), true);
+  assert.equal(listsCollections("core+coding"), true);
+  assert.equal(listsCollections(null), false);
+  assert.equal(listsCollections(undefined), false);
 });
 
 test("a joiner after a letter goes, whatever selector stood between them", () => {

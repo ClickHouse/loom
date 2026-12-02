@@ -120,13 +120,10 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     return;
   }
   const plugin = Boolean(env.CLAUDE_PLUGIN_ROOT);
-  let endpoint;
-  try {
-    endpoint = claudeEndpoint(env);
-  } catch (error) {
-    if (!(error instanceof EndpointError)) throw error;
+  const endpoint = claudeEndpointOrNull(env);
+  if (!endpoint) {
     writeJsonFile(installStatePath(tmp), { invalid: true, plugin });
-    throw error;
+    throw new EndpointError();
   }
   // The base the hooks use, the option's or the environment default's, so the
   // agent's shell reads the lookup their server answered.
@@ -261,12 +258,11 @@ export function planMaterialize(env, { configExists, configToken, fileToken, key
  *  invalid. */
 export function savedServerLabel(value) {
   const saved = normalizeUrl(value);
+  if (!saved || saved.includes("?") || saved.includes("#")) return "";
   try {
-    if (!saved || saved.includes("?") || saved.includes("#")) throw new EndpointError();
     parseEndpoint(`${saved}/mcp`);
     return saved;
-  } catch (error) {
-    if (!(error instanceof EndpointError)) throw error;
+  } catch {
     return "";
   }
 }

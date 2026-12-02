@@ -79,7 +79,7 @@ import {
   sessionContextOn,
 } from "../lib/plugin-options.mjs";
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
-import { listBody, renderCollectionsLine, toolsetAllows } from "../lib/collections-line.mjs";
+import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -269,11 +269,10 @@ async function taskInboxLine(scope, token) {
 /** Ask the server each session so the line reflects the caller's current collection access. */
 async function collectionsLine(scope, token, toolset) {
   // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
-  const allows = toolsetAllows(toolset);
-  if (!scope || !scope.org || !allows) return "";
+  if (!scope || !scope.org || !listsCollections(toolset)) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });
   try {
-    return renderCollectionsLine(result, allows);
+    return renderCollectionsLine(result, { writes: toolset !== "readonly" });
   } catch {
     // A Node built without Intl: the primer goes on without the lines.
     return "";

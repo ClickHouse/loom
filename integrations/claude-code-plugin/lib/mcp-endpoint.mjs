@@ -67,8 +67,7 @@ export function parseEndpoint(value) {
 export function claudeEndpointOrNull(env = process.env) {
   try {
     return claudeEndpoint(env);
-  } catch (error) {
-    if (!(error instanceof EndpointError)) throw error;
+  } catch {
     return null;
   }
 }

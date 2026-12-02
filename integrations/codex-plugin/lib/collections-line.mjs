@@ -118,8 +118,7 @@ export function renderCollectionsLine(result, { writes = true } = {}) {
   );
 }
 
-/** Whether the parsed roster allows collection guidance and writes. */
-export function toolsetAllows(toolset) {
-  if (!toolset || toolset === "assistant") return null;
-  return { writes: toolset !== "readonly" };
+/** Whether the parsed roster routes the tools the collections line names. */
+export function listsCollections(toolset) {
+  return Boolean(toolset) && toolset !== "assistant";
 }
