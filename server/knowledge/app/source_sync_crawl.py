@@ -132,8 +132,7 @@ async def turn(
     """Publish only a complete observation under the exact retained registration."""
     set_query_tag("knowledge.crawl.sync")
     # The pass stops new work at its budget; the authority lasts a little longer, so the
-    # checks that close a cut turn and its listing guard still run. The options are read
-    # only once `resolve` has validated them.
+    # checks that close a cut turn and its listing guard still run.
     authority = await crawl_authority.resolve(
         source,
         deadline=run.budget.stop_after + _CLOSE_S,
@@ -262,7 +261,7 @@ async def _publish(
             # Unchanged: `sync_item` would skip it, so it needs no checkout or Drive grant.
             result.waits.pop(file.id, None)
             continue
-        selected = tuple(people[id] for id in file.presenters)
+        selected = tuple(people[person_id] for person_id in file.presenters)
         async with authority.using(selected):
             token = await authority.drive(selected[0])
             read_access = functools.partial(_permissions, file)

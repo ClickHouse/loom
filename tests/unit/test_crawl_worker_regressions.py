@@ -706,10 +706,15 @@ async def test_stale_groups_left_record_no_listing(
 ) -> None:
     await _register(world)
 
-    async def stale_left(*_a: Any, **_k: Any) -> None:
+    bounds: list[int] = []
+
+    async def stale_left(*_a: Any, maximum: int, **_k: Any) -> None:
+        bounds.append(maximum)
         raise ValueError("crawl membership has stale groups left")
 
     monkeypatch.setattr(source_sync_crawl.crawl_publication, "groups", stale_left)
     with pytest.raises(ValueError, match="stale groups left"):
         await _work(world)
     assert not world.listings
+    # The turn bounds its group write by the configured group bound.
+    assert bounds == [settings.knowledge_crawl_max_groups]
