@@ -15,9 +15,6 @@ from server.code.domain.extract.crossref import CrossrefLink
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import build_row
 
-# `write_crossref_links` inserts this many rows at a time.
-_WRITE_BATCH = 5000
-
 
 class CrossrefMixin(CodeRepoBase):
     async def crossref_registrations(
@@ -127,5 +124,5 @@ class CrossrefMixin(CodeRepoBase):
             )
             for link in links
         ]
-        for start in range(0, len(rows), _WRITE_BATCH):
-            await self.insert_rows("code_test_map", rows[start : start + _WRITE_BATCH])
+        for start in range(0, len(rows), 5000):
+            await self.insert_rows("code_test_map", rows[start : start + 5000])
