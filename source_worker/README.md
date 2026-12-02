@@ -25,7 +25,8 @@ tenant and selected resource. Do not forward this grant to an upstream server.
 Mount these files and directories in the worker:
 
 - `/etc/loom-source-worker/config.json`: identity, issuer, profiles and limits.
-- `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify grants.
+- `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify
+  grants.
 - `/etc/loom-source-worker/vault-ca.pem`: credential service CA roots, read
   only when `vault.custom_ca` is `true`; otherwise the bundled public CA set
   applies.
@@ -49,8 +50,8 @@ request and again around each MCP operation and the read, so size the backend's
 rate limits by upstream requests per read rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
-`worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names the
-permitted organizations, optional HTTPS citation origins and the approved
+`worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
+the permitted organizations, optional HTTPS citation origins and the approved
 client configuration. Write `vault.origin` and each `link_origins` entry exactly
 as `https://host[:port]`: a lowercase host, no default `:443`, and no trailing
 slash, path, query or userinfo. A mapped read must return the exact selected
@@ -298,8 +299,8 @@ clock and refuses one at its expiry with no leeway, so keep the issuer and
 worker clocks synchronized.
 
 The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
-`409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503` for
-`unavailable`, and `504` for `timeout`. DNS resolver outages, connection
+`409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503`
+for `unavailable`, and `504` for `timeout`. DNS resolver outages, connection
 errors, upstream 408, 429 and 5xx and an expired stateful MCP session return
 `unavailable`. DNS timeouts return `timeout`. Prohibited addresses return
 `denied`, as does an endpoint name that does not resolve or resolves to no

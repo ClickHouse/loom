@@ -21,7 +21,7 @@ spec:
     - to:
         {{- range .Values.network.dns.nameservers }}
         - ipBlock:
-            cidr: {{ printf "%s/32" . | quote }}
+            cidr: {{ printf "%s/32" (include "loom-source-worker.ipv4Address" .) | quote }}
         {{- end }}
         {{- range .Values.network.dns.pods }}
         - {{ include "loom-source-worker.podPeer" . | nindent 10 | trim }}

@@ -32,7 +32,8 @@ or credential syntax stops the worker; invalid proxy TLS files stop nginx.
 - `inputs.vaultTokenSecret`: `vault-token`. Worker only, read-only at
   `/run/loom-source-worker/credentials/vault-token`, mode `0440`, group `10001`.
 - `inputs.proxyTlsSecret`: a separate Secret with `server-chain.pem`,
-  `server-key.pem` and `client-ca.pem`. Proxy only, read-only at `/etc/nginx/tls`.
+  `server-key.pem` and `client-ca.pem`. Proxy only, read-only at
+  `/etc/nginx/tls`.
 
 Use the [worker config and grant contract](../README.md). Set `transport:
 tls_proxy_unix` in the worker config. Mount the Vault CA bundle and set
@@ -77,8 +78,8 @@ upstream service. A client still needs mTLS and a signed grant for each read.
   Vault, with the target port the CNI sees. The worker refuses an MCP endpoint
   unless every address it resolves to is globally routable, so allow MCP
   endpoints through `network.httpsCidrs`. Use the smallest CIDRs and keep them
-  in sync with endpoint DNS. These rules match IPs and ports, not TLS names or HTTP
-  paths. The worker's approved profile and certificate checks are separate.
+  in sync with endpoint DNS. These rules match IPs and ports, not TLS names or
+  HTTP paths. The worker's approved profile and certificate checks are separate.
 
 All other Pod ingress and egress is isolated by the policy, subject to cluster
 behavior: policies are additive, node traffic is special, and Service address

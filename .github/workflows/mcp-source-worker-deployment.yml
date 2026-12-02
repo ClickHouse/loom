@@ -98,11 +98,14 @@ jobs:
           rendered=$(helm template source-worker "$chart" -f "$values")
           printf '%s\n' "$rendered" | kubeconform -strict -summary -kubernetes-version 1.30.0
           grep -Fq 'ipFamilies: [IPv4]' <<< "$rendered"
-          if helm template source-worker "$chart" -f "$values" \
-            --set-string 'network.dns.nameservers[0]=2001:db8::53'; then
-            echo 'IPv6-only nameserver was accepted' >&2
-            exit 1
-          fi
+          # Refused by the schema and, should a Helm skip its ipv4 format, by the templates.
+          for schema in "" --skip-schema-validation; do
+            if helm template source-worker "$chart" -f "$values" ${schema:+"$schema"} \
+              --set-string 'network.dns.nameservers[0]=2001:db8::53'; then
+              echo "IPv6-only nameserver was accepted ${schema}" >&2
+              exit 1
+            fi
+          done
           grep -Fq "socket.create_connection(('127.0.0.1', 8443)" <<< "$rendered"
           for cidr in 999.0.2.44/32 192.0.2.44/24; do
             if helm template source-worker "$chart" -f "$values" \

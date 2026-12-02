@@ -43,3 +43,12 @@ podSelector:
 {{- end -}}
 {{- . -}}
 {{- end -}}
+
+{{/* An IPv4 address, refused here as well as in the schema so a Helm that skips the
+schema's ipv4 format still cannot render an IPv6 DNS egress rule. */}}
+{{- define "loom-source-worker.ipv4Address" -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$" .) -}}
+{{- fail "source worker DNS nameserver must be an IPv4 address" -}}
+{{- end -}}
+{{- . -}}
+{{- end -}}

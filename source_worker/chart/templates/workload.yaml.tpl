@@ -46,7 +46,7 @@ spec:
       dnsConfig:
         nameservers:
           {{- range .Values.network.dns.nameservers }}
-          - {{ . | quote }}
+          - {{ include "loom-source-worker.ipv4Address" . | quote }}
           {{- end }}
       securityContext:
         runAsNonRoot: true
