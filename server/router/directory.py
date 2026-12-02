@@ -951,8 +951,8 @@ async def capacity(cell_name: str) -> tuple[Cell, datetime] | None:
     """One named cell's placement limits and the database statement's observation time."""
     async with _reading(), _connection() as conn:
         row = await conn.fetchrow(
-            f"SELECT capacity.*, statement_timestamp() AS observed_at "
-            f"FROM ({_CELL} WHERE cell = $1) AS capacity",
+            f"SELECT {_CELL_COLUMNS}, statement_timestamp() AS observed_at "
+            "FROM loom_router.cells WHERE cell = $1",
             cell_name,
         )
     if row is None:

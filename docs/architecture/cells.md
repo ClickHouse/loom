@@ -307,11 +307,11 @@ checked again against the freshly read directory row. The response contains only
 statement's observation time. A null placement maximum means no placement quota; a closed
 cell still reports its limits. Every response carries `Cache-Control: no-store`. These reads
 share the administration read's per-cell budget, counted after authentication, and its
-`Retry-After` refusal. Each router process admits only one capacity read at a time,
-immediately refusing a concurrent read instead of queuing it. Reads use the directory's
-existing connection and statement bounds. A missing or revoked cell credential refuses; an
-unreadable directory answers 503 without reporting a count. The read neither places an org
-nor changes a limit.
+`Retry-After` refusal. Each router process admits one capacity read per cell at a time,
+refusing a concurrent read of the same cell at once, before it spends any budget, instead of
+queuing it. Reads use the directory's existing connection and statement bounds. A missing or
+revoked cell credential refuses; an unreadable directory answers 503 without reporting a
+count. The read neither places an org nor changes a limit.
 
 With the directory unreachable, rules 1 to 4 route from the router's cached cells; a
 lookup of an org it has not cached and a placement answer 503.

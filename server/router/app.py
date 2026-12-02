@@ -23,7 +23,8 @@
   cell's at its `probe_url`) answers its deployment id, prepare's nonces and the bucket and
   prefix it stores under;
 - `GET /cells/v1/cells/<cell>/administration`: the cell's two public bot identities,
-  automation and recovery, for that cell's own credential only, rate-limited per cell;
+  automation and recovery, for that cell's own credential only, rate-limited per cell
+  (a budget `/capacity` shares);
 - `GET /cells/v1/operator/cells`: the census `loom cell each` runs over, every registered
   cell's identity, origin, configuration fingerprints and public bot identities, refused
   while any cell is not serving and enforced;
@@ -216,12 +217,13 @@ class Router:
         self._probe_transport = probe_transport
         self.placements = Limiter(settings.router_placements_per_minute, clock=clock)
         self.lookups = Limiter(settings.router_lookups_per_minute, clock=clock)
-        # A cell's fresh administration identity reads, per authenticated cell, share lookup
-        # admission's configured budget, with separate counters so they do not consume
-        # ordinary lookups. The operator's administration reads, like its other routes, are
-        # unlimited.
+        # A cell's fresh administration identity and capacity reads, per authenticated cell,
+        # share lookup admission's configured budget, with separate counters so they do not
+        # consume ordinary lookups. The operator's administration reads, like its other
+        # routes, are unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
-        self._capacity_reading = False
+        # The cells with a capacity read in flight: one each, never queued.
+        self._capacity_reading: set[str] = set()
         # The cells' credential hashes, read from the directory at most once per
         # LOOM_ROUTER_DIRECTORY_CACHE_S: a call with a wrong credential reads nothing.
         # A failed read stands for the window too, so an outage is not read once per call.
@@ -405,6 +407,11 @@ class Router:
         if isinstance(presented, JSONResponse):
             presented.headers.update(headers)
             return presented
+        # Checked first, so a read refused as in progress spends none of the budget.
+        if name in self._capacity_reading:
+            return _refused(
+                429, "a capacity read is already in progress", {**headers, "Retry-After": "1"}
+            )
         # The administration read's per-cell limit, keyed after authentication.
         if not self._administration.admit(name):
             return _refused(
@@ -412,18 +419,14 @@ class Router:
                 "administration read limit reached",
                 {**headers, "Retry-After": str(self._administration.wait_s(name))},
             )
-        if self._capacity_reading:
-            return _refused(
-                429, "a capacity read is already in progress", {**headers, "Retry-After": "1"}
-            )
-        self._capacity_reading = True
+        self._capacity_reading.add(name)
         try:
             found = await directory.capacity(name)
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, headers)
         finally:
-            self._capacity_reading = False
-        if found is None or found[0].cell != name or not found[0].holds(presented):
+            self._capacity_reading.discard(name)
+        if found is None or not found[0].holds(presented):
             self._forget_credentials()
             return _refused(401, "the credential names no cell of this directory", headers)
         row, observed_at = found
