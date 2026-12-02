@@ -194,7 +194,8 @@ A profile with `read` calls one approved tool instead. Replace the profile's
 - `input_schema` and `output_schema`: JSON Schemas whose top-level type is
   `object`. The tool's `inputSchema` and `outputSchema` in `tools/list` must
   equal them exactly, or the read is refused. The root may name its dialect
-  with a `$schema` of Draft 2020-12 or draft-07; validation always uses Draft
+  with a `$schema` of exactly `https://json-schema.org/draft/2020-12/schema` or
+  `http://json-schema.org/draft-07/schema#`; validation always uses Draft
   2020-12. A schema node may use only these keywords; any other keyword, such as
   `pattern` or `deprecated`, is refused:
   - `type`: one type, or a list of one type and `"null"`.
