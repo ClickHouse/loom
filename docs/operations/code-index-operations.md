@@ -665,11 +665,11 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies
   before compiler indexing, including development dependencies containing type
   definitions. Loom uses npm, pnpm, Yarn (classic or modern) or Bun according to the
-  lockfile, enforces existing lockfiles and disables lifecycle scripts and executable
-  package-manager hooks. Modern Yarn keeps the locked resolutions but may rewrite the
-  lockfile's format version and builtin patch hashes, so a lockfile from another Yarn 4
-  release installs with the shipped one. Plain scripts without a package manifest need
-  no install.
+  lockfile and disables lifecycle scripts and executable package-manager hooks. npm,
+  pnpm, Yarn classic and Bun enforce an existing lockfile. Modern Yarn keeps its entries
+  but resolves any entry it lacks, and may rewrite its format version and builtin patch
+  hashes, so a lockfile from another Yarn 4 release installs. Plain scripts without a
+  package manifest need no install.
   Dependency manifest/lockfile changes trigger a refresh before the next index; a failed
   or interrupted install is retried without advancing the compiler watermark.
   Downloads need network access to the repository's package registry. A private package
@@ -744,8 +744,8 @@ memory the workers process has. The full index of such a tree takes about an hou
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, and the TypeScript tier installs the packages its
-lockfile names. Treat every compiler-tier run as running code the repository's authors
-wrote, on the host that runs it.
+manifest and lockfile name. Treat every compiler-tier run as running code the
+repository's authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
 dependency installs and the compiler-tier harnesses) inside one boundary built on

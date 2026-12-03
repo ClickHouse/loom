@@ -73,6 +73,23 @@ async def test_failed_install_is_retried_even_if_it_created_node_modules(
 
 
 @pytest.mark.asyncio
+async def test_a_rewritten_tracked_yarn_lock_does_not_trigger_a_reinstall(
+    checkout: Path, tmp_path: Path
+) -> None:
+    (checkout / "package-lock.json").unlink()
+    (checkout / "yarn.lock").write_text("__metadata:\n  version: 9\n")
+    await asyncio.to_thread(subprocess.run, ["git", "-C", str(checkout), "add", "-A"], check=True)
+    env = _installer(tmp_path, "yarn-modern")
+    rewrite = "printf '  version: 10\\n' >> yarn.lock\n"
+    script = (tmp_path / "yarn-modern").read_text().replace("exit 0", rewrite + "exit 0")
+    (tmp_path / "yarn-modern").write_text(script)
+    await deps.prepare_dependencies(checkout, (), env)
+    await deps.prepare_dependencies(checkout, (), env)
+    assert "version: 10" in (checkout / "yarn.lock").read_text()
+    assert len((checkout / "calls").read_text().splitlines()) == 1
+
+
+@pytest.mark.asyncio
 async def test_plain_scripts_do_not_run_a_package_manager(tmp_path: Path) -> None:
     await deps.prepare_dependencies(tmp_path, (), {})
 
@@ -97,7 +114,7 @@ def test_lockfile_selects_the_shipped_manager_and_disables_scripts(
     if tool == "yarn-modern":
         assert env["YARN_ENABLE_SCRIPTS"] == "false"
         assert env["YARN_RC_FILENAME"].startswith(".loom-indexer-")
-        assert "--no-immutable" in command
+        assert "--no-immutable" in command and "--immutable" not in command
     else:
         assert "--ignore-scripts" in command
     if tool == "pnpm":
