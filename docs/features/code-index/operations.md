@@ -705,9 +705,9 @@ never wrote.
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the mirror
 of the namespace's repository entry; `at_commit` equal to the indexed head's full sha
-reads no mirror. A namespace no entry indexes is refused as naming no repository: it
-reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
-namespace with no indexed head, a commit the mirror places outside the indexed head, an
+reads no mirror. A namespace no entry indexes is refused with
+`no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
+entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror places outside the indexed head, an
 abbreviation that matches more than one object on the mirror and no single commit, or
 hex that git reads as a branch or tag name whose commit's sha does not start with it, is
 refused with a validation error that names why: the last one asks for the full sha, which

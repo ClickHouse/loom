@@ -435,8 +435,8 @@ async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
     mirror, monkeypatch, org
 ) -> None:
     """o/code-a is the scalar entry (`LOOM_CODE_*`), on the mirror the fixture built. A
-    namespace no entry indexes names no repository, in that entry's org or another, and
-    reads no mirror: not the scalar entry's either. o/code-a itself reads its mirror
+    namespace no entry indexes is refused as having none, in that entry's org or another,
+    and reads no mirror: not the scalar entry's either. o/code-a itself reads its mirror
     through the same `history_dir`."""
     from server.code.domain.index import repos
 
@@ -458,7 +458,7 @@ async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
     monkeypatch.setattr(settings, "code_namespace", "code-a")
     monkeypatch.setattr(mirrors, "history_dir", history_dir)
     monkeypatch.setattr(gitrepo, "commit_ids", ids)
-    with pytest.raises(ValidationError, match="the namespace names no repository"):
+    with pytest.raises(ValidationError, match=mirrors.NO_REPO_ENTRY):
         await at_commit.resolve(
             _State(mirror["head"]), org, "n", mirror["old"], op="code.test_gate"
         )
