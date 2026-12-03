@@ -1048,7 +1048,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
     the delta N-1 reads, and the mixed-version gate does not check this rule.
 
-71. **An agent's usage label names its run and principal** (migration
+71. **A `/help` address** (N drops the dashboard's docs view and opens docs on the docs
+    site): an N-1 tab pushed `/help?page=<page>#<anchor>` entries, and after the
+    ReloadBar's reload on N, Back or Forward onto one reaches N in the same document. N
+    replaces the entry with that page and section on the docs site (`helpAddressDocs` in
+    `frontend/src/lib/docsLinks.ts`), which describes the latest `main` and can be ahead
+    of N. The server keeps serving the `help` page segment for bookmarks, which N answers
+    the same way at boot (`frontend/src/main.tsx`), so this answer stays as long as the
+    segment is served. A sign-in an N-1 tab started on its docs view and finished on N
+    within ten minutes (`SIGN_IN_TTL_MS` in `frontend/src/lib/linkToken.ts`) lands on the
+    landing page instead: `returnToSignInStart` restores the start address after the boot
+    check has run. The mixed-version gate does not check this rule;
+    `frontend/e2e/help-address.spec.ts` ("an entry an earlier build pushed opens its page on
+    the docs site on Back after a reload") checks the history entry, and no test checks the
+    sign-in case.
+
+72. **An agent's usage label names its run and principal** (migration
     `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at` (default
     `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and `actor` and a
     minmax index on `credited_at`, and stamps the run and principal on every `used`,

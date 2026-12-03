@@ -378,7 +378,7 @@ upgrade does not make older writers participate in those fences
     know the label columns and its census does not count them, so it verifies clean while a
     user erasure leaves the user's principal and run on the labels the newer build stamped
     in `loom.memory_usage_events`, and a namespace erasure leaves the namespace's events
-    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 71). As in step 10, a
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 72). As in step 10, a
     user erasure requested again also erases what the user wrote since. This counts the
     labels one user's principal is still on, for each spelling the erasure covers, where
     `<person>`, `<end user>` and `<trusted caller>` are `human:<spelling>`,
@@ -420,7 +420,7 @@ fed; request again each one run without `purge` once the newer build serves, as 
 10; a purge it completed is not found again (rule 37).
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
-step 19 (rule 71).
+step 19 (rule 72).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
