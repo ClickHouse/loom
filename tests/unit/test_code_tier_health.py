@@ -19,6 +19,7 @@ import pytest
 
 from server.code.app.index import compiler_tier
 from server.code.app.index import tier_health as recorder
+from server.code.app.index.output_mask import Unmasked
 from server.code.domain.index import tier_health
 from server.workers import pass_context
 
@@ -962,7 +963,8 @@ def test_a_recorded_error_keeps_tool_output_and_cuts_any_other_text() -> None:
 
     driver = RuntimeError("Code: 210. Connection refused (ch-internal-7:9440) INSERT INTO x")
     assert health_app.error_text(driver) == "RuntimeError"
-    harness = compiler_tier.harness_failure(2, SUBMODULE_NO_TOKEN)
+    printed = Unmasked(SUBMODULE_NO_TOKEN.encode())
+    harness = compiler_tier.harness_failure(2, SUBMODULE_NO_TOKEN, printed)
     assert SUBMODULE_NO_TOKEN in health_app.error_text(harness)
     assert SUBMODULE_NO_TOKEN in health_app.error_text(GitError(SUBMODULE_NO_TOKEN))
 

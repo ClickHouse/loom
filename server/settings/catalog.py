@@ -1046,6 +1046,15 @@ class CodeSettings(BaseModel):
     # working tree, not a second copy. An older build's git jobs could write the shared
     # packs: turn it on only once no older replica serves, and off before a rollback.
     code_compiler_share_mirror_packs: bool = False
+    # CSV of environment variable names the compiler tiers copy from the worker's own
+    # environment into the harness and dependency install of an operator entry
+    # (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A
+    # self-registered repository gets none. A name the tier sets itself keeps the tier's
+    # value. A forwarded value is masked in the job's output, as printed and URL- or
+    # base64-encoded; one of one or two bytes, which base64 text can hold unmasked,
+    # withholds that output whole. Name only credentials: a named flag or port masks its
+    # characters everywhere in that output. Empty = none.
+    code_tier_env_passthrough: str = ""
     # Resource limits (rlimits) for each process of a sandboxed repository job
     # (clone, fetch, dependency install, compiler-tier harness;
     # code/app/index/sandbox.py). They bound each process, not a job's total
@@ -1481,9 +1490,12 @@ class CodeSettings(BaseModel):
     # vote.
     code_pr_check_mass_files: int = 200
     # --- merged-PR backfill ---------------------------------------------------
-    # Months of merged PRs `loom code backfill-prs` (and a cold worker)
-    # fetch; matches the churn window in code/app/risk.py.
+    # Months of merged-PR history the code_pr_history worker and `loom code backfill-prs`
+    # read back to; matches the churn window in code/app/risk.py.
     code_pr_backfill_months: int = 12
+    # Merged PRs an hour the code_pr_history worker walks back through for GitHub entries
+    # (two or three requests each); 0 leaves the window to `loom code backfill-prs`.
+    code_pr_backfill_prs_per_hour: int = Field(default=800, ge=0)
     # --- embedding recovery ---------------------------------------------------
     # Embedding recovery for code_chunks/code_summaries stubs (dim=0).
     code_embed_recovery_enabled: bool = False
@@ -1529,6 +1541,10 @@ class CodeSettings(BaseModel):
     code_reconcile_interval_seconds: int = 3600
     # Stale paths re-ingested per run.
     code_reconcile_heal_per_pass: int = 200
+    # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale,
+    # missing or gone, up to the count owed; the queued dependents drain takes the rest.
+    # 0 = the drain may take the whole budget.
+    code_reconcile_heal_reserve_share: float = Field(default=0.5, ge=0.0, le=1.0)
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
     code_reconcile_max_commits: int = 1000
@@ -4610,6 +4626,22 @@ class ObservabilitySettings(BaseModel):
     # reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of
     # agent_events.
     insights_agents_connected_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
+    # Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At
+    # least 180: the rollup's watermark trails by 70 to 130 s plus the refresh's run time.
+    capacity_rollup_max_lag_s: float = Field(default=300.0, ge=180.0, allow_inf_nan=False)
+    # Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown.
+    capacity_observation_timeout_s: float = Field(default=3.0, gt=0, allow_inf_nan=False)
+    # Rows a capacity count reads before it reports at_least; 1..1M, not a write quota.
+    capacity_scope_max_rows: int = Field(default=1_000_000, ge=1, le=1_000_000)
+    # Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h,
+    # capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S.
+    capacity_read_max_execution_s: float = Field(
+        default=2.0, ge=0.001, le=3600.0, allow_inf_nan=False
+    )
+    # Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte.
+    capacity_read_max_bytes: int = Field(default=67_108_864, ge=1)
+    # MiB of Postgres working memory for capacity statements; at least 1 MiB.
+    capacity_pg_work_mem_mib: int = Field(default=4, ge=1)
     # Most audit rows one verifier pass checks; past it the newest go unchecked and the
     # pass says so.
     audit_verify_max_rows_per_pass: Annotated[int, LIVE] = Field(default=500000, ge=1)

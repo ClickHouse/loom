@@ -5,7 +5,7 @@ and without the lexeme fallback, and the long tail of point readers."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from tests.analyzer.cases._common import NS, ORG, SMALL_VEC
@@ -407,6 +407,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
     await repo.merge_commit_of(ORG, NS, 1)
+    # The history walk's held PRs for one UTC day
+    await repo.pr_numbers_merged_on(ORG, NS, date(2026, 1, 1))
     # The bisect scan's window over the ledger
     await repo.prs_touching_in_window(
         ORG,

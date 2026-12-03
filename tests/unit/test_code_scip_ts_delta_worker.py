@@ -310,3 +310,16 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
         "org", "code-ts", {"scip_stale:typescript:web/bad.ts": "b" * 40}
     )
     repo.set_state.assert_awaited_with("org", "code-ts", "scip_commit_ts", "b" * 40)
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("NPM_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", " NPM_TOKEN, PATH,UNSET ")
+    env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg())
+    assert env["NPM_TOKEN"] == "t0k"
+    assert "OTHER_TOKEN" not in env and "UNSET" not in env
+    assert env["PATH"] != "/usr/bin", "a variable the tier sets keeps the tier's value"
+    registry = w._harness_env(tmp_path / "delta.json", (), True, _Cfg(source="registry"))
+    assert "NPM_TOKEN" not in registry

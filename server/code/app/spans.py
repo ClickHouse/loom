@@ -59,6 +59,7 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "path_prefix",  # the scope a code.grep ran under
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
+        "at_dropped",  # test files a read at an older commit left out
     }
 )
 _MAX_STR = 64

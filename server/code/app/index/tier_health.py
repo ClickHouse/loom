@@ -36,7 +36,8 @@ class ToolOutputError(RuntimeError):
     """A tier failure whose message is the tier's own tool output about the entry (a
     harness exit and its tail), or the tier's own words about that tool (it is missing,
     it timed out): kept in the record for its fix. `kind`, when given, is the record's
-    kind, which the tier knows from what it ran: the message can read as another kind."""
+    kind, which the tier knows from what it ran or reads from the tool's output as
+    printed (`output_mask.Unmasked.kind`): the message can read as another kind."""
 
     def __init__(self, *args: object, kind: str = "") -> None:
         super().__init__(*args)

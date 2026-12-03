@@ -317,7 +317,7 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
         if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
             return set()
         asked = {p for p in paths if "\n" not in p and "\r" not in p}
-        return asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked, strict=True)
+        return asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
         return set()
 

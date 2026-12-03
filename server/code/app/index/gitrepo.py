@@ -1326,24 +1326,76 @@ async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> lis
     return paths
 
 
-async def blob_paths_at(
-    git_dir: str, sha: str, paths: set[str], *, strict: bool = False
-) -> set[str]:
-    """Exact blob paths present at a pinned revision, with no blob reads. A reply whose
-    line count does not match the request reads as no blob; `strict` raises GitError
-    instead, for a caller that treats a missing path as proof the file is gone."""
-    wanted = sorted(path for path in paths if "\n" not in path and "\r" not in path)
+async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
+    """Exact blob paths present at a pinned revision, with no blob reads. A reply short
+    of the request raises GitError: a caller that treats a missing path as proof the
+    file is gone must never read a failed read as one."""
+    return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
+
+
+async def blob_ids_at(
+    git_dir: str, shas: Sequence[str], paths: set[str]
+) -> dict[str, dict[str, str]]:
+    """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
+    of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
+    holds none at a revision (absent, a directory, a submodule) is left out of its map,
+    as is one the batch input cannot name: a path with a line break, or one git reads as
+    relative to its working directory (`./`, `../`), which a bare mirror refuses and
+    which no tree holds."""
+    wanted = sorted(
+        path
+        for path in paths
+        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
+    )
+    revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
+    pairs = [(revision, path) for revision in revisions for path in wanted]
+    found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
+    if not pairs:
+        return found
+    payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()
+    out = await _git(
+        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+    )
+    # A name git cannot resolve answers `<name> missing`, path included: split on the
+    # newline alone, which no name holds.
+    lines = out.split("\n")[:-1]
+    if len(lines) != len(pairs):
+        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(pairs)} names")
+    for (revision, path), line in zip(pairs, lines, strict=True):
+        kind, _, oid = line.partition(" ")
+        if kind == "blob" and oid:
+            found[revision][path] = oid
+    return found
+
+
+async def commit_ids(git_dir: str, revs: Sequence[str]) -> tuple[dict[str, str], set[str]]:
+    """(rev -> full sha for each of `revs` (a sha, an abbreviation or a ref) that names one
+    commit on the clone, the abbreviations among the rest that match more than one object):
+    one `cat-file --batch-check` over each `<rev>^{commit}` and the bare rev, as git peels
+    an ambiguous `<rev>^{commit}` to "missing". A rev the clone does not hold and one that
+    names no commit are in neither. A clone git cannot read, or a call that times out,
+    raises GitError: a failed read is never an unknown rev."""
+    wanted = [_rev(r) for r in dict.fromkeys(revs) if "\n" not in r and "\r" not in r]
     if not wanted:
-        return set()
-    revision = _rev(sha)
-    payload = "".join(f"{revision}:{path}\n" for path in wanted).encode()
-    out = await _git(git_dir, "cat-file", "--batch-check=%(objecttype)", stdin=payload)
-    lines = out.splitlines()
-    if len(lines) != len(wanted):
-        if strict:
-            raise GitError(f"git cat-file answered {len(lines)} lines for {len(wanted)} paths")
-        return set()
-    return {path for path, kind in zip(wanted, lines, strict=True) if kind == "blob"}
+        return {}, set()
+    payload = "".join(f"{r}^{{commit}}\n{r}\n" for r in wanted).encode()
+    out = await _git(
+        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+    )
+    lines = out.split("\n")[:-1]
+    if len(lines) != 2 * len(wanted):
+        raise GitError(
+            f"git cat-file --batch-check answered {len(lines)} of {2 * len(wanted)} names"
+        )
+    found: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for rev, peeled, bare in zip(wanted, lines[::2], lines[1::2], strict=True):
+        kind, _, oid = peeled.partition(" ")
+        if kind == "commit" and _SHA40.fullmatch(oid):
+            found[rev] = oid
+        elif bare == f"{rev} ambiguous":
+            ambiguous.add(rev)
+    return found, ambiguous
 
 
 async def blob_ids(git_dir: str, pairs: list[tuple[str, str]]) -> list[str]:

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import compiler_tier, sandbox, scip_delta
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipDelta, ScipFile
 
 
@@ -28,7 +29,7 @@ def _job(envs: list[dict[str, str]], out: str):
     return run_job
 
 
-async def _harness(tmp_path: Path) -> tuple[int, str]:
+async def _harness(tmp_path: Path) -> tuple[int, str, Unmasked]:
     return await compiler_tier.run_harness(
         Path("run_python_delta.sh"), tmp_path, [], {"A": "1"}, out_dir=tmp_path, timeout_s=5
     )
@@ -44,7 +45,10 @@ async def test_a_harness_run_logs_the_first_skipped_documents_and_the_count(
     out = "\n".join([lines[0], "other line", *lines, "delta: 3 files, ..."]) + "\n"
     monkeypatch.setattr(compiler_tier, "run_job", _job([], out))
     with caplog.at_level(logging.WARNING, logger=compiler_tier.logger.name):
-        assert await _harness(tmp_path) == (0, out)
+        rc, text, printed = await _harness(tmp_path)
+    # the masked text is what the caller logs; the printed form is opaque by design
+    assert (rc, text) == (0, out)
+    assert isinstance(printed, Unmasked)
     assert [r.getMessage() for r in caplog.records] == [
         *(f"run_python_delta.sh: {line}" for line in lines[:5]),
         "run_python_delta.sh: 7 documents skipped in all",

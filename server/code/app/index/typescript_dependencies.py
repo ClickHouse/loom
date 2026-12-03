@@ -17,6 +17,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from server.code.app.index.compiler_tier import forwarded_values
 from server.code.app.index.gitrepo import auth_env
 from server.code.app.index.sandbox import run_job
 from server.code.app.index.tier_health import ToolOutputError, error_text
@@ -194,6 +195,7 @@ async def prepare_dependencies(
                 cwd=root,
                 network=True,
                 merge_stderr=True,
+                forwarded=forwarded_values(install_env),
             )
         except TimeoutError:
             raise ToolOutputError(
@@ -209,5 +211,7 @@ async def prepare_dependencies(
                 f"TypeScript dependency installation failed ({command[0]}, exit "
                 f"{done.returncode}) in {_project(checkout, root)}"
             )
-            raise ToolOutputError(f"{head}\n{_recorded_tail(head, output)}")
+            # the kind from the output as printed; the message holds it masked
+            kind = done.printed().kind(f"{head}\n", chars=_WINDOW_CHARS)
+            raise ToolOutputError(f"{head}\n{_recorded_tail(head, output)}", kind=kind)
     await asyncio.to_thread(marker.write_text, fingerprint)

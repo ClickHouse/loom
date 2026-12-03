@@ -667,7 +667,9 @@ def rationale_section(
     anything to check). It is `clear` or `none` only when every changed path and every
     matching row was checked; otherwise `unknown`, each flag and count naming its cause
     (the causes are listed under `rationale` in docs/features/code-index/history-and-prs.md).
-    `note` says what a served row's code state was compared with (`code_change.compared`)."""
+    `note` says what a served row's code state was compared with (`code_change.compared`),
+    from the row's `code_state` field: it holds a `fresh` state too, which the row's
+    `line` does not show."""
     added, malformed = added_text(diff) if diff is not None else (None, False)
     malformed = malformed and not diff_cut  # a cut diff ends inside a hunk anyway
     unsure = added is None or diff_cut or malformed

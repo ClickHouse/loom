@@ -8,16 +8,14 @@ import sys
 from typing import Any
 
 from server.cli._ch import connect_code_plane
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _note, _repo_cfg
 from server.core.datetimes import naive_utc_now
 
 
 async def _backfill_prs(args: argparse.Namespace) -> int:
-    from datetime import date, timedelta
-
-    from server.clients.github import GitHubError, RateLimited, merged_prs_window
+    from server.clients.github import RateLimited
     from server.code.store.index import CodeRepo
-    from server.code.workers.pr_history import pr_rows
+    from server.code.workers.pr_history import walk_window
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -35,37 +33,23 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     await connect_code_plane(get_client(), args)
-    org, ns = _identity(args)
-    repo = CodeRepo()
-
-    months = args.months or settings.code_pr_backfill_months
-    oldest = naive_utc_now().date() - timedelta(days=30 * months)
-    # merged_at is immutable, so a calendar-day cursor walking BACKWARD is
-    # gapless and resumable: pr_backfill_date = the next day to fetch.
-    cursor_raw = await repo.get_state(org, ns, "pr_backfill_date")
-    day = date.fromisoformat(cursor_raw) if cursor_raw else naive_utc_now().date()
-
-    total = 0
-    while day >= oldest and total < args.max_prs:
-        try:
-            prs = await merged_prs_window(
-                cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch
-            )
-        except RateLimited as e:
-            print(f"rate limited ({e}); resume later — cursor kept at {day}", file=sys.stderr)
-            return 1
-        except GitHubError as e:
-            print(f"github error on {day}: {e}", file=sys.stderr)
-            return 1
-        if prs:
-            rows = await pr_rows(repo, org, ns, prs)
-            await repo.insert_rows("code_pr_history", rows)
-            total += len(rows)
-        print(f"  {day}: {len(prs)} merged PRs (total {total})")
-        day -= timedelta(days=1)
-        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
-    print(f"backfill-prs: {total} PRs; next resume day {day}")
-    _note(prs=total, resume_day=day.isoformat())
+    # The entry's own namespace, as the Forgejo walk and the other backfills write: with
+    # no --namespace, _repo_cfg may answer the first configured entry.
+    step = await walk_window(
+        cfg,
+        CodeRepo(),
+        months=args.months or settings.code_pr_backfill_months,
+        max_prs=args.max_prs,
+        progress=print,
+    )
+    if isinstance(step.error, RateLimited):
+        print(f"{step.error}; resume later — cursor kept at {step.resume_day}", file=sys.stderr)
+        return 1
+    if step.error is not None:
+        print(f"github error on {step.resume_day}: {step.error}", file=sys.stderr)
+        return 1
+    print(f"backfill-prs: {step.prs} PRs; next resume day {step.resume_day}")
+    _note(prs=step.prs, resume_day=step.resume_day)
     return 0
 
 

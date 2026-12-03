@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
-from server.code.app.index import gitrepo
+from server.code.app.index import commit_coverage, gitrepo
 from server.code.app.index import pr_overlay as po
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.settings import settings
@@ -67,6 +67,9 @@ class _Repo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return ""  # nothing indexed: a pull head the mirror has is read
+
+    async def state_generation(self, org: str, ns: str) -> int:
+        return 1
 
 
 @pytest.fixture(autouse=True)
@@ -438,7 +441,11 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     async def read(path: str) -> bytes:
         return sources[path]
 
-    asyncio.run(po._parse_post_image(_Repo(), "acme", "code-ch", ov, read=read, path_prefixes=()))
+    asyncio.run(
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+        )
+    )
     assert "checkPartsLimit" in {s.name for s in ov.symbols}
     assert any(e.to_qualified_name.endswith("checkPartsLimit") for e in ov.edges)
     assert ov.note == "1 changed file(s) whose parse ran past its limits" and ov.unreached == 0
@@ -643,13 +650,19 @@ def test_edges_not_reached_past_the_window_are_counted(monkeypatch: pytest.Monke
     async def read(path: str) -> bytes:
         return source
 
-    asyncio.run(po._parse_post_image(_Repo(), "acme", "code-ch", ov, read=read, path_prefixes=()))
+    asyncio.run(
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+        )
+    )
     po._FILE_EDGES.clear()  # the facts stay cached: the edges need a parse again
     monkeypatch.setattr(settings, "code_pr_overlay_parse_window_s", 1e-9)
     monkeypatch.setattr(settings, "code_parse_timeout_s", 1e-9)
     again = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
     asyncio.run(
-        po._parse_post_image(_Repo(), "acme", "code-ch", again, read=read, path_prefixes=())
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", again, read=read, path_prefixes=(), table_at=None
+        )
     )
     assert again.symbols and again.edges == [] and again.unreached == 1
 
@@ -663,7 +676,11 @@ def test_an_edge_parse_that_times_out_is_counted(monkeypatch: pytest.MonkeyPatch
     async def read(path: str) -> bytes:
         return source
 
-    asyncio.run(po._parse_post_image(_Repo(), "acme", "code-ch", ov, read=read, path_prefixes=()))
+    asyncio.run(
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+        )
+    )
     po._FILE_EDGES.clear()  # the facts stay cached: the edges need a parse again
     from server.code.app.index.ingest_stats import error_text
     from server.code.domain.extract.bounded_parse import ParseTimeout
@@ -672,7 +689,9 @@ def test_an_edge_parse_that_times_out_is_counted(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(ingest_parse, "parse_for_ingest", lambda path, src: (None, err))
     again = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
     asyncio.run(
-        po._parse_post_image(_Repo(), "acme", "code-ch", again, read=read, path_prefixes=())
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", again, read=read, path_prefixes=(), table_at=None
+        )
     )
     assert again.symbols and again.edges == [] and again.unreached == 0
     assert again.note == "1 changed file(s) whose parse ran past its limits"
@@ -809,3 +828,220 @@ def test_a_queued_parse_started_too_late_is_dropped(monkeypatch: pytest.MonkeyPa
     assert asyncio.run(queued()) is None
     assert sorted(calls) == ["one.go", "two.go"]  # the late job never ran
     assert po._FILE_FACTS.get(("c.go", "c")) is None
+
+
+# ---- what a cached overlay depends on ---------------------------------------------------
+
+FIRST_HUNK_ONLY = f"""\
+diff --git a/{PATH} b/{PATH}
+--- a/{PATH}
++++ b/{PATH}
+@@ -2,0 +3,6 @@
++void MergeTreeData::checkPartsLimit(size_t n)
+"""
+PULL_REF = "refs/pull/7/head"
+
+
+class _Mirror:
+    """The bare mirror the branches of one repository share: the PR's head, each
+    branch's tip, and what git answers for a tip's merge-base with the head and for
+    the range from that base to the head."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.head = "cd" * 20
+        self.tips = {"master": "a1" * 20, "release": "b2" * 20}
+        self.bases = {"a1" * 20: "c3" * 20, "b2" * 20: "d4" * 20}
+        self.diffs = {"c3" * 20: DIFF, "d4" * 20: FIRST_HUNK_ONLY}
+        for name, fake in (
+            ("ref_tips", self.ref_tips),
+            ("merge_base", self.merge_base),
+            ("run", self.run),
+            ("diff_name_only", self.names),
+            ("show_file", self.show),
+        ):
+            monkeypatch.setattr(gitrepo, name, fake)
+
+        async def covered(*a: Any, **kw: Any) -> bool:
+            return True  # the indexed head contains the pull head
+
+        monkeypatch.setattr(commit_coverage, "covered", covered)
+
+    def move(self, branch: str, tip: str, base: str, diff: str) -> None:
+        self.tips[branch] = tip
+        self.bases[tip] = base
+        self.diffs[base] = diff
+
+    async def ref_tips(self, git_dir: str, *refs: str) -> dict[str, str]:
+        out = {PULL_REF: self.head}
+        out.update({f"refs/heads/{b}": t for b, t in self.tips.items()})
+        return {r: out[r] for r in refs if r in out}
+
+    async def merge_base(self, git_dir: str, head: str, ref: str) -> str:
+        return self.bases[self.tips.get(ref.removeprefix("refs/heads/"), ref)]
+
+    async def run(self, git_dir: str, *args: str) -> str:
+        return self.diffs[args[-2]]
+
+    async def names(self, git_dir: str, base: str, head: str) -> list[str]:
+        return [PATH]
+
+    async def show(self, git_dir: str, head: str, path: str, **kw: Any) -> bytes:
+        return POST.encode()
+
+
+def _shape(ov: po.PrOverlay) -> tuple[str, dict[str, str]]:
+    return ov.base_sha, {s.name: s.status for s in ov.symbols}
+
+
+def _load(repo: Any, branch: str = "master", **kw: Any) -> po.PrOverlay:
+    return asyncio.run(
+        po.load_pr_overlay(repo, "acme", "code-ch", git_dir="/m", pr_number=7, branch=branch, **kw)
+    )
+
+
+ON_MASTER = ("c3" * 20, {"checkPartsLimit": "added", "loadDataParts": "modified"})
+ON_RELEASE = ("d4" * 20, {"checkPartsLimit": "added", "loadDataParts": "unchanged"})
+
+
+@pytest.mark.parametrize("order", [("master", "release"), ("release", "master")])
+def test_a_pr_read_against_two_branches_of_one_mirror_gets_each_its_own_overlay(
+    monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+) -> None:
+    """The overlay is the PR's head against its merge-base with the branch, so the
+    branch decides the diff and what the hunks classify as `modified`."""
+    _Mirror(monkeypatch)
+    repo = _Repo()
+    want = {"master": ON_MASTER, "release": ON_RELEASE}
+    first = _load(repo, order[0])
+    second = _load(repo, order[1])
+    assert _shape(first) == want[order[0]]
+    assert _shape(second) == want[order[1]]
+    assert _load(repo, order[0]) is first  # each is still cached
+    assert _load(repo, order[1]) is second
+
+
+def test_a_branch_that_moved_is_not_served_the_overlay_of_its_old_tip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror = _Mirror(monkeypatch)
+    repo = _Repo()
+    before = _load(repo)
+    assert _shape(before) == ON_MASTER
+    assert _load(repo) is before  # the same tip is a hit
+    mirror.move("master", "e5" * 20, "f6" * 20, FIRST_HUNK_ONLY)
+    after = _load(repo)
+    assert _shape(after) == ("f6" * 20, ON_RELEASE[1])
+    assert after.diff == FIRST_HUNK_ONLY
+
+
+class _MovingIndex(_Repo):
+    """An index whose name table moves: from the second indexed commit on, or after a
+    pass that rewrote it at the same commit (its state generation moved), it defines
+    `loadDataParts`."""
+
+    def __init__(self) -> None:
+        self.head = "idx1"
+        self.generation = 1
+        self.defines = False
+
+    async def name_candidates(
+        self, org: str, ns: str, names: list[str]
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        return await super().name_candidates(org, ns, names) if self.defines else {}
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.head
+
+    async def state_generation(self, org: str, ns: str) -> int:
+        return self.generation
+
+
+def test_an_index_that_moved_is_not_served_what_the_old_one_classified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Mirror(monkeypatch)
+    repo = _MovingIndex()
+    old = _load(repo)
+    assert sorted(s.name for s in old.added) == ["checkPartsLimit", "loadDataParts"]
+    assert _load(repo) is old  # the same index head is a hit
+    repo.head, repo.defines = "idx2", True
+    new = _load(repo)
+    assert _shape(new) == ON_MASTER
+
+
+def test_a_name_table_rewritten_at_the_same_indexed_commit_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reconcile or a compiler-tier apply adds a definition while the indexed commit
+    stays, then records its state. The overlay and the name answers it read are both
+    kept under the state generation, so the next read classifies against the new table."""
+    _Mirror(monkeypatch)
+    repo = _MovingIndex()
+    old = _load(repo)
+    assert sorted(s.name for s in old.added) == ["checkPartsLimit", "loadDataParts"]
+    assert _load(repo) is old
+    repo.generation, repo.defines = 2, True  # the head stays idx1
+    assert _shape(_load(repo)) == ON_MASTER
+
+
+def test_a_mirrored_overlay_hit_reads_the_indexed_commit_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Mirror(monkeypatch)
+
+    class Counting(_MovingIndex):
+        reads = 0
+        generations = 0
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            self.reads += 1
+            return await super().get_state(org, ns, key)
+
+        async def state_generation(self, org: str, ns: str) -> int:
+            self.generations += 1
+            return await super().state_generation(org, ns)
+
+    repo = Counting()
+    first = _load(repo)
+    assert (repo.reads, repo.generations) == (1, 1)  # placing and keying share the read
+    assert _load(repo) is first
+    assert (repo.reads, repo.generations) == (2, 2)  # a hit costs those two point reads
+
+
+def test_a_pr_read_under_another_path_scope_is_not_served_the_first_scope_overlay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Mirror(monkeypatch)
+    repo = _Repo()
+    scoped = _load(repo, path_prefixes=("src/",))
+    assert [s.name for s in scoped.added] == ["checkPartsLimit"]
+    elsewhere = _load(repo, path_prefixes=("lib/",))
+    assert elsewhere.symbols == []
+    assert _load(repo, path_prefixes=("src/",)) is scoped
+
+
+def test_a_posted_overlay_is_not_served_across_an_index_move() -> None:
+    repo = _MovingIndex()
+    img = _img()
+    old = asyncio.run(po.load_posted_overlay(repo, "acme", "code-ch", img))
+    assert sorted(s.name for s in old.added) == ["checkPartsLimit", "loadDataParts"]
+    repo.head, repo.defines = "idx2", True
+    new = asyncio.run(po.load_posted_overlay(repo, "acme", "code-ch", img))
+    assert [s.name for s in new.added] == ["checkPartsLimit"]
+    assert asyncio.run(po.load_posted_overlay(repo, "acme", "code-ch", img)) is new
+
+
+def test_a_posted_overlay_is_not_served_across_a_name_table_rewrite_at_the_same_commit() -> None:
+    repo = _MovingIndex()
+    img = _img()
+    old = asyncio.run(po.load_posted_overlay(repo, "acme", "code-ch", img))
+    assert sorted(s.name for s in old.added) == ["checkPartsLimit", "loadDataParts"]
+    repo.generation, repo.defines = 2, True  # the head stays idx1
+    new = asyncio.run(po.load_posted_overlay(repo, "acme", "code-ch", img))
+    assert [s.name for s in new.added] == ["checkPartsLimit"]
+
+
+def test_a_posted_overlay_of_the_same_files_labels_the_head_it_was_sent_with() -> None:
+    first = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", _img(head_sha="aa")))
+    second = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", _img(head_sha="bb")))
+    assert (first.head_sha, second.head_sha) == ("aa", "bb")
