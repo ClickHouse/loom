@@ -1054,8 +1054,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     replaces the entry with that page and section on the docs site (`helpAddressDocs` in
     `frontend/src/lib/docsLinks.ts`), which describes the latest `main` and can be ahead
     of N. The server keeps serving the `help` page segment for bookmarks, which N answers
-    the same way at boot, so this answer stays as long as the segment is served. The
-    mixed-version gate does not check this rule; `frontend/e2e/help-address.spec.ts` ("an
+    the same way at boot, so this answer stays as long as the segment is served. A sign-in
+    an N-1 tab started on its docs view, which comes back to N within its ten minutes,
+    lands on the landing page instead: N restores the start address
+    (`returnToSignInStart`) after that check. The mixed-version gate does not check this
+    rule; `frontend/e2e/help-address.spec.ts` ("an
     entry an earlier build pushed opens its page on the docs site on Back after a reload")
     does.
 
