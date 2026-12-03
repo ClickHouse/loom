@@ -18,7 +18,6 @@ from pydantic import ValidationError as PydanticValidationError
 from server.code.api.models_testing import CodeTestGateInput, CodeTestsForInput
 from server.code.app import at_commit
 from server.code.app.index import bootstrap, gitrepo, mirrors
-from server.code.app.index.mirrors import history_dir as _history_dir  # before `_serve` patches it
 from server.code.app.symbol.test_links import TEST_MAP_ROWS, Links
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
@@ -445,7 +444,7 @@ async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
 
     async def history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
         reads.append(cfg.namespace)
-        return await _history_dir(cfg, **kw)
+        return await _HISTORY_DIR(cfg, **kw)
 
     async def ids(git_dir: str, *a: Any, **kw: Any) -> Any:
         reads.append(git_dir)

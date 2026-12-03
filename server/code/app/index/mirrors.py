@@ -114,11 +114,10 @@ async def present_dir(cfg: Any) -> str:
 
 async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
     """(git_dir, '') when this host's mirror of `cfg` can serve a history read, else
-    ('', what the read answers instead): `NO_REPO_ENTRY` when the namespace has no
-    entry (`cfg` None). A missing mirror's clone starts here; with
-    `op` the read waits for it up to `code_mirror_clone_wait_s` or what is left of the op's
-    budget. A present mirror that lacks `head` serves as it is and fetches its branch
-    in the background."""
+    ('', what the read answers instead): `NO_REPO_ENTRY` when the namespace has no entry
+    (`cfg` None). A missing mirror's clone starts here; with `op` the read waits for it up
+    to `code_mirror_clone_wait_s` or what is left of the op's budget. A present mirror that
+    lacks `head` serves as it is and fetches its branch in the background."""
     if cfg is None:
         return "", NO_REPO_ENTRY
     if not history_enabled():

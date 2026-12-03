@@ -18,15 +18,14 @@ The commit must be one the indexed head contains, on the mirror of the namespace
 repository entry; the indexed head's full sha needs no mirror. A namespace with no indexed
 head is refused before any mirror read, and one no entry indexes is refused with
 `mirrors.NO_REPO_ENTRY`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
-commit the mirror places outside the head, an abbreviation that matches more than one
-object on it and no single commit, or hex git reads as a ref to a commit whose sha does not
-start with it, is refused with a validation error. An entry's mirror still cloning,
+commit the mirror lacks or places outside the head, an abbreviation that matches more than
+one object on it and no single commit, or hex git reads as a ref to a commit whose sha does
+not start with it, is refused with a validation error. An entry's mirror still cloning,
 retrying a failed clone or not yet holding the indexed head answers
 `BackendUnavailableError`, a retry, when this host clones or fetches it: the read starts
-that clone or fetch. A read of an entry whose remote this host may not reach is refused
-(422) when this host holds no mirror of it, or the mirror lacks the commit or the indexed
-head. A git call that fails or times out is a retry. No refusal falls back to an answer at
-the head.
+that clone or fetch. Otherwise (this host neither clones nor fetches it) what the mirror
+lacks is refused (422). A git call that fails or times out is a retry. No refusal falls
+back to an answer at the head.
 """
 
 from __future__ import annotations

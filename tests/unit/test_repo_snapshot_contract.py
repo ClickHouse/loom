@@ -135,11 +135,22 @@ def test_no_module_reads_the_snapshot_or_the_raw_configuration_around_the_access
         if path != "code/domain/index/repos.py" and INTERNALS & _names(tree)
     }
     assert bypass == {}
-    # The operator's repositories and the scalar clone, read raw, skip nothing.
+    # The operator's repositories and the scalar entry, read raw, skip nothing.
+    names = {
+        "code_repos_json",
+        "code_git_dir",
+        "code_git_branch",
+        "code_git_remote",
+        "_scalar_repo",
+    }
     raw = {
         path
         for path, tree in _modules()
-        if {"code_repos_json", "code_git_dir", "_scalar_repo"} & _names(tree)
+        if (
+            names & _names(tree)
+            # `code_repo` also names local variables: only an attribute read counts
+            or any(isinstance(n, ast.Attribute) and n.attr == "code_repo" for n in ast.walk(tree))
+        )
         and not path.startswith(("settings/", "code/domain/index/repos.py"))
     }
     assert raw == set()
