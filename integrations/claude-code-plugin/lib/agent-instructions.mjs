@@ -282,9 +282,9 @@ function blockOnlyClaude(root, client) {
  *  root's, where no CLAUDE.md holds text and a file of the person's own
  *  (`because`, `agentsUnreadFor`) keeps AGENTS.md unread; undefined where the
  *  client reads that file already or the repository has none. `spelled`, set
- *  where `because` is, or links to, the client's own CLAUDE.md and the client
- *  spells that file's folder other than as the file system names it, is the
- *  spelling it knows. With the import every machine reads both files, so the
+ *  where `because`, or the path its links resolve to, is the client's own
+ *  CLAUDE.md in its folder as the file system names that folder, and the
+ *  client spells the folder otherwise, is the spelling it knows. With the import every machine reads both files, so the
  *  layout is one to commit. */
 function missingImport(root, client) {
   const files = claudeFiles(root);
@@ -292,10 +292,11 @@ function missingImport(root, client) {
   if (client === "codex" || !agents || files.some(hasText)) return undefined;
   const because = agentsUnreadFor(root, agents);
   if (!because) return undefined;
-  // The client's own file in its folder as the file system names that folder.
+  // `because` is not the client's file as the client spells it (`agentsUnreadFor`), so a match with that file
+  // in its folder as the file system names that folder is the spelling's doing.
   const user = clientFile();
   const known = join(realPath(dirname(user)), "CLAUDE.md");
-  const respelled = known !== user && (because === known || linksResolved(because) === known);
+  const respelled = because === known || linksResolved(because) === known;
   return { importer: files[0], because, ...(respelled ? { spelled: user } : {}) };
 }
 
@@ -414,9 +415,9 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
 }
 
 /** Why the block's file goes unread, from `missingImport`'s `because` and
- *  `spelled`: the file that holds text, and where that file is, or links to,
- *  the client's own CLAUDE.md under another spelling, the one the client
- *  knows. */
+ *  `spelled`: the file that holds text, and where that file, or the path its
+ *  links resolve to, is the client's own CLAUDE.md under another spelling of
+ *  its folder, the spelling the client knows. */
 export function unreadCause({ because, spelled }) {
   return spelled
     ? `${because} holds text (Claude Code knows its own CLAUDE.md only as ${spelled}, ` +
