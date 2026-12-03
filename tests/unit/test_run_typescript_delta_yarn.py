@@ -19,7 +19,7 @@ _SCRIPT = (
 # Records the `yarn` scip-typescript would list the workspaces with.
 _FAKE_SCIP = """#!/usr/bin/env bash
 echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-} scripts=${YARN_ENABLE_SCRIPTS-}\
- rc=${YARN_RC_FILENAME-}" >>"$CALLS"
+ rc=${YARN_RC_FILENAME-} work=${TMPDIR##*/}" >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
@@ -37,18 +37,10 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-@pytest.mark.parametrize(
-    ("lockfile", "projects", "yarn"),
-    [
-        ("__metadata:\n  version: 10\n", None, "modern"),
-        ("# yarn lockfile v1\n", None, "classic"),
-        # Named projects pass no workspace flag, so scip-typescript never runs yarn.
-        ("__metadata:\n  version: 10\n", "pkgs/a", "classic"),
-    ],
-)
-def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
-    tmp_path: Path, lockfile: str, projects: str | None, yarn: str
-) -> None:
+def _workspace(
+    tmp_path: Path, lockfile: str, *, modern_yarn: bool = True
+) -> tuple[list[str], dict[str, str]]:
+    """A committed yarn workspace and the harness command and environment over it."""
     repo = tmp_path / "repo"
     for rel, text in {
         "package.json": '{"name": "root", "private": true, "workspaces": ["pkgs/*"]}',
@@ -65,19 +57,24 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
     head = _git(repo, "rev-parse", "HEAD")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in {
+    stubs = {
         "scip-typescript": _FAKE_SCIP,
         "python": _FAKE_PYTHON,
         "yarn": "#!/bin/sh\necho classic\n",
-        "yarn-modern": "#!/bin/sh\necho modern\n",
-    }.items():
+    }
+    if modern_yarn:
+        stubs["yarn-modern"] = "#!/bin/sh\necho modern\n"
+    for name, body in stubs.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
-    calls = tmp_path / "calls"
+    # Only the stubs and the system tools: a yarn-modern installed here must not count.
+    system = [
+        p for p in os.environ["PATH"].split(os.pathsep) if not shutil.which("yarn-modern", path=p)
+    ]
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "CALLS": str(calls),
+        "PATH": os.pathsep.join([str(bin_dir), *system]),
+        "CALLS": str(tmp_path / "calls"),
         "DELTA_OUT": str(tmp_path / "delta.json"),
         "PYTHON": str(bin_dir / "python"),
         "REAL_PYTHON": shutil.which("python3") or "python3",
@@ -85,15 +82,40 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
     }
     for name in ("YARN_IGNORE_PATH", "YARN_ENABLE_SCRIPTS", "YARN_RC_FILENAME"):
         env.pop(name, None)
+    return ["bash", str(_SCRIPT), str(repo), "--full", head], env
+
+
+@pytest.mark.parametrize(
+    ("lockfile", "projects", "yarn"),
+    [
+        ("__metadata:\n  version: 10\n", None, "modern"),
+        ("# yarn lockfile v1\n", None, "classic"),
+        # Named projects pass no workspace flag, so scip-typescript never runs yarn.
+        ("__metadata:\n  version: 10\n", "pkgs/a", "classic"),
+    ],
+)
+def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
+    tmp_path: Path, lockfile: str, projects: str | None, yarn: str
+) -> None:
+    command, env = _workspace(tmp_path, lockfile)
     if projects is not None:
         env["SCIP_TS_PROJECTS"] = projects
-    result = subprocess.run(
-        ["bash", str(_SCRIPT), str(repo), "--full", head], env=env, capture_output=True, text=True
-    )
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    [line] = calls.read_text().splitlines()
+    [line] = Path(env["CALLS"]).read_text().splitlines()
     assert line.startswith(f"yarn={yarn} ")
+    work = line.rpartition(" work=")[2]
     if yarn == "modern":
-        assert "ignore_path=true scripts=false rc=.loom-indexer-tmp." in line
+        assert f"ignore_path=true scripts=false rc=.loom-indexer-{work}.yml " in line
     else:
-        assert line.endswith("ignore_path= scripts= rc=")
+        assert "ignore_path= scripts= rc= " in line
+
+
+def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_so(
+    tmp_path: Path,
+) -> None:
+    command, env = _workspace(tmp_path, "__metadata:\n  version: 10\n", modern_yarn=False)
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "yarn-modern is missing; run sh scripts/install-code-toolchains.sh" in result.stderr
+    assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
