@@ -100,6 +100,33 @@ async def _serve(app: Any, certificate: Path, key: Path) -> AsyncIterator[int]:
             listener.close()
 
 
+def _client(
+    monkeypatch: pytest.MonkeyPatch, port: int, certificate: Path, limits: Any
+) -> source.MCPSourceClient:
+    """A client for the local TLS server on `port`, pinned to it under its public name."""
+    endpoint = f"https://source.example:{port}/mcp"
+
+    async def pin(url: str, *, schemes: Any) -> tuple[str, str, str, str]:
+        assert url == endpoint
+        assert schemes == ("https",)
+        return "", f"https://127.0.0.1:{port}/mcp", f"source.example:{port}", "source.example"
+
+    async def authority() -> None:
+        return None
+
+    monkeypatch.setattr(source, "pinned_target", pin)
+    config = source.MCPSourceConfig(
+        endpoint, bearer_audience=endpoint, approved_resource_ids=(RESOURCE,), limits=limits
+    )
+    context = ssl.create_default_context(cafile=str(certificate))
+    return source.MCPSourceClient(
+        config,
+        source.MCPBearer(TOKEN, endpoint),
+        validate_access=authority,
+        _transport=httpx.AsyncHTTPTransport(verify=context),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("oversized", [False, True])
 async def test_official_sdk_reads_over_verified_tls_and_sse(
@@ -133,30 +160,8 @@ async def test_official_sdk_reads_over_verified_tls_and_sse(
         await app(scope, receive, response)
 
     async with _serve(observed, certificate, key) as port:
-        endpoint = f"https://source.example:{port}/mcp"
-
-        async def pin(url: str, *, schemes: Any) -> tuple[str, str, str, str]:
-            assert url == endpoint
-            assert schemes == ("https",)
-            return "", f"https://127.0.0.1:{port}/mcp", f"source.example:{port}", "source.example"
-
-        async def authority() -> None:
-            return None
-
-        monkeypatch.setattr(source, "pinned_target", pin)
-        context = ssl.create_default_context(cafile=str(certificate))
-        config = source.MCPSourceConfig(
-            endpoint,
-            bearer_audience=endpoint,
-            approved_resource_ids=(RESOURCE,),
-            limits=source.MCPLimits(timeout_seconds=5, request_seconds=2, max_wire_bytes=4096),
-        )
-        async with source.MCPSourceClient(
-            config,
-            source.MCPBearer(TOKEN, endpoint),
-            validate_access=authority,
-            _transport=httpx.AsyncHTTPTransport(verify=context),
-        ) as client:
+        limits = source.MCPLimits(timeout_seconds=5, request_seconds=2, max_wire_bytes=4096)
+        async with _client(monkeypatch, port, certificate, limits) as client:
             page = await client.list_resources()
             assert page.items[0].receipt is None
             if oversized:
@@ -178,8 +183,9 @@ async def test_official_sdk_reads_over_verified_tls_and_sse(
 async def test_an_idle_session_stream_outlasts_the_request_timeout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # A stateful server opens its server-to-client stream after initialization and may
-    # leave it quiet longer than one request may take; only the session deadline ends it.
+    # After initialization the client opens a GET stream from the stateful server, which
+    # may leave it quiet longer than one request may take; only the session deadline ends
+    # it.
     certificate, key = _certificate(tmp_path)
     sdk = FastMCP(
         "Synthetic stateful source",
@@ -201,28 +207,8 @@ async def test_an_idle_session_stream_outlasts_the_request_timeout(
         await app(scope, receive, send)
 
     async with _serve(observed, certificate, key) as port:
-        endpoint = f"https://source.example:{port}/mcp"
-
-        async def pin(url: str, *, schemes: Any) -> tuple[str, str, str, str]:
-            return "", f"https://127.0.0.1:{port}/mcp", f"source.example:{port}", "source.example"
-
-        async def authority() -> None:
-            return None
-
-        monkeypatch.setattr(source, "pinned_target", pin)
-        context = ssl.create_default_context(cafile=str(certificate))
-        config = source.MCPSourceConfig(
-            endpoint,
-            bearer_audience=endpoint,
-            approved_resource_ids=(RESOURCE,),
-            limits=source.MCPLimits(timeout_seconds=10, request_seconds=1, max_wire_bytes=4096),
-        )
-        async with source.MCPSourceClient(
-            config,
-            source.MCPBearer(TOKEN, endpoint),
-            validate_access=authority,
-            _transport=httpx.AsyncHTTPTransport(verify=context),
-        ) as client:
+        limits = source.MCPLimits(timeout_seconds=10, request_seconds=1, max_wire_bytes=4096)
+        async with _client(monkeypatch, port, certificate, limits) as client:
             await client.list_resources()
             await asyncio.sleep(1.5)
             assert (await client.read(RESOURCE)).text == BODY
@@ -272,29 +258,9 @@ async def test_a_held_notification_answer_ends_at_the_request_timeout(
         await app(scope, replay, send)
 
     async with _serve(held, certificate, key) as port:
-        endpoint = f"https://source.example:{port}/mcp"
-
-        async def pin(url: str, *, schemes: Any) -> tuple[str, str, str, str]:
-            return "", f"https://127.0.0.1:{port}/mcp", f"source.example:{port}", "source.example"
-
-        async def authority() -> None:
-            return None
-
-        monkeypatch.setattr(source, "pinned_target", pin)
-        context = ssl.create_default_context(cafile=str(certificate))
-        config = source.MCPSourceConfig(
-            endpoint,
-            bearer_audience=endpoint,
-            approved_resource_ids=(RESOURCE,),
-            limits=source.MCPLimits(timeout_seconds=10, request_seconds=1, max_wire_bytes=4096),
-        )
+        limits = source.MCPLimits(timeout_seconds=10, request_seconds=1, max_wire_bytes=4096)
         started = asyncio.get_running_loop().time()
         with pytest.raises(source.MCPSourceError, match="^MCP source timeout$"):
-            async with source.MCPSourceClient(
-                config,
-                source.MCPBearer(TOKEN, endpoint),
-                validate_access=authority,
-                _transport=httpx.AsyncHTTPTransport(verify=context),
-            ) as client:
+            async with _client(monkeypatch, port, certificate, limits) as client:
                 await client.list_resources()
         assert asyncio.get_running_loop().time() - started < 3
