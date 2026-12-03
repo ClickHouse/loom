@@ -564,3 +564,34 @@ if __name__ == "__main__" and "--write" in sys.argv:
     FIXTURE.write_text(json.dumps(_record(_make_harness(mp)), indent=1) + "\n", encoding="utf-8")
     mp.undo()
     print(f"wrote {FIXTURE}")
+
+
+def test_a_summary_hint_followed_over_mcp_reads_the_row_it_names(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection's default namespace is `team` and the summaries' rows are in `alice`,
+    the namespace their search addressed: `loom_memory_get`, called with only the fields a
+    hint names, reads that row's namespace, agent and session."""
+    import re
+
+    import server.transport.mcp_call as mcp_call
+    from server.memory.app import handlers
+
+    call, _ = harness
+    result = call("s-hint", {"query": "q", "bodies": "full"}, "summaries")
+    hints = [h["next"] for h in result["structuredContent"]["memory"]["results"] if "next" in h]
+    read: list[Any] = []
+
+    async def point_lookup(identity: Any, _input: Any) -> None:
+        read.append((identity.namespace, identity.agent, identity.session_id))
+
+    monkeypatch.setattr(handlers, "_point_lookup", point_lookup)
+    for hint in hints:
+        args = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', hint)}
+        params = {"name": "loom_memory_get", "arguments": args}
+        asyncio.run(
+            mcp_call._call_tool(
+                1, params, auth=_principal(), client_name="claude-code", mcp_session_id="s-hint"
+            )
+        )
+    assert read == [("alice", "pr-bot", "s1"), ("alice", "pr-bot", "s2")]

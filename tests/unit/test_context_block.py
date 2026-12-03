@@ -342,3 +342,19 @@ def test_a_summary_served_by_its_head_is_charged_its_head() -> None:
     on = [("full", True), ("excerpt", True), ("unit", True), ("full", False)]
     asked = [_summary_chars(SimpleNamespace(bodies=b, short_summaries=s), 200) for b, s in on]
     assert asked == [200, 200, 0, 0]
+
+
+def test_a_summary_served_by_its_head_is_judged_by_its_head() -> None:
+    """A chunk that repeats only the tail a summary is not served with is not redundant
+    with it; two summaries that share a head and differ after it both stay."""
+    head = "PR summary head words that the reader is served first "
+    tail = "the update path refuses the column under a lightweight rewrite "
+    summary = Hit("k0", (head * 4)[:200] + tail * 16, rank_score=0.9)
+    twin = Hit("k1", (head * 4)[:200] + "another body entirely " * 40, rank_score=0.85)
+    summary._row_tags = twin._row_tags = ("kind:summary",)  # type: ignore[attr-defined]
+    chunk = Hit("c1", tail * 3, rank_score=0.8, source="chunk")
+    pool = [summary, twin, chunk]
+    stored = assemble_context_block(pool, top_k=5, max_block_tokens=4000)
+    served = assemble_context_block(pool, top_k=5, max_block_tokens=4000, summary_chars=200)
+    assert [h.memory_key for h in stored] == ["k0", "k1"]
+    assert [h.memory_key for h in served] == ["k0", "k1", "c1"]

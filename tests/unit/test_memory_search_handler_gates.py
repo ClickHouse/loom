@@ -951,6 +951,33 @@ async def test_the_iterative_retry_merges_a_row_its_pass_served_shaped_once(sear
     assert out.results[0].body_truncated is True
 
 
+def test_the_retry_merge_keeps_two_records_of_one_parent_and_session_apart() -> None:
+    """A record hit carries its parent's key and session and names no row of its own: its
+    record id tells two records apart, and the same record from both passes is served once."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.fallbacks import merge_retry_rows
+
+    def record(rid: str, text: str) -> _MemorySearchHit:
+        return _MemorySearchHit(
+            memory_key="parent",
+            memory_type="record",
+            content_excerpt=text,
+            distance=0.3,
+            similarity=0.7,
+            source="record",
+            source_resource_id=rid,
+            session_id="s1",
+            namespace="ns",
+        )
+
+    retry = [record("r1", "r1 as the retry pass shaped it"), record("r2", "another record")]
+    merged = merge_retry_rows([record("r1", "r1 as this pass served it")], retry, "ns")
+    assert [(h.source_resource_id, h.content_excerpt) for h in merged] == [
+        ("r1", "r1 as this pass served it"),
+        ("r2", "another record"),
+    ]
+
+
 async def test_a_summary_only_the_retry_pass_served_is_counted(search_env, monkeypatch) -> None:
     from dataclasses import replace
 

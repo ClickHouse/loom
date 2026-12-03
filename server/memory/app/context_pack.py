@@ -55,6 +55,7 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.decision_statement import states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
+from server.memory.domain.memory_kinds import rest_call
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
 
@@ -824,11 +825,7 @@ async def _pack_memories(st: _PackState) -> None:
                     code_rev=str(getattr(h, "code_rev", "") or ""),
                     code_written=str(getattr(h, "created_at", "") or ""),
                     changed_in=session_change.changed_in(tags_of[id(h)]),
-                    rest_call=(
-                        str(getattr(h, "next", "") or "")
-                        if getattr(h, "body_truncated", False)
-                        else ""
-                    ),
+                    rest_call=rest_call(h),
                 )
             )
         packed = pack_evidence(

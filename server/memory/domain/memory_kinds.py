@@ -33,11 +33,20 @@ def cut_mark(call: str) -> str:
     return f" [cut here: {call} reads the whole record]"
 
 
+def rest_call(hit: Any) -> str:
+    """The call that reads the rest of a row served short (`body_truncated`, the call in
+    `next`), else ""; for a hit model or its dumped dict."""
+    if isinstance(hit, dict):
+        truncated, call = hit.get("body_truncated"), hit.get("next")
+    else:
+        truncated, call = getattr(hit, "body_truncated", False), getattr(hit, "next", None)
+    return str(call or "") if truncated else ""
+
+
 def marked(hit: Any) -> Any:
-    """`hit` as a reader block reads it: a row served short (`body_truncated`, its call in
-    `next`) ends with `cut_mark`, on a copy; any other row as it is."""
-    call = getattr(hit, "next", None)
-    if not (getattr(hit, "body_truncated", False) and call):
+    """`hit` as a reader block reads it: a row served short (`rest_call`) ends with
+    `cut_mark`, on a copy; any other row as it is."""
+    if not (call := rest_call(hit)):
         return hit
     excerpt = str(getattr(hit, "content_excerpt", "") or "")
     return hit.model_copy(update={"content_excerpt": excerpt + cut_mark(call)})

@@ -22,7 +22,7 @@ Search every plane of the caller's Loom content in one call.
 | `query` | `str` | required | The question, searched in every plane at once. |
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs; profile and conversations ignore it. |
-| `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, each group in rank order; empty = rank order. |
+| `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, after the home fact that leads and rows placed by something other than rank, each group in rank order; empty = rank order. |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace; `all_mine` (default) adds readable memory-kind namespaces. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |

@@ -474,12 +474,15 @@ def assemble_context_block(
         if exact and exact in seen_exact:
             continue
 
+        # A summary served by its head (`summary_chars`, 0 = off) is judged and charged by
+        # what is served: a chunk that repeats only its unserved tail is not redundant. The
+        # exact collapse above reads the stored text, so two summaries with one head stay.
+        if summary_chars > 0 and served_by_its_head(h):
+            excerpt = excerpt[:summary_chars]
         tokset = _token_set(excerpt)
         sig = _signal_tokens(excerpt)
         unique_sig = sig - admitted_signals
-        # A summary served by its head (`summary_chars`, 0 = off) costs what is served.
-        short = summary_chars > 0 and served_by_its_head(h)
-        cost = _tokens_estimate(excerpt[:summary_chars] if short else excerpt)
+        cost = _tokens_estimate(excerpt)
         is_dense = _source_of(h) in _DENSE_SOURCES
 
         # Dense planes (fact/summary/observation) are admitted unconditionally —

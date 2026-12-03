@@ -382,6 +382,25 @@ test("a record longer than the cap is cut to it when no record fits whole", () =
   );
 });
 
+test("a summary the server served by its head keeps the call that reads its row", () => {
+  // The server ends the line with the call that names the row's session: one key holds
+  // a row per session, so the key alone can read another row.
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
+  const head = `PR#7 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(20).trim()}…`;
+  const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const pack = memories([["memory:ns/pr/7", line]]);
+  // Within the cap the line is given as the server wrote it, and not as the whole record.
+  const given = renderRecall(pack, []);
+  assert.deepEqual(recalled(given.text), [line]);
+  assert.deepEqual(given.whole, []);
+  // Cut to a smaller cap, the mark names the server's call, not the key.
+  const cut = renderRecall(pack, [], { maxChars: 560 });
+  assert.ok(cut.text.length <= 560, cut.text);
+  assert.deepEqual(recalled(cut.text), [
+    `- [memory:ns/pr/7 by=pr-bot] PR#7 (SQL): lightweight updates refuse TTL columns. ...[cut here: ${call} reads the whole record]`,
+  ]);
+});
+
 test("a block's only record that the server cut is recalled as a cut record", () => {
   const step = (i) => `Step ${i}: tag the build, wait for the canary, then promote it.`;
   const steps = Array.from({ length: 12 }, (_, i) => step(i));

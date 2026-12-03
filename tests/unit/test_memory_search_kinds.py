@@ -144,7 +144,7 @@ def test_under_full_a_summary_is_served_by_its_head_and_a_lesson_whole(excerpt_c
     assert summary.content_excerpt.startswith("PR#136432 (SQL): ")
     assert summary.content_excerpt.endswith("…")
     assert summary.body_truncated is True
-    assert summary.next == 'memory.get(memory_key="pr/136432")'
+    assert summary.next == 'memory.get(namespace="n", memory_key="pr/136432")'
     # a lesson keeps its body; a summary already short is served as it is, unmarked
     assert lesson.content_excerpt == lesson_text and lesson.body_truncated is False
     assert short.content_excerpt == short_text and short.body_truncated is False
@@ -181,17 +181,19 @@ def test_a_summary_names_the_identity_of_its_row_in_next(
     search = SimpleNamespace(**{**vars(_input("full", True)), **reader})
     assert _apply_bodies([other, dashed, shared], search) == 3
     assert other.next == (
-        'memory.get(memory_key="a", agent="writer", user_id="u2", session_id="s1")'
+        'memory.get(namespace="n", memory_key="a", agent="writer", user_id="u2", session_id="s1")'
     )
-    assert dashed.next == 'memory.get(memory_key="c", agent="writer")'
-    assert shared.next == 'memory.get(memory_key="d")'
+    assert dashed.next == 'memory.get(namespace="n", memory_key="c", agent="writer")'
+    assert shared.next == 'memory.get(namespace="n", memory_key="d")'
 
 
 def test_a_quote_in_an_id_stays_in_the_get_named_in_next(excerpt_chars: int):
     row = _hit("a", 0.9, "kind:summary", text=LONG_SUMMARY)
     row._row_identity = ("writer", 'u"2\\', "-")
     assert _apply_bodies([row], _input("full", True)) == 1
-    assert row.next == r'memory.get(memory_key="a", agent="writer", user_id="u\"2\\")'
+    assert (
+        row.next == r'memory.get(namespace="n", memory_key="a", agent="writer", user_id="u\"2\\")'
+    )
 
 
 def test_a_summary_the_retry_pass_served_short_is_counted(excerpt_chars: int):
@@ -384,6 +386,27 @@ def test_a_question_about_order_in_time_leads_with_the_kinds(search_state, monke
     assert out.retrieval_work["kinds_first_served"] == 2
 
 
+def test_on_a_question_about_time_the_reader_block_keeps_its_date_order(search_state):
+    """`kinds_first` orders `results`; the reader block reads its rows as memory.ask does,
+    in date order for a question about time."""
+    from dataclasses import replace
+
+    search_state.hits_by_ns["ns"] = [
+        replace(_svc("s0", 0.62, "kind:summary"), valid_at="2026-01-05"),
+        replace(_svc("fp", 0.50, "kind:false_positive"), valid_at="2026-03-01"),
+        replace(_svc("s1", 0.58, "kind:summary"), valid_at="2026-02-10"),
+    ]
+    out = _search(
+        query="when did lightweight updates of TTL columns change",
+        top_k=3,
+        render="reader",
+        kinds_first=["false_positive"],
+    )
+    assert _keys(out.results) == ["fp", "s0", "s1"]
+    block = out.reader_block
+    assert block.index("[s0]") < block.index("[s1]") < block.index("[fp]")
+
+
 def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):
     import server.memory.store as repo
 
@@ -416,7 +439,7 @@ def test_the_search_serves_a_summary_by_its_head(search_state):
     out = _search(top_k=2, bodies="full", short_summaries=True)
     summary, lesson = out.results
     assert summary.body_truncated is True and len(summary.content_excerpt) <= 200
-    assert summary.next == 'memory.get(memory_key="pr/136432")'
+    assert summary.next == 'memory.get(namespace="ns", memory_key="pr/136432")'
     assert lesson.body_truncated is False
     assert out.retrieval_work["summaries_short"] == 1
 
@@ -436,7 +459,8 @@ def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_st
     ]
     out = _search(render="reader", bodies="full", short_summaries=True)
     assert {r.session_id: r.next for r in out.results} == {
-        s: f'memory.get(memory_key="pr/7", agent="pr-bot", session_id="{s}")' for s in ("s1", "s2")
+        s: f'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="{s}")'
+        for s in ("s1", "s2")
     }
     for r in out.results:
         assert r.body_truncated is True
@@ -732,6 +756,7 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
     assert "PR#136432" in pack.rendered
     assert "changes " * 30 not in pack.rendered
     # the line says the record goes on, and the call that reads it
-    assert '… [cut here: memory.get(memory_key="pr/136432") reads the whole record]' in (
-        pack.rendered
+    assert (
+        '… [cut here: memory.get(namespace="ns", memory_key="pr/136432") reads the whole record]'
+        in (pack.rendered)
     )

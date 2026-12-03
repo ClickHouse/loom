@@ -274,12 +274,13 @@ def _get_call(h: Any, input: Any) -> str:
     as the caller's agent, user '-' and session '-' unless the call names others, and its
     first read is of that identity (`handlers._point_lookup`); its fallback reads the
     newest row of the key, which one key's other writers and sessions can hold. So the call
-    names the row's namespace where it is not the addressed one, its agent, and its user
-    and session where they are not '-'. A shared row, which no loom.memory identity holds,
+    names the row's namespace, its agent, and its user and session where they are not '-'.
+    The namespace is named even when it is the addressed one: the client that follows the
+    call (an MCP tool, a hook) fills a missing one with its own default, which need not be
+    the namespace the search addressed. A shared row, which no loom.memory identity holds,
     names its namespace only."""
     fields = [("memory_key", str(h.memory_key))]
-    ns = str(getattr(h, "namespace", "") or "")
-    if ns and ns != str(getattr(input, "namespace", "") or ""):
+    if ns := str(getattr(h, "namespace", "") or getattr(input, "namespace", "") or ""):
         fields.insert(0, ("namespace", ns))
     who = getattr(h, "_row_identity", None)
     if who is not None and who[0] != SHARED_AGENT:

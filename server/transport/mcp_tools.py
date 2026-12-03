@@ -20,7 +20,7 @@ from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change
-from server.memory.domain.memory_kinds import cut_mark
+from server.memory.domain.memory_kinds import cut_mark, rest_call
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -932,7 +932,7 @@ def _memory_section_lines(
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
-        rest = cut_mark(h["next"]) if h.get("body_truncated") and h.get("next") else ""
+        rest = cut_mark(call) if (call := rest_call(h)) else ""
         out.append(
             f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}{rest}"
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")

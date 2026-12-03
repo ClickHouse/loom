@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from server.core.errors import VectorInputTooLargeError
 from server.memory.app.search.context import SearchContext
@@ -16,6 +17,25 @@ from server.memory.app.search.verdict import gate_order
 from server.memory.domain.search_types import hit_row_key, hit_sort_key
 
 log = logging.getLogger(__package__)
+
+
+def merge_retry_rows(hits: list[Any], retry_hits: list[Any], namespace: str) -> list[Any]:
+    """`hits`, then each row of the retry pass that is not one of them. Rows are matched by
+    stored row, not by text: the retry pass served its rows shaped (bodies, dates in the
+    text), so the same row reads differently from this pass's copy. A record hit carries its
+    parent's key and session, so its record id keeps two records of one parent apart."""
+
+    def row(h: Any) -> tuple[Any, str]:
+        return (hit_row_key(h, namespace), str(getattr(h, "source_resource_id", "") or ""))
+
+    seen = {row(h) for h in hits}
+    out = list(hits)
+    for rh in retry_hits:
+        if (key := row(rh)) not in seen:
+            seen.add(key)
+            drop_rerank_trail(rh)  # a retry row's rerank trail is on the retry pool's scale
+            out.append(rh)
+    return out
 
 
 async def _maybe_iterative_retry(ctx: SearchContext) -> None:
@@ -85,16 +105,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 handle_memory_search(retry_input),
                 timeout=ctx.search_budget.remaining_wall_s(),
             )
-            # Merged by stored row: the retry pass served its rows shaped (bodies, dates
-            # in the text), so the same row reads differently from this pass's copy.
-            seen_keys = {hit_row_key(h, input.namespace) for h in final_hits}
-            for rh in retry_out.results:
-                rh_key = hit_row_key(rh, input.namespace)
-                if rh_key not in seen_keys:
-                    seen_keys.add(rh_key)
-                    # A retry row's rerank trail is on the retry pool's scale.
-                    drop_rerank_trail(rh)
-                    final_hits.append(rh)
+            final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             final_hits.sort(key=hit_sort_key)
             ctx.final_hits = final_hits[: input.top_k]
         except VectorInputTooLargeError:

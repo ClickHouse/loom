@@ -246,8 +246,10 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
     # the excerpt is of the stored JSON string, so it opens with its quote
     assert short.content_excerpt.startswith('"PR#136432') and len(short.content_excerpt) <= 200
     assert short.body_truncated is True
-    # the call names the row's agent; its user and session are '-', so it names neither
-    assert short.next == f'memory.get(memory_key="{summary_key}", agent="test-agent")'
+    # the call names the row's namespace and agent; its user and session are '-', so it names neither
+    assert short.next == (
+        f'memory.get(namespace="{agent.namespace}", memory_key="{summary_key}", agent="test-agent")'
+    )
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt
     stored = await agent.memory.get(summary_key)
     assert stored is not None and stored["value"] == summary
@@ -293,8 +295,10 @@ def _get_args(call_text: str) -> dict[str, str]:
 
 
 async def _follow(agent: Any, call_text: str) -> dict[str, Any] | None:
-    """The `memory.get` a hit's `next` names, called with every field it names."""
+    """The `memory.get` a hit's `next` names, called with every field it names. The SDK's
+    agent reads the namespace it is bound to, which the call names."""
     call = _get_args(call_text)
+    assert call["namespace"] == agent.namespace, call_text
     return await agent.memory.get(
         call["memory_key"],
         agent_id=call.get("agent"),
@@ -417,7 +421,8 @@ def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: 
     def follow(token: str, row: dict[str, Any]) -> None:
         call = _get_args(row["next"])
         assert row["body_truncated"] is True, row
-        got = _post(control_plane_url, token, "memory.get", {"org": org, "namespace": ns, **call})
+        # only the fields the hint names, and the org an HTTP body carries
+        got = _post(control_plane_url, token, "memory.get", {"org": org, **call})
         assert got["value"] == texts[marker_of(row)], row["next"]
 
     pinned = mint(read_user_id="u1")
@@ -432,7 +437,7 @@ def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: 
     for row in rows:
         follow(pinned, row)
     call = _get_args(rows[0]["next"])
-    res = _mcp_get(control_plane_url, pinned, {"namespace": ns, **call})
+    res = _mcp_get(control_plane_url, pinned, call)
     assert res["structuredContent"]["value"] == texts[marker_of(rows[0])], res
 
     own_session = mint(read_scope="own_session")

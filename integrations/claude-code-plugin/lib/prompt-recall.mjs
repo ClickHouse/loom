@@ -486,21 +486,28 @@ const partText = (parts) =>
 // Where a sentence, a procedure's step or a line of a record's text ends.
 const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
 
+// What the server ends a record served by its head with: the call that reads the rest,
+// which names the row's session where its key alone would not.
+const SERVER_REST = / \[cut here: (.+) reads the whole record\]$/;
+
 /** `text`, one record's line, in at most `max` characters, as a record that is
  *  cut: its text up to the end of the last sentence, step or line that fits
  *  (the last word when it holds no such end), then a mark that says it is cut
- *  and names `key`, under which the whole record is read. null when `max`
- *  leaves no room for the line's labels and some of its text: a citation cut
- *  short names no record. */
+ *  and names `key`, under which the whole record is read, or the call the
+ *  server's own mark on the line names (SERVER_REST). null when `max` leaves no
+ *  room for the line's labels and some of its text: a citation cut short names
+ *  no record. */
 function cutRecord(text, max, key) {
-  const mark = ` ...[cut here: the whole record is under ${key}]`;
-  const labels = text.indexOf("] ") + 2;
-  const body = text.slice(labels, Math.max(0, max - mark.length)).trimEnd();
+  const rest = text.match(SERVER_REST);
+  const line = rest ? text.slice(0, rest.index) : text;
+  const mark = ` ...[cut here: ${rest ? `${rest[1]} reads the whole record` : `the whole record is under ${key}`}]`;
+  const labels = line.indexOf("] ") + 2;
+  const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
   if (labels < 2 || !body) return null;
   let end = 0;
   for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
   const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
-  return `${text.slice(0, labels)}${kept}${mark}`;
+  return `${line.slice(0, labels)}${kept}${mark}`;
 }
 
 /** Whether a record's line holds its stored text to the end: what follows its

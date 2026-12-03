@@ -66,7 +66,7 @@ async def test_body_is_read_under_the_hit_session_and_missing_bodies_are_flagged
     # k2 was written under a session no row answered for: the clip stays, and
     # the hit SAYS so instead of passing the clip off as the body.
     assert hits[1].content_excerpt == CLIP and hits[1].body_truncated is True
-    assert hits[1].next == 'memory.get(memory_key="k2")'
+    assert hits[1].next == 'memory.get(namespace="n", memory_key="k2")'
     assert (returned, elided) == (2, 1) and tokens > 0
 
 
