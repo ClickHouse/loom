@@ -655,7 +655,8 @@ the text does not tell the model to stop searching. The prompt waits for the loo
 no longer than `LOOM_PROMPT_PACK_TIMEOUT_MS` (2.5 s), which the repository lookup and
 the answer share: pointers that have not arrived by then are skipped. A prompt that
 reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead, whatever
-the first variable says
+the first variable says, and a repository lookup that is not cached can end up to
+1.5 s past either bound on a slow server
 ([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
 reads `medium` (confidence 0.5), so it sends no search pointers: a server with no
 embedding model, or a vector leg that failed or missed its deadline.
@@ -1261,14 +1262,15 @@ picks probably is, `low` that probably none is. On `high` or `medium` the first 
 decides: when it is no place to edit, the picks below it are not sent in its place, and
 no result below the third is sent. `medium` does not say that much of its first pick;
 the hook holds both words to one rule by choice. A reply carries no word when the server
-made no pick, and when the page's first unit is not the pick's first, which keeps the
-picked order. Any other prompt is searched with no pick.
+made no pick, when its inference gateway refused the pick's call for the caller, and
+when the page's first unit is not the pick's first, which keeps the picked order. Any
+other prompt is searched with no pick.
 
 - **The server names the model, and is the one switch.** Set
   `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
   makes no pick and says no word, and a bug report gets the pointers any other prompt
   would, in the search's own time. The plugin has no option for the pick.
-- **A bug report waits up to 6 s.** Its bound is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
+- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
   every server, where other prompts have 2.5 s. With a pick model the prompt waits two
   to three seconds more for the model call, and the server pays for about 7,000 input
   tokens. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that
@@ -1276,6 +1278,14 @@ picked order. Any other prompt is searched with no pick.
   too. Set under about 2.9 s plus what the repository lookup and the search take, it
   leaves no time for a pick: the server starts one only with 2.6 s of its deadline
   left, and the bug report then gets the ranking with no word.
+- **A slow repository lookup can pass the bound.** The prompt waits no longer than its
+  bound where the repository lookup is cached. A lookup that is asked gives each of its
+  requests 500 ms at least, whatever is left of the bound, so on a slow server the hook
+  ends later: 500 ms past the bound when the listing used it up and the index's status
+  is still asked for, and 1.5 s past it at most (7.5 s for a bug report, 4 s for
+  another prompt), when the lookup waited the whole bound for another process's lookup
+  of the checkout and then made its own three requests. No search is sent after a
+  lookup that used the bound up.
 - **Under Claude Code the launcher's wait ends both bounds.** The launcher that runs
   the hook stops waiting for its answer after twice the hooks' request bound plus nine
   seconds: 15 s where the request bound is its 3 s floor. Neither bound holds past
@@ -1284,8 +1294,8 @@ picked order. Any other prompt is searched with no pick.
 - **The server is told when to stop.** The search carries what is left of the bound,
   less 300 ms and 60 s at most, as its `deadline_ms`. The server skips a pick it has
   too little time left to start and cuts one still running shortly before the
-  deadline; either way, and after a failed call, it answers with its ranking and no
-  word.
+  deadline; either way, after a failed call and after one its inference gateway
+  refused for the caller, it answers with its ranking and no word.
 - **A long prompt asks too.** Twelve words or more make a bug report, so a long prompt
   that reports no failure pays the call, and gets no pointers where the model says
   `low` of it.
@@ -1324,9 +1334,9 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                       |
 | `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option) |
 | `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                          |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | what a prompt that is no bug report waits for the code pointers at most: their repository lookup and answer                                                                                  |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that is no bug report: the repository lookup and the answer of its code pointers                                                                                       |
 | `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label                                                                                                    |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | what a prompt that reads as a bug report waits at most, in place of that bound: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits    |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits            |
 | `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                 |
 | `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                |
 | `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate |

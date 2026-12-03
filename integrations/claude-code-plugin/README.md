@@ -497,9 +497,11 @@ or `medium` (one of its picks probably is the place) at most three of its picks 
 sent, and none when the first is no place to edit: one rule for both words, by choice.
 On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
 that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
-request's deadline or lost). Such a prompt waits up to
-`LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on every server, and the pick
-is a model call of two to three seconds where the server names a model. The plugin has
+request's deadline or lost, a pick call its inference gateway refused for the caller).
+Such a prompt has the bound `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on
+every server, which a repository lookup that is not cached can pass by up to 1.5 s on a
+slow server, and the pick is a model call of two to three seconds where the server
+names a model. The plugin has
 no switch for the pick: the server's pick model is the one switch. The pick was
 measured on public repositories a model may know, so its gain on private code is
 unconfirmed ([hooks](hooks/HOOKS.md)).

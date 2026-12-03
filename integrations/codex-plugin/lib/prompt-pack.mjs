@@ -698,8 +698,9 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * picks is the place): none is sent. No word: the answer as served, under
  * the plain rules. That is an answer no pick was asked for, a deployment
  * with no pick model, a call the server skipped, cut at the request's
- * deadline or lost, and a page whose first unit is not the pick's first (the
- * server clears the word there and keeps the picked order).
+ * deadline or lost, a call its inference gateway refused for the caller, and
+ * a page whose first unit is not the pick's first (the server clears the word
+ * there and keeps the picked order).
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const word = res?.pick_confidence;

@@ -608,7 +608,10 @@ gateway.
   and the shared model client sends it again before it is deferred, including after a redirect.
   Neither answer is retried further or handed to the fallback model, `/v1/health` reads
   nothing from either, and the org's switch is untouched. Both are `customer.HOLDS`, so a job
-  preserves the work without spending an attempt.
+  preserves the work without spending an attempt. One request does not answer them:
+  `code.search` with the listwise pick keeps its ranking and sets
+  `retrieval_work.pick_failed`, as after a failed pick call, since the gateway refused
+  the pick's model and no other call of the search.
 - **A job's hold.** After that answer, a job's calls (`customer.for_org`) for the identity to
   the same origin, path and model are held: refused by the request hook (`gateway.sending`) with
   nothing sent, for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` after a refusal and the answer's

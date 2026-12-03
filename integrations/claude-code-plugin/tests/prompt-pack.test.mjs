@@ -923,15 +923,17 @@ test("the texts name what the server starts a pick with, and the bound that leav
   const least = floor + DEADLINE_MARGIN_MS;
   const ms = (n) => `${n.toLocaleString("en-US")} ms`;
   const seconds = (n) => `${n / 1000} s`;
-  for (const [file, say] of [
+  for (const [file, say, hook = true] of [
     ["../hooks/loom-prompt-pack.mjs", ms],
     ["../hooks/HOOKS.md", ms],
     ["../../../docs/features/integrations/claude-code.md", seconds],
+    // the server's page: the floor alone, the hook's bound is not its subject
+    ["../../../docs/architecture/code-index-architecture.md", seconds, false],
   ]) {
     // one line, with a comment's markers off
     const text = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\s*\n[\s/]*/g, " ");
     assert.ok(text.includes(`only with ${say(floor)} of its deadline left`), `${file}: ${say(floor)}`);
-    assert.ok(text.includes(`under about ${say(least)} plus`), `${file}: ${say(least)}`);
+    if (hook) assert.ok(text.includes(`under about ${say(least)} plus`), `${file}: ${say(least)}`);
   }
 });
 

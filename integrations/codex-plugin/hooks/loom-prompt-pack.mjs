@@ -50,7 +50,8 @@
 // comes back without it. The model says one word, which decides what is sent
 // (`pointerBlock` in lib/prompt-pack.mjs). `high` or `medium`: at most 3 of its
 // picks, and none when the first is no place to edit. `low`: none. No word (no
-// pick model, a pick skipped, cut or failed): the answer as any other prompt's.
+// pick model, a pick skipped, cut or failed, a pick call the server's inference
+// gateway refused for the caller): the answer as any other prompt's.
 //
 //   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
@@ -58,14 +59,22 @@
 //                                   0.7 by default). A search with no semantic leg
 //                                   reads 0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
-//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what a prompt that does not read as a bug report
-//                                   waits for the pointers at most: the repository lookup,
-//                                   the answer and the test line share it
+//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the bound of a prompt that does not read as a bug
+//                                   report: the repository lookup, the answer and the
+//                                   test line share it
 //   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 that bound for a prompt that reads as a bug
 //                                   report, in place of the one above and on every
 //                                   server. The server starts a pick only with 2,600 ms
 //                                   of its deadline left: under about 2,900 ms plus what
 //                                   the lookup and the search take, no pick is made
+// A prompt waits no longer than its bound where the repository lookup is cached. A
+// lookup that is asked gives each of its requests 500 ms at least, whatever is left of
+// the bound (MIN_STATUS_MS in lib/repo-scope.mjs), so on a slow server the hook ends
+// later: 500 ms past the bound when the listing used it up and the index's status is
+// still asked for, and 1,500 ms past it at most (7,500 ms for a bug report, 4,000 ms
+// for another prompt), when the lookup waited the whole bound for another process's
+// lookup of the checkout and then made its own three requests. No search is sent after
+// a lookup that used the bound up.
 // Under Claude Code the launcher (loom-record) stops waiting for this hook's answer
 // after twice the request bound plus nine seconds, 15,000 ms at that bound's floor:
 // neither bound holds past that, and a pick still running then is no answer.
