@@ -238,11 +238,12 @@ flowchart TD
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it. A namespace erasure deletes
   the namespace's events. A user erasure keeps the counts, which the usage totals already
-  summed, and sets the principal and the run id to `<erased>` on the labels posted under
-  any of the user's spellings, case-folded (names equal under case folding are one
-  principal): as a person (`human:<spelling>`), as an end user (`human:user:<id>`), or by
-  a service-account token under that spelling (`process:<spelling>`), such as a trusted
-  caller acting for the user or a `loom mint-token --subject <spelling>` token. Each step
+  summed, and sets the principal to `<erased>`, and the run id when it has one, on the
+  labels posted under any of the user's spellings, case-folded (names equal under case
+  folding are one principal): as a person (`human:<spelling>`), as an end user
+  (`human:user:<id>`), or by a service-account token under that spelling
+  (`process:<spelling>`), such as a trusted caller acting for the user or a
+  `loom mint-token --subject <spelling>` token. Each step
   first takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
   namespace it rewrites (for a user, each namespace holding one of their labels, read with
   sequential consistency) and renews it until its mutation has settled. A retraction holds
@@ -448,10 +449,10 @@ KILL MUTATION WHERE database = 'loom' AND table = '<table>' AND mutation_id = '<
 Resume the saga right after (`loom erasure-re-verify --resume` for one marked `failed`).
 Until its next run claims them again, retractions in the namespaces it was rewriting are
 unguarded: the failed step has released its claims, and with the mutation gone a
-retraction no longer refuses. A run-form retraction can then cancel a label whose
-compensation the killed mutation already rewrote, and the saga's rerun folds the label
-and both compensations into the `<erased>` group at -1, which no retraction reaches, so
-the extra cancellation stays.
+retraction no longer refuses. A retraction, in either form, can then cancel a label
+whose compensation the killed mutation already rewrote, and the saga's rerun folds the
+label and both compensations into the `<erased>` group at -1, which no retraction
+reaches, so the extra cancellation stays.
 
 ### Operations
 

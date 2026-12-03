@@ -123,10 +123,11 @@ last write, so the decay a boost fades by does not restart.
   reaches labels whose run has no ledger row in the namespace, since `X-Loom-Run-Id` and
   `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
   ledger row nor a label of the run, the call answers as not found. A user erasure writes
-  `<erased>` as the run of the labels it scrubs, so a run named `<erased>` answers as not
-  found to the run form; the window form still reaches the caller's own labels on a run a
-  client named so. When the server cannot read the caller's grants to tell whether it is
-  an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and is safe to resend.
+  `<erased>` as the run of the labels it scrubs that name one, so a run named `<erased>`
+  answers as not found to the run form; the window form still reaches the caller's own
+  labels on a run a client named so. When the server cannot read the caller's grants to
+  tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and
+  is safe to resend.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,
@@ -209,8 +210,9 @@ reach. It leaves:
   token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,
   and a token of the same principal that is not narrowed cancels them in either form. A
   user erasure takes an end user's principal and run off the labels their token posted;
-- the labels a user erasure scrubbed: their run and principal are `<erased>`, so neither
-  form can retract them, and their credit stays in the totals.
+- the labels a user erasure scrubbed: their principal is `<erased>`, and their run id
+  too when they have one, so neither form can retract them, and their credit stays in the
+  totals.
 
 The 24-hour agent-label gauge sums the net, so it drops by what a retraction cancels, and
 reads below zero when the cancelled labels were posted before its window.

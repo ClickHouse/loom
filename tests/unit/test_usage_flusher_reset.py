@@ -118,6 +118,40 @@ async def test_failed_labels_retry_outside_the_bound_a_request_waits_on(
         usage._reset_for_tests()
 
 
+# The labels a flush may hold for retry: ten times the buffer.
+_RETRY_BOUND = usage._USAGE_BUFFER_MAX * 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retried, kept", [(_RETRY_BOUND - 1, _RETRY_BOUND), (_RETRY_BOUND, 0)], ids=["at", "past"]
+)
+async def test_failed_labels_past_ten_times_the_buffer_are_dropped_and_counted(
+    monkeypatch: pytest.MonkeyPatch, retried: int, kept: int
+) -> None:
+    """The labels a flush retries are bounded at 10x the buffer: a failed label insert that
+    stays within it requeues every label, and one that would pass it drops them. Either
+    way the failure is counted, so a retraction's label check refuses."""
+
+    class _LabelsFail(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            raise RuntimeError("no such column actor")
+
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=_CH()
+        )
+        usage._LABEL_RETRY = [dict(usage._USAGE_BUFFER[0]) for _ in range(retried)]
+        failures = usage._LABEL_FAILURES
+        await usage._flush_once(_LabelsFail(), background=True)
+        assert len(usage._LABEL_RETRY) == kept
+        assert usage._LABEL_FAILURES == failures + 1
+    finally:
+        usage._reset_for_tests()
+
+
 @pytest.mark.asyncio
 async def test_the_label_check_waits_for_the_flush_already_sending_its_labels(
     monkeypatch: pytest.MonkeyPatch,

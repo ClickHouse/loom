@@ -221,7 +221,8 @@ async def delete_memory_exposures_by_user(
 
 # The usage ledger: counts by memory id and, on an agent's label, the run id and the
 # principal that posted it. A namespace's events go with it; a user's labels keep their
-# counts, which the totals already summed, and lose the principal and the run id.
+# counts, which the totals already summed, and lose the principal, and the run id when
+# they have one.
 async def delete_usage_events_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
