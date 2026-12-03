@@ -789,7 +789,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block in the SAME call, matches mode only: the hits' enclosing functions become anchors (at most 20, first appearance) and each carries up to `neighbour_k` callers, callees and mapped tests at edge confidence >= 0.8… |
 | `neighbour_k` | `int` | `5` | With `neighbours`: at most this many callers and callees per anchor (1..20). |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
-| `lead` | `bool` | `True` | Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names; default true. |
+| `lead` | `bool` | `True` | Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1656,7 +1656,7 @@ Find an exact definition by name or path:line.
 | `example_context_lines` | `int` | `0` | Retained source lines on each side of a usage example. |
 | `include_lessons` | `bool` | `True` | Attach `lessons` to the first definition: the memories linked to the symbol from `lesson_namespaces` (over MCP the caller's memory home by default) and the repository's team namespace, each with its `code_state` (`fresh`, `moved`, or… |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces whose linked memories `lessons` reads besides the repository's team rules (over MCP the caller's memory home by default); one the caller cannot read is skipped. |
-| `token_budget` | `int` | `0` | Estimated-token cap for definitions and `uses_brief`; 0 (default) is unlimited. |
+| `token_budget` | `int` | `0` | Estimated-token cap for definitions, `uses_brief` and the `lead` block; 0 (default) is unlimited. |
 | `min_fan_in` | `int` | `0` | Definitions carry `fan_in` when the weekly stats are enabled; min_fan_in drops the rest, sort_by='fan_in' puts the most-called definition of an overloaded/ambiguous name first. |
 | `sort_by` | `Literal['score', 'fan_in']` | `'score'` | `score` keeps the resolver's order; `fan_in` puts the most-called definition first. |
 | `uses` | `bool \| None` | `None` | `uses=true` returns the definition AND the lines that mention its bare name — what a separate code.grep on the name would return, read beside the definition from the same chunk index — minus the definition's own span(s). |

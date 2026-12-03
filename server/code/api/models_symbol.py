@@ -116,7 +116,8 @@ class CodeSymbolInput(_CodeIdentity):
     # team rules (over MCP the caller's memory home by default); one the caller cannot
     # read is skipped.
     lesson_namespaces: list[str] = Field(default_factory=list, max_length=4)
-    # Estimated-token cap for definitions and `uses_brief`; 0 (default) is unlimited.
+    # Estimated-token cap for definitions, `uses_brief` and the `lead` block; 0 (default)
+    # is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Definitions carry `fan_in` when the weekly stats are enabled; min_fan_in drops the
     # rest, sort_by='fan_in' puts the most-called definition of an overloaded/ambiguous
@@ -266,8 +267,8 @@ class CodeSymbolOutput(BaseModel):
     # touches_symbol, is_fix, is_revert}]} is code.symbol_history. A leg that did not
     # answer is {unread: deadline | busy | failed | policy | ambiguous | unresolved}.
     # Absent when `lead` is false, no definition qualifies, the answer does not serve it,
-    # or the block does not fit what the uses brief and the definitions leave of
-    # `token_budget`.
+    # no time is left to start a leg, or the block does not fit what the uses brief and
+    # the definitions leave of `token_budget`.
     lead: list[dict[str, Any]] = Field(default_factory=list)
     # Up to 10 name matches, or the members matched by file clues, fitted to
     # `token_budget`. Empty when only candidates or presence were found.

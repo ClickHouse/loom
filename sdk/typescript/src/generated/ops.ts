@@ -1020,7 +1020,7 @@ export interface CodeGrepInput {
   neighbours?: boolean | null;
   neighbour_k?: number;
   deadline_ms?: number | null;
-  /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names; default true. */
+  /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. */
   lead?: boolean;
 }
 

@@ -2089,7 +2089,8 @@
           "path_globs",
           "exclude_globs",
           "langs",
-          "namespaces"
+          "namespaces",
+          "lead"
         ],
         "history": [
           "name",
@@ -2194,7 +2195,8 @@
           "near_paths",
           "pr_number",
           "namespaces",
-          "presence"
+          "presence",
+          "lead"
         ],
         "test_gate": [
           "files",

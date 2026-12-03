@@ -283,7 +283,9 @@ LEGS: dict[str, tuple[str, Query, Callable[[Any], dict[str, Any]]]] = {
     ),
     "tested": (
         "code.coverage_claim",
-        lambda d: {"symbol": d["symbol"], "limit": LEAD_ROWS},
+        # at the op's default `limit`: the op reads three times it per evidence class and
+        # counts `tests` over what it read, so a smaller one would undercount
+        lambda d: {"symbol": d["symbol"]},
         tested_entry,
     ),
     "changed_by": (

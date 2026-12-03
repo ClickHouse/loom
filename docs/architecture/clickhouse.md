@@ -876,12 +876,14 @@ process).
 
 Best-effort work a request adds beside its own reads, such as the code ops' `lead`
 block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
-kind's share of the pool (an eighth of `LOOM_CH_POOL_MAXSIZE` for the `lead` block) and
-never wait for a pool slot: a statement past the share, or one that finds no slot free
-at once, raises `BusyError` before it is sent and the work reads as not done. Every
-claim caps the slots its caller's statements hold at once (`width`, half the share for
-one `lead` call); a statement past that waits for one of its caller's slots. What is
-left of the lane's deadline caps each statement's bound (the class default or a
+kind's share of the pool and never wait for a pool slot: a statement past the share, or
+one that finds no slot free at once, raises `BusyError` before it is sent and the work
+reads as not done. Every claim caps the slots its caller's statements hold at once
+(`width`). For the `lead` block the share is an eighth of `LOOM_CH_POOL_MAXSIZE`, at
+least one slot, and one call's width half of it, at least one: at the default pool size
+(64) 8 slots and 4, so two calls fit; below 16 slots one call takes the whole share. A
+statement past its caller's width waits for one of that caller's slots. What is left of
+the lane's deadline caps each statement's bound (the class default or a
 `statement_timeout()`; an unbounded class gets what is left), on the server and in the
 client. A task that outlives the block, such as a load other requests join or a
 deferred write, runs outside the lane and its deadline (`shared_context()`). So do the

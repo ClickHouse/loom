@@ -1381,7 +1381,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Path filters scope the batch. Bodies are on by default. "
         "Set `include_body: false` for excerpts, `context_lines: 0` for locations. "
         "With bodies, a `lead` block first names the callers, tests and changing PRs of "
-        "the definition the pattern names. "
+        "the definition the pattern names, else the first such one. "
         "Omitted match text is in its excerpt at the same path and line. "
         "Use code.search for behavior. "
         "Use literal strings or one RE2 string with `regex: true`. "

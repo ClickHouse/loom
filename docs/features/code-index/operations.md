@@ -123,10 +123,12 @@ when they are fast and read `deadline` otherwise. A deployment whose answers nee
 longer raises the op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
 `{"code.symbol": "2x"}`, which scales the `lead` budget too) or
 `POST /v1/admin/budget.set`. The block is best effort: the three answers'
-statements hold at most an eighth of the server's ClickHouse pool
-(`ch_pool_maxsize`) between all calls and never wait for a pool slot. One
-call's answers hold at most half of that share at once and wait for their own
-call's slots past it, so two calls fit. Outside that share, and not counted in
+statements hold at most a share of the server's ClickHouse pool between all
+calls and never wait for a pool slot. One call's answers hold at most half of
+that share at once and wait for their own call's slots past it. At the default
+pool size (`ch_pool_maxsize` 64) the share is 8 slots, an eighth, and one call
+holds 4, so two calls fit; below 16 slots the share is one slot and one call
+takes it whole. Outside that share, and not counted in
 it, run the history policy gate's statements, a grant load other requests
 join, the fills of three caches that would keep a refused read as every
 request's answer (the schema guard's ledger read and the override-edge and

@@ -169,7 +169,8 @@ class CodeGrepInput(_CodeIdentity, _ResultLessons):
     lead: bool = Field(
         default=True,
         description="Lead with the callers through overrides, test coverage and changing "
-        "PRs of the enclosing definition the pattern names; default true.",
+        "PRs of the enclosing definition the pattern names, else the first such one; "
+        "default true.",
         json_schema_extra=MCP_HIDDEN,
     )
 

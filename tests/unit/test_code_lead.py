@@ -854,8 +854,9 @@ def _resolved_only(sql: str) -> list[dict[str, Any]]:
     return []
 
 
-def _unread_of_calls(n: int) -> list[str]:
-    """`n` code.symbol blocks for `_DEF` at once, each one's `unread_of`."""
+def _unread_of_calls(n: int, *, keep: bool = False) -> list[Any]:
+    """`n` code.symbol blocks for `_DEF` at once, each one's `unread_of` (or, with `keep`,
+    each block)."""
     one = functools.partial(
         lead.definition_leads, "code.symbol", "o", "n", _Identity(), [_DEF], started=0
     )
@@ -863,7 +864,8 @@ def _unread_of_calls(n: int) -> list[str]:
     async def go() -> list[list[dict[str, Any]]]:
         return list(await asyncio.gather(*(one() for _ in range(n))))
 
-    return [lead.unread_of(block) for block in asyncio.run(go())]
+    blocks = asyncio.run(go())
+    return blocks if keep else [lead.unread_of(block) for block in blocks]
 
 
 def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_client):
@@ -948,14 +950,19 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
     ledger = [{"filename": f} for f in status.repo_migrations()]
     ctor = {"state_key": "scip_ctor_calls", "state_value": "1", "detail": "", "updated_at": None}
 
+    control = {"path": "tests/queries/0_stateless/00001_c.sql", "chunks": 1, "first_line": 1}
+
     def rows(sql: str) -> list[dict[str, Any]]:
-        # the probes answer yes, so a refusal kept as their answer (no) would show
+        # the probes and the coverage positive control answer yes, so a refusal kept as
+        # their answer (no) would show
         if "loom._migrations" in sql:
             return ledger
         if "SELECT 1 AS one" in sql:
             return [{"one": 1}]
         if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
             return [ctor]
+        if "count() OVER () AS total" in sql:  # a grep_files read: the control's
+            return [{**control, "total": 1}]
         return _resolved_only(sql)
 
     driver = real_client(rows)
@@ -1006,6 +1013,7 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         statements = refuse["count"]
         assert unread == "" and statements > 20
         assert {"status", "guard", "overrides"} <= set(clean)
+        assert clean["control:('o', 'n')"] == (True, _DEF["qualified_name"])
         for at in range(1, statements + 1):
             unread, kept = kept_after(at)
             # the refused leg reads busy, its op's handler having swallowed the refusal or
@@ -1014,6 +1022,46 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
             assert {k: v for k, v in kept.items() if clean.get(k) != v} == {}, at
     finally:
         reset()
+
+
+def test_the_tested_leg_counts_the_tests_code_coverage_claim_counts(monkeypatch, real_client):
+    """15 mapped test files: the leg asks at the op's default limit, so its `tests` is the
+    op's `tests_total`, not the 9 rows three times a limit of 3 would read."""
+    from server.code.api.models_testing import CodeCoverageClaimInput
+    from server.code.app.coverage import handle_code_coverage_claim
+
+    mapped = [
+        {
+            "src_path": _DEF["path"],
+            "test_path": f"tests/queries/0_stateless/{i:05}_t.sql",
+            "method": "include_graph",
+            "confidence": 0.9,
+            "evidence": "",
+        }
+        for i in range(15)
+    ]
+    # only the evidence-class read: the measured-coverage read is not capped by `limit`
+    driver = real_client(
+        lambda sql: mapped if "method != 'coverage'" in sql else _resolved_only(sql)
+    )
+    answer = driver.query
+
+    async def limited(sql: str, parameters: Any = None, settings: Any = None, **k: Any) -> Any:
+        out = await answer(sql, parameters, settings, **k)
+        out.result_rows = out.result_rows[: (parameters or {}).get("limit", len(out.result_rows))]
+        return out
+
+    driver.query = limited  # the statement's LIMIT, as ClickHouse applies it
+    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    (leg,) = _unread_of_calls(1, keep=True)
+    claim = asyncio.run(
+        handle_code_coverage_claim(
+            CodeCoverageClaimInput(org="o", namespace="n", symbol=_DEF["qualified_name"])
+        )
+    )
+    assert claim.tests_total == 15
+    assert leg[0]["tested"]["tests"] == claim.tests_total
+    assert leg[0]["tested"]["strongest_tier"] == claim.strongest_tier
 
 
 def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
@@ -1103,6 +1151,38 @@ def test_code_grep_leads_no_continuation_or_related_answer(monkeypatch):
         args = ("o", "n", query, bodies, 0.0, None, offset, related)
         assert asyncio.run(grep._grep_lead(*args)) == []
     assert seen == []
+
+
+def test_the_sdk_sends_lead_false_only_when_asked():
+    from sdk.python.loom.code import CodeClient
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Transport:
+        async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+            sent.append((path, body))
+            return {}
+
+    class _Agent:
+        org = "o"
+        transport = _Transport()
+
+    api = CodeClient.__new__(CodeClient)
+    api._agent = _Agent()
+
+    async def go() -> None:
+        await api.symbol("A::f")
+        await api.grep("f(")
+        await api.symbol("A::f", lead=False)
+        await api.grep("f(", lead=False)
+
+    asyncio.run(go())
+    assert [(path, body.get("lead")) for path, body in sent] == [
+        ("/v1/code.symbol", None),
+        ("/v1/code.grep", None),
+        ("/v1/code.symbol", False),
+        ("/v1/code.grep", False),
+    ]
 
 
 # ------------------------------------------------------------------ callers inside Loom
