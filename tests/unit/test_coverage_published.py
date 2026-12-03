@@ -129,6 +129,37 @@ def test_parse_shared_coverage_tolerates_garbage() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_gap_read_is_named_on_every_page_whichever_path_served_it() -> None:
+    """The publisher keeps a failed gap read as `gaps: null` beside the coverage. A page
+    computed here, one read from the shared row and one from the process memo each
+    render without the gaps row, and each names it."""
+    from server.observability import degradations
+
+    class _NoGaps(_Repo):
+        async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
+            raise TimeoutError
+
+    repo = _NoGaps()
+    state = _state(("h1", "s1", "p1"))
+    noted = []
+    for _ in range(2):  # computed and published, then from the memo
+        degradations.begin()
+        _, gaps = await index_status._coverage_cached(repo, "o", "n", state)
+        assert gaps is None
+        noted.append(degradations.current())
+    ((_, value, detail),) = repo.published
+    assert json.loads(value)["gaps"] is None
+    index_status.reset_repo_status_cache()
+    degradations.begin()  # another process: the shared row answers
+    _, gaps = await index_status._coverage_cached(
+        repo, "o", "n", dict(state, coverage={"value": value, "detail": detail})
+    )
+    assert gaps is None and repo.computed == 1
+    noted.append(degradations.current())
+    assert noted == [["code_index: coverage_gaps_unread"]] * 3
+
+
+@pytest.mark.asyncio
 async def test_recent_commits_are_remembered_for_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 

@@ -970,7 +970,8 @@ def gaps_from_counts(model: Any, c: dict[str, int]) -> Any:
     )
 
 
-# (fingerprint, read_at, coverage, gap counts or None, the failed gap read's text or "")
+# (fingerprint, read_at, coverage, gap counts or None when their read failed, that
+# failure's text when this process saw it or "")
 _CoverageEntry = tuple[str, float, dict[str, Any], dict[str, int] | None, str]
 _coverage_cache: dict[tuple[str, str], _CoverageEntry] = {}
 
@@ -989,7 +990,7 @@ async def _coverage_cached(
     hit = _coverage_cache.get(key)
     now = time.monotonic()
     if hit is not None and hit[0] == fp and now - hit[1] < _counts_max_age_s(state):
-        if hit[4]:  # each page served from a failed gap read names it
+        if hit[3] is None:  # each page served from a failed gap read names it
             degradations.partial("code_index", "coverage_gaps_unread", hit[4])
         return hit[2], hit[3]
     # The pass that moved the rows published their
@@ -1012,9 +1013,12 @@ async def _coverage_cached(
         except Exception as e:  # noqa: BLE001 — coverage must not fail on the gap queries
             from server.core.errors import caller_text
 
-            degradations.partial("code_index", "coverage_gaps_unread", e)
             logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, e)
             gap_counts, failure = None, caller_text(e)
+    if gap_counts is None:
+        # The gap queries failed, here or where the shared row was computed (which
+        # keeps no kind): the page renders without its gaps row.
+        degradations.partial("code_index", "coverage_gaps_unread", failure)
     if len(_coverage_cache) > 256:
         _coverage_cache.clear()
     _coverage_cache[key] = (fp, now, cov, gap_counts, failure)
