@@ -652,6 +652,32 @@ def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
     ]
 
 
+async def update_submodules(
+    checkout: Path, cfg: RepoConfig, *, timeout_s: float = 600.0, retries: int = 0
+) -> None:
+    """Check the submodules out at the checked-out commit's pins, from the network.
+    `sync` first copies each URL that commit's .gitmodules names into the checkout's
+    config: `update` fetches from the URL a submodule was first initialized with, so a
+    submodule moved to another remote would look for its new pins in the old one and
+    fail with "not our ref". A nested submodule is synced from its parent's checked-out
+    tree, so one its parent moved in this window syncs on the next pass."""
+    await git(checkout, "submodule", "sync", "--recursive", "--quiet", timeout_s=timeout_s)
+    await git(
+        checkout,
+        "submodule",
+        "update",
+        "--init",
+        "--recursive",
+        "--quiet",
+        network=True,
+        token=cfg.github_token,
+        remote=cfg.git_remote,
+        proxy_identity=cfg.git_proxy_identity,
+        timeout_s=timeout_s,
+        retries=retries,
+    )
+
+
 async def git(
     cwd: Path,
     *args: str,

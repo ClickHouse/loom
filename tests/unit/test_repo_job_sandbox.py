@@ -872,10 +872,12 @@ async def test_scip_full_moves_its_checkout_as_sandboxed_jobs(tmp_path: Path, mo
         git_proxy_identity="acme.widgets-indexer",
     )
     await scip_full.move_checkout(tmp_path / "checkout", bare, "a" * 40, cfg)
-    fetch, _checkout, submodules = calls
+    fetch, _checkout, sync, submodules = calls
     assert fetch[0][0] == "fetch" and fetch[1]["local_remote"] == bare
     assert "token" not in fetch[1]
-    assert submodules[0][0] == "submodule" and submodules[1]["network"] is True
+    # the URLs are synced from the target's .gitmodules, locally, before the update
+    assert sync[0][:2] == ("submodule", "sync") and "network" not in sync[1]
+    assert submodules[0][:2] == ("submodule", "update") and submodules[1]["network"] is True
     assert submodules[1]["token"] == "ghs_test"
     assert submodules[1]["remote"] == "https://github.com/o/private"
     assert submodules[1]["proxy_identity"] == "acme.widgets-indexer"
