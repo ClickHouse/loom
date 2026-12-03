@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.memory.store import refusals
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -149,8 +149,6 @@ async def test_a_deleted_passage_is_refused_while_another_namespace_is_erased(
 ) -> None:
     """The literal arm of the policy read filters on the table's own scope columns, on the
     production table definitions, while it also lists an erasure it does not wait for."""
-    from server.core.errors import ValidationError
-
     monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
     ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
     deleted = refusals.content_policy_row(
