@@ -19,16 +19,15 @@ from datetime import datetime
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.store.usage import LABEL_COLUMNS
 
 TABLE = "loom.memory_usage_events"
 # The agent labels a retraction cancels. `recall`, `used_cited` (memory.ask's own
 # credit), `acted` (the fold's observation) and the quarantine's `rejection` count
 # are the server's, not a label the caller posted.
 RETRACTABLE_EVENT_TYPES: tuple[str, ...] = ("used", "evidence", "harm")
-# The columns that tie a compensation to the label it cancels. The insert never projects
-# them away: a process whose cached column list predates them re-reads the table, where
-# dropping them would land a compensation no later read nets against its label.
-COMPENSATION_COLUMNS = frozenset({"run_id", "actor", "credited_at"})
+# The columns that tie a compensation to the label it cancels, kept as a label's are.
+COMPENSATION_COLUMNS = LABEL_COLUMNS | {"credited_at"}
 
 
 def net_credit_sql(*, by_run: bool, by_actor: bool) -> str:

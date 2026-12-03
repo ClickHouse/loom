@@ -59,7 +59,8 @@ _USAGE_FLUSH_INTERVAL_S = 0.5
 _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
 # The run and principal an agent's label carries (`run.retract_credit` finds it by them).
 # A label's insert never projects them away: a process whose cached column list predates
-# them re-reads the table, so a label lands with them or not at all. The server's own
+# them re-reads the table, so a label lands with them or not at all (a compensation with
+# its credit time too, or no later read nets it against its label). The server's own
 # events keep the projection, so a build ahead of its schema still records them.
 LABEL_COLUMNS = frozenset({"run_id", "actor"})
 # Labels whose insert failed. Every flush retries them, the one a request waits on

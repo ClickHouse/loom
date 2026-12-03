@@ -162,8 +162,10 @@ reach. It leaves:
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second. The
   process that serves the retraction lands its own buffer first; when one of its labels
-  cannot land, or has not landed within the op's latency budget, the call answers
-  `503 BACKEND_UNAVAILABLE` before it reads or writes, and is safe to resend;
+  cannot land, or has not landed within what is left of the op's latency budget (never less
+  than `ch_batched_insert_background_wait_max_ms` plus 0.1 seconds, what an insert already
+  sending takes to answer), the call answers `503 BACKEND_UNAVAILABLE` before it reads or
+  writes, and is safe to resend;
 - the labels posted with a token narrowed to one user, such as an end user's token: such a
   token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,
   and a token of the same principal that is not narrowed cancels them in either form. A

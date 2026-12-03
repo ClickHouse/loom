@@ -7,7 +7,7 @@ usage labels again."""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,6 +26,7 @@ from server.memory.app.provenance import label_actor
 from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
 from server.observability.budgets import request_time_left_s
+from server.settings import settings
 
 
 async def record_usage(
@@ -91,20 +92,29 @@ async def retract_credit(
     the claim until it can no longer commit, so the next retraction reads what it
     wrote. OverloadedError (503) when another keeps the claim past the wait; the lease
     store's refusal, an unanswered insert and a label of this process's buffer that did
-    not land (or not within the op's budget) are 503s too."""
-    # This process's buffered labels land first, within a request's flush bound, so a
-    # retraction right after a run.complete on the same process cancels them too. One
-    # that cannot land would be left counting after the retraction: refuse instead.
-    if not await usage_store.drain(
-        background=False, wait_s=request_time_left_s("run.retract_credit")
-    ):
+    not land in time are 503s too."""
+    # This process's buffered labels land first, so a retraction right after a
+    # run.complete on the same process cancels them too. One that cannot land would be
+    # left counting after the retraction: refuse instead. The wait is the op's budget
+    # left, and never less than a flush loop's insert already sending takes to answer.
+    wait_s = max(
+        request_time_left_s("run.retract_credit"),
+        settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1,
+    )
+    if not await usage_store.drain(background=False, wait_s=wait_s):
         raise BackendUnavailableError("this process's usage labels have not landed; retry")
 
     # A dry run writes nothing, so it waits for no other retraction.
     claim = (
         nullcontext(True)
         if dry_run
-        else _claim(org, namespace, wait_s=10, ch=ch, settle_writes=True)
+        else leases.holding(
+            _claim_name(org, namespace),
+            ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
+            wait_s=10,
+            ch=ch,
+            settle_writes=True,
+        )
     )
     async with claim as held:
         if not held:
@@ -142,18 +152,6 @@ async def retract_credit(
 
 def _claim_name(org: str, namespace: str) -> str:
     return f"run.retract_credit/{org}/{namespace}"
-
-
-def _claim(
-    org: str, namespace: str, *, wait_s: float, ch: Any = None, settle_writes: bool = False
-) -> AbstractAsyncContextManager[bool]:
-    return leases.holding(
-        _claim_name(org, namespace),
-        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-        wait_s=wait_s,
-        ch=ch,
-        settle_writes=settle_writes,
-    )
 
 
 @asynccontextmanager

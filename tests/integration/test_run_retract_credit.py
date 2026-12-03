@@ -3,7 +3,9 @@ its own principal posted on a run, a namespace admin's dry run sees every princi
 second call writes nothing, a run the namespace does not hold answers 404, and an admin
 and a writer retracting one run at once cancel each label once. A `memory.outcome` label
 bound to a run by `X-Loom-Run-Id` goes with the run, an admin cancels one bound to a run
-the ledger never held, and the window form cancels only the caller's own labels.
+the ledger never held, and the window form cancels only the caller's own labels. A
+person's erasure takes their principal and run off a label and its compensation, with a
+clean census, and the fold nets the two as before.
 
 Needs a server that enforces auth (the isolation step of CI); skips otherwise, and without
 LOOM_BASE_URL (tests/integration/conftest.py).
@@ -241,3 +243,81 @@ async def test_an_admin_retracts_a_run_the_ledger_never_held(
         again = await _ok(c, admin, "run.retract_credit", {**base, "run_id": run_id})
         assert (again["used_retracted"], again["events_written"]) == (0, 0)
         assert await status(admin, "never-posted") == 404
+
+
+@pytest.mark.asyncio
+async def test_a_persons_erasure_takes_them_off_their_labels_and_the_fold_still_nets(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A person's run credit, retracted, then the person erased on the live server: the
+    label and its compensation read `<erased>` in principal and run, the receipt's census
+    is clean, and the fold's identity read nets the two as it did before."""
+    from server.auth.jwt import mint_token
+    from server.memory.workers import usage_fold
+
+    org, ns = unique_org("retract-erase"), "credit"
+    person = f"rita-{uuid.uuid4().hex[:8]}"
+    rita = mint_token(
+        person,
+        org,
+        [ns],
+        ["writer"],
+        is_service_account=False,
+        session_id=uuid.uuid4().hex,
+        ttl_seconds=600,
+    )
+    alice = mint_test_token(org=org, namespaces=[ns], subject=ALICE)
+    eraser = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+    )
+    base = {"org": org, "namespace": ns, "agent": "bot"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        r = await c.post("/v1/run.get", json={**base, "run_id": "r"})
+        if r.status_code == 200:
+            pytest.skip("the server does not enforce auth")
+        # A service's memory: the person's erasure leaves it, for the fold to read.
+        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        run_id = (await _ok(c, rita, "run.begin", {**base, "goal": "fix CI"}))["run_id"]
+        complete = {"run_id": run_id, "status": "completed", "memories_used": ["ci/runner"]}
+        await _ok(c, rita, "run.complete", {**base, **complete})
+        me = f"human:{person}"
+
+        async def labelled() -> bool:
+            return _net(ch_client, org, run_id) == {me: 2}
+
+        await eventually(labelled, description="the person's labels to flush")
+        out = await _ok(c, rita, "run.retract_credit", {**base, "run_id": run_id})
+        assert out["events_written"] == 2 and _net(ch_client, org, run_id) == {me: 0}
+        ((mid,),) = ch_client.query(
+            "SELECT DISTINCT toString(memory_id) FROM loom.memory_usage_events "
+            "WHERE org = {org:String} AND run_id = {rid:String}",
+            parameters={"org": org, "rid": run_id},
+        ).result_rows
+
+        def fold() -> list[dict[str, Any]]:
+            return list(
+                ch_client.query(
+                    usage_fold.IDENTITY_STATEMENT,
+                    parameters=usage_fold._scope_params([(org, ns, mid)]),
+                ).named_results()
+            )
+
+        before = fold()
+        assert [r["retractions"] for r in before] == [2]
+
+        erased = await _ok(
+            c,
+            eraser,
+            "erasure.request",
+            {"org": org, "scope_type": "user_id", "scope_value": person, "requester": "ops"},
+        )
+        assert erased["status"] == "completed"
+        census = erased["census"]
+        assert census["loom.memory_usage_events"] == 0 and set(census.values()) == {0}, census
+        left = ch_client.query(
+            "SELECT actor, run_id, count(), sum(event_count) FROM loom.memory_usage_events "
+            "WHERE org = {org:String} AND actor != '' GROUP BY actor, run_id",
+            parameters={"org": org},
+        ).result_rows
+        assert [tuple(r) for r in left] == [("<erased>", "<erased>", 4, 0)]
+        assert fold() == before

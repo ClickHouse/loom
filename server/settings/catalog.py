@@ -6839,14 +6839,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
-    # Before the claim, a drain of this process's usage buffer, which can wait for a
-    # flush already in flight. Under the namespace's retraction claim: a point read of the
-    # run, one grouped read of its labels by the run_id index, a server clock read and one
-    # synchronous insert fenced to the claim. An admin's run with no ledger row reads its
-    # labels from the epoch, then `run_has_labels` when it found none. The window form
-    # reads the months since `since` by the actor index instead, every granule holding one
-    # of the caller's labels (about a third of a month's on a namespace of 2M events a
-    # month with 100 of them).
+    # Reads before the claim, a drain that can wait for an in-flight flush, then under the
+    # claim one grouped read by the run_id or actor index and one fenced insert.
     "run.retract_credit": 800,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,

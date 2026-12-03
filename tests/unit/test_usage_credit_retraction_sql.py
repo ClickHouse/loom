@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import lease_writes, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import LABEL_ACTOR
@@ -223,9 +223,13 @@ async def test_an_admin_and_a_writer_retracting_one_run_at_once_cancel_each_labe
 
     monkeypatch.setattr(kept, "query_all", query_all)
     # clickhouse-local answers synchronously, so on a loaded runner the first call can
-    # hold the claim past the 10 s the second waits for it.
+    # hold the claim past the 10 s the second waits for it, though never past its work
+    # share of the TTL, where `holding` cuts it: the second waits that long.
+    held_at_most = lease_writes.lease_ttl_s(rmt_carry.send_bound_s()) * leases._WORK_SHARE
     take = leases.take
-    monkeypatch.setattr(leases, "take", lambda name, **kw: take(name, **{**kw, "wait_s": 120}))
+    monkeypatch.setattr(
+        leases, "take", lambda name, **kw: take(name, **{**kw, "wait_s": held_at_most})
+    )
     admin, writer = await asyncio.gather(
         _retract(kept, run_id="r1", ts_from=STARTED),
         _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE]),

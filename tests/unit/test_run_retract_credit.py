@@ -447,6 +447,59 @@ async def test_this_processs_buffered_label_lands_before_the_read_or_it_answers_
         usage._reset_for_tests()
 
 
+async def test_a_spent_budget_still_waits_for_a_flush_loop_insert_already_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request whose reads before the drain spent the op's budget still waits the time
+    a flush loop's insert already sending takes to answer: the label lands, then the
+    retraction reads, and the call answers."""
+    import asyncio
+    import time
+    from contextlib import asynccontextmanager
+
+    from server.core import leases, request_work
+    from server.memory.app import run_feedback
+    from server.memory.store import usage
+
+    steps: list[str] = []
+    sending, answer = asyncio.Event(), asyncio.Event()
+
+    class _CH(_FakeCH):
+        async def insert(self, table, rows, settings=None, *, required_columns=frozenset()):
+            sending.set()
+            await answer.wait()
+            steps.append(f"insert {[r['event_count'] for r in rows]}")
+            await super().insert(table, rows, settings, required_columns=required_columns)
+
+        async def query_all(self, sql, params=None):
+            steps.append("read")
+            return []
+
+    @asynccontextmanager
+    async def holding(name: str, **_: Any):
+        yield True
+
+    ch = _CH()
+    monkeypatch.setattr(leases, "holding", holding)
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    label = {"memory_id": "m1", "org": "o", "namespace": "n", "event_type": "used"}
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(**label, run_id="r1", actor="user:alice", ch=ch)
+        tick = asyncio.create_task(usage._flush_once(ch, background=True))
+        await sending.wait()
+        asyncio.get_running_loop().call_later(0.05, answer.set)
+        spent = request_work.RequestWork(began=time.perf_counter() - 3600)
+        with request_work.bind(spent):
+            done = await run_feedback.retract_credit(
+                "o", "n", ts_from=STARTED, run_id="r1", dry_run=False, limit=10, ch=ch
+            )
+        assert done.events_written == 0 and steps == ["insert [1]", "read"]
+        await tick
+    finally:
+        usage._reset_for_tests()
+
+
 # ---------------------------------------------------------------- the projection
 
 # memory_usage_events as a process cached it before migration 120, and as it is live.
