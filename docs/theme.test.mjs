@@ -14,3 +14,9 @@ test("applies dark documentation tokens until light mode is explicit", () => {
 test("keeps the reading-measure cap out of the docs theme", () => {
   assert.doesNotMatch(theme, /--loom-docs-measure|max-inline-size:\s*60ch/);
 });
+
+// The docs header and landing layout exist only in this file.
+test("keeps the docs header and landing rules", () => {
+  assert.ok(theme.includes("--loom-docs-header-height:"));
+  assert.ok(theme.includes(":root:has([data-docs-index])"));
+});

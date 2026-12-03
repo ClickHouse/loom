@@ -51,7 +51,9 @@
   }
 }
 
-:root:not([data-theme="light"], [data-cui-theme="light"]) [data-blume-header] :is(.loom-logo-background, .loom-logo-cutout) {
+:root:not([data-theme="light"], [data-cui-theme="light"])
+  [data-blume-header]
+  :is(.loom-logo-background, .loom-logo-cutout) {
   fill: var(--loom-docs-header-surface, var(--blume-background));
 }
 

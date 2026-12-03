@@ -6,6 +6,7 @@ import { withContentMetadata } from "./content-metadata.mjs";
 import {
   escapeMdxPlaceholders,
   englishRoute,
+  landingWithSearch,
   normalizeTranslatedTitle,
   prepareLocalizedLandingDemo,
   prepareTranslatedMarkup,
@@ -282,4 +283,12 @@ test("rewrites retired repository llms links to the generated site files", () =>
   const expected = "[index](/docs/llms.txt) [full](/docs/llms-full.txt)\n";
 
   assert.equal(rewriteSourceLinks(source, "ja/index.md"), expected);
+});
+
+test("places the landing search after the lead paragraph", () => {
+  const page = "---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n## Start here\n";
+  const prepared = landingWithSearch(page);
+  const search = prepared.indexOf("<DocsLandingSearch />");
+  assert.ok(prepared.startsWith("---\ntitle: Docs\n---\n"));
+  assert.ok(prepared.indexOf("Set up Loom.") < search && search < prepared.indexOf("## Start here"));
 });
