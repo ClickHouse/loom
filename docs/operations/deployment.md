@@ -764,10 +764,8 @@ search abstains.
 
 The fallback gates apply when adaptive thresholds are off or the embedder is a fake. If
 you pin `LOOM_ADAPTIVE_THRESHOLDS=false`, re-bench them after every embedder change.
-Over the cost cap, LLM-backed workers skip the namespace; `memory.ask` and
-`knowledge.synthesize` abstain with `budget_capped`; `code.search` query expansion and
-`code.ask` synthesis are skipped. Plain reads and writes are never refused for cost
-([cost and usage](../features/observability/cost-and-usage.md)).
+Over the cost cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
+skip or refuse their model work. Plain reads and writes are never refused for cost.
 
 ### Turning on an LLM-backed worker
 
@@ -888,7 +886,7 @@ LOOM_JWT_SECRET=<...>
 When switching an installed local stack, edit `~/.loom/.env` (or the checkout's `.env`)
 and keep its existing random `LOOM_JWT_SECRET`; replacing it would invalidate tokens and
 sealed credentials. Recreate the Loom container to load the changes, as shown in the
-[quickstart](../getting-started/quickstart.md#2-open-the-dashboard). Preserve the data
+[quickstart](../getting-started/quickstart.md). Preserve the data
 volumes. Signing up does not automatically give a new account access to existing local
 memories: provision the appropriate namespace grants through an operator.
 
@@ -1073,7 +1071,7 @@ The repository [`Dockerfile`](../../Dockerfile) builds the server image every ru
 | `local-models`     | `bge-small`'s pinned files, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`)                                                               |
 | `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                             |
 | `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                       |
-| `node-builder`     | pinned Node, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                             |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                     |
 | runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,

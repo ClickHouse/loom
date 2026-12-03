@@ -823,6 +823,7 @@ export interface CodeEditContextTarget {
   hierarchy?: Record<string, Array<Record<string, unknown>>>;
   documented_in?: Array<Record<string, unknown>>;
   trace_run_id?: string;
+  picked_by?: string;
 }
 
 export interface CodeEditReadSource {
@@ -1087,6 +1088,8 @@ export interface CodeHistoryInput {
   path?: string;
   numbers?: number[];
   limit?: number;
+  /** Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger change between pages can shift a row. */
+  offset?: number;
   /** review comments per PR row on the queried file (0 = none) */
   reviews_per_pr?: number;
 }
@@ -1915,6 +1918,7 @@ export interface CodeTestGateInput {
   diff?: string;
   depth?: number;
   limit?: number;
+  at_commit?: string;
 }
 
 export interface CodeTestGateOutput {
@@ -1935,6 +1939,7 @@ export interface CodeTestGateOutput {
   epistemic?: string;
   causes?: string[];
   by_hop_counts?: Record<string, number>;
+  at_commit?: Record<string, unknown>;
   trace_run_id?: string;
 }
 
@@ -1971,6 +1976,7 @@ export interface CodeTestsForInput {
   facets: Array<Record<string, string>>;
   limit?: number;
   closest?: boolean;
+  at_commit?: string;
 }
 
 export interface CodeTestsForOutput {
@@ -1982,6 +1988,7 @@ export interface CodeTestsForOutput {
   abstain?: boolean;
   uncovered_kinds?: string[];
   as_of?: Record<string, unknown>;
+  at_commit?: Record<string, unknown>;
   tokens_returned?: number;
   took_ms?: number;
   trace_run_id?: string;
@@ -2058,6 +2065,29 @@ export interface CodeVerifyCitationsOutput {
   as_of?: Record<string, unknown>;
   note?: string;
   trace_run_id?: string;
+}
+
+export interface CollectionBudgetSetInput {
+  org: string;
+  namespace: string;
+  /** Collection cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
+  daily_cost_cap_usd?: number | null;
+  /** Named-user cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
+  daily_user_cost_cap_usd?: number | null;
+  /** An existing task inbox owned by this collection; '' disables warnings, omit keeps it, null is refused. */
+  budget_alert_inbox?: string | null;
+}
+
+export interface CollectionBudgetSetOutput {
+  namespace: string;
+  /** Whether the stored policy differed and a new row was written. */
+  changed: boolean;
+  /** The stored collection cap; 0 inherits the default. */
+  daily_cost_cap_usd: number;
+  /** The stored named-user cap; 0 inherits the default. */
+  daily_user_cost_cap_usd: number;
+  /** The stored warning inbox; '' sends no warnings. */
+  budget_alert_inbox: string;
 }
 
 export interface CollectionCreateInput {
@@ -2270,6 +2300,10 @@ export interface ConnectionListInput {
 export interface ConnectionEntry {
   kind: "gdrive" | "notion" | "linear";
   connected: boolean;
+  /** Whether this deployment is configured to start consent for the provider; an older server omits it, which reads as available. */
+  connect_available?: boolean;
+  /** Whether an active connection is stored, usable or not: connecting again replaces it and retires the sources that use it. */
+  stored?: boolean;
   account_email?: string | null;
   scopes?: string[];
   connect_url: string;
@@ -4453,6 +4487,20 @@ export interface KnowledgeSearchOutput {
   stale_dropped?: number;
 }
 
+export interface KnowledgeSourceCrawlOptions {
+  /** The delegated Directory reader's address. */
+  directory_subject: string;
+  /** The people and groups to expand, at most 2000 people in total. */
+  subjects: KnowledgeSourceCrawlSubject[];
+}
+
+export interface KnowledgeSourceCrawlSubject {
+  /** `person`, or `group`, which the Directory expands to its members. */
+  type: "person" | "group";
+  /** The selected person's address, or a group's primary address. */
+  email: string;
+}
+
 export interface KnowledgeSourceAddInput {
   /** The org. */
   org: string;
@@ -4470,12 +4518,21 @@ export interface KnowledgeSourceAddInput {
   config?: Record<string, unknown> | null;
   /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx (default all but docx). */
   include?: string[] | null;
-  /** Use the supplied shared credential, or your own mirrored connected account. */
-  credential_mode?: "shared" | "connected";
+  /** Use shared credentials, your connected account, or approved Workspace delegation. */
+  credential_mode?: "shared" | "connected" | "crawl";
+  /** Crawl only: delegation identity and explicit people or groups; default none. */
+  crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an acc */
   credential?: string;
   /** Probe and write nothing. */
   dry_run?: boolean;
+}
+
+export interface KnowledgeSourceCrawlProof {
+  subject_hashes: string[];
+  read_scopes: string[];
+  write_denials: string[];
+  members: number;
 }
 
 export interface KnowledgeSourceProbe {
@@ -4487,6 +4544,7 @@ export interface KnowledgeSourceProbe {
 }
 
 export interface KnowledgeSourceAddOutput {
+  crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
   kind: string;
   namespace: string;
@@ -4557,7 +4615,9 @@ export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
   credential_mode?: string;
+  owned_by_caller?: boolean;
   access?: string;
+  crawl_options?: Record<string, unknown>;
   owner_subject?: string;
   items?: Array<Record<string, unknown>>;
   include?: string[];
@@ -4579,7 +4639,9 @@ export interface KnowledgeSourceEntry {
   name: string;
   kind: string;
   credential_mode?: string;
+  owned_by_caller?: boolean;
   access?: string;
+  crawl_options?: Record<string, unknown>;
   owner_subject?: string;
   items?: Array<Record<string, unknown>>;
   include?: string[];
@@ -4702,6 +4764,7 @@ export interface KnowledgeSourceRotateInput {
 }
 
 export interface KnowledgeSourceRotateOutput {
+  crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
   probe?: KnowledgeSourceProbe;
   rotated_at?: string;
@@ -4738,11 +4801,14 @@ export interface KnowledgeSourceUpdateInput {
   remove_items?: Array<Record<string, unknown>>;
   /** Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. */
   remove_links?: string[];
+  /** Crawl only: replace the explicit delegation selectors; default unchanged. */
+  crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. */
   include?: string[] | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
+  crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
   items?: Array<Record<string, unknown>>;
   include?: string[];
@@ -6033,6 +6099,13 @@ export interface MemoryForFileHit {
   code_moved?: CodeLink[];
 }
 
+export interface MemoryForFilePrintedRow {
+  namespace: string;
+  memory_key: string;
+  line: string;
+  binding?: boolean;
+}
+
 export interface MemoryForFileOutput {
   path: string;
   total: number;
@@ -6040,6 +6113,7 @@ export interface MemoryForFileOutput {
   rendered?: string;
   tokens_estimate?: number;
   truncated?: boolean;
+  printed?: MemoryForFilePrintedRow[];
 }
 
 export interface MemoryGetInput {
@@ -10762,6 +10836,7 @@ export type OpName =
   | "code.trace"
   | "code.verify"
   | "code.verify_citations"
+  | "collection.budget_set"
   | "collection.create"
   | "collection.delete"
   | "collection.list"
@@ -11143,6 +11218,7 @@ export interface OpMap {
   "code.trace": { input: CodeTraceInput; output: CodeTraceOutput };
   "code.verify": { input: CodeVerifyInput; output: CodeVerifyOutput };
   "code.verify_citations": { input: CodeVerifyCitationsInput; output: CodeVerifyCitationsOutput };
+  "collection.budget_set": { input: CollectionBudgetSetInput; output: CollectionBudgetSetOutput };
   "collection.create": { input: CollectionCreateInput; output: CollectionCreateOutput };
   "collection.delete": { input: CollectionDeleteInput; output: CollectionDeleteOutput };
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
@@ -11524,6 +11600,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.trace", group: "code", method: "trace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.verify", group: "code", method: "verify", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.verify_citations", group: "code", method: "verifyCitations", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "collection.budget_set", group: "collection", method: "budgetSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.create", group: "collection", method: "create", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
@@ -11820,13 +11897,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "tracker.links", group: "tracker", method: "links", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "tracker.release", group: "tracker", method: "release", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "tracker.similar", group: "tracker", method: "similar", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: true },
-  { name: "tracker.source.add", group: "tracker", method: "sourceAdd", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.add", group: "tracker", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.source.check", group: "tracker", method: "sourceCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 10000, audit: false, readOnly: true },
   { name: "tracker.source.inspect", group: "tracker", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "tracker.source.list", group: "tracker", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "tracker.source.remove", group: "tracker", method: "sourceRemove", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
-  { name: "tracker.source.rotate", group: "tracker", method: "sourceRotate", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
-  { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.remove", group: "tracker", method: "sourceRemove", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.rotate", group: "tracker", method: "sourceRotate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.test_signal", group: "tracker", method: "testSignal", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "ui.vitals", group: "ui", method: "vitals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "webhook.deliveries", group: "webhook", method: "deliveries", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -11845,4 +11922,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 378;
+export const GENERATED_OP_COUNT = 379;

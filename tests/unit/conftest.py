@@ -25,7 +25,7 @@ import time
 import types
 import unittest.mock
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -469,6 +469,27 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An extraction write reads the refusal policy for the values it is about to write
+    (`pipeline.drop_deleted_values`). The unit tests of that write stub `memory.bulk_set`
+    and hold no policy, so the read finds nothing deleted unless a test is marked
+    `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of the
+    settings guard."""
+    if request.node.get_closest_marker("deleted_value_check"):
+        yield
+        return
+    from server.memory.app import pipeline
+
+    async def _none_deleted(*_a: object) -> bool:
+        return False
+
+    before = pipeline._any_deleted
+    pipeline._any_deleted = _none_deleted
+    yield
+    pipeline._any_deleted = before
+
+
+@pytest.fixture(autouse=True)
 def _no_doctor_tier_read(request: pytest.FixtureRequest) -> Iterator[None]:
     """`loom doctor` reads the failing code-index tiers from ClickHouse with the server's
     client (`_doctor_tier_failures`): off in unit tests, which would otherwise reach a
@@ -543,6 +564,25 @@ def _grant_claims_in_memory() -> Iterator[None]:
     grant_claims.take = MemoryClaims().take  # type: ignore[assignment]
     yield
     grant_claims.take = before
+
+
+@pytest.fixture(autouse=True)
+def _owed_dependents_claimed_in_memory() -> Iterator[None]:
+    """The writers of the dependents record claim it in process memory: the unit fakes
+    have no lease table. No `monkeypatch`, as above."""
+    from server.code.app.index import dependents
+
+    locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    @asynccontextmanager
+    async def claim(org: str, ns: str) -> AsyncIterator[None]:
+        async with locks.setdefault((org, ns), asyncio.Lock()):
+            yield
+
+    before = dependents._owed_claim
+    dependents._owed_claim = claim  # type: ignore[assignment]
+    yield
+    dependents._owed_claim = before
 
 
 @pytest.fixture(autouse=True)
@@ -860,6 +900,17 @@ def _query_tag_left_as_found() -> Iterator[None]:
     token = query_tag_var.set("")
     yield
     query_tag_var.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _genai_identity_left_as_found() -> Iterator[None]:
+    """Start every test with no request identity and restore the previous one: a
+    test that calls an MCP outcome helper outside a call would otherwise leave its
+    capture level for the next test."""
+    from server.observability import genai
+
+    with genai.cleared_identity():
+        yield
 
 
 @pytest.fixture(autouse=True)

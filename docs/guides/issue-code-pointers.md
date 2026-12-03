@@ -39,11 +39,9 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 ## Build the block
 
-Loom 1.3.0 does not include these SDK methods or the `loom pointers` command.
-To run the examples from a source checkout, build the
-[Python SDK](../reference/python-sdk.md#install) for Python and
-`python -m loom pointers`, or the
-[TypeScript SDK](../reference/typescript-sdk.md#install) for TypeScript.
+These SDK methods and the `loom pointers` command need Loom 1.4.0 or later: install the
+[Python SDK](../reference/python-sdk.md#install) (`python -m loom pointers`) or the
+[TypeScript SDK](../reference/typescript-sdk.md#install).
 
 In Python:
 
@@ -121,7 +119,11 @@ The query is built in three steps, in the client:
    that opens as a card of `label: value` lines with a request field, is searched with
    that request alone. Sentences that only tell the agent how to work or answer
    ("Do not edit the tests.", "Reply with a JSON list.") are left out: their words
-   match CI scripts and tests, not the code the request is about.
+   match CI scripts and tests, not the code the request is about. A request that holds
+   three or more Markdown heading lines outside fenced blocks is a filled-in form:
+   those lines and the `_No response_` lines of empty fields are left out too, unless
+   what is left has under 12 characters or one word. A repository keeps the same
+   headings in its issue template, and the search ranks that first.
 2. **Credentials are replaced with `[redacted]`.** Private keys, cloud, code-host and
    chat tokens, `password=…` and `api_key: …` assignments, signed tokens, bearer and
    basic credentials and URL passwords. This covers common shapes only: remove a
@@ -150,10 +152,12 @@ lists the answer's places to edit:
   imports and its module-level code are left out.
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
-- A test is a place when the request asks for tests or the prompt names its file. A
-  document is one when the request asks for documentation or the prompt names its file.
-  A numbered Python migration, a top-level `extern` or `release` directory and a
-  packaging script are places only when the prompt names the file.
+- A test, or a file of a test data directory, is a place when the request asks for tests
+  or the prompt names its file. A document is one when the request asks for
+  documentation or the prompt names its file. A numbered Python migration, a C or C++
+  file in a directory below a directory named `external`, a top-level `extern` or
+  `release` directory, a packaging script and the top-level `pyproject.toml` are places
+  only when the prompt names the file.
 - A class and its own methods send one pointer: the method the prompt names, else the
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
@@ -182,8 +186,12 @@ What the plugins do and the SDKs do not:
   (a request of several lines, or of more than 2,000 characters) a plugin sends up to
   20,000 characters of the request with its line breaks, credentials replaced
   (`report`). The index reads the definitions the text names from it: the frames of a
-  pasted traceback and the names spelled as code. The SDKs send the query alone, so
-  for such a task the two searches can answer differently.
+  pasted traceback and the names spelled as code. With
+  `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
+  that text, whose line breaks tell a pasted code block from a sentence
+  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
+  SDKs send the query alone, so for such a task the two searches can answer
+  differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
@@ -228,7 +236,9 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 - **An install only the pipeline uses** can set the option once:
   `claude plugin install loom@loom --config prompt_context=false`.
 - **The session primer is separate.** At the start of a session the plugin adds a
-  primer of pinned and recent memory, which is not an answer to the prompt.
+  primer: the project's working-memory note, the profile and a few memories (with the
+  prompt context off, the ones a search for the project finds). None of it answers the
+  prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
 - **The repository's instruction block stays as it is.** Its text follows the install's
   `prompt_pack` option and whether the checkout's own repository is indexed
@@ -262,8 +272,9 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 The method returns an empty string, the command prints nothing, and the agent gets its
 task unchanged, when:
 
-- the prompt is not a task to search for: under 12 characters, a slash command, thanks
-  or a greeting, a task over supplied text only ("Use only the provided source …"), a
+- the prompt is not a task to search for: under 12 characters, a slash command, a
+  coding agent's own notice that a background command ended (a text that opens with
+  `<task-notification>`), thanks or a greeting, a task over supplied text only ("Use only the provided source …"), a
   search for a literal string, a task about uncommitted work, a question about a change
   in history or about saved memory, or one of the three questions about a named
   definition. No request is sent for these;

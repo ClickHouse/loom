@@ -31,6 +31,7 @@ from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
@@ -455,7 +456,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
                 else ""
             ),
             conflict=(r.status == "conflicted"),
-            author=author_label([getattr(r, "actor", "")]),
+            author=_writer_label([getattr(r, "actor", "")]),
             code_state=_code_label(h),
             code_rev=str(getattr(h, "code_rev", "") or ""),
             # the row's first write: a pin, a lock or a write of the text moves
@@ -493,11 +494,28 @@ async def _pack_startup_recall(st: _PackState) -> None:
 _KeyWriters = dict[tuple[str, str], list[dict[str, str]]]
 
 
-def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
-    """` by=` for the row a hit came from. Rows under the hit's key are narrowed by the
-    identity the hit carries (user, session, agent, where the leg read them); when the rows
-    left were written by more than one actor the label says `unknown`, never a writer whose
-    row this may not be."""
+def _writer_label(actors: Any) -> str:
+    """` by=<actor>` for a memory line (`author_label`: `unknown` for a row with no
+    recorded writer); '' when its one writer is the caller's own principal
+    (`writer_actor`). A memory line with no `by=` is therefore the reader's own write,
+    and every other person's write names its writer."""
+    names = {a for a in actors or [] if a}
+    mine = writer_actor()
+    return "" if mine and names == {mine} else author_label(names)
+
+
+def _hit_author(
+    actors: _KeyWriters,
+    input: ContextPackInput,
+    h: Any,
+    *,
+    label: Callable[[Any], str] = author_label,
+) -> str:
+    """` by=` for the row a hit came from, as `label` writes it: `author_label` for a
+    decision line, which names every writer, and `_writer_label` for a memory line.
+    Rows under the hit's key are narrowed by the identity the hit carries (user, session,
+    agent, where the leg read them); when the rows left were written by more than one
+    actor the label says `unknown`, never a writer whose row this may not be."""
     # Governed text is the approved shared copy, not a same-key private row.
     if getattr(h, "governed", False):
         return author_label([])
@@ -520,7 +538,7 @@ def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
         if value:
             rows = [r for r in rows if r[col] == value]
     names = {r["actor"] for r in rows}
-    return author_label(names if len(names) == 1 else [])
+    return label(names if len(names) == 1 else [])
 
 
 async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
@@ -562,6 +580,16 @@ def _code_now(hit: Any) -> str:
     return f"{moved.lstrip()} " if moved else ""
 
 
+def _line_text(hit: Any) -> str:
+    """The hit's excerpt for its line, without the ` (#<key>)` it ends with
+    (`build_excerpt`) when the line's citation shows that key as stored: the key is
+    then on the line once. A key the label escapes (`label_part`) stays after the text
+    as written, where a reader copies it from."""
+    text = str(hit.content_excerpt or "")
+    key = str(hit.memory_key)
+    return text.removesuffix(f" (#{key})") if label_part(key) == key else text
+
+
 def _stored_text(hit: Any) -> str | None:
     """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
     it: the excerpt without the key it ends with, read as the JSON string it is. None for
@@ -584,9 +612,45 @@ def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str
     changes = {
         cite: note
         for cite, hit, tags in served
-        if (note := session_change.served(tags, _stored_text(hit), str(hit.content_excerpt or "")))
+        if (note := session_change.served(tags, _stored_text(hit), _line_text(hit)))
     }
     return {"session_changes": changes} if changes else {}
+
+
+# A record with more places than this is listed with none: the list rides every pack
+# that serves it, and a part of it would not say which code the record is about.
+_PLACES_PER_RECORD = 6
+
+
+def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
+    """`code_places` for the memories section's meta, absent when it lists nothing: by
+    citation, the `path`, `name` and `code_namespace` of the code each record served is
+    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    each place once, in path order. A client that holds the checkout reads from it which
+    records `memory.for_file` gives it at the read of one of those files, so a place is
+    listed only where that read reaches the record: `memory.for_file` reads the request's
+    own namespace (`namespace`, the pack's) and the code namespace it follows links into,
+    so a record in any other namespace has no place listed. `served` is (citation, hit)
+    in line order."""
+    places: dict[str, list[dict[str, str]]] = {}
+    for cite, hit in served:
+        home = str(getattr(hit, "namespace", "") or namespace)
+        found = sorted(
+            {
+                (
+                    str(link["path"]),
+                    str(link.get("qualified_name") or ""),
+                    str(link["code_namespace"]),
+                )
+                for link in getattr(hit, "_code_links", None) or ()
+                if link["state"] in code_change.LOCATED
+                and link["path"]
+                and home in (namespace, link["code_namespace"])
+            }
+        )
+        if 0 < len(found) <= _PLACES_PER_RECORD:
+            places[cite] = [{"path": p, "name": n, "code_namespace": c} for p, n, c in found]
+    return {"code_places": places} if places else {}
 
 
 async def _pack_decisions_from_hits(
@@ -740,7 +804,7 @@ async def _pack_memories(st: _PackState) -> None:
             evidence.append(
                 EvidenceItem(
                     citation=cite,
-                    text=_code_now(h) + h.content_excerpt,
+                    text=_code_now(h) + _line_text(h),
                     source=source,
                     group=group,
                     score=float(getattr(h, "rank_score", 0.0) or 0.0),
@@ -753,7 +817,7 @@ async def _pack_memories(st: _PackState) -> None:
                     ),
                     # the row state rides `status`; `memory_type` is never "conflicted"
                     conflict=getattr(h, "status", "") == "conflicted",
-                    author=_hit_author(actors, input, h),
+                    author=_hit_author(actors, input, h, label=_writer_label),
                     derived_from=tuple(getattr(h, "derived_from", None) or ()),
                     code_state=_code_label(h),
                     code_rev=str(getattr(h, "code_rev", "") or ""),
@@ -789,6 +853,7 @@ async def _pack_memories(st: _PackState) -> None:
                 **_session_changes(
                     [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
                 ),
+                **_code_places([(c, hit_of[c]) for c in packed.citations], input.namespace),
             },
         )
 

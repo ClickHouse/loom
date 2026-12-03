@@ -22,20 +22,20 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `question` | `str` | required | The question to answer about the indexed code (grounded on a code.search of it). |
-| `synthesize` | `bool` | `True` | False = retrieval-only (agent synthesizes); True = grounded server-side answer with citations, memoized across agents and invalidated when any cited file changes at merge. |
+| `synthesize` | `bool` | `True` | True = a grounded server-side answer with citations, reused from the answer cache while its entry is valid; False = no fresh synthesis (add no_cache=True to exclude cached answers). |
 | `rerank` | `str` | `''` | Reranker for the retrieval: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL). |
-| `no_cache` | `bool` | `False` | Skip the cache lookup and synthesize fresh (the fresh answer still refreshes the cache entry). |
+| `no_cache` | `bool` | `False` | Skip answer and pre-synthesis prompt-cache lookups without disabling writes to the answer cache for eligible results. |
 | `token_budget` | `int \| None` | `None` | Retrieval context handed to synthesis, in tokens. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `answer` | `str` | The grounded answer text; "" on an abstain or when synthesize=false. |
+| `answer` | `str` | The grounded answer text; empty on abstention or on an uncached retrieval-only or over-cap call. |
 | `partial` | `bool` | True when retrieval or provider limits prevent a complete response. |
 | `partial_reason` | `str` | Sanitized reason for an incomplete response; empty when complete. |
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |
 | `coverage` | `Literal['', 'full', 'partial', 'none']` | Synthesis self-assessment, not verified correctness; empty on cached answers. |
-| `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when synthesize=false. |
-| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now (or retrieval-only when synthesize=false) \| abstained = no grounded answer (`abstain_reason` says why). |
+| `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized. |
+| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false or the namespace is over its cost cap \| abstained = no grounded answer (`abstain_reason` says why). |
 | `cache_similarity` | `float` | Cosine between this question and the served cached question; 0.0 unless source=cached. |
 | `cache` | `str` | What the answer cache did. hit (a cached answer whose key, identifiers and files all matched) \| miss \| stale (the nearest entry's files, prompt version or age invalidated it) \| guarded (the nearest cached question names different… |
 | `cache_saved_ms` | `int` | On a served entry: the synthesis wall (ms) and upstream cost (USD) the entry recorded when it was written, i.e. what this call did not pay. |
@@ -459,7 +459,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 | `rules` | `list[dict[str, Any]]` | [{rule, verdict: violated\|satisfied\|not_applicable\|unknown\|unusual, evidence: [{path, line, text, ...}], epistemic: exact\|lower_bound, note}] |
 | `summary` | `dict[str, int]` | verdict -> count over `rules` |
 | `control` | `dict[str, Any]` | {coverage_symbol, ok, ran}: the coverage control rule 7 depends on |
-| `notes` | `list[str]` | Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit not in the mirror, diff cut, supplied-diff pre-image; empty when none applies. |
+| `notes` | `list[str]` | Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit not in the mirror, `head_sha` not placed against the indexed head (a state or record read failed), diff cut, supplied-diff pre-image; empty when… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.coverage`
@@ -842,7 +842,8 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 | `symbol_id` | `str` | `''` | An index symbol id; wins over `name`. |
 | `path` | `str` | `''` | A repo-relative file; wins over `name` / `symbol_id`. |
 | `numbers` | `list[int]` | *(computed)* | Issue / PR numbers: the item facts and the merged PRs that are or close them, from the same reads code.search's history section uses. |
-| `limit` | `int` | `5` | At most this many PRs (1–20). |
+| `limit` | `int` | `5` | At most this many PRs (1–50). |
+| `offset` | `int` | `0` | Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger change between pages can shift a row. |
 | `reviews_per_pr` | `int` | `3` | review comments per PR row on the queried file (0 = none) |
 
 | Output field | Type | Meaning |
@@ -1402,7 +1403,7 @@ A maintainer sets the trackers this repository reads (records of issues, PRs, te
 
 ## `code.repos`
 
-Lists the code namespaces (repo@branch entries) configured on this deployment that the caller is authorized to read, across orgs — each row carries its org.
+List readable repositories and permitted request-only or adoption metadata.
 
 `POST /v1/code.repos` · MCP `loom_code_repos` · role `viewer` · read
 
@@ -1419,7 +1420,7 @@ Lists the code namespaces (repo@branch entries) configured on this deployment th
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `repos` | `list[CodeRepoSummary]` | One row per entry the caller reads (plus unreadable rows an org admin may adopt), narrowed to the `repo` / `repos` match when either was given; [] when none. |
+| `repos` | `list[CodeRepoSummary]` | Readable entries and permitted request-only or adoption metadata, narrowed to the `repo` / `repos` match when either was given; [] when none. |
 
 ## `code.review_brief`
 
@@ -1739,6 +1740,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `diff` | `str` | `''` | A unified diff against the revision the index holds (the working tree against HEAD, a pull request against its merge base). |
 | `depth` | `int` | `2` | Reverse-edge hops to look for tests through. |
 | `limit` | `int` | `30` | At most this many rows in each of `tests`, `untested` and `unlinked` (at most 200). |
+| `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the reviewed PR: the head's links less the test files it does not hold and the coverage runs it does not contain; '' = the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1752,13 +1754,14 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `tests_unnamed` | `int` | At least this many test files are left out of `tests` when every row is a lead: a `static_call` row at two or more hops or a `file_neighbor` row, as for a base class every test reaches through its subclasses. |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
-| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`. |
+| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when more rows match than the test map's read (200 rows) or the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`) takes and `at_commit` left some of those… |
 | `untested_capped` | `bool` | True when `limit` cut `untested` short of `untested_total`. |
 | `unlinked_capped` | `bool` | True when `limit` cut `unlinked` short of `unlinked_total`. |
 | `counts_floor` | `bool` | Same epistemic contract as code.callers: the graph is a floor, so a test missing from `tests` is one the index cannot see. |
 | `epistemic` | `str` | `measured` when a verified coverage run settled every touched definition, every changed line sat in one and every changed source file touched one; otherwise `lower_bound`. |
-| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit), which limit `tests` under either… |
-| `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
+| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit, or `tests_capped` says a test-map or… |
+| `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}; with `at_commit`, the nodes kept at that commit. |
+| `at_commit` | `dict[str, Any]` | With `at_commit`: {sha, head, dropped}, the commit answered as of, the indexed head the links were read at and how many test files the index rows name that the commit does not hold (left out; the change's own files are never left out or… |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |
 
 ## `code.test_home`
@@ -1807,17 +1810,19 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 | `facets` | `list[dict[str, str]]` | required | {kind, name} per facet (kinds above; an unknown kind or an empty name is refused); duplicates are dropped. |
 | `limit` | `int` | `50` | At most this many `tests` rows (at most 500). |
 | `closest` | `bool` | `False` | `closest: true` answers "the existing test most like this one" instead of "the tests carrying every facet": candidates share at least one facet and rank by a weighted per-kind Jaccard over their whole facet sets; each row carries… |
+| `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the reviewed PR: the head's tests less the files it does not hold; '' = the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `tests` | `list[dict[str, Any]]` | {path, ordinals, lines, confidence, same_statement}, keyword-bound matches (confidence 1.0) before call-shaped ones (0.8), then by path; with `closest`: {path, similarity, shared, missing, extra_facets} by similarity descending. |
-| `total` | `int` | matching tests before `limit` |
-| `truncated` | `bool` | True when `total` exceeds the rows returned. |
+| `total` | `int` | Matching tests before `limit` (with `closest`, the candidates read). |
+| `truncated` | `bool` | True when `total` exceeds the rows returned, or with `closest` at an older commit when more candidates share a facet than were read. |
 | `facets` | `list[dict[str, str]]` | as resolved |
-| `verdict` | `str` | '' when rows were returned; `no_match` when the namespace holds facet rows of every asked kind but none carry these names (an answer); `not_covered` when some asked kind has no row in the namespace at all (its lanes never wrote that kind… |
+| `verdict` | `str` | '' when rows were returned, when `at_commit` left out every row read while more match (`truncated`), or when nothing matched at `at_commit` older than the head (the head's facets cannot show that no test the commit held carried them)… |
 | `abstain` | `bool` | True only for `not_covered` (the index cannot answer; grep instead). |
 | `uncovered_kinds` | `list[str]` | the kinds behind not_covered |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS), status. |
+| `at_commit` | `dict[str, Any]` | With `at_commit`: {sha, head, dropped}, the commit answered as of, the indexed head the facets were read at and how many of the files read the commit does not hold (left out): of the first 500 matches, or with `closest` of every candidate… |
 | `tokens_returned` | `int` | Estimated tokens of the returned paths (about 4 characters per token). |
 | `took_ms` | `int` | Server time spent on the call, in milliseconds. |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |

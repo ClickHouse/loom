@@ -102,6 +102,7 @@ OpName = Literal[
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "collection.budget_set",
     "collection.create",
     "collection.delete",
     "collection.list",
@@ -483,6 +484,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "collection.budget_set",
     "collection.create",
     "collection.delete",
     "collection.list",
@@ -1556,6 +1558,18 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         True,
+    ),
+    "collection.budget_set": OpSpec(
+        "collection.budget_set",
+        "CollectionBudgetSetInput",
+        "CollectionBudgetSetBody",
+        "CollectionBudgetSetOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        True,
+        False,
     ),
     "collection.create": OpSpec(
         "collection.create",
@@ -5115,7 +5129,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceAddBody",
         "TrackerSourceAddOutput",
         False,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5163,7 +5177,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceRemoveBody",
         "TrackerSourceRemoveOutput",
         True,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5175,7 +5189,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceRotateBody",
         "TrackerSourceRotateOutput",
         False,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5187,7 +5201,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceSetMappingBody",
         "TrackerSourceSetMappingOutput",
         True,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -6500,6 +6514,7 @@ class CodeEditContextTarget(TypedDict, total=False):
     hierarchy: NotRequired[dict[str, list[dict[str, Any]]]]
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    picked_by: NotRequired[str]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -6822,6 +6837,7 @@ class CodeHistoryInput(TypedDict, total=False):
     path: NotRequired[str]
     numbers: NotRequired[list[int]]
     limit: NotRequired[int]
+    offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
 
 
@@ -6836,6 +6852,7 @@ class CodeHistoryBody(TypedDict, total=False):
     path: NotRequired[str]
     numbers: NotRequired[list[int]]
     limit: NotRequired[int]
+    offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
 
 
@@ -7607,7 +7624,7 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
 
 
 class CodeReposInput(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7620,7 +7637,7 @@ class CodeReposInput(TypedDict, total=False):
 
 
 class CodeReposBody(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8113,6 +8130,7 @@ class CodeTestGateInput(TypedDict, total=False):
     diff: NotRequired[str]
     depth: NotRequired[int]
     limit: NotRequired[int]
+    at_commit: NotRequired[str]
 
 
 class CodeTestGateBody(TypedDict, total=False):
@@ -8127,6 +8145,7 @@ class CodeTestGateBody(TypedDict, total=False):
     diff: NotRequired[str]
     depth: NotRequired[int]
     limit: NotRequired[int]
+    at_commit: NotRequired[str]
 
 
 class CodeTestGateOutput(TypedDict, total=False):
@@ -8147,6 +8166,7 @@ class CodeTestGateOutput(TypedDict, total=False):
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
     by_hop_counts: NotRequired[dict[str, int]]
+    at_commit: NotRequired[dict[str, Any]]
     trace_run_id: NotRequired[str]
 
 
@@ -8202,6 +8222,7 @@ class CodeTestsForInput(TypedDict, total=False):
     facets: Required[list[dict[str, str]]]
     limit: NotRequired[int]
     closest: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeTestsForBody(TypedDict, total=False):
@@ -8215,6 +8236,7 @@ class CodeTestsForBody(TypedDict, total=False):
     facets: Required[list[dict[str, str]]]
     limit: NotRequired[int]
     closest: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeTestsForOutput(TypedDict, total=False):
@@ -8226,6 +8248,7 @@ class CodeTestsForOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     uncovered_kinds: NotRequired[list[str]]
     as_of: NotRequired[dict[str, Any]]
+    at_commit: NotRequired[dict[str, Any]]
     tokens_returned: NotRequired[int]
     took_ms: NotRequired[int]
     trace_run_id: NotRequired[str]
@@ -8354,6 +8377,34 @@ class CodeVerifyCitationsOutput(TypedDict, total=False):
     as_of: NotRequired[dict[str, Any]]
     note: NotRequired[str]
     trace_run_id: NotRequired[str]
+
+
+class CollectionBudgetSetInput(TypedDict, total=False):
+    "Change only a collection's spend caps and warning destination."
+
+    org: Required[str]
+    namespace: Required[str]
+    daily_cost_cap_usd: NotRequired[Optional[float]]
+    daily_user_cost_cap_usd: NotRequired[Optional[float]]
+    budget_alert_inbox: NotRequired[Optional[str]]
+
+
+class CollectionBudgetSetBody(TypedDict, total=False):
+    "Change only a collection's spend caps and warning destination."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    daily_cost_cap_usd: NotRequired[Optional[float]]
+    daily_user_cost_cap_usd: NotRequired[Optional[float]]
+    budget_alert_inbox: NotRequired[Optional[str]]
+
+
+class CollectionBudgetSetOutput(TypedDict, total=False):
+    namespace: Required[str]
+    changed: Required[bool]
+    daily_cost_cap_usd: Required[float]
+    daily_user_cost_cap_usd: Required[float]
+    budget_alert_inbox: Required[str]
 
 
 class CollectionCreateInput(TypedDict, total=False):
@@ -8657,6 +8708,8 @@ class ConnectionListOutput(TypedDict, total=False):
 class ConnectionEntry(TypedDict, total=False):
     kind: Required[Literal["gdrive", "notion", "linear"]]
     connected: Required[bool]
+    connect_available: NotRequired[bool]
+    stored: NotRequired[bool]
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]
@@ -11944,7 +11997,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace, read with a shared credential, the"
 
     org: Required[str]
     namespace: Required[str]
@@ -11954,13 +12007,28 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     links: NotRequired[Optional[list[str]]]
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
-    credential_mode: NotRequired[Literal["shared", "connected"]]
+    credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     dry_run: NotRequired[bool]
 
 
+class KnowledgeSourceCrawlOptions(TypedDict, total=False):
+    "Delegation identity and the complete bounded union of selected people."
+
+    directory_subject: Required[str]
+    subjects: Required[list["KnowledgeSourceCrawlSubject"]]
+
+
+class KnowledgeSourceCrawlSubject(TypedDict, total=False):
+    "An explicitly selected Workspace person or group, resolved through Directory."
+
+    type: Required[Literal["person", "group"]]
+    email: Required[str]
+
+
 class KnowledgeSourceAddBody(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace, read with a shared credential, the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -11970,12 +12038,14 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     links: NotRequired[Optional[list[str]]]
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
-    credential_mode: NotRequired[Literal["shared", "connected"]]
+    credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     dry_run: NotRequired[bool]
 
 
 class KnowledgeSourceAddOutput(TypedDict, total=False):
+    crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
     name: Required[str]
     kind: Required[str]
     namespace: Required[str]
@@ -11984,6 +12054,15 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     config: NotRequired[dict[str, Any]]
     probe: NotRequired["KnowledgeSourceProbe"]
     dry_run: NotRequired[bool]
+
+
+class KnowledgeSourceCrawlProof(TypedDict, total=False):
+    "The read-only delegation proof, without person addresses or credentials."
+
+    subject_hashes: Required[list[str]]
+    read_scopes: Required[list[str]]
+    write_denials: Required[list[str]]
+    members: Required[int]
 
 
 class KnowledgeSourceProbe(TypedDict, total=False):
@@ -11997,7 +12076,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: Required[str]
     namespace: Required[str]
@@ -12005,7 +12084,7 @@ class KnowledgeSourceCheckInput(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckBody(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12044,7 +12123,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
+    crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]
@@ -12108,7 +12189,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
+    crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]
@@ -12266,6 +12349,7 @@ class KnowledgeSourceRotateBody(TypedDict, total=False):
 
 
 class KnowledgeSourceRotateOutput(TypedDict, total=False):
+    crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
     name: Required[str]
     probe: NotRequired["KnowledgeSourceProbe"]
     rotated_at: NotRequired[str]
@@ -12304,6 +12388,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     add_links: NotRequired[list[str]]
     remove_items: NotRequired[list[dict[str, Any]]]
     remove_links: NotRequired[list[str]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
 
 
@@ -12317,10 +12402,12 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     add_links: NotRequired[list[str]]
     remove_items: NotRequired[list[dict[str, Any]]]
     remove_links: NotRequired[list[str]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
+    crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
     name: Required[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]
@@ -14169,6 +14256,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     rendered: NotRequired[str]
     tokens_estimate: NotRequired[int]
     truncated: NotRequired[bool]
+    printed: NotRequired[list["MemoryForFilePrintedRow"]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -14194,6 +14282,13 @@ class MemoryForFileHit(TypedDict, total=False):
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
     code_moved: NotRequired[list["CodeLink"]]
+
+
+class MemoryForFilePrintedRow(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    line: Required[str]
+    binding: NotRequired[bool]
 
 
 class MemoryGetInput(TypedDict, total=False):

@@ -17,6 +17,7 @@ from typing import Any
 
 from server.cli._ch import OrgFree, reads, revokes, run_connected, writes
 from server.cli._client import token_path
+from server.core import principals
 from server.core.pg import AuthorityMismatch
 from server.core.retirement import unfinished
 
@@ -566,7 +567,7 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         return 2
     subject = (args.subject or "").strip()
     end_user_org = org_of_end_user_revocation(subject)
-    problem = subject_revocation.refusal(subject) if args.subject is not None else None
+    problem = principals.revocation_refusal(subject) if args.subject is not None else None
     if problem:
         print(f"  ✗ {problem}", file=sys.stderr)
         return 2
@@ -790,8 +791,8 @@ def _add_mint_token_parser(sub: Any) -> None:
     p_mint = sub.add_parser(
         "mint-token", help="Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores)."
     )
-    p_mint.add_argument("--subject", required=True)
-    p_mint.add_argument("--org", required=True)
+    p_mint.add_argument("--subject", required=True, help="The token's subject (sub claim).")
+    p_mint.add_argument("--org", required=True, help="The org the token belongs to.")
     p_mint.add_argument(
         "--namespaces",
         nargs="+",
@@ -800,7 +801,11 @@ def _add_mint_token_parser(sub: Any) -> None:
         "for wildcard. Mutually exclusive with --namespace-role.",
     )
     p_mint.add_argument(
-        "--roles", nargs="+", default=["writer"], choices=["viewer", "writer", "admin"]
+        "--roles",
+        nargs="+",
+        default=["writer"],
+        choices=["viewer", "writer", "admin"],
+        help="Roles the token grants (default writer).",
     )
     p_mint.add_argument(
         "--platform-admin",

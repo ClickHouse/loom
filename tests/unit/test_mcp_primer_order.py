@@ -135,6 +135,24 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     )
 
 
+def test_the_primer_on_a_plugin_connection_names_no_tool_its_listing_leaves_out() -> None:
+    """A plugin connection's listing leaves out the tools its hooks run. The `loom`
+    prompt serves the primer there, and names each such op by its `loom_op` call."""
+    plain = asyncio.run(mcp_primer._loom_primer_text(object(), toolset="coding"))
+    assert "`loom_context_pack`" in plain and "`loom_working_memory_set`" in plain
+    for profile in ("plugin", "plugin-memory"):
+        text = asyncio.run(
+            mcp_primer._loom_primer_text(object(), toolset="coding", schema_profile=profile)
+        )
+        rules, inlined = _split(text)
+        assert inlined == _split(plain)[1]
+        assert "`context.pack` (via loom_op)" in rules
+        assert "`working_memory.set` (via loom_op)" in rules
+        assert "`loom_memory_set`" in rules and "`loom_search`" in rules
+        for unlisted in ("loom_context_pack", "loom_working_memory_set", "loom_activate"):
+            assert unlisted not in rules, (profile, unlisted)
+
+
 def test_a_plugin_connection_is_asked_for_no_first_call_and_a_plain_one_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

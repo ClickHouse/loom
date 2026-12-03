@@ -49,33 +49,67 @@ async def contains(git_dir: str, head: str, sha: str) -> bool:
     return not head or bool(await commit_coverage.covered(git_dir, sha, head))
 
 
-async def holds(repo: Any, org: str, ns: str, git_dir: str, sha: str) -> bool:
-    """`contains` against the namespace's indexed head, read now."""
-    return await contains(git_dir, await repo.get_state(org, ns, "git_head"), sha)
+async def holds(
+    repo: Any, org: str, ns: str, git_dir: str, sha: str, *, index_head: str | None = None
+) -> bool:
+    """`contains` against the namespace's indexed head, read now unless the caller
+    passes the `index_head` it has just read."""
+    head = await repo.get_state(org, ns, "git_head") if index_head is None else index_head
+    return await contains(git_dir, head, sha)
 
 
 async def placed(
-    repo: Any, org: str, ns: str, git_dir: str, branch: str, sha: str, pr_number: int = 0
+    repo: Any,
+    org: str,
+    ns: str,
+    git_dir: str,
+    tip: str,
+    sha: str,
+    pr_number: int = 0,
+    *,
+    index_head: str | None = None,
 ) -> bool:
     """Whether `sha` is read as the head of an unmerged change. It is when the indexed
     head contains it (a change merged inside the head), or when it is off the
     namespace's branch and neither the ledger nor the items sync records `pr_number` as
     merged after the indexed head (a squash or a rebase leaves the head off the
     branch). A commit on the branch outside the indexed head is of a change merged
-    after it, and one the mirror cannot place against the branch is not read either. A
-    state or record read that fails raises."""
-    if await holds(repo, org, ns, git_dir, sha):
+    after it, and one the mirror cannot place against the branch is not read either.
+    `tip` is the branch's tip on the mirror, '' when the mirror lacks the branch. Both
+    ancestry answers are of two commits, so the mirror is asked once per pair
+    (`commit_coverage.covered`); the indexed head and the record are read every time,
+    since either changes while the mirror stands still (unless the caller passes the
+    `index_head` it has just read). A state or record read that fails raises."""
+    if await holds(repo, org, ns, git_dir, sha, index_head=index_head):
         return True
-    if await gitrepo.is_ancestor(git_dir, sha, f"refs/heads/{branch}") is not False:
+    if await commit_coverage.covered(git_dir, sha, tip) is not False:
         return False  # on the branch after the indexed head, or git gave no answer
     return not (pr_number and await repo.merged_past_head(org, ns, pr_number))
 
 
+async def pull_tips(
+    repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int
+) -> tuple[str, str, str]:
+    """(pull head, branch tip, indexed head) of a read of an unmerged change. The head is
+    the mirror's `refs/pull/N/head`; '' when the mirror lacks it, and for a pull request
+    merged after the indexed head (`placed`). The tip is the mirror's
+    `refs/heads/<branch>`, '' when it lacks the branch. One git process reads both. The
+    indexed head is the namespace's `git_head` that `placed` judged the head against,
+    '' when nothing is indexed or the mirror has no pull head to judge."""
+    pull, base = gitrepo.pull_head_ref(pr_number), f"refs/heads/{branch}"
+    tips = await gitrepo.ref_tips(git_dir, pull, base)
+    head, tip = tips.get(pull, ""), tips.get(base, "")
+    if not head:
+        return "", tip, ""
+    index_head = str(await repo.get_state(org, ns, "git_head") or "")
+    ok = await placed(repo, org, ns, git_dir, tip, head, pr_number, index_head=index_head)
+    return (head if ok else ""), tip, index_head
+
+
 async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int) -> str:
-    """The mirror's `refs/pull/N/head` for a read of an unmerged change; '' when the
-    mirror lacks it, and for a pull request merged after the indexed head (`placed`)."""
-    head = await gitrepo.pull_head_sha(git_dir, pr_number)
-    return head if head and await placed(repo, org, ns, git_dir, branch, head, pr_number) else ""
+    """The pull head of `pull_tips`: '' when the mirror lacks it, and for a pull request
+    merged after the indexed head."""
+    return (await pull_tips(repo, org, ns, git_dir, branch, pr_number))[0]
 
 
 async def resolve(cfg: Any, repo: Any, head: str) -> int:

@@ -220,6 +220,10 @@ Each code below is an anchor: `errors.md#<code in lowercase>` is the address an 
 
 Raised in `server/memory/app/profile.py`.
 
+#### `ADMINISTRATION_UNPROVISIONED`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `ADMISSION_CONTENDED`
 
 HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
@@ -262,7 +266,7 @@ HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHou
 
 #### `BACKEND_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, or a cell's tenancy read or placement failed; the router's lookup and operator API send the code when their directory fails. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
 
 #### `BAD_BRANCH`
 
@@ -384,6 +388,10 @@ Raised in `server/memory/app/session_brief.py`.
 
 Raised in `server/memory/app/ops.py`.
 
+#### `CELL_NOT_READY`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `CHAR_LIMIT_EXCEEDED`
 
 Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `server/memory/app/write.py`.
@@ -446,7 +454,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `CREDENTIAL_REFUSED`
 
-Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/sources.py`.
+Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/crawl_sources.py`, `server/knowledge/app/sources.py`.
 
 #### `CROSS_SITE_REQUEST`
 

@@ -539,6 +539,11 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.for_file:truncated"
     );
+    assert_eq!(
+        encoded["printed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:printed"
+    );
 }
 #[test]
 fn memory_search() {
@@ -4092,9 +4097,19 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:credential_mode"
     );
     assert_eq!(
+        encoded["owned_by_caller"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:owned_by_caller"
+    );
+    assert_eq!(
         encoded["access"],
         serde_json::from_str::<serde_json::Value>("\"namespace\"").unwrap(),
         "knowledge.source.inspect:access"
+    );
+    assert_eq!(
+        encoded["crawl_options"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.inspect:crawl_options"
     );
     assert_eq!(
         encoded["owner_subject"],
@@ -4147,6 +4162,11 @@ fn knowledge_source_add() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["crawl_proof"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:crawl_proof"
+    );
+    assert_eq!(
         encoded["items"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.add:items"
@@ -4186,6 +4206,11 @@ fn knowledge_source_update() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["crawl_proof"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:crawl_proof"
+    );
     assert_eq!(
         encoded["items"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -4297,6 +4322,11 @@ fn knowledge_source_rotate() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["crawl_proof"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.rotate:crawl_proof"
+    );
     assert_eq!(
         encoded["probe"],
         serde_json::from_str::<serde_json::Value>(
@@ -6901,6 +6931,16 @@ fn grants_unshare_agent() {
     );
 }
 #[test]
+fn collection_budget_set() {
+    let value: clickhouse_loom::CollectionBudgetSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionBudgetSetOutput = serde_json::from_str("{\"namespace\":\"sample\",\"changed\":false,\"daily_cost_cap_usd\":1.0,\"daily_user_cost_cap_usd\":1.0,\"budget_alert_inbox\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn collection_create() {
     let value: clickhouse_loom::CollectionCreateInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
@@ -9315,6 +9355,11 @@ fn code_test_gate() {
         "code.test_gate:by_hop_counts"
     );
     assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.test_gate:at_commit"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.test_gate:trace_run_id"
@@ -10591,6 +10636,11 @@ fn code_tests_for() {
         encoded["as_of"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.tests_for:as_of"
+    );
+    assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.tests_for:at_commit"
     );
     assert_eq!(
         encoded["tokens_returned"],

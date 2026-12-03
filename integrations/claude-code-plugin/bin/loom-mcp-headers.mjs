@@ -26,7 +26,8 @@
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
 // (the instruction block names the search for code the agent's own search
 // misses and for a task that names no file or symbol, or for one the prompt's
-// pointers miss where they are on), and a schema loaded up front is read on
+// pointers miss where they are on, and the pre-edit read for two or more
+// definitions), and a schema loaded up front is read on
 // every request of a session that may never call it; the tools stay listed
 // for the client's tool search. An entry in memory mode sends none: its
 // listing holds no code tool and loads none up front.
@@ -36,7 +37,7 @@
 // session's token and server, to save that token or the first-session
 // credential; only then does it sign up itself, through the same locked
 // path, so one account results.
-// Sign-up off, refused or unreachable → `{}`: the server then answers 401
+// Sign-up off, refused or unreachable → no bearer: the server then answers 401
 // and Claude Code shows the connection as failed, which is the honest state.
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
@@ -60,6 +61,9 @@ import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey }
  *  A miss costs only the header — the primer's scope line and the
  *  next shunt decision still carry the namespace. */
 export const HELPER_LOOKUP_MS = 2500;
+
+/** The entry's calls are the agent's own tool calls, with or without a token. */
+export const TOOL_CALL_HEADERS = { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" };
 
 export function headersFor(token, scope = null) {
   const t = String(token || "").trim();
@@ -166,7 +170,7 @@ async function main() {
   } catch {
     out = headersFor(token);
   }
-  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader() }) + "\n");
+  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader(), ...TOOL_CALL_HEADERS }) + "\n");
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") main();

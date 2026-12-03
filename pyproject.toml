@@ -1,6 +1,6 @@
 [project]
 name = "clickhouse-loom-server"
-version = "1.3.0"
+version = "1.4.1"
 description = "Loom server (control plane). Shared-production agent memory + knowledge plane on ClickHouse. Distributed as a Docker image (ghcr.io/clickhouse/loom) — `pip install` is for local dev / Docker-image build only; do NOT run the server from pip in production."
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
@@ -219,6 +219,7 @@ markers = [
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
+  "deleted_value_check: a unit test that runs an extraction write's read of the refusal policy (off by default in unit)",
 ]
 
 [tool.mypy]
@@ -353,7 +354,6 @@ exclude = [
   "server/code/domain/extract/chunker.py",
   "server/code/domain/extract/context_text.py",
   "server/code/domain/extract/cpp_receivers.py",
-  "server/code/domain/extract/crossref.py",
   "server/code/domain/extract/edges_treesitter.py",
   "server/code/domain/extract/lang_bash.py",
   "server/code/domain/extract/lang_python.py",

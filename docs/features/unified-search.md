@@ -46,14 +46,15 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | `bodies`  | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
 | `page`    | A `memory.next_page` handle from an earlier response.                                                                                                                       |
 | `explain` | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`    | Default false. Add ephemeral hits from the asker's connected Drive and Notion sources on an untagged first-page search.                                                     |
+| `live`    | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
 
 ### Live connected sources
 
 `live=true` searches the asker's own connected registrations with the provider's
-native search: Drive full-text and Notion titles. It requires the existing
-session-protection contract and mirrored-source configuration. Another person's
-registration or a shared ingestion credential is never used for this leg.
+native search: Drive full-text, Notion titles and Linear documents in registered
+projects. It requires the existing session-protection contract and mirrored-source
+configuration. Another person's registration or a shared ingestion credential is
+never used for this leg.
 
 The optional `live` section contains at most ten hits marked `live=true`, with
 their provider, identifier, title and URL. Results are returned to the caller and
@@ -64,7 +65,8 @@ private read still marks the whole response for protected-client handling.
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
 items do not widen to an account search. Notion checks each page's registered
-ancestry. Native search failure or incomplete coverage is not proof of absence.
+ancestry. Linear checks each document's current registered project membership.
+Native search failure or incomplete coverage is not proof of absence.
 See [live-source search](../architecture/live-source-search.md) for corpus,
 publication and content boundaries.
 
@@ -223,6 +225,14 @@ guide change.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
+- A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
+  carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
+  a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no
+  single recorded writer; a line with no `by=` is the caller's own write, which the pack's first line says of this
+  section alone. A line of the `decisions` section names its writer whoever wrote it, and a profile or knowledge
+  entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
+  printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+  The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,

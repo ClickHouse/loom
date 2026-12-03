@@ -1001,6 +1001,53 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     old head in that window drops them, and the linker then makes them `fresh`.
     `renamed` is one more number in the pass outcome. No gate holds the rollout.
 
+68. **Code store names are reserved** (migration `118_store_names_reserved.sql`): N's
+    gate refuses every request that names a namespace of the form `crs-` and 24 hex digits
+    (only a platform admin's `erasure.request` may name one), with auth on or off, as
+    rule 51 does for mirrors, and through the same helper. `namespace.register` and
+    `namespace.restore` refuse the form, and N's org-wide scopes, the `sql_v1_` views and
+    the analytics export leave it out. The analyst's event views hide it too, so the
+    analyst entity version is 7: a build writes the entities only when its version is at
+    least the stored one, so N-1 (version 6) never puts its narrower views back over N's.
+    N-1 admits the form as any other name. The
+    migration refuses to run while any namespace of the form is registered or holds live
+    rows in ClickHouse, naming up to ten as `org/namespace` with their tables and counting
+    the rest; the operator clears it with N-1, as rule 51 says. N writes no such name:
+    the build that creates code stores comes after this one, so the build beside it
+    already refuses the form, and the one gap is a name an N-1 process registers or
+    writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
+    side, and the mixed-version gate does not check this rule.
+69. **Workspace crawl sources** (migration `119_workspace_crawl.sql`): N adds a source's
+    approval, registrant, selection and credential hash columns and a listing's source
+    generation. A crawl source is stored with `credential_mode` `crawl`, mirrored access
+    and the legacy kind and credential columns empty. N's `add`, `update` and `rotate`
+    of a crawl answer 503 `OVERLOADED` while any live process reports a schema version
+    below 119, so N-1 never serves beside a crawl row N wrote during a rollout. N-1 that
+    meets one anyway refuses it: its `credential_for` admits only `shared` and
+    `connected` rows, so its sync turn fails as `credential_invalid` before any provider
+    request, writing only its sync state, and its `check` and `rotate` answer
+    `SOURCE_NOT_SERVED` for a mirrored row. An N-1 `remove` or namespace retirement
+    retires the row and queues its copies' retirement; `loom.knowledge_sources` is not a
+    carried table, so the row it writes holds the new columns' defaults, which clears
+    the selection, approval and registrant. N-1's mirror leg admits only `shared` and
+    `connected` rows, so it answers none of a crawl's copies. A rollback stops every
+    mirrored source and erases every mirror before an N-1 replica starts, as the
+    mirrored sources' [procedure](document-sources.md#rolling-upgrades) says.
+    `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
+    gate does not check this rule.
+
+70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
+    `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
+    reference to a term the index holds no definition of apart from the file's `edges`,
+    and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
+    its target is a function. The delta stays `delta_version` 1. N-1 does not know the
+    list: Pydantic ignores it, so an N-1 apply of the same delta, in a code-only rollout
+    where the workers' leader is still N-1 or after a rollback, writes the edges it wrote
+    before and none of the held ones, and nothing fails. An edge N-1 left out stays out
+    until N applies the file again. A held edge is never an `edges` entry, so N-1 cannot
+    write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
+    the delta N-1 reads, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

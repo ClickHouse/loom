@@ -402,9 +402,11 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            per deployment with LOOM_MCP_SCHEMA_PROFILE=full.
 # compact  — first paragraph + argument tree only.
 # plugin   — the compact shapes for a coding-agent plugin whose hooks carry the
-#            routing: every tool of the toolset stays listed with or without the
-#            repository header, and a toolset with a `coding` part gets startup
-#            instructions of one paragraph.
+#            routing: the listing is the same with or without the repository
+#            header, and a toolset with a `coding` part lists its roster without
+#            the tools its hooks and instructions make redundant
+#            (`mcp_tools.plugin_listing`), declares no
+#            resources and gets startup instructions of one paragraph.
 #            Only a URL names it (`?schema_profile=plugin`); a server that does
 #            not know the value answers with its default profile.
 #            A plugin installed for one plane adds `?mode=memory` or `?mode=code`
@@ -423,10 +425,17 @@ PLUGIN_PLANE_PROFILES = {"memory": "plugin-memory", "code": "plugin-code"}
 PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values())
 
 
+def names_plugin_profile(schema_profile: str | None) -> bool:
+    """Whether a URL's profile, with its mode folded in (`plugin_profile`), is a
+    coding-agent plugin's."""
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+
+
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
 # nothing tells every session to call a Loom tool (its instruction block names the
 # search for code the agent's own search misses, a task that names no file or symbol,
-# or one its prompt hook's pointers miss), so a schema loaded upfront is read on every
+# or one its prompt hook's pointers miss, and the pre-edit read for two or more
+# definitions the agent can name), so a schema loaded upfront is read on every
 # request of a session that rarely calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
@@ -441,7 +450,7 @@ def loads_on_demand(schema_profile: str | None) -> bool:
     """Whether this request asks a plugin connection to load every tool schema through
     the client's tool search. Only a plugin profile reads the header: the other
     profiles' instructions name their upfront tools whatever a client sends."""
-    return _ON_DEMAND.get() and str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    return _ON_DEMAND.get() and names_plugin_profile(schema_profile)
 
 
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:

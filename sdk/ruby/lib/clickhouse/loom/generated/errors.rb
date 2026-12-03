@@ -10,6 +10,11 @@ module ClickHouse
       CODE = "ACTIVITY_UNAVAILABLE"
     end
 
+    # `ADMINISTRATION_UNPROVISIONED`: Server code
+    class AdministrationUnprovisioned < Error
+      CODE = "ADMINISTRATION_UNPROVISIONED"
+    end
+
     # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them.
     class AdmissionContended < Error
       CODE = "ADMISSION_CONTENDED"
@@ -60,7 +65,7 @@ module ClickHouse
       CODE = "BACKEND_TIMEOUT"
     end
 
-    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, or a cell's tenancy read or placement failed; the router's lookup and operator API send the code when their directory fails.
+    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer.
     class BackendUnavailable < Error
       CODE = "BACKEND_UNAVAILABLE"
     end
@@ -213,6 +218,11 @@ module ClickHouse
     # `CATEGORY_NOT_FOUND`: Server code
     class CategoryNotFound < Error
       CODE = "CATEGORY_NOT_FOUND"
+    end
+
+    # `CELL_NOT_READY`: Server code
+    class CellNotReady < Error
+      CODE = "CELL_NOT_READY"
     end
 
     # `CHAR_LIMIT_EXCEEDED`: Server code
@@ -970,10 +980,11 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (193 codes); a code not
+    # The Error subclass for each server code (195 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
+      "ADMINISTRATION_UNPROVISIONED" => AdministrationUnprovisioned,
       "ADMISSION_CONTENDED" => AdmissionContended,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
@@ -1015,6 +1026,7 @@ module ClickHouse
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
+      "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,

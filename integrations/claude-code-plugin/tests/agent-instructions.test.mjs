@@ -23,6 +23,7 @@ import {
   withBlock,
   withoutBlock,
 } from "../lib/agent-instructions.mjs";
+import { realPath } from "../lib/loom-client.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -31,6 +32,9 @@ process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
 
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-instructions-"));
+// A scratch folder spelled as setup names a checkout (`realPath`, through `gitToplevel`), which
+// expands a Windows 8.3 name such as RUNNER~1 that the temporary folder can carry.
+const realScratch = () => realPath(scratch());
 // Setup reads the folders above a checkout for a CLAUDE.md of the person's
 // own, and the scratch checkouts are under the temporary folder: a file with
 // text outside comments above it would change the layouts below, so it is
@@ -70,6 +74,7 @@ test("without the prompt's pointers, the block names the search for after the ag
       "## Loom",
       "",
       "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
+      "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
       "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
       "- The index holds committed code: check what it returns against the files.",
       "",
@@ -77,8 +82,8 @@ test("without the prompt's pointers, the block names the search for after the ag
     ].join("\n"),
   );
   assert.equal(instructionBlock(false), BLOCK);
-  assert.equal(words(BLOCK), 40);
-  assert.equal(sentBytes(BLOCK), 268);
+  assert.equal(words(BLOCK), 60);
+  assert.equal(sentBytes(BLOCK), 410);
   // Nothing arrives with the prompt, and the block does not say anything does.
   assert.doesNotMatch(BLOCK, /pointers|with the prompt/);
   // A session that obeys a line putting the search ahead of its own pays a tool
@@ -95,18 +100,31 @@ test("with the prompt's pointers on, the block says where the index's answer is 
       "",
       "## Loom",
       "",
-      "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.",
-      "- Call `loom_code_search` only when none came or none fits the task.",
+      "- Loom's code pointers come with a prompt: paths and line ranges to read.",
+      "- Call `loom_code_search` only when none came or none fits.",
+      "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
       "- The index holds committed code: check what it returns against the files.",
       "",
       "<!-- loom:end -->",
     ].join("\n"),
   );
-  assert.equal(words(POINTED), 46);
-  assert.equal(sentBytes(POINTED), 269);
+  assert.equal(words(POINTED), 55);
+  assert.equal(sentBytes(POINTED), 359);
   // The prompt hook already searched the index with the prompt: no line asks for a
   // call before the agent's own lookups, and none for a second fetch of memory.
   assert.doesNotMatch(POINTED, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
+});
+
+test("either block names the pre-edit read once, for two or more definitions the agent can name", () => {
+  // One call in place of a locate round and a read round. A single definition
+  // costs the agent one command of its own, so the line asks for no call there.
+  for (const block of [BLOCK, POINTED]) {
+    const lines = block.split("\n").filter((line) => line.includes("loom_code_edit_context"));
+    assert.equal(lines.length, 1);
+    assert.equal(block.split("loom_code_edit_context").length, 2);
+    assert.match(lines[0], /two or more definitions you can name/);
+    assert.match(lines[0], /`names` \(`symbol` or `path:symbol`\)/);
+  }
 });
 
 test("either block states facts and triggers: no command in capitals, no ban on the agent's own tools", () => {
@@ -767,7 +785,7 @@ const ASKED = { serverUrl: "http://localhost:7777", token: "" };
 /** A checkout a session's lookup found in no index (`indexed` false), or
  *  found its own repository indexed. */
 function lookedUp(indexed, tmp = scratch()) {
-  const root = fs.realpathSync(scratch());
+  const root = realScratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   writeCache(root, { ts: Date.now(), indexed, own: indexed }, tmp, ASKED);
   return { root, tmp };
@@ -816,7 +834,7 @@ function setup(cwd, args = [], env = {}, home = scratch()) {
 }
 
 test("loom-setup: writes at the checkout's root, is idempotent, updates and removes", () => {
-  const root = fs.realpathSync(scratch());
+  const root = realScratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   fs.mkdirSync(path.join(root, "src"));
   const file = path.join(root, "CLAUDE.md");
@@ -843,7 +861,7 @@ test("loom-setup: writes at the checkout's root, is idempotent, updates and remo
 });
 
 test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, and undoes a CLAUDE.md that held only the block", () => {
-  const root = fs.realpathSync(scratch());
+  const root = realScratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const [agents, claude] = ["AGENTS.md", "CLAUDE.md"].map((f) => path.join(root, f));
   fs.writeFileSync(agents, RULES);
@@ -900,7 +918,7 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
 });
 
 test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", () => {
-  const home = fs.realpathSync(scratch());
+  const home = realScratch();
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine] = [
     path.join(root, "AGENTS.md"),
@@ -925,7 +943,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
 });
 
 test("loom-setup writes nothing where no code index answers, and still removes there", () => {
-  const root = fs.realpathSync(scratch());
+  const root = realScratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
   const home = scratch();
@@ -1001,7 +1019,7 @@ test("loom-setup under auto writes the pointers block where the last lookup foun
 });
 
 test("loom-setup writes the block for the prompt's pointers as the last session saved them, else as the environment says", () => {
-  const root = fs.realpathSync(scratch());
+  const root = realScratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
   const written = () => fs.readFileSync(file, "utf8");
@@ -1044,7 +1062,7 @@ test("the integration page shows both blocks setup writes", () => {
 });
 
 test("loom-setup under the Codex plugin writes AGENTS.md", () => {
-  const root = fs.realpathSync(scratch());
+  const root = realScratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const script = fileURLToPath(new URL("../../codex-plugin/bin/loom-setup.mjs", import.meta.url));
   const home = scratch();

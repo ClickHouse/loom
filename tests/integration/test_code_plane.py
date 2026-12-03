@@ -659,6 +659,58 @@ async def test_edit_context_batches_definitions_and_their_tests(code_env, monkey
         await handle_code_edit_context(query.model_copy(update={"name": names[0]}))
 
 
+async def test_edit_context_batch_places_a_method_two_classes_define(code_env, monkeypatch) -> None:
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = (
+        b"class Reader:\n    def load(self):\n        return 'reader'\n\n\n"
+        b"def open_reader():\n    return Reader()\n"
+    )
+    cache = b"class Cache:\n    def load(self):\n        return 'cache'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    await _ingest(repo, org, ns, source=cache, path="lib/cache.py")
+    query = CodeEditContextInput(
+        org=org, namespace=ns, names=["load", "open_reader"], include_lessons=False
+    )
+
+    placed = await handle_code_edit_context(query)
+    assert [unit.symbol for unit in placed.definitions] == [
+        "pkg.io.reader::Reader::load",
+        "pkg.io.reader::open_reader",
+    ]
+    assert placed.definitions[0].body.strip() == "def load(self):\n        return 'reader'"
+    load = placed.edit_targets[0]
+    assert (load.status, load.definition_indices, load.picked_by) == ("resolved", [0], "same_file")
+    assert load.candidates == [
+        {"path": "lib/cache.py", "qualified_name": "lib.cache::Cache::load", "start_line": 2}
+    ]
+    assert "picked_by" not in placed.edit_targets[1].model_dump()
+
+    (other,) = load.candidates
+    asked = await handle_code_edit_context(
+        query.model_copy(update={"names": [f"{other['path']}:{other['start_line']}"]})
+    )
+    assert asked.definitions[0].body.strip() == "def load(self):\n        return 'cache'"
+
+    for unplaced in (
+        query.model_copy(update={"names": ["load"]}),
+        query.model_copy(update={"names": [], "name": "load"}),
+    ):
+        every = await handle_code_edit_context(unplaced)
+        assert {unit.symbol for unit in every.definitions} == {
+            "pkg.io.reader::Reader::load",
+            "lib.cache::Cache::load",
+        }
+        assert not every.candidates
+        assert all(not target.candidates for target in every.edit_targets)
+
+
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     code_env, monkeypatch
 ) -> None:
@@ -1013,6 +1065,157 @@ async def test_gate_names_the_test_file_named_after_the_edited_module(
     ]
     assert out.tests[0]["evidence"] == "named after src/sample.py"
     assert (out.tests_total, out.tests_unnamed, out.unlinked) == (2, 0, [])
+
+
+_AT_FILES = {
+    "src/sample.py": b"def value():\n    return 7\n",
+    "tests/test_views.py": b"from src.sample import value\n\ndef test_page():\n"
+    b"    assert value() == 7\n",
+}
+# The regression test a later fix added: the head holds it, the older commit does not.
+_AT_LATER = {
+    "tests/test_later.py": b"from src.sample import value\n\ndef test_regression():\n"
+    b"    assert value() == 7\n"
+}
+
+
+def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str]:
+    """(old, head): a repository whose head adds `_AT_LATER` to `first`, served as the
+    namespace's mirror."""
+    import subprocess
+
+    from server.code.app import at_commit
+    from server.code.app.index import mirrors
+    from tests.unit.code_fixtures import repo_config
+
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wt = tmp_path / "w"
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(wt), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    wt.mkdir()
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    commits = []
+    for batch in (first, _AT_LATER):
+        for path, source in batch.items():
+            (wt / path).parent.mkdir(parents=True, exist_ok=True)
+            (wt / path).write_bytes(source)
+        git("add", ".")
+        git("commit", "-q", "-m", "x")
+        commits.append(git("rev-parse", "HEAD"))
+
+    entry = repo_config(git_dir=str(wt / ".git"), git_remote="https://github.com/o/r.git")
+
+    async def served(cfg, *, op="", head=""):
+        assert head == commits[1], head  # the indexed head: what a mirror lacking it fetches
+        return cfg.git_dir, ""
+
+    monkeypatch.setattr(mirrors, "history_dir", served)
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: entry)
+    return commits[0], commits[1]
+
+
+async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """The index holds the head's rows, where a later fix's test calls the edited function
+    too. At the older commit the mirror does not hold that test's file, so the gate leaves
+    it out and says the links are the head's. A test map row a coverage run wrote, for a
+    file both commits hold, counts at the head and not at the older commit."""
+    from server.code.api.models_testing import CodeTestGateInput
+    from server.code.app.symbol.gate import handle_code_test_gate
+    from server.code.store.index.rows import build_row
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    measured = "tests/test_measured.py"  # in both commits; only the coverage row links it
+    first = {**_AT_FILES, measured: b"def test_nothing():\n    pass\n"}
+    old, head = _two_commit_mirror(monkeypatch, tmp_path, first)
+    for path, source in {**_AT_FILES, **_AT_LATER}.items():
+        await _ingest(repo, org, ns, source=source, sha=head, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    row = build_row(
+        "code_test_map",
+        org=org,
+        namespace=ns,
+        src_path="src/sample.py",
+        method="coverage",
+        test_path=measured,
+        confidence=0.9,
+        evidence="{}",
+    )
+    await repo.insert_rows("code_test_map", [row])
+
+    now = await handle_code_test_gate(
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"])
+    )
+    assert [(t["test_path"], t["why"]) for t in now.tests] == [
+        ("tests/test_later.py", "static_call"),
+        ("tests/test_views.py", "static_call"),
+        (measured, "test_map"),
+    ]
+    out = await handle_code_test_gate(
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"], at_commit=old)
+    )
+    # the mirror holds `measured` at the commit: the read itself leaves the row out
+    assert [(t["test_path"], t["why"]) for t in out.tests] == [
+        ("tests/test_views.py", "static_call")
+    ]
+    assert "changed_since_at" not in out.tests[0]
+    assert out.at_commit == {"sha": old, "head": head, "dropped": 1}
+    assert "head_links" in out.causes and out.epistemic == "lower_bound"
+
+
+async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """Both test files carry the asked facet in the head's rows; at the older commit the
+    later one is left out and `total` counts the one the commit held."""
+    from server.code.api.models_testing import CodeTestsForInput
+    from server.code.app.coverage import handle_code_tests_for
+    from server.code.store.index import build_row
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    rows = [
+        build_row(
+            "code_test_facets",
+            org=org,
+            namespace=ns,
+            facet_kind="setting",
+            name="dialect",
+            path=path,
+            ordinal=1,
+            line=3,
+            indexed_commit=head,
+        )
+        for path in ("tests/test_later.py", "tests/test_views.py")
+    ]
+    await repo.insert_rows("code_test_facets", rows)
+    await repo.set_state(org, ns, "git_head", head)
+    asked = [{"kind": "setting", "name": "dialect"}]
+
+    now = await handle_code_tests_for(CodeTestsForInput(org=org, namespace=ns, facets=asked))
+    assert [t["path"] for t in now.tests] == ["tests/test_later.py", "tests/test_views.py"]
+    out = await handle_code_tests_for(
+        CodeTestsForInput(org=org, namespace=ns, facets=asked, at_commit=old)
+    )
+    assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
+    assert "changed_since_at" not in out.tests[0]
+    assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
 
 
 @pytest.mark.parametrize(

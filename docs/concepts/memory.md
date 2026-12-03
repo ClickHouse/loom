@@ -358,7 +358,43 @@ row that does not fit is left out whole while the rows after it still get their 
 and a closing `- … <n> more` line, which counts against the budget too, says how many
 were left out and how to list them. The header and the removal footer are always
 printed, and the `… more` line whenever a row is left out, so a budget smaller than those
-can be exceeded.
+can be exceeded. The answer also names the rows the block prints, each with its line
+(`printed`): a reader that keeps what a session was already given, as the coding plugins
+do, takes a line the session holds out and adds no block that holds nothing new. A team
+row, a decision and a constraint are marked `binding`, and the reader leaves those in
+under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
+
+A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
+in the present tense, and what was changed after it, in its "Fixed in" clause. When the
+cut at 220 characters falls before the end of that clause, the line opens with a lead and
+the record's text follows it inside the same 220 characters, so the cause does not read
+as a defect the file still has. A record whose line holds the clause, one that opens
+with "Fixed in", and a row tagged `fix-record` whose text, read whole, has no such clause
+print as stored. The lead is one of three:
+
+- `fixed earlier in Reader.load_rows (lines 12-40); before the fix: ` when the record is
+  linked to a definition that its "Fixed in" clause names and the index finds it in the
+  file (state `fresh`, `moved` or `changed`). The names of the clause are held back
+  from linking until the indexed repository shows the record's change, each under the
+  spelling the clause gives it, so this lead is for a record whose text spells them no
+  other way. A definition that only the cause names is never in the lead. It names up
+  to two definitions, in the file's order, each by its name in the file and its lines
+  as indexed, and without their lines when the lines would take it to 90 characters.
+- `fix recorded in commit 0123456789ab, not seen in the file as indexed; before the fix: `
+  when that comparison finds no such link: the change has not reached the indexed
+  repository, or it is in another file.
+- `fix recorded in commit 0123456789ab; before the fix: ` when there is nothing to
+  compare, whatever the record is linked to. Either the part of the row the block read
+  (600 bytes of a row that is no decision or constraint) does not hold the clause to its
+  end, so the block does not know the names; or the record's text names a definition of
+  the clause by another spelling too (`load_rows` beside `Reader.load_rows`), and that
+  spelling is linked whether or not the change is there.
+
+The last two give the first twelve characters of the commit the record names, and
+`fix recorded` alone for a record that names none. Whether the caller's checkout holds
+that commit is the
+[second comparison](../features/memory/extraction.md#facts-the-sessions-change-ended)
+only the caller can make.
 
 Decisions and constraints share one ceiling, `memory_for_file_whole_tokens` (1,500
 tokens, about 6,000 characters), so a file governed by dozens of them cannot flood the
@@ -680,7 +716,12 @@ The links are read where the code is:
   another path or symbol says where (each hit lists those links as `code_moved`);
   `context.pack` decision lines carry the same note, and its memory lines a
   `code_state=<state>` label (`<state>@<commit>` when a commit put it there) with
-  `(code moved: …)` ahead of the text.
+  `(code moved: …)` ahead of the text. A `memory.for_file` line and a `context.pack`
+  memory line show no state, commit or day for a `fresh` link, which asks nothing of the
+  reader: on those two reads a line with no state is of a memory whose code is as it was
+  written against, or of one that names no code. A row of a review brief's `rationale`
+  carries the `memory.for_file` line, so its `line` shows no state for a `fresh` link
+  either; its `code_state` field holds the state of every row.
 - `memory.get` returns the links as `code` (each with its lines, any `suggestion`, and
   `was_path` and `was_symbol` when the code moved); `memory.search` hits
   read from a memory's own row carry its worst link as `code_state` and, when that is
@@ -695,8 +736,9 @@ The links are read where the code is:
   another path or symbol.
 - Each of those reads says of a memory that names code which state it is in, the commit
   its link was anchored at (`code_rev` on a search hit, `rev` on a line or a lesson) and
-  a day, under a label that says which day it is. `first_written` is the day of the
-  memory's first write: a `memory.for_file` line, a lesson (the field `first_written`)
+  a day, under a label that says which day it is (a `memory.for_file` line and a
+  `context.pack` memory line only for a link that is not `fresh`). `first_written` is
+  the day of the memory's first write: a `memory.for_file` line, a lesson (the field `first_written`)
   and a startup recall line print it, and no later write moves it. `written` is the day
   the text served was written: a line of a search hit prints it from the hit's
   `created_at`, the search document's, which a write of the text (`memory.set`,
@@ -719,7 +761,10 @@ The links are read where the code is:
   `loom_search`'s plain lines, the line after the header of a `memory.for_file`
   block, and the `note` of a review brief's `rationale` section, whose rows carry the
   `memory.for_file` line. A block takes the sentence's room from the budget of the row
-  that prints with it, so a row left out takes its part of the sentence with it.
+  that prints with it, so a row left out takes its part of the sentence with it. A
+  `memory.for_file` block and a `context.pack` memory block whose lines show no state
+  print no sentence. A review brief's `note` explains the `code_state` field of its
+  rows, so a section whose rows are all `fresh` keeps it.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

@@ -10,11 +10,15 @@ import { redactHead, redactSecrets } from "./loom-client.mjs";
 
 export const MIN_PROMPT_CHARS = 12;
 
-/** Skip short prompts ("yes", "continue", "/compact") and slash commands. */
+// What a host opens a turn with that it writes itself, when a command it ran in the
+// background ends: nobody asked anything, and its words name scripts, not the task.
+const HOST_NOTICE = "<task-notification>";
+
+/** Skip short prompts ("yes", "continue", "/compact"), slash commands and a host's own notice. */
 export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const p = String(prompt || "").trim();
   if (p.length < minChars) return false;
-  if (p.startsWith("/")) return false;
+  if (p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
@@ -42,7 +46,8 @@ export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
   const p = String(prompt || "").trim();
   const query = searchQuery(p);
-  return p.length >= MIN_PROMPT_CHARS && !p.startsWith("/") && !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
+  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
 const MEMORY_QUERY_RES = [
@@ -158,25 +163,70 @@ const CARD_REQUEST_RE =
  *  code the request is about. A card's lead-in and other fields are not
  *  searched either: a file name there stops the index ranking definitions
  *  ahead of a file's other chunks, a word like `manual` reads as asking for
- *  documentation, and an id or a commit hash takes a search term. */
+ *  documentation, and an id or a commit hash takes a search term. The
+ *  headings of a filled-in form are not searched (`withoutFormLines`), unless
+ *  what they leave is no request: under MIN_PROMPT_CHARS, or one word. */
 export function searchQuery(prompt) {
-  const q = oneLine(requestText(prompt));
+  const body = requestBody(prompt);
+  const asked = oneLine(withoutInstructions(withoutFormLines(body)));
+  const q = asked.length >= MIN_PROMPT_CHARS && asked.includes(" ") ? asked : oneLine(withoutInstructions(body));
   return q.length >= MIN_PROMPT_CHARS ? q : String(prompt || "").trim();
 }
 
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 
 /** The request of `searchQuery` as it is written: the same sentences, each
- *  with the whitespace that follows it, so the text keeps its lines. */
+ *  with the whitespace that follows it, so the text keeps its lines, and a
+ *  form's headings with them. */
 function requestText(prompt) {
+  return withoutInstructions(requestBody(prompt));
+}
+
+/** The request inside a prompt: a wrapper block's text or a card's request
+ *  field, when it is long enough to be one, else the prompt. */
+function requestBody(prompt) {
   const p = String(prompt || "");
   const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
-  const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
+  return long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
+}
+
+/** `body` without the sentences that only instruct the agent, trimmed. */
+function withoutInstructions(body) {
   const parts = body.split(/((?<=[.!?])\s+|\n{2,})/);
   let kept = "";
   for (let at = 0; at < parts.length; at += 2)
     if (!INSTRUCTION_RE.test(parts[at])) kept += parts[at] + (parts[at + 1] ?? "");
   return kept.trim();
+}
+
+// A Markdown heading line (`#` to `######`, then text), a form field left empty, and
+// the line that opens or closes a fenced block.
+const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/;
+const EMPTY_FIELD_RE = /^[ \t]*_No response_[ \t\r]*$/;
+const FENCE_RE = /^[ \t]{0,3}(```|~~~)/;
+// A text with this many heading lines is a filled-in form: a tracker's issue form
+// puts one above every field.
+const FORM_MIN_HEADINGS = 3;
+
+/** `text` without the heading lines of a filled-in form and the fields left
+ *  empty. A repository keeps the same headings in its issue template and in
+ *  the code that writes a report for one, and the search ranks those first.
+ *  A `#` line inside a fenced block is a comment of the code pasted there
+ *  and stays, as does all of a text with fewer headings. */
+function withoutFormLines(text) {
+  const kept = [];
+  let headings = 0;
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = FENCE_RE.exec(line)?.[1];
+    if (mark && (!fence || mark === fence)) fence = fence ? "" : mark;
+    else if (!fence && HEADING_LINE_RE.test(line)) {
+      headings += 1;
+      continue;
+    } else if (!fence && EMPTY_FIELD_RE.test(line)) continue;
+    kept.push(line);
+  }
+  return headings >= FORM_MIN_HEADINGS ? kept.join("\n") : text;
 }
 
 // The most of a request sent beside the query: the server reads no more of one.
@@ -342,12 +392,13 @@ export function accept(res, minConfidence = null) {
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
-// The hook's own reading of a test path: a test, tests, __tests__, spec or
-// specs directory, or a test-named file in any language. The index's ranking
-// demotes test directories and C++ test files only, and examples, fuzzers and
-// benchmarks with them.
+// The hook's own reading of a test path: a test, tests, __tests__, spec, specs
+// or test data (`test-data`, `testdata`, `test_data`) directory, or a
+// test-named file in any language. The index's ranking demotes test
+// directories and C++ test files only, and examples, fuzzers and benchmarks
+// with them.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a
 // README by its name, and a text file of a documentation directory that is
 // not a build file. `changelog`, `release notes` and `readme` name one in any
@@ -362,12 +413,16 @@ const DOCUMENT_RES = [
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
 // Other files a fix is not made in: a Python migration file named by its
-// number, and at the top of a repository its `extern` and `release`
-// directories and its packaging scripts. A framework's migration code
-// (`migrations/state.py`) and a migration written by hand in SQL or another
-// language are source. Generated and vendored files need no rule here: the
-// indexer's denylist keeps them out of the index.
-const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
+// number, a C or C++ file of a library directory under an `external`
+// directory at any depth, and at the top of a repository its `extern` and
+// `release` directories, its packaging scripts and `pyproject.toml`. A
+// framework's migration code (`migrations/state.py`), a migration written by
+// hand in SQL or another language and any other file under an `external`
+// directory (`src/external/billing/client.py`) are source.
+const NOT_SOURCE_RES = [
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py|external\/[^/]+\/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$/,
+  /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
+];
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on

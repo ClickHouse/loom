@@ -117,18 +117,55 @@ function cardRequest(prompt: string): string | null {
   return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
 }
 
+// A Markdown heading line (`#` to `######`, then text), a form field left empty, and the
+// line that opens or closes a fenced block.
+const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/;
+const EMPTY_FIELD_RE = /^[ \t]*_No response_[ \t\r]*$/;
+const FENCE_RE = /^[ \t]{0,3}(```|~~~)/;
+// A text with this many heading lines is a filled-in form: a tracker's issue form puts
+// one above every field.
+const FORM_MIN_HEADINGS = 3;
+
+/** `text` without the heading lines of a filled-in form and the fields left empty. A
+ *  repository keeps the same headings in its issue template and in the code that writes
+ *  a report for one, and the search ranks those first. A `#` line inside a fenced block
+ *  is a comment of the code pasted there and stays, as does all of a text with fewer
+ *  headings. */
+function withoutFormLines(text: string): string {
+  const kept: string[] = [];
+  let headings = 0;
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = FENCE_RE.exec(line)?.[1];
+    if (mark && (!fence || mark === fence)) fence = fence ? "" : mark;
+    else if (!fence && HEADING_LINE_RE.test(line)) {
+      headings += 1;
+      continue;
+    } else if (!fence && EMPTY_FIELD_RE.test(line)) continue;
+    kept.push(line);
+  }
+  return headings >= FORM_MIN_HEADINGS ? kept.join("\n") : text;
+}
+
+/** `body` without the sentences that only instruct the agent, as one line. */
+function oneLine(body: string): string {
+  const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
+  return kept.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /**
  * The text the index is searched with: the request inside a wrapper block
  * (`<issue>…</issue>`), or the value of the request field of a card of labelled lines,
  * when there is one, without the sentences that only instruct the agent (how to work,
  * how to format the answer). Their words match CI scripts and tests, not the code the
- * request is about.
+ * request is about. The headings of a filled-in form are not searched, unless what they
+ * leave is no request: under MIN_PROMPT_CHARS, or one word.
  */
 export function searchQuery(prompt: string): string {
   const long = (text: string | null) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
   const body = long(wrappedBlock(prompt)) ?? long(cardRequest(prompt)) ?? prompt;
-  const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
-  const query = kept.join(" ").replace(/\s+/g, " ").trim();
+  const asked = oneLine(withoutFormLines(body));
+  const query = asked.length >= MIN_PROMPT_CHARS && asked.includes(" ") ? asked : oneLine(body);
   return query.length >= MIN_PROMPT_CHARS ? query : prompt.trim();
 }
 
@@ -167,13 +204,17 @@ const MEMORY_RES = [
   /^what (?:is|are) (?:my|our) (?:(?:saved|recorded) )?(?:decisions?|memor(?:y|ies)|preferences?|conventions?|lessons?)\b/i,
 ];
 
+// What a host opens a turn with that it writes itself, when a command it ran in the
+// background ends: nobody asked anything.
+const HOST_NOTICE = "<task-notification>";
+
 /** Whether the hook answers `prompt` with a pointer search. Not a short prompt, a slash
- *  command, thanks, a task over supplied text only, a literal search, a task about
- *  uncommitted work, a question about history or saved memory, or a question about one
- *  named definition. */
+ *  command, a host's notice that a background task ended, thanks, a task over supplied
+ *  text only, a literal search, a task about uncommitted work, a question about history
+ *  or saved memory, or a question about one named definition. */
 function isSearched(prompt: string): boolean {
   const trimmed = prompt.trim();
-  if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/")) return false;
+  if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/") || trimmed.startsWith(HOST_NOTICE)) return false;
   const asked = searchQuery(trimmed);
   if (NOT_SEARCHED_RES.some((pattern) => pattern.test(asked))) return false;
   const query = searchQuery(prompt).slice(0, QUERY_MAX_CHARS);
@@ -281,9 +322,10 @@ export function searchRequest(
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
-// A test path: a test, tests, __tests__, spec or specs directory, or a test-named file.
+// A test path: a test, tests, __tests__, spec, specs or test data directory, or a
+// test-named file.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a README by
 // its name, and a text file of a documentation directory that is not a build file.
 const DOCUMENT_RES = [
@@ -292,9 +334,14 @@ const DOCUMENT_RES = [
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
-// Other files a fix is not made in: a Python migration file named by its number, and at
-// the top of a repository its `extern` and `release` directories and packaging scripts.
-const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
+// Other files a fix is not made in: a Python migration file named by its number, a C or
+// C++ file of a library directory under an `external` directory at any depth, and at the
+// top of a repository its `extern` and `release` directories, packaging scripts and
+// `pyproject.toml`.
+const NOT_SOURCE_RES = [
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py|external\/[^/]+\/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$/,
+  /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
+];
 // The index ranks tests, or documents, first for a query that holds one of these words,
 // so the ones it ranked are there on purpose
 // (integrations/claude-code-plugin/tests/fixtures/search-intent.json).

@@ -41,7 +41,8 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
-    # terms (code_search_query_max_tokens) whatever its length.
+    # terms (code_search_query_max_tokens) whatever its length, read from its prose,
+    # without the code it pastes, where the deployment sets code_search_report_prose.
     query: str = Field(
         min_length=1,
         description="Issue, task, behavior question or identifier to locate in indexed code.",
@@ -51,7 +52,9 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # report the caller cut to search with). The definitions the text names are read
     # from it and not from `query`: the frames of a pasted Python traceback, which
     # prints its innermost frame last, and the names spelled as code. Every other leg
-    # reads `query`. Clipped like `query`; "" = the query is the whole text.
+    # reads `query`, or under code_search_report_prose the prose of this text for a
+    # long report: its line breaks tell its code from its prose. Clipped like `query`;
+    # "" = the query is the whole text.
     report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 
     @field_validator("query", "report", mode="before")
@@ -352,18 +355,16 @@ class CodeSearchOutput(_LessonsOut):
 class CodeAskInput(_CodeIdentity):
     # The question to answer about the indexed code (grounded on a code.search of it).
     question: str = Field(min_length=1, max_length=2000)
-    # False = retrieval-only (agent synthesizes); True = grounded server-side
-    # answer with citations, memoized across agents and invalidated when any
-    # cited file changes at merge.
+    # True = a grounded server-side answer with citations, reused from the
+    # answer cache while its entry is valid; False = no fresh synthesis (add
+    # no_cache=True to exclude cached answers).
     synthesize: bool = True
     # Reranker for the retrieval: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" /
     # "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL).
     rerank: RerankName = ""
-    # Skip the cache lookup and synthesize fresh (the fresh answer still
-    # refreshes the cache entry). For eval and for agents that suspect a
-    # stale answer. Also skips the exact-prompt cache of the pre-synthesis
-    # LLM calls.
+    # Skip answer and pre-synthesis prompt-cache lookups without disabling writes
+    # to the answer cache for eligible results.
     no_cache: bool = False
     # Retrieval context handed to synthesis, in tokens. None = the
     # deployment default (settings.code_ask_token_budget).
@@ -371,7 +372,8 @@ class CodeAskInput(_CodeIdentity):
 
 
 class CodeAskOutput(BaseModel):
-    # The grounded answer text; "" on an abstain or when synthesize=false.
+    # The grounded answer text; empty on abstention or on an uncached retrieval-only or
+    # over-cap call.
     answer: str = ""
     # True when retrieval or provider limits prevent a complete response.
     partial: bool = False
@@ -382,10 +384,11 @@ class CodeAskOutput(BaseModel):
     # Synthesis self-assessment, not verified correctness; empty on cached answers.
     coverage: Literal["", "full", "partial", "none"] = ""
     # The units the answer used (or was shown when none is cited): {path, start_line,
-    # end_line, symbol, unit_id} each; the retrieved units when synthesize=false.
+    # end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized.
     citations: list[dict[str, Any]] = Field(default_factory=list)
-    # cached = served from the answer cache | synthesized = answered now (or retrieval-only
-    # when synthesize=false) | abstained = no grounded answer (`abstain_reason` says why).
+    # cached = served from the answer cache | synthesized = answered now, or with no answer
+    # when synthesize=false or the namespace is over its cost cap | abstained = no grounded
+    # answer (`abstain_reason` says why).
     source: Literal["cached", "synthesized", "abstained"]
     # Cosine between this question and the served cached question; 0.0 unless source=cached.
     cache_similarity: float = 0.0

@@ -408,17 +408,32 @@ paths it leaves out, and why, are in the workflow's header.
 weekly and on demand. It publishes the score the README badge shows and adds the findings
 to code scanning; it does not run on pull requests and blocks no merge.
 
-`.github/workflows/docs-site.yml` builds the documentation site with `mkdocs build --strict`
-on pull requests into `main` that touch `docs/`, `mkdocs.yml`, `llms.txt`,
-`llms-install.md`, `scripts/docs_site/`, `scripts/codegen/page_summary.py` or the workflow
-itself, and on every push to `main`, so a broken link or anchor fails the
-`docs site / build` check. It publishes the site to GitHub Pages from `main` only while the
-repository variable `DOCS_SITE_ENABLED` is `true`.
+`npm --prefix docs run build` builds the documentation site from the
+`docs/` package. The deployment configuration publishes the result at
+`https://loom.clickhouse.com/docs/`.
 
 Retarget a stacked pull request to `main` or a `release/X.Y` line before pushing its next
 real change or required rebase. Editing the base alone does not trigger the default
 `pull_request` activities: `opened`, `synchronize` or `reopened`. A merge conflict prevents
 those PR checks from starting. Inspect mergeability when no checks follow a push.
+
+## SDK transport properties
+
+The TypeScript SDK suite includes `sdk/typescript/src/transport.property.test.ts`, which
+uses `fast-check` to exercise the transport's origin binding, credential handling and
+request-ID header boundary through public requests. The suite runs a fixed number of trials
+per property (set in the test file), bounds generated strings and uses mocked fetch and
+token providers. A failure is shrunk to a minimal counterexample, and its seed and path
+replay it (below). It needs no server, live credential or network access. Run it with:
+
+```bash
+npm --prefix sdk/typescript test -- src/transport.property.test.ts
+```
+
+The default seed is fixed for reproducible CI. Set `LOOM_FUZZ_SEED` to explore another seed.
+On a failure, copy the reported seed and shrink path into `LOOM_FUZZ_SEED` and
+`LOOM_FUZZ_PATH`, then select that property with Vitest's `-t` option to replay its
+counterexample.
 
 ## Related
 

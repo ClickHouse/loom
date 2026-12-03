@@ -686,9 +686,9 @@ class NamespaceRestoreInput(BaseModel):
     """
 
     org: str
-    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's name
-    # (`acl-` and 24 hex digits); created (with the caller as admin) when absent, and
-    # reactivated when soft-deleted.
+    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's or code
+    # store's name (`acl-` or `crs-` and 24 hex digits); created (with the caller as admin)
+    # when absent, and reactivated when soft-deleted.
     target_namespace: str
     # A `namespace.snapshot` output, unchanged.
     payload: NamespaceSnapshotOutput

@@ -430,7 +430,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "files each process ingests at once (default: 4)",
            "metavar": null
           },
           {
@@ -439,13 +439,13 @@
            ],
            "dest": "workers",
            "action": "_StoreAction",
-           "default": 1,
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": "server.cli.ops:_positive_int",
            "required": false,
-           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process)",
+           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process; default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free memory and from the number of files, for a run that runs the edge pass anyway)",
            "metavar": null
           },
           {
@@ -475,7 +475,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "skip the implied second pass of a first full backfill",
+           "help": "skip the implied second pass of a first full backfill; the run then stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. A pass owed by batches written side by side, in this run or an earlier one whose count was sized or set, cannot be declined",
            "metavar": null
           },
           {
@@ -666,7 +666,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most distinct chunk commits checked (default: 1000); past it the stale count is a lower bound",
            "metavar": null
           },
           {
@@ -681,7 +681,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "check the clone's current tip without fetching upstream",
            "metavar": null
           },
           {
@@ -1345,7 +1345,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "read traffic from the last N days (default: 90)",
            "metavar": null
           },
           {
@@ -1454,7 +1454,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "how many months back to fetch merged PRs (default: the code_pr_backfill_months setting)",
            "metavar": null
           },
           {
@@ -1469,7 +1469,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it",
            "metavar": null
           }
          ]
@@ -1564,7 +1564,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "repack PRs merged in the last N days (default: 60)",
            "metavar": null
           },
           {
@@ -1579,7 +1579,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most PRs to repack (default: 400)",
            "metavar": null
           },
           {
@@ -1594,7 +1594,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print each pack's symbol and token counts and write nothing",
            "metavar": null
           }
          ]
@@ -1691,7 +1691,7 @@
            "nargs": null,
            "type": "builtins:float",
            "required": false,
-           "help": null,
+           "help": "percent of files, ranked by PageRank, whose chunks are described (default: 20)",
            "metavar": null
           },
           {
@@ -1751,7 +1751,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "limit on concurrent file reads and, separately, on concurrent chunk descriptions (default: 8)",
            "metavar": null
           }
          ]
@@ -2993,7 +2993,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "fewest merged PRs a file pair must have changed together in (default: 4)",
            "metavar": null
           },
           {
@@ -3008,7 +3008,7 @@
            "nargs": null,
            "type": "builtins:float",
            "required": false,
-           "help": null,
+           "help": "lowest confidence a pair needs: PRs that changed both files / PRs that changed the source file (default: 0.5)",
            "metavar": null
           },
           {
@@ -3023,7 +3023,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most co-changing files listed per source file (default: 6)",
            "metavar": null
           },
           {
@@ -3068,7 +3068,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print the pairs as JSON instead of markdown",
            "metavar": null
           }
          ]
@@ -3323,7 +3323,7 @@
         },
         {
          "dest": "backfill-prs",
-         "help": "Merged-PR history from GitHub.",
+         "help": "Merged-PR history from GitHub or a Forgejo host.",
          "metavar": "backfill-prs"
         },
         {
@@ -3338,7 +3338,7 @@
         },
         {
          "dest": "answers-purge",
-         "help": "Tombstone cached code.ask answers (after a synthesis-model upgrade, stale weaker-model answers would otherwise be served forever — the cache only self-invalidates on cited-file change). Dry run by default (counts and samples the matches); --apply tombstones.",
+         "help": "Tombstone stored code.ask answers. Dry run by default (counts and samples the matches); --apply tombstones.",
          "metavar": "answers-purge"
         },
         {
@@ -3368,7 +3368,7 @@
         },
         {
          "dest": "warm",
-         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: hits are free.",
+         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: a hit skips synthesis.",
          "metavar": "warm"
         },
         {
@@ -3540,7 +3540,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "The org of the namespace holding the document",
            "metavar": null
           },
           {
@@ -3797,7 +3797,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "The org of the namespace the sources live in",
            "metavar": null
           },
           {
@@ -3992,7 +3992,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": null,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
                "metavar": null
               },
               {
@@ -4108,7 +4108,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": null,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
                "metavar": null
               },
               {
@@ -4138,7 +4138,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": null,
+               "help": "The source's name in the namespace",
                "metavar": null
               },
               {
@@ -4328,7 +4328,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": null,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
                "metavar": null
               },
               {
@@ -4358,7 +4358,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": null,
+               "help": "The source's name in the namespace",
                "metavar": null
               },
               {
@@ -4650,7 +4650,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
        "metavar": null
       },
       {
@@ -4695,7 +4695,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to export, or to import into",
        "metavar": null
       },
       {
@@ -4770,7 +4770,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Read the namespace and list the files it would write; write nothing",
        "metavar": null
       },
       {
@@ -4905,7 +4905,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
        "metavar": null
       },
       {
@@ -4950,7 +4950,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to export, or to import into",
        "metavar": null
       },
       {
@@ -4980,7 +4980,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "user_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -4995,7 +4995,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "session_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -5040,7 +5040,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Lint the bundle and read the namespace, then list the rows it would write or prune; write nothing",
        "metavar": null
       },
       {
@@ -7996,7 +7996,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8011,7 +8011,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8029,7 +8029,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "GraphML (graphml, the default) or JSON-LD (jsonld)",
        "metavar": null
       },
       {
@@ -8124,7 +8124,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8139,7 +8139,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8249,7 +8249,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8264,7 +8264,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8309,7 +8309,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Dump the output model as JSON",
        "metavar": null
       }
      ]
@@ -8388,7 +8388,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Port to bind (default: LOOM_BIND_PORT, 7777)",
        "metavar": null
       },
       {
@@ -8403,7 +8403,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "uvicorn's log level",
        "metavar": null
       },
       {
@@ -9225,7 +9225,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9382,7 +9382,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9539,7 +9539,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9554,7 +9554,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Destination namespace for MEMORY.md profile sections and memory/contexts/*.md knowledge docs (use a dedicated one so rollback = namespace.delete).",
        "metavar": null
       },
       {
@@ -9677,7 +9677,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the claim",
        "metavar": null
       },
       {
@@ -9692,7 +9692,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace of the claim to release",
        "metavar": null
       },
       {
@@ -9783,7 +9783,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The token's subject (sub claim).",
        "metavar": null
       },
       {
@@ -9798,7 +9798,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The org the token belongs to.",
        "metavar": null
       },
       {
@@ -9834,7 +9834,7 @@
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Roles the token grants (default writer).",
        "metavar": null
       },
       {
@@ -11257,6 +11257,9 @@
         "pg_allow_role",
         "stray_orgs",
         "stray_orgs_budget",
+        "capacity",
+        "capacity_org",
+        "capacity_namespace",
         "token"
        ]
       }
@@ -11367,6 +11370,51 @@
        "type": "builtins:float",
        "required": false,
        "help": "Seconds --stray-orgs may read for, smallest tables first (default 60).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity"
+       ],
+       "dest": "capacity",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Read bounded capacity observations from the configured deployment.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity-org"
+       ],
+       "dest": "capacity_org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The single org to observe.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity-namespace"
+       ],
+       "dest": "capacity_namespace",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The single namespace to observe with --capacity-org.",
        "metavar": null
       },
       {
@@ -12538,6 +12586,327 @@
           }
          ]
         },
+        "each": {
+         "prog": "loom cell each",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.cell_each_run:_locked"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "command"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "router",
+            "credentials",
+            "state",
+            "resume"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "state",
+            "resume"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--router"
+           ],
+           "dest": "router",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Trusted public router origin",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--credentials"
+           ],
+           "dest": "credentials",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "Private automation key manifest",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--state"
+           ],
+           "dest": "state",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "Create an exclusive private outcome file",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--resume"
+           ],
+           "dest": "resume",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "Resume an existing private outcome file",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "command",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "...",
+           "type": null,
+           "required": null,
+           "help": "Supported command after --",
+           "metavar": null
+          }
+         ]
+        },
+        "automation": {
+         "prog": "loom cell automation",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.cell_automation:command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "cell",
+            "router",
+            "automation_bot",
+            "automation_thumbprint",
+            "automation_key",
+            "recovery_bot",
+            "recovery_thumbprint",
+            "recovery_key",
+            "ca_file"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--cell"
+           ],
+           "dest": "cell",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The serving or prepared later cell to provision",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--router"
+           ],
+           "dest": "router",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--automation-bot"
+           ],
+           "dest": "automation_bot",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The automation bot's exact registered name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--automation-thumbprint"
+           ],
+           "dest": "automation_thumbprint",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The automation bot's approved public key thumbprint",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--automation-key"
+           ],
+           "dest": "automation_key",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The automation bot's private key file",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--recovery-bot"
+           ],
+           "dest": "recovery_bot",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The recovery bot's exact registered name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--recovery-thumbprint"
+           ],
+           "dest": "recovery_thumbprint",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The recovery bot's approved public key thumbprint",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--recovery-key"
+           ],
+           "dest": "recovery_key",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The recovery bot's private key file",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--ca-file"
+           ],
+           "dest": "ca_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "Private file containing an explicit CA certificate bundle",
+           "metavar": null
+          }
+         ]
+        },
         "credential": {
          "prog": "loom cell credential",
          "usage": null,
@@ -13102,6 +13471,7 @@
             "host",
             "credential_sha256",
             "probe_url",
+            "upstream_url",
             "wait",
             "router"
            ]
@@ -13183,6 +13553,21 @@
            "type": null,
            "required": false,
            "help": "A later cell's probe listener address (not the first's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--upstream-url"
+           ],
+           "dest": "upstream_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "A later cell's internal main-port origin (with --probe-url)",
            "metavar": null
           },
           {
@@ -13438,6 +13823,99 @@
           }
          ]
         },
+        "restore": {
+         "prog": "loom cell restore",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.cell_restore:cmd_restore"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "cell",
+            "router",
+            "wait"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--cell"
+           ],
+           "dest": "cell",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "This cell's name (LOOM_CELL)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--router"
+           ],
+           "dest": "router",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--wait"
+           ],
+           "dest": "wait",
+           "action": "_StoreAction",
+           "default": 300,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:float",
+           "required": false,
+           "help": "Total repair deadline in seconds (default: 300)",
+           "metavar": null
+          }
+         ]
+        },
         "update": {
          "prog": "loom cell update",
          "usage": null,
@@ -13624,6 +14102,8 @@
        },
        "aliases_of": {
         "scim-token": "loom cell scim-token",
+        "each": "loom cell each",
+        "automation": "loom cell automation",
         "credential": "loom cell credential",
         "limit": "loom cell limit",
         "which": "loom cell which",
@@ -13631,6 +14111,7 @@
         "place": "loom cell place",
         "prepare": "loom cell prepare",
         "attach": "loom cell attach",
+        "restore": "loom cell restore",
         "update": "loom cell update"
        },
        "choices_help": [
@@ -13638,6 +14119,16 @@
          "dest": "scim-token",
          "help": "Generate a cell's SCIM token offline.",
          "metavar": "scim-token"
+        },
+        {
+         "dest": "each",
+         "help": "Run a supported admin command in every cell.",
+         "metavar": "each"
+        },
+        {
+         "dest": "automation",
+         "help": "Prove and register distinct automation and recovery bot keys.",
+         "metavar": "automation"
         },
         {
          "dest": "credential",
@@ -13673,6 +14164,11 @@
          "dest": "attach",
          "help": "Attach the prepared first cell: place its orgs, serve.",
          "metavar": "attach"
+        },
+        {
+         "dest": "restore",
+         "help": "Repair a stopped cell's metadata before reconciliation.",
+         "metavar": "restore"
         },
         {
          "dest": "update",
@@ -13896,7 +14392,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
        "metavar": null
       },
       {
@@ -14031,7 +14527,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
        "metavar": null
       },
       {
@@ -14199,7 +14695,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14214,7 +14710,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14229,7 +14725,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14244,7 +14740,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse host of the record",
            "metavar": null
           },
           {
@@ -14259,7 +14755,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "ClickHouse port of the record (default 8443)",
            "metavar": null
           },
           {
@@ -14274,7 +14770,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Dedicated database of the record",
            "metavar": null
           },
           {
@@ -14321,6 +14817,7 @@
             "writer_password_env",
             "source",
             "repo",
+            "provider",
             "token_env",
             "read_only_token",
             "max_pages"
@@ -14357,7 +14854,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14372,7 +14869,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14387,7 +14884,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14402,7 +14899,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -14417,7 +14914,25 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "A repository in the source's allowlist",
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--provider"
+           ],
+           "dest": "provider",
+           "action": "_StoreAction",
+           "default": "github",
+           "const": null,
+           "choices": [
+            "github",
+            "linear"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Where the repository's issues come from; sync reads it from the record",
            "metavar": null
           },
           {
@@ -14426,13 +14941,13 @@
            ],
            "dest": "token_env",
            "action": "_StoreAction",
-           "default": "LOOM_TRACKER_FEED_GITHUB_TOKEN",
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY",
            "metavar": null
           },
           {
@@ -14447,7 +14962,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Attest the token has only read permissions",
+           "help": "Attest the token or API key has only read permissions",
            "metavar": null
           },
           {
@@ -14527,7 +15042,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14542,7 +15057,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14557,7 +15072,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14572,7 +15087,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -14587,7 +15102,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "A repository in the source's allowlist",
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
            "metavar": null
           }
          ]
@@ -14598,7 +15113,23 @@
         "configure": "loom tracker-feed configure",
         "sync": "loom tracker-feed sync"
        },
-       "choices_help": []
+       "choices_help": [
+        {
+         "dest": "init",
+         "help": "Initialize the team's tracker record database",
+         "metavar": "init"
+        },
+        {
+         "dest": "configure",
+         "help": "Seal the provider token and enable one allowlisted repository for a source",
+         "metavar": "configure"
+        },
+        {
+         "dest": "sync",
+         "help": "Import issues, pull requests and comments from an allowlisted repository into the tracker record",
+         "metavar": "sync"
+        }
+       ]
       }
      ]
     },
@@ -15197,7 +15728,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the namespace",
        "metavar": null
       },
       {
@@ -15212,7 +15743,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose knowledge documents are re-chunked",
        "metavar": null
       },
       {
@@ -15322,7 +15853,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "json: MCP tools/list manifest with loom extras; cedar: Cedar schema",
        "metavar": null
       },
       {
@@ -15402,7 +15933,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the namespace",
        "metavar": null
       },
       {
@@ -15417,7 +15948,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose lexical stats are recomputed",
        "metavar": null
       },
       {
@@ -15432,7 +15963,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip knowledge chunks",
        "metavar": null
       },
       {
@@ -15447,7 +15978,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip memory excerpts",
        "metavar": null
       }
      ]
@@ -15934,7 +16465,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16282,7 +16813,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16297,7 +16828,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with a workload token, only this flag or LOOM_API_KEY).",
        "metavar": null
       },
       {
@@ -16327,7 +16858,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to search.",
        "metavar": null
       },
       {
@@ -16342,7 +16873,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Agent identifier sent with the search (default cli).",
        "metavar": null
       },
       {
@@ -16357,7 +16888,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "User to filter the search by (default '-' leaves the user filter unset, so rows written for any user can match).",
        "metavar": null
       },
       {
@@ -16372,7 +16903,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Text to search for.",
        "metavar": null
       },
       {
@@ -16387,7 +16918,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Number of results to print (default 10).",
        "metavar": null
       },
       {
@@ -16402,7 +16933,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal (default bm25_hybrid).",
        "metavar": null
       },
       {
@@ -17019,7 +17550,7 @@
     },
     {
      "dest": "tracker-feed",
-     "help": "Maintain a team's GitHub tracker record",
+     "help": "Maintain a team's GitHub or Linear tracker record",
      "metavar": "tracker-feed"
     },
     {
