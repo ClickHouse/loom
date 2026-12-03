@@ -285,10 +285,10 @@ def test_git_head_moves_before_the_cursor_clears_and_a_cursor_left_behind_is_set
 
 
 def test_a_failed_cursor_read_leaves_the_stored_cursor_alone(monkeypatch) -> None:
-    """A transient `get_state` failure is not "no cursor": the `:0` marker the step
-    writes for a commit it starts fresh must not overwrite the durable `:N` cursor a
-    killed pass left, so the cursor still fences the commit while its rows are
-    rewritten."""
+    """A transient `get_state` failure is not "no cursor": the step does not start the
+    commit, so the durable `:N` a killed pass left stays the only marker (and is not
+    overwritten), and no row is written under a head that does not name it. The next
+    pass, where the read succeeds, resumes the commit at N."""
     clock, done = _Clock(), []
     _wire(monkeypatch, clock, {"s": 3}, done)
     repo = _StateRepo()
@@ -303,15 +303,30 @@ def test_a_failed_cursor_read_leaves_the_stored_cursor_alone(monkeypatch) -> Non
         return await reads(org, ns, key)
 
     monkeypatch.setattr(repo, "get_state", flaky)
-    seen: list[str] = []
-    files = ingest_commit._ingest_round_files
-
-    async def first_write(*a: Any, **k: Any) -> None:
-        seen.append(repo.state["commit_slice"])
-        await files(*a, **k)
-
-    monkeypatch.setattr(ingest_commit, "_ingest_round_files", first_write)
     _pass(clock, [_plan("code-feat", repo, ["s"])])
-    assert failed and seen == ["w0..s:2"], "the stored cursor held while the commit was written"
-    assert ("commit_slice", "w0..s:0") not in repo.writes
+    assert failed and done == [], "no row is written while the cursor cannot be read"
+    assert repo.state == {"git_head": "w0", "commit_slice": "w0..s:2"}
+    _pass(clock, [_plan("code-feat", repo, ["s"])])
+    assert [p for _, p in done] == ["src/s/f002.py"], "the next pass resumes at the durable cursor"
     assert repo.state["git_head"] == "s" and repo.state["commit_slice"] == ""
+
+
+def test_an_unreadable_cursor_does_not_let_the_commit_land_unmarked(monkeypatch) -> None:
+    """The hole: with no stored cursor the read's failure let the step write the
+    commit's rows with no publication marker at all, so a reader saw a `git_head` that
+    does not name the commit with its rows already visible and read the pair as stable.
+    An unreadable cursor now starts nothing: no row, no marker, the head where it was."""
+    clock, done = _Clock(), []
+    _wire(monkeypatch, clock, {"s": 3}, done)
+    repo = _StateRepo()
+    repo.state["git_head"] = "w0"
+
+    async def unreadable(org: str, ns: str, key: str) -> str:
+        raise ConnectionError("transient")
+
+    monkeypatch.setattr(repo, "get_state", unreadable)
+    _, result = _pass(clock, [_plan("code-feat", repo, ["s"])])
+    assert done == [], "no row lands without a marker"
+    assert "commit_slice" not in repo.state, "no marker was written either"
+    assert repo.state["git_head"] == "w0"
+    assert result.errors, "the pass says why the commit did not start"

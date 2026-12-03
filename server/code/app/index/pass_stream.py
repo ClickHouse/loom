@@ -35,7 +35,8 @@ SLICE_KEY = "commit_slice"
 async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | None:
     """Files of `slice_key`'s commit an earlier pass already made durable; 0
     when the cursor names another commit (a force-push moved the base); None
-    when the cursor could not be read, which is not the same as no cursor."""
+    when the cursor could not be read, which is not the same as no cursor: the
+    caller starts no work on None, so no row lands behind no marker."""
     try:
         raw = await repo.get_state(org, ns, SLICE_KEY)
     except Exception:  # noqa: BLE001 — an unreadable cursor is unknown, not zero
@@ -136,11 +137,25 @@ class CommitStream:
         org, ns = cfg.org, cfg.namespace
         slice_key = f"{self.base}..{sha}"
         done_files = await _slice_done(self.repo, org, ns, slice_key)
-        skip = done_files or 0
+        if done_files is None:
+            # An unreadable cursor cannot fence the commit: which commit it names is
+            # unknown, so a `:0` marker could overwrite a durable `:N`, and no marker
+            # at all leaves the commit's rows under a `git_head` that does not name
+            # them, which a reader takes for settled. Start nothing; the stored cursor
+            # (if any) still fences, and the next pass reads it again.
+            self.result.errors.append(
+                f"{ns}: commit {sha[:12]} not started: commit_slice unreadable"
+            )
+            logger.warning(
+                "code_ingest: %s commit %s not started: commit_slice unreadable",
+                cfg.label,
+                sha[:12],
+            )
+            self.index = len(self.commits)
+            return False
+        skip = done_files
         if done_files == 0:  # in progress before its first row, one round or many
             await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:0")
-        # An unreadable cursor writes no marker: the stored `:N` stays, and the
-        # commit restarts from its first file.
         commit_started = time.monotonic()
         cost_accumulator.begin_op()
         try:
