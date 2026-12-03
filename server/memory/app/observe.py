@@ -426,23 +426,25 @@ async def handle_observe_crystallize(
         session_id=input.session_id,
     )
 
-    enqueued = 0
-    for key in keys:
-        # get_by_key returns the full row; build_memory_version_row needs
-        # every column to mirror forward. The bulk get_many_by_keys projects
-        # a subset and would zero tags/entities on the rewrite.
-        existing = await memory_repo.get_by_key(identity, key, fresh=True, scope=WHOLE_NAMESPACE)
-        if existing is None:
-            continue
+    # One read and one write for the whole session: a long session holds
+    # hundreds of pending rows, and a round trip per row takes minutes. A
+    # strong read returns whole rows, which the version builder needs to
+    # carry every column forward.
+    heads = await memory_repo.get_many_by_keys(identity, keys, scope=WHOLE_NAMESPACE, strong=True)
+    version_rows = []
+    for existing in heads:
         new_tags = list(existing.tags or [])
         if CRYSTALLIZE_READY_TAG not in new_tags:
             new_tags.append(CRYSTALLIZE_READY_TAG)
-        version_row = memory_repo.build_memory_version_row(
-            existing,
-            version=version_over(existing),
-            tags=new_tags,
+        version_rows.append(
+            memory_repo.build_memory_version_row(
+                existing,
+                version=version_over(existing),
+                tags=new_tags,
+            )
         )
-        await memory_repo.insert_versions_over_heads([version_row], [existing], ch=ch)
-        enqueued += 1
+    if version_rows:
+        await memory_repo.insert_versions_over_heads(version_rows, heads, ch=ch)
+    enqueued = len(version_rows)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)
