@@ -120,7 +120,9 @@ async def retract_credit(
     )
     async with claim as held:
         if not held:
-            raise OverloadedError("another credit retraction is running in this namespace")
+            raise OverloadedError(
+                "another credit retraction or an erasure holds this namespace's claim; retry"
+            )
         # An erasure step's mutation that outlived its claim (its wait ran out, or it lost
         # the lease) may have rewritten a compensation's run and principal but not its
         # label's yet: read then, the label nets alone and is cancelled again. Every

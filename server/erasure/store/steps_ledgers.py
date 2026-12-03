@@ -261,7 +261,9 @@ async def scrub_usage_labels_by_user(
         count_where=where,
         mutation=USAGE_LABEL_SCRUB,
         mutation_where=where,
-        params={"org": org, "ns": list(namespaces), "spellings": list(spellings)},
+        # Sorted: the mutation's tag hashes the values bound, so a rerun over the same
+        # namespaces in another order finds its own pending mutation.
+        params={"org": org, "ns": sorted(set(namespaces)), "spellings": list(spellings)},
         final=False,
         ch=ch,
     )
@@ -323,7 +325,8 @@ async def delete_knowledge_gaps_by_user(
         f"WHERE org = {{org:String}} AND {MISS_ASKER}",
         params={"org": org, "spellings": list(spellings)},
     )
-    namespaces = [str(r["namespace"]) for r in rows]
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    namespaces = sorted({str(r["namespace"]) for r in rows})
     if not namespaces:
         return 0
     return await delete_scoped(

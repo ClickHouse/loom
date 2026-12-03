@@ -135,9 +135,11 @@ the decay a boost fades by does not restart.
   retracted finds that run at zero too.
 - A namespace's retractions run one at a time across all server processes, so two over
   overlapping labels never both cancel them. A call that waits more than 10 seconds for
-  another answers `503 OVERLOADED`, writes nothing, and is safe to resend. A call that
-  finds an update or delete of the usage events still running, such as an erasure's in
-  any namespace, answers `503 BACKEND_UNAVAILABLE` with `Retry-After: 5` and "a mutation
+  another answers `503 OVERLOADED`, writes nothing, and is safe to resend. An erasure step
+  that rewrites the namespace's usage events holds the same claim for as long as its
+  mutation runs, up to `LOOM_ERASURE_MUTATION_WAIT_S`, so a call meanwhile answers
+  `503 OVERLOADED` too. A call that finds an update or delete of the usage events still
+  running, such as an erasure's in any namespace, answers `503 BACKEND_UNAVAILABLE` with `Retry-After: 5` and "a mutation
   of the usage events is still running; retry", and writes nothing too: while one
   rewrites a label's run and principal, a read could see the label without its
   cancellation. A call that cannot read ClickHouse's mutation queue answers the same way
@@ -151,7 +153,7 @@ the decay a boost fades by does not restart.
 ```python
 from datetime import UTC, datetime, timedelta
 
-run_id = "..."  # the id run.start returned
+run_id = "..."  # the id agent.run.begin (run.begin) returned
 await agent.run.retract_credit(run_id)  # every label of the run the caller may cancel
 # The caller's own labels credited in the last week, counted but not cancelled:
 week_ago = datetime.now(UTC) - timedelta(days=7)
@@ -173,8 +175,8 @@ reach. It leaves:
 - a label still in another server process's write buffer, which lands within a second. The
   process that serves the retraction lands its own buffer first; when one of its labels
   cannot land, or has not landed within what is left of the op's latency budget (never less
-  than `ch_batched_insert_background_wait_max_ms` plus 0.1 seconds, what an insert already
-  sending takes to answer), the call answers `503 BACKEND_UNAVAILABLE` before it reads or
+  than `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` plus 0.1 seconds, what an insert
+  already sending takes to answer), the call answers `503 BACKEND_UNAVAILABLE` before it reads or
   writes, and is safe to resend;
 - the labels posted with a token narrowed to one user, such as an end user's token: such a
   token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,

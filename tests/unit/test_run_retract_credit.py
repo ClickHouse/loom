@@ -339,8 +339,12 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
         assert (await retract).events_written == 1
         assert [r["event_count"] for _, rows, _ in ch.inserted for r in rows] == [-1]
     else:
-        with pytest.raises(OverloadedError):
+        with pytest.raises(OverloadedError) as busy:
             await retract
+        # An erasure step holds the same claim while its mutation runs.
+        assert busy.value.message == (
+            "another credit retraction or an erasure holds this namespace's claim; retry"
+        )
         assert ch.inserted == [] and ch.all == [[group]]
     assert names == ["run.retract_credit/o/n"]
     (claim,) = claims

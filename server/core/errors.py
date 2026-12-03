@@ -342,8 +342,9 @@ class BackendUnavailableError(LoomServerError):
     """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the
     router's directory failed, or the git mirror an `at_commit` read needs is not ready yet
     or git did not answer. The router's lookup and operator API send the code for their
-    directory. `retry_after_s` is the wait: 1 s, unless the router named one or the mirror
-    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way).
+    directory. `retry_after_s` is the wait: 1 s, unless the router named one, the mirror
+    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way),
+    or a credit retraction's mutation check asks for 5 s.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
