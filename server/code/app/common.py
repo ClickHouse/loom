@@ -183,11 +183,11 @@ def freshness_status(lag: int, stale: bool) -> str:
     return "fresh" if lag == 0 else "behind"
 
 
-# (org, ns) -> as_of block. The block is one point read of code_index_state plus a
-# cached rev-list, and a code.search fan-out asks for it once per namespace per call.
-# 30 s per namespace per worker; code.refresh and the ingest pass invalidate it when
-# git_head moves.
-_AS_OF_CACHE: TtlCache[tuple[str, str], dict[str, Any]] = TtlCache(30.0, maxsize=2000)
+# (org, ns) -> (as_of block, the failed lag read's text or ""). The block is one point
+# read of code_index_state plus a cached rev-list, and a code.search fan-out asks for it
+# once per namespace per call. 30 s per namespace per worker; code.refresh and the
+# ingest pass invalidate it when git_head moves.
+_AS_OF_CACHE: TtlCache[tuple[str, str], tuple[dict[str, Any], str]] = TtlCache(30.0, maxsize=2000)
 
 
 def invalidate_index_as_of(org: str, ns: str) -> None:
@@ -256,7 +256,9 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     answer."""
     hit = _AS_OF_CACHE.get((org, ns))
     if hit is not None:
-        block = dict(hit)
+        block = dict(hit[0])
+        if hit[1]:  # each answer served from a failed lag read names it
+            degradations.partial("git_mirror", "lag_unknown", hit[1])
         if block:
             set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])
         return block
@@ -271,10 +273,13 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
 
         cfg = repo_for_namespace(org, ns)
         updated = head.get("updated_at")
+        lag_failure = ""
         if cfg is None:
             lag = -1
         elif await present_dir(cfg):
-            lag = await _lag_commits_cached(cfg, commit)
+            lag, lag_failure = await _lag_commits_cached(cfg, commit)
+            if lag_failure:
+                degradations.partial("git_mirror", "lag_unknown", lag_failure)
         else:
             lag = _published_lag(state, cfg, commit)
         fetched = (state.get("clone_head") or {}).get("updated_at")
@@ -297,7 +302,7 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         if failing := failing_tiers(state, cfg, ingest_lag=lag):
             # A failing tier stops moving: what it answers may trail the head, and why.
             block["failing_tiers"] = failing
-        _AS_OF_CACHE.put((org, ns), block)
+        _AS_OF_CACHE.put((org, ns), (block, lag_failure))
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
         degradations.partial("code_index", "as_of_unread", err)
@@ -380,7 +385,9 @@ def _published_lag(state: Any, cfg: Any, git_head: str) -> int:
     return published_lags(state, {"git_head": git_head}, tip)["git_head"]
 
 
-async def _lag_commits_cached(cfg: Any, git_head: str) -> int:
+async def _lag_commits_cached(cfg: Any, git_head: str) -> tuple[int, str]:
+    """(lag, the failed read's text or ""); `index_as_of` names a failure on each
+    answer it serves from one."""
     from server.code.app.index import gitrepo
 
     key = (cfg.git_dir, cfg.git_branch, git_head)
@@ -396,9 +403,7 @@ async def _lag_commits_cached(cfg: Any, git_head: str) -> int:
             missing = await _commit_missing(gitrepo, cfg.git_dir, (git_head,))
             hit = (-1, "" if missing else caller_text(e))
         _LAG_CACHE.put(key, hit)
-    if hit[1]:
-        degradations.partial("git_mirror", "lag_unknown", hit[1])
-    return hit[0]
+    return hit
 
 
 def path_coverage(cfg: RepoConfig | None, path_prefix: str) -> tuple[bool, tuple[str, ...]]:

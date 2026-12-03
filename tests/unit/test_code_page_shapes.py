@@ -142,9 +142,16 @@ async def test_a_failed_gap_query_is_remembered_as_no_gaps_not_retried_every_cal
         _FakeRepo.calls["gaps"] += 1
         raise RuntimeError("no gap tables")
 
+    from server.observability import degradations
+
     monkeypatch.setattr(_FakeRepo, "coverage_gaps", _boom)
     inp = CodeCoverageInput(org="acme", namespace="code-z")
-    out1 = await index_status.handle_code_coverage(inp)
-    out2 = await index_status.handle_code_coverage(inp)
-    assert out1.gaps is None and out2.gaps is None
+    outs, noted = [], []
+    for _ in range(2):
+        degradations.begin()
+        outs.append(await index_status.handle_code_coverage(inp))
+        noted.append(degradations.current())
+    assert outs[0].gaps is None and outs[1].gaps is None
     assert _FakeRepo.calls["gaps"] == 1 and _FakeRepo.calls["coverage"] == 1
+    # the kept failure is named on each page served from it, not only the first
+    assert noted == [["code_index: coverage_gaps_unread (RuntimeError)"]] * 2

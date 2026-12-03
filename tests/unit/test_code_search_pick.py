@@ -379,12 +379,16 @@ def _handle(
     async def cap(org: str, ns: str, **k: Any) -> bool:
         return over_cap
 
+    async def no_coverage_note(repo: Any, org: str, ns: str) -> str:
+        return ""  # `_Repo` has no counts read, whose failure would keep the answer from the memo
+
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", cap)
     monkeypatch.setattr(memo, "enabled", lambda _input: True)
     monkeypatch.setattr(memo, "get", no_hit)
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
     monkeypatch.setattr(handler, "CodeRepo", lambda: _Repo())
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(

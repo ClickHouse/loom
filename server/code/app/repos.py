@@ -16,6 +16,7 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
+from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.observability import degradations
 from server.operations.read_projection import project_rows
@@ -308,7 +309,10 @@ async def _listing_gate(
         )
         return True
     except Exception as exc:  # noqa: BLE001 — PermissionError / IdentityIncomplete
-        degradations.partial("identity", "listing_gate_unchecked", exc)
+        if not isinstance(exc, (PermissionError, IdentityIncompleteError)):
+            # a refusal is the answer; a check that could not run (a failed grant or
+            # SCIM read) lists the entry request-only without knowing
+            degradations.partial("identity", "listing_gate_unchecked", exc)
         # A principal of the same org sees every
         # repository it may ask to join — open (one click) or
         # approval (a maintainer decides) — as a request-only entry:
