@@ -101,7 +101,7 @@ async def _serve(app: Any, certificate: Path, key: Path) -> AsyncIterator[int]:
 
 
 def _client(
-    monkeypatch: pytest.MonkeyPatch, port: int, certificate: Path, limits: Any
+    monkeypatch: pytest.MonkeyPatch, port: int, certificate: Path, limits: source.MCPLimits
 ) -> source.MCPSourceClient:
     """A client for the local TLS server on `port`, pinned to it under its public name."""
     endpoint = f"https://source.example:{port}/mcp"
@@ -183,9 +183,8 @@ async def test_official_sdk_reads_over_verified_tls_and_sse(
 async def test_an_idle_session_stream_outlasts_the_request_timeout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # After initialization the client opens a GET stream from the stateful server, which
-    # may leave it quiet longer than one request may take; only the session deadline ends
-    # it.
+    # After initialization the client opens a GET stream the stateful server may leave
+    # quiet longer than one request may take; only the session deadline ends it.
     certificate, key = _certificate(tmp_path)
     sdk = FastMCP(
         "Synthetic stateful source",
