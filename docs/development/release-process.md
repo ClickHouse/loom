@@ -128,15 +128,16 @@ final's run reads it there.
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
 3. After the release pull request merges, wait for docker-smoke on its merge commit: that run builds
    and scans the commit the tag will name, as the tag run does, and a pushed `vX.Y.Z` tag is never
-   moved or deleted. Push the final tag only once it passed. Only a gating run counts
-   (`scripts/gates/docker_smoke_gate.sh`: the release pull request, its merge commit, a push to
-   `release/X.Y`, a dispatch): another commit's push run passes with a scan finding. When the scan
-   fails, merge the fix to the target, dispatch `docker-smoke.yml` on it and tag that run's
-   `headSha` once it passed. For a requested candidate soak, push
+   moved or deleted. Push the final tag only once it passed. Only a gating run on that commit
+   counts (`scripts/gates/docker_smoke_gate.sh`): a push titled `Release X.Y.Z (#N)`, a push to
+   `release/X.Y`, or a dispatch; any other push run passes with a scan finding. With another
+   title, or after a scan fix merged to the target, dispatch `docker-smoke.yml` on the target and
+   tag that run's `headSha` once it passed; when that commit is past the release pull request,
+   refresh the [release notes](#release-notes) there first. For a requested candidate soak, push
    `vX.Y.Z-rc.1` first and publish the final on the highest candidate's commit after the soak.
 
    ```bash
-   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event   # a push run, success
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
    gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>   # after a scan fix: tag its headSha
    git tag vX.Y.Z <merge commit>
    git push origin vX.Y.Z

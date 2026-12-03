@@ -277,6 +277,13 @@ def refuse_tagged(version: str, root: Path = ROOT) -> None:
         raise ValueError(f"v{version} is already tagged: prepare the next version")
 
 
+_NEXT_PATCH = (
+    "When v{final}'s run published nothing, add v{final} to UNRELEASED in"
+    " scripts/release/prepare.py and release the next patch on the commit that should ship;"
+    " when it published part, the next patch ships the rest"
+)
+
+
 def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
     """An error for a tag that breaks the candidate order, or None.
 
@@ -314,14 +321,6 @@ def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
             f" it is not run. {_NEXT_PATCH.format(final=final)}"
         )
     return None
-
-
-# A `v*` tag is never moved or deleted (the repository's tag rules refuse it).
-_NEXT_PATCH = (
-    "When v{final}'s run published nothing, add v{final} to UNRELEASED in"
-    " scripts/release/prepare.py and release the next patch on the commit that should ship;"
-    " when it published part, the next patch ships the rest"
-)
 
 
 def released_chart(tag: str, root: Path = ROOT) -> str:
