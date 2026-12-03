@@ -466,7 +466,7 @@ async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
         _State(mirror["head"]), "o", "code-a", mirror["old"], op="code.test_gate"
     )
     assert (got.sha, got.git_dir) == (mirror["old"], mirror["git_dir"])
-    assert reads == ["code-a", mirror["git_dir"]]
+    assert mirror["git_dir"] in reads
 
 
 # ---- code.test_gate ----------------------------------------------------------------

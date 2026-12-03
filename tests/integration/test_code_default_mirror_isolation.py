@@ -67,12 +67,12 @@ def entry_mirror(tmp_path: Path) -> Any:
     _git(work, "commit", "-qam", f"{nonce} (#7)")
     to = _git(work, "rev-parse", "HEAD")
     made = [p for p in mirror.parents if not p.exists()]  # deepest first
-    mirror.parent.mkdir(parents=True, exist_ok=True)
-    _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
     try:
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
         yield entry.org, entry.namespace, base, to, nonce
     finally:
-        shutil.rmtree(mirror)
+        shutil.rmtree(mirror, ignore_errors=True)
         for p in made:  # the directories the test made, once nothing else is in them
             with contextlib.suppress(OSError):
                 p.rmdir()

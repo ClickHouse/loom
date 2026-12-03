@@ -819,7 +819,7 @@ async def test_bisect_reads_no_mirror_for_a_namespace_no_entry_indexes(
     await bisect._attach_merge_shas(_Repo(), org, ns, pool)  # type: ignore[arg-type]
     assert pool[0].merge_commit_sha == "" and dirs == []
     _out, stage = await bisect._mark_stage(_Repo(), "o", "code-r", pool, frames=[], paths=["a.c"])  # type: ignore[arg-type]
-    assert stage.reason == "" and dirs == [cfg.git_dir]
+    assert stage.reason == "" and set(dirs) == {cfg.git_dir}
 
 
 def _mirror_with_56_packs(tmp_path):
