@@ -101,7 +101,9 @@ async def _cpp_delta_env(
     clang = tmp_path / "scip-clang"
     clang.write_text("")
     monkeypatch.setattr(code_scip_delta.settings, "code_scip_clang_path", str(clang))
-    monkeypatch.setattr(code_scip_delta, "git", AsyncMock(return_value=None))
+    # the clang worker moves its checkout through `scip_full.move_checkout`, which
+    # calls the tier helper; the worker no longer holds `git` itself
+    monkeypatch.setattr(code_scip_delta, "move_checkout", AsyncMock(return_value=None))
     monkeypatch.setenv("NPM_TOKEN", "t0k")
     monkeypatch.setenv("OTHER_TOKEN", "nope")
     monkeypatch.setattr(code_scip_delta.settings, "code_tier_env_passthrough", "NPM_TOKEN,PYTHON")
