@@ -1744,7 +1744,8 @@ def main() -> int:
     )
     ap.add_argument(
         "--failed-files",
-        help="newline list of files whose indexer run failed (a TypeScript member, say): "
+        help="NUL-separated list of files whose indexer run failed (a TypeScript member, "
+        "say): "
         "listed as skipped, so the server keeps their rows and marks them stale",
     )
     ap.add_argument(

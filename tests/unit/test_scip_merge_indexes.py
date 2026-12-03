@@ -342,18 +342,19 @@ def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
     assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
 
 
-def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> str:
+def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> list[str]:
     """Root `tsconfig.app.json` and `tsconfig.node.json`, one indexed, one failed."""
     part = tmp_path / "part.scip"
     part.write_bytes(_index_with_docs(docs))
     candidates = tmp_path / "candidates.txt"
-    candidates.write_text("src/main.ts\nsrc/App.tsx\nvite.config.ts\n")
+    # NUL-separated, as `git ls-files -z` writes it.
+    candidates.write_bytes(b"src/main.ts\0src/App.tsx\0vite.config.ts\0")
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", indexed]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
     args += ["--failed-project", failed, "--paths", str(candidates), "--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
-    return out.read_text()
+    return [part for part in out.read_bytes().decode("utf-8").split("\0") if part]
 
 
 def test_a_failing_sibling_tsconfig_fails_only_the_files_no_sibling_indexed(
@@ -364,11 +365,33 @@ def test_a_failing_sibling_tsconfig_fails_only_the_files_no_sibling_indexed(
     app_failed = _failed_paths(
         tmp_path, "tsconfig.node.json", "tsconfig.app.json", ["vite.config.ts"]
     )
-    assert app_failed == "src/main.ts\nsrc/App.tsx\n"
+    assert app_failed == ["src/main.ts", "src/App.tsx"]
     node_failed = _failed_paths(
         tmp_path, "tsconfig.app.json", "tsconfig.node.json", ["src/main.ts", "src/App.tsx"]
     )
-    assert node_failed == "vite.config.ts\n"
+    assert node_failed == ["vite.config.ts"]
+
+
+def test_a_failed_path_with_a_tab_in_its_name_is_written_back_intact(
+    tmp_path: Path,
+) -> None:
+    """A candidate list is NUL-separated, so a name holding a tab rides it as the one
+    path it is instead of a C-quoted line naming nothing; the failed list comes back
+    NUL-separated too, and the converter reads that name as skipped."""
+    part = tmp_path / "part.scip"
+    part.write_bytes(_index_with_docs(["vite.config.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"src/main.ts\0src/a\tb.ts\0vite.config.ts\0")
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "tsconfig.node.json"]
+    args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
+    args += ["--failed-project", "tsconfig.app.json", "--paths", str(candidates)]
+    args += ["--failed-paths", str(out)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert [p for p in out.read_bytes().decode("utf-8").split("\0") if p] == [
+        "src/main.ts",
+        "src/a\tb.ts",
+    ]
 
 
 def test_merge_copies_a_document_whose_strings_are_not_utf8(tmp_path: Path) -> None:

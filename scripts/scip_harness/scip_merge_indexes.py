@@ -223,7 +223,9 @@ def main(argv: list[str] | None = None) -> int:
         help="a member whose indexer failed; with --paths, the paths it owns are "
         "written to --failed-paths",
     )
-    parser.add_argument("--paths", type=Path, help="newline list of candidate paths")
+    parser.add_argument(
+        "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
+    )
     parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
@@ -231,15 +233,16 @@ def main(argv: list[str] | None = None) -> int:
     known = args.known_project or None
     kept = merge_indexes(args.indexes, args.output, projects, known)
     if args.failed_paths is not None:
-        # git prints a name that is not UTF-8 as its raw bytes
-        text = (
-            args.paths.read_text(encoding="utf-8", errors="surrogateescape") if args.paths else ""
-        )
-        lines = text.splitlines()
-        candidates = [line for line in lines if line]
+        # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
+        # NUL-separated (`git ls-files -z`): a name holding a tab or a newline rides it
+        # as the one path it is, where a line list carries a C-quoted line that names
+        # nothing and the file would lose its skip record.
+        text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
+        candidates = [part for part in text.split("\0") if part]
         failed = owned_by(candidates, args.failed_project, known or args.failed_project, kept)
-        args.failed_paths.write_text(
-            "".join(f"{path}\n" for path in failed), encoding="utf-8", errors="surrogateescape"
+        # NUL-separated too: the converter reads it as the same raw bytes.
+        args.failed_paths.write_bytes(
+            b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)
         )
     return 0
 

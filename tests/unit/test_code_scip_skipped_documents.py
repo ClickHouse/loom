@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -271,3 +274,55 @@ def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:
         "typescript",
         "go",
     ]
+
+
+def _mirror_holding_a_gitlink(tmp_path: Path) -> tuple[str, str]:
+    """A mirror whose commit holds `vendor/lib` as a gitlink (mode 160000, no blob) and
+    `src/a.cpp` as a blob. A gitlink is one tree entry naming a commit, so no submodule
+    is checked out and the object store still holds it."""
+    work = tmp_path / "work"
+    (work / "src").mkdir(parents=True)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }
+
+    def run(*args: str) -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=work, check=True, capture_output=True, text=True, env=env
+        )
+        return done.stdout.strip()
+
+    run("init", "-q")
+    (work / "src" / "a.cpp").write_text("int a;\n")
+    run("add", "-A")
+    run("commit", "-qm", "one")
+    first = run("rev-parse", "HEAD")
+    run("read-tree", "HEAD")
+    run("update-index", "--add", "--cacheinfo", f"160000,{first},vendor/lib")
+    tree = run("write-tree")
+    commit = run("commit-tree", tree, "-p", first, "-m", "gitlink")
+    assert run("ls-tree", "-r", commit, "vendor/lib").startswith("160000 commit ")
+    return str(work / ".git"), commit
+
+
+@pytest.mark.asyncio
+async def test_a_mark_at_a_gitlink_retires_and_a_blob_keeps_its_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mark retires at a path that holds no blob at the delta's commit: a gitlink is a
+    tree entry with no document to convert, so no later delta can ever refresh its rows
+    (#1704's decision, pinned here without the store). A path that still holds a blob
+    keeps its mark, and a commit the mirror lacks proves nothing, so it keeps every mark.
+    """
+    git_dir, commit = _mirror_holding_a_gitlink(tmp_path)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda org, ns: SimpleNamespace(git_dir=git_dir),
+    )
+    paths = {"vendor/lib", "src/a.cpp"}
+    assert await scip_delta._gone_at("o", "n", commit, paths) == {"vendor/lib"}
+    assert await scip_delta._gone_at("o", "n", "f" * 40, paths) == set()

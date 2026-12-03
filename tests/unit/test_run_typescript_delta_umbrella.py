@@ -54,7 +54,15 @@ esac
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   if [[ "${args[i]}" == --failed-files ]]; then
-    while IFS= read -r p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"${args[i + 1]}"
+    f="${args[i + 1]}"
+    # A name holding a tab or a newline rides the list NUL-separated, one entry, as
+    # the merge writes it; a plain list stays newline-separated. Read either shape,
+    # as the converter's `_path_list` reads it.
+    if [[ $(wc -c <"$f") -ne $(tr -d '\\000' <"$f" | wc -c) ]]; then
+      while IFS= read -r -d '' p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"$f"
+    else
+      while IFS= read -r p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"$f"
+    fi
   fi
 done
 while [[ $# -gt 0 ]]; do
@@ -317,6 +325,42 @@ def test_a_failing_member_leaves_the_others_and_lists_its_files(tmp_path: Path) 
     assert "packages/lib failed (exit 1)" in proc.stderr
     assert _failed(log) == ["packages/lib/src/b.ts"]
     assert "--full" in _convert_args(log)
+
+
+def test_a_failed_members_file_with_a_tab_in_its_name_is_listed_as_failed(
+    tmp_path: Path,
+) -> None:
+    """git C-quotes a name holding a tab on a line list, and the quoted line names
+    no path; `ls-files -z` carries the raw bytes to the merge, so the failed member's
+    file still reaches the converter and keeps its rows, marked stale."""
+    repo = _repo(tmp_path)
+    (repo / "packages/lib/src/a\tb.ts").write_text("export const ab = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tab")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _failed(log) == ["packages/lib/src/a\tb.ts", "packages/lib/src/b.ts"]
+
+
+def test_a_full_pass_lists_a_failed_file_whose_name_holds_a_tab(tmp_path: Path) -> None:
+    """The skip record survives the whole way: `ls-files -z` names the file, the
+    merge writes the failed list NUL-separated, and the real converter lists the file
+    as skipped, so the server keeps its rows and marks them stale."""
+    repo = _repo(tmp_path)
+    (repo / "packages/lib/src/a\tb.ts").write_text("export const ab = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tab")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, _ = _run_status(
+        tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib", "REAL_CONVERT": "1"}
+    )
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["skipped_files"] == [
+        "packages/lib/src/a\tb.ts",
+        "packages/lib/src/b.ts",
+    ]
 
 
 def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) -> None:

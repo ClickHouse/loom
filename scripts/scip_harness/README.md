@@ -56,7 +56,8 @@ records cannot be read to the end fails the run either way.
 
 `run_typescript_delta.sh` treats a member whose scip-typescript exits with an
 error the same way: the other members' parts are merged, and the files the
-failed member owns go to the converter as `--failed-files`. Those in the
+failed member owns go to the converter as `--failed-files`, NUL-separated so a
+name holding a tab or a newline arrives as the one path it is. Those in the
 delta are warned about, counted and listed in `skipped_files`; a converted
 file that refers to a constant defined in one of them is skipped too. The
 pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is

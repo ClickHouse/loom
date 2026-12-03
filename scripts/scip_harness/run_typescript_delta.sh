@@ -292,7 +292,11 @@ JSONEOF
     # Every file a failed run's members own: the converter lists only the delta's
     # own as skipped (`DeltaStream.tail`) and needs the rest to know which
     # references lost their definition.
-    git_paths ls-files -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+    # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a
+    # quoted line names no path, so the file would lose its skip record. NUL-separated,
+    # the raw bytes reach the merge, which writes the failed list back NUL-separated
+    # for the converter.
+    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
     local failed_members=$'\n'
     for i in "${!pair_run[@]}"; do
       case " ${failed_runs[*]} " in
