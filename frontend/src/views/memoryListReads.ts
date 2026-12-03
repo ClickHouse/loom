@@ -82,6 +82,21 @@ export async function readSearchPreview(
   hit: SearchHit,
   signal: AbortSignal,
 ): Promise<(MemoryListEntry & { namespace: string }) | null> {
+  // A chunk has no row of its own to list: its excerpt is the preview, with no writer, so
+  // nothing acts on it.
+  if (hit.memory_key.startsWith("chunk:"))
+    return {
+      memory_key: hit.memory_key,
+      memory_type: hit.memory_type,
+      confidence: hit.confidence,
+      version: hit.version ?? 0,
+      created_at: hit.created_at ?? "",
+      expires_at: null,
+      pinned: false,
+      tags: hit.tags ?? [],
+      namespace: hit.namespace || identity.namespace,
+      value: hit.content_excerpt,
+    };
   // A hit that names no user or session is read only once one writer holds its key, as the
   // header search and Recall Lab read it: a namesake's row is not this hit's preview.
   const writer = await resolveSearchWriter(identity, hit, signal);

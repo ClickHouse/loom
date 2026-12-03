@@ -57,6 +57,19 @@ describe("readSearchPreview for a hit that names no user or session", () => {
     expect(await readSearchPreview(identity, named, ABORT)).toMatchObject({ user_id: "u1" });
   });
 
+  it("keeps a ranked chunk as a read-only preview of its excerpt", async () => {
+    const chunk = {
+      ...hit,
+      memory_key: "chunk:abc",
+      source: "chunk",
+      content_excerpt: "the deploy runs at noon",
+    } as SearchHit;
+    const entry = await readSearchPreview(identity, chunk, ABORT);
+    expect(entry).toMatchObject({ memory_key: "chunk:abc", value: "the deploy runs at noon", namespace: "alice" });
+    expect(entry?.agent).toBeUndefined();
+    expect(listMemories).not.toHaveBeenCalled();
+  });
+
   it("carries the namespace the list was read in on the entry", async () => {
     vi.mocked(listMemories).mockResolvedValue({
       entries: [row("u1")],
