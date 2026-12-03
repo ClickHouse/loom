@@ -480,6 +480,47 @@ def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
     assert seen.count(unbounded) == 3 and seen.count(("end",)) == 3
 
 
+def test_a_deny_is_the_gates_answer_so_one_after_the_wall_is_never_left_unretrieved(
+    monkeypatch,
+):
+    """The shielded gate may end after the wall cancelled its leg, when nothing awaits it
+    (`asyncio.shield` drops its callback once the outer wait is done). The callers gate
+    denies after the 0.1 s wall and the history gate inside it: the loop logs nothing,
+    the callers leg reads `deadline` and the history leg `policy`."""
+    import gc
+
+    from server.identity.app import policy_gate
+    from server.identity.domain.policy_rules import PolicyDecision
+    from tests.unit.clock_fake import idle_time
+
+    denied = PolicyDecision("deny", ["r"], [], [], enforcing_rules=["r"])
+
+    async def gate(op, identity, raw_args, *, request_id=""):
+        if op.name == "code.callers":
+            await asyncio.sleep(0.3)
+        if op.name in ("code.callers", "code.symbol_history"):
+            raise policy_gate.PolicyForbiddenError("denied", denied)
+
+    monkeypatch.setattr(policy_gate, "gate", gate)
+    monkeypatch.setattr(lead, "_ops", _Ops())
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 0.1)
+    logged: list[dict[str, Any]] = []
+
+    async def go() -> list[dict[str, Any]]:
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: logged.append(ctx))
+        out = await lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
+        await asyncio.sleep(0.5)  # the callers gate ends, after its leg's wall
+        gc.collect()
+        return out
+
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock(t=100.0)):
+        (entry,) = runner.run(go())
+    gc.collect()
+    assert entry["callers"] == {"unread": "deadline"}
+    assert entry["changed_by"] == {"unread": "policy"}
+    assert logged == []
+
+
 def test_a_load_a_leg_starts_for_others_runs_outside_the_lane(monkeypatch):
     """A shared grant read a leg happens to start runs as every joiner's read would: a
     refusal or the wall's short bound would fail the requests that join it."""
@@ -946,21 +987,28 @@ def test_a_block_whose_definition_min_fan_in_leaves_out_is_neither_waited_for_no
     monkeypatch,
 ):
     """The first reachable definition (fan-in 1) is filtered out and the other (fan-in 9)
-    served: the legs, which hang, are cancelled rather than waited for to the wall, and the
+    served: the block, whose legs hang, is cancelled rather than run to its wall, and the
     call keeps the base price."""
-    import time
-
-    import server.operations.registry  # noqa: F401  the server's boot import, not timed
-
     monkeypatch.setattr(lead, "_ops", _Ops(**_HANG))
     monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 2.0)
-    began = time.perf_counter()
+    leads = lead.definition_leads
+    ended: list[str] = []
+
+    async def watched(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        try:
+            block = await leads(*a, **k)
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
+        ended.append("ran to its wall")
+        return block
+
+    monkeypatch.setattr(lead, "definition_leads", watched)
     out, _seen, shape = _symbol(
         monkeypatch, repo=_TwoRepo(), real_leads=True, name="DB::Foo::bar", min_fan_in=5
     )
-    took = time.perf_counter() - began
     assert [d.path for d in out.definitions] == ["src/Foo2.cpp"]
-    assert "lead" not in out.model_dump() and shape == "" and took < 1.0
+    assert "lead" not in out.model_dump() and shape == "" and ended == ["cancelled"]
 
 
 @pytest.mark.usefixtures("_intel_on")
@@ -1229,6 +1277,61 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         reset()
 
 
+def test_the_tracker_gate_reads_its_grant_outside_a_full_lane(monkeypatch, real_client, caplog):
+    """Auth on, a restricted tracker namespace bound: the history leg's binding gate reads
+    the directory and the caller's grant inside its leg's lane. Like the policy gate, those
+    authorization reads hold ordinary slots: a full lane refuses neither, nothing is logged,
+    and the caller who holds the grant reads the tracker."""
+    import logging
+
+    import server.identity.app.namespace_classification as nc
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core.schema import status
+    from server.operations.base import Role
+    from server.tracker.app import binding
+
+    ledger = [{"filename": f} for f in status.repo_migrations()]
+
+    def rows(sql: str) -> list[dict[str, Any]]:
+        if "loom._migrations" in sql:
+            return ledger
+        if "FROM loom.namespaces FINAL" in sql and "'restricted'" in sql:
+            return [{"namespace": "tracker-priv"}]
+        if "FROM loom.namespace_grants" in sql:
+            return [{"role": "viewer"}]
+        return []
+
+    driver = real_client(rows)
+    _bind_restricted_tracker(monkeypatch)
+    monkeypatch.setattr(nc, "_cache", {})
+    full = ch.BestEffortClaim(ch.BestEffortSlots(limit=0), asyncio.Semaphore(1))
+
+    async def go() -> str:
+        with ch.best_effort(full):
+            return await binding.authorized_tracker_namespace("o", "n", hides_answer=False)
+
+    set_current_auth(
+        AuthInfo(
+            subject="alice@x",
+            org="o",
+            namespaces=("n", "tracker-priv"),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        with caplog.at_level(logging.WARNING):
+            got = asyncio.run(go())
+    finally:
+        set_current_auth(None)
+    statements = [sql for sql, _in_lane in driver.seen]
+    assert any("FROM loom.namespace_grants" in sql for sql in statements), statements
+    assert not any(in_lane for _sql, in_lane in driver.seen)
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert got == "tracker-priv"
+
+
 def test_the_tested_leg_counts_the_tests_code_coverage_claim_counts(monkeypatch, real_client):
     """15 mapped test files: the leg asks at the op's default limit, so its `tests` is the
     op's `tests_total`, not the 9 rows three times a limit of 3 would read."""
@@ -1286,26 +1389,14 @@ _PRS = [
 ]
 
 
-@pytest.mark.parametrize("reads_tracker", [False, True])
-def test_through_code_symbol_the_history_leg_reads_a_restricted_tracker_only_as_its_reader(
-    monkeypatch, real_client, reads_tracker
-):
-    """Auth on: the legs run as the caller, so the history leg passes the restricted
-    tracker's own gate on the tracker namespace. A caller who may not read it gets no
-    tracker read and nothing of its answer: the PRs at file level, none marked as
-    naming the definition."""
+def _bind_restricted_tracker(monkeypatch) -> None:
+    """Code namespace `n` of org `o` bound to the restricted tracker namespace
+    `tracker-priv`, with a fresh override snapshot."""
     import json
 
-    from server.auth import authz
-    from server.auth.context import set_current_auth
-    from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
     from server.tracker.app import binding
-    from server.tracker.app import source as tracker_app_source
     from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
-    real_client(lambda sql: _PRS if "FROM loom.code_pr_history" in sql else _resolved_only(sql))
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
     monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
     repo = "ClickHouse/example-private"
     monkeypatch.setattr(settings, "tracker_code_namespace_bindings_json", '{"n": "tracker-priv"}')
@@ -1319,6 +1410,25 @@ def test_through_code_symbol_the_history_leg_reads_a_restricted_tracker_only_as_
         tracker_sources_json({repo: "tracker-priv"}, restricted="tracker-priv"),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
+
+
+@pytest.mark.parametrize("reads_tracker", [False, True])
+def test_through_code_symbol_the_history_leg_reads_a_restricted_tracker_only_as_its_reader(
+    monkeypatch, real_client, reads_tracker
+):
+    """Auth on: the legs run as the caller, so the history leg passes the restricted
+    tracker's own gate on the tracker namespace. A caller who may not read it gets no
+    tracker read and nothing of its answer: the PRs at file level, none marked as
+    naming the definition."""
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.tracker.app import source as tracker_app_source
+
+    real_client(lambda sql: _PRS if "FROM loom.code_pr_history" in sql else _resolved_only(sql))
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    _bind_restricted_tracker(monkeypatch)
     asked: list[tuple[str, str]] = []
 
     async def check_authorized(auth, required_role=Role.VIEWER, *, org, namespace, **_k):
@@ -1514,14 +1624,18 @@ def _grep_then_lessons(
 ) -> tuple[Any, str, float]:
     """A default code.grep whose handler runs `_grep_lead` over the legs of `ops`, then
     `after_legs_s` of other work, and whose lessons read answers one lesson after
-    `lessons_s`: (the answer, the shape it is priced by, its seconds)."""
+    `lessons_s`: (the answer, the shape it is priced by, its seconds). It runs on a manual
+    clock that moves only while every task waits, so the seconds are exact."""
     import time
 
-    import server.operations.registry  # noqa: F401  the server's boot import, not timed
     from server.code.app import grep, result_lessons
     from server.core import request_work
     from server.observability.budget_shape import current_budget_shape
+    from tests.unit.clock_fake import idle_time
 
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(time, "perf_counter", clock.monotonic)
     monkeypatch.setattr(settings, "latency_budget_multiplier", multiplier)
     monkeypatch.setattr(settings, "latency_budget_overrides", "")
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.5)
@@ -1540,7 +1654,7 @@ def _grep_then_lessons(
 
     async def handler(input: CodeGrepInput) -> CodeGrepOutput:
         block = await grep._grep_lead(
-            "o", "n", input, {"definitions": [_GREP_DEF]}, time.monotonic(), None, 0, ""
+            "o", "n", input, {"definitions": [_GREP_DEF]}, clock(), None, 0, ""
         )
         await asyncio.sleep(after_legs_s)
         return CodeGrepOutput(matches=[], chunks_matched=0, lead=block)
@@ -1549,10 +1663,12 @@ def _grep_then_lessons(
 
     async def go() -> tuple[Any, str, float]:
         bag = request_work.begin()
+        bag.began = bag.last_mark = clock()  # its field defaults read the real clock
         out = await wrapped(CodeGrepInput(org="o", namespace="n", pattern="parseInput("))
-        return out, current_budget_shape(), time.perf_counter() - bag.began
+        return out, current_budget_shape(), clock() - bag.began
 
-    return asyncio.run(go())
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+        return runner.run(go())
 
 
 def test_a_grep_wall_under_the_floor_keeps_the_base_price_and_the_lessons_bound(monkeypatch):
@@ -1560,32 +1676,30 @@ def test_a_grep_wall_under_the_floor_keeps_the_base_price_and_the_lessons_bound(
     its 0.3 s answer would be cut; at the base price it keeps `code_enrich_timeout_s`."""
     monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: lead.MIN_LEG_WALL_S - 0.01)
     ops = _Ops()
-    out, shape, _took = _grep_then_lessons(monkeypatch, ops, multiplier=0.2, lessons_s=0.3)
+    out, shape, took = _grep_then_lessons(monkeypatch, ops, multiplier=0.2, lessons_s=0.3)
     assert ops.queries == {} and out.lead == [] and shape == ""
-    assert out.lessons == [{"memory_id": "m1"}]
+    assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3)
 
 
 def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(monkeypatch):
     """The legs leave code.grep's lessons read its whole bound, as on a call without them:
-    a 100 ms reserve would leave it about 0.1 s."""
-    out, shape, _took = _grep_then_lessons(
-        monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=0.3
-    )
+    a wall of 0.8 - 0.5 s, then 0.3 s of lessons. A 100 ms reserve would leave it 0.1 s."""
+    out, shape, took = _grep_then_lessons(monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=0.3)
     assert shape == lead.LEAD_SHAPE
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
-    assert out.lessons == [{"memory_id": "m1"}]
+    assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3 + 0.3)
 
 
 def test_a_default_grep_whose_legs_run_to_the_wall_finishes_inside_its_priced_budget(
     monkeypatch,
 ):
     """Work after the legs takes part of the lessons read's reserve: the read stops where
-    the `lead` price (800 ms here) ends, though alone it may take `code_enrich_timeout_s`."""
+    the `lead` price (800 ms here) ends, though alone it may take `code_enrich_timeout_s`
+    (it would end the call at 0.3 + 0.3 + 0.5 s)."""
     out, _shape, took = _grep_then_lessons(
         monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=10.0, after_legs_s=0.3
     )
-    # read to its own bound, the lessons would end the call at about 0.3 + 0.3 + 0.5 s
-    assert out.lessons == [] and took < 0.8 + 0.15
+    assert out.lessons == [] and took == pytest.approx(0.8)
 
 
 def test_code_grep_leads_only_a_first_page_of_bodies(monkeypatch):

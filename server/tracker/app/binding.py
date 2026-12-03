@@ -270,19 +270,22 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
     """The binding gate for one linked tracker, as the current principal:
     a STANDARD one by whoever may read the code namespace, a RESTRICTED one
     (or one the tracker plane does not know) by its own two-factor gate.
-    Closed on any error."""
+    Closed on any error. Its reads hold ordinary pool slots inside a best-effort block
+    (`ch.shared_work`): an authorization read is never refused as best-effort work."""
     try:
         from server.auth.authz import row_in_scope
+        from server.core.ch import shared_work
         from server.operations.base import Role
         from server.tracker.domain.namespaces import tracker_namespace
 
         target = tracker_namespace(org, ns)
         standard = target is not None and not target.restricted
-        return bool(
-            await row_in_scope(
-                org, code_namespace if standard else ns, Role.VIEWER, hides_answer=hides_answer
+        with shared_work():
+            return bool(
+                await row_in_scope(
+                    org, code_namespace if standard else ns, Role.VIEWER, hides_answer=hides_answer
+                )
             )
-        )
     except Exception as e:  # noqa: BLE001 — the binding gate fails closed on any error
         log.debug("qa binding authorization failed (closed): %s", e)
         return False

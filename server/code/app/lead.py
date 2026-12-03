@@ -34,8 +34,11 @@ The block is best effort, and its share of the request's resources is bounded:
   server after the wall, and the answer does not wait for it.
 - The policy gate runs before its leg enters the lane: its statements hold ordinary
   slots and are not counted in the lane, since an authorization step is never refused for
-  best-effort work. It runs to its end when the wall cancels its leg, since it may flush
-  the process's queued events, which are every request's. Work a leg does for others (a
+  best-effort work. The history leg's tracker binding gate runs inside its op, and its
+  reads leave the lane the same way (`server.tracker.app.binding._gated`). The policy
+  gate runs to its end when the wall cancels its leg, since it may flush the process's
+  queued events, which are every request's; a deny is its answer, not an exception, so
+  one that comes after the cancel is not left unretrieved. Work a leg does for others (a
   shared load, a deferred write, the fill of a cache whose refused read every request
   would read) runs outside the lane too (`server.core.ch.shared_context`, `shared_work`).
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
@@ -331,10 +334,13 @@ def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
     }
 
 
-async def _policy(op: str, query: Any) -> None:
+async def _policy(op: str, query: Any) -> bool:
     """The history policy gate the transports run before `op`'s handler, on the leg's
-    identity; raises PolicyForbiddenError when an enforcing rule denies."""
-    from server.identity.app.policy_gate import gate
+    identity: False when an enforcing rule denies. The deny is returned, not raised: the
+    gate is shielded and may end after the wall cancelled its leg, when nothing awaits it
+    (`asyncio.shield` drops its callback once the outer wait is done), and an exception
+    there would be left unretrieved."""
+    from server.identity.app.policy_gate import PolicyForbiddenError, gate
     from server.operations.registry import OPERATIONS_BY_NAME
 
     identity = {
@@ -345,14 +351,18 @@ async def _policy(op: str, query: Any) -> None:
         "session_id": "-",
     }
     raw_args = query.model_dump(exclude_defaults=True)
-    await gate(OPERATIONS_BY_NAME[op], identity, raw_args, request_id=request_id_var.get() or "")
+    try:
+        await gate(
+            OPERATIONS_BY_NAME[op], identity, raw_args, request_id=request_id_var.get() or ""
+        )
+    except PolicyForbiddenError:
+        return False
+    return True
 
 
 async def _leg(
     name: str, base: dict[str, Any], d: dict[str, Any], deadline: float, width: asyncio.Semaphore
 ) -> dict[str, Any]:
-    from server.identity.app.policy_gate import PolicyForbiddenError
-
     op, fields, compact = LEGS[name]
     model, handler = _ops()[op]
     try:
@@ -370,13 +380,12 @@ async def _leg(
         try:
             # outside the lane, and to its end if the wall cancels the leg: the gate
             # may flush every request's queued events
-            await shielded(_policy(op, query), name=f"lead-{name}-policy")
+            if not await shielded(_policy(op, query), name=f"lead-{name}-policy"):
+                return {"unread": "policy"}
             with ch.best_effort(claim):
                 out = await handler(query)
         except ch.BusyError:
             return {"unread": "busy"}
-        except PolicyForbiddenError:
-            return {"unread": "policy"}
         except NotFoundError:
             return {"unread": "unresolved"}
     # An op that swallowed a refused read answers as if the read found nothing (no

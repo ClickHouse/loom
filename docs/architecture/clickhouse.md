@@ -895,7 +895,8 @@ source registry refresh outside the lane too: a refused refresh keeps nothing, b
 would log a warning each time and leave its call on the previous snapshot. A cache that
 keeps only reads that answered, such as the code index's coverage positive control,
 fills inside the lane. The history policy gate a `lead` leg passes runs before the leg
-enters the lane, so its statements hold ordinary pool slots and are never refused as
+enters the lane, and the tracker binding gate its history leg's op runs reads outside it
+(`shared_work()`), so their statements hold ordinary pool slots and are never refused as
 best-effort work.
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
