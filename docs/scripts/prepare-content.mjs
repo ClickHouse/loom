@@ -390,8 +390,8 @@ async function prepareContent() {
   }
 
   if (result.status !== 0) process.exit(result.status ?? 1);
-  if (!existsSync(join(content, "index.md")) && !existsSync(join(content, "index.mdx"))) {
-    process.exit("Blume content preparation produced no index page.");
+  if (!existsSync(join(content, "index.mdx"))) {
+    throw new Error("Blume content preparation produced no index.mdx with the landing search.");
   }
 
   for (const file of contentFiles(content)) {
@@ -409,8 +409,7 @@ async function prepareContent() {
  *  MDX and translated pages stay Markdown (`stageLocales`), so they keep the header's search. */
 function prepareLandingSearch() {
   const source = join(content, "index.md");
-  if (!existsSync(source)) return;
-  writeFileSync(join(content, "index.mdx"), landingWithSearch(readFileSync(source, "utf8")));
+  writeFileSync(join(content, "index.mdx"), landingWithSearch(escapeMdxPlaceholders(readFileSync(source, "utf8"))));
   rmSync(source);
 }
 
@@ -427,8 +426,7 @@ export function landingWithSearch(text) {
 }
 
 async function prepareDocsLandingMedia() {
-  const landing = [join(content, "index.md"), join(content, "index.mdx")].find(existsSync);
-  if (!landing) return;
+  const landing = join(content, "index.mdx");
   const text = readFileSync(landing, "utf8");
   const screenshot = /^!\[([^\n]*)\]\(assets\/screenshots\/document-search\.webp\)$/m;
   const match = screenshot.exec(text);

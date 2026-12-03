@@ -287,8 +287,8 @@ test("rewrites retired repository llms links to the generated site files", () =>
 
 test("places the landing search after the lead paragraph", () => {
   const page = "---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n## Start here\n";
-  const prepared = landingWithSearch(page);
-  const search = prepared.indexOf("<DocsLandingSearch />");
-  assert.ok(prepared.startsWith("---\ntitle: Docs\n---\n"));
-  assert.ok(prepared.indexOf("Set up Loom.") < search && search < prepared.indexOf("## Start here"));
+  assert.equal(
+    landingWithSearch(page),
+    '---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>\n\n\n\n## Start here\n',
+  );
 });
