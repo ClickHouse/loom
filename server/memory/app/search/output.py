@@ -22,6 +22,7 @@ from server.memory.app.search.payload import (
     _expand_unit_bodies,
     _fill_hit_tags,
     _fill_optional_hit_fields,
+    _name_summaries_by_id,
     _resolve_relative_words,
 )
 from server.memory.app.search.request import apply_explain_default
@@ -108,6 +109,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # A fact or anchor row parked without its tags (by the previous build) cannot be told
     # from a decision or a constraint, so only `none` reaches it.
     _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
+    await _name_summaries_by_id(hits, input)
     apply_explain_default(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
@@ -338,6 +340,7 @@ async def _shape_final_hits(
         ctx.actual_work["source_bodies_over_budget"] = _source_bodies[1]
     if summaries_short := _apply_bodies(final_hits, input):
         actual_work["summaries_short"] = summaries_short
+    await _name_summaries_by_id(final_hits, input)
     _clock.mark("bodies")
     # A hit that still says "yesterday" beside its resolved event date is re-resolved by every
     # reader; state the date once, in the text, at read time. Applies to the excerpt every

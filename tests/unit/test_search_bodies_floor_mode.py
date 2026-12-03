@@ -178,9 +178,9 @@ def test_unit_bodies_fill_by_rank_then_escalate(monkeypatch):
             identity.namespace == "n" and identity.agent == "*" and identity.user_id == "*"
         )  # No user named -> every user
         return [
-            SimpleNamespace(memory_key="a", value=long_a, sensitivity=""),
-            SimpleNamespace(memory_key="b", value=long_b, sensitivity=""),
-            SimpleNamespace(memory_key="c", value={"x": 1}, sensitivity=""),
+            SimpleNamespace(memory_key="a", value=long_a, sensitivity="", memory_id="id-a"),
+            SimpleNamespace(memory_key="b", value=long_b, sensitivity="", memory_id="id-b"),
+            SimpleNamespace(memory_key="c", value={"x": 1}, sensitivity="", memory_id="id-c"),
         ]
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", fake_get_many)
@@ -202,7 +202,7 @@ def test_unit_bodies_fill_by_rank_then_escalate(monkeypatch):
     returned, elided, tokens = asyncio.run(ms._expand_unit_bodies(hits, inp))
     assert hits[0].content_excerpt == long_a and hits[0].body_truncated is False
     assert hits[1].content_excerpt == "clip b" and hits[1].body_truncated is True
-    assert hits[1].next == 'memory.get(namespace="n", memory_key="b")', (
+    assert hits[1].next == 'memory.get_by_id(memory_id="id-b")', (
         "over budget: clip stays, one-call escalation"
     )
     assert hits[2].content_excerpt == '{"x": 1}' and hits[2].body_truncated is False, (

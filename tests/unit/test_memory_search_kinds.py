@@ -157,43 +157,83 @@ def test_a_summary_from_another_namespace_names_it_in_next(excerpt_chars: int):
     assert foreign.next == 'memory.get(namespace="other", memory_key="pr/1")'
 
 
-@pytest.mark.parametrize(
-    "reader",
-    [
-        {},
-        {"agent": "writer"},
-        {"agent": "*", "user_id": "u2"},
-        {"agent": "writer", "user_id": "u2", "session_id": "s1"},
-    ],
-    ids=["every-row", "agent", "user", "session"],
-)
-def test_a_summary_names_the_identity_of_its_row_in_next(
-    excerpt_chars: int, reader: dict[str, str]
+def test_each_summary_of_one_key_names_its_own_row_by_id(excerpt_chars: int, monkeypatch):
+    """One key holds a row per writer and session: each summary served by its head is read
+    by the identity its leg read it under, and its `next` names that row's id, a call with
+    no identity field. A shared row and a row the read does not return name their namespace
+    and key; with `short_summaries` off (memory.ask's search) nothing is read."""
+    import server.memory.store as repo
+    from server.memory.app.search.payload import _name_summaries_by_id
+
+    s1, s2, shared, gone = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "aade")
+    s1._row_identity, s2._row_identity = ("pr-bot", "-", "s1"), ("pr-bot", "u2", "s2")
+    shared._row_identity, gone._row_identity = (SHARED_AGENT, "-", "-"), ("pr-bot", "-", "s3")
+    reads: list[tuple[str, ...]] = []
+
+    async def ids(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        who = (identity.namespace, identity.agent, identity.user_id, identity.session_id)
+        reads.append((*who, *keys))
+        held = {"s1": "id-s1", "s2": "id-s2"}.get(identity.session_id)
+        return [SimpleNamespace(memory_key=k, memory_id=held) for k in keys] if held else []
+
+    monkeypatch.setattr(repo, "get_many_by_keys", ids)
+    hits = [s1, s2, shared, gone]
+    search = SimpleNamespace(**vars(_input("full", True)), org="o")
+    assert _apply_bodies(hits, search) == 4
+    asyncio.run(
+        _name_summaries_by_id(hits, SimpleNamespace(**{**vars(search), "short_summaries": False}))
+    )
+    assert reads == []
+    asyncio.run(_name_summaries_by_id(hits, search))
+    assert [h.next for h in hits] == [
+        'memory.get_by_id(memory_id="id-s1")',
+        'memory.get_by_id(memory_id="id-s2")',
+        'memory.get(namespace="n", memory_key="d")',
+        'memory.get(namespace="n", memory_key="e")',
+    ]
+    assert sorted(reads) == [
+        ("n", "pr-bot", "-", "s1", "a"),
+        ("n", "pr-bot", "-", "s3", "e"),
+        ("n", "pr-bot", "u2", "s2", "a"),
+    ]
+
+
+def test_under_a_token_only_a_body_completes_a_summary_names_its_identity(
+    excerpt_chars: int, monkeypatch
 ):
-    """One key holds a row per writer and session, and memory.get reads as the caller's
-    agent with user and session '-' unless told otherwise: the call names the row's agent,
-    and its user and session where they are not '-', however the search was narrowed. A
-    shared row names none."""
-    other, dashed, shared = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "acd")
-    other._row_identity = ("writer", "u2", "s1")
-    dashed._row_identity = ("writer", "-", "-")
-    shared._row_identity = (SHARED_AGENT, "-", "-")
-    search = SimpleNamespace(**{**vars(_input("full", True)), **reader})
-    assert _apply_bodies([other, dashed, shared], search) == 3
-    assert other.next == (
-        'memory.get(namespace="n", memory_key="a", agent="writer", user_id="u2", session_id="s1")'
-    )
-    assert dashed.next == 'memory.get(namespace="n", memory_key="c", agent="writer")'
-    assert shared.next == 'memory.get(namespace="n", memory_key="d")'
+    """memory.get_by_id takes no user or session, so the transport refuses it under an
+    `own_session` token: each summary names memory.get with its row's agent, user and
+    session (the scope's user and session for a shared row), and no id is read."""
+    import server.memory.store as repo
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.app.search import payload
+
+    reads: list[Any] = []
+
+    async def ids(*args: Any, **_: Any) -> list[Any]:
+        reads.append(args)
+        return []
+
+    monkeypatch.setattr(payload, "token_scope_complete", lambda: False)
+    monkeypatch.setattr(payload, "request_scope", lambda: ReadFilters("own_session", "u1", "s1"))
+    monkeypatch.setattr(repo, "get_many_by_keys", ids)
+    row, shared = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "ad")
+    row._row_identity, shared._row_identity = ("pr-bot", "u1", "s1"), (SHARED_AGENT, "-", "-")
+    row._row_memory_id = "id-s1"
+    search = SimpleNamespace(**vars(_input("full", True)), org="o")
+    assert _apply_bodies([row, shared], search) == 2
+    asyncio.run(payload._name_summaries_by_id([row, shared], search))
+    assert reads == []
+    assert [h.next for h in (row, shared)] == [
+        'memory.get(namespace="n", memory_key="a", agent="pr-bot", user_id="u1", session_id="s1")',
+        'memory.get(namespace="n", memory_key="d", user_id="u1", session_id="s1")',
+    ]
 
 
-def test_a_quote_in_an_id_stays_in_the_get_named_in_next(excerpt_chars: int):
-    row = _hit("a", 0.9, "kind:summary", text=LONG_SUMMARY)
-    row._row_identity = ("writer", 'u"2\\', "-")
+def test_a_quote_in_a_key_stays_in_the_get_named_in_next(excerpt_chars: int):
+    row = _hit('pr/"7\\', 0.9, "kind:summary", text=LONG_SUMMARY)
     assert _apply_bodies([row], _input("full", True)) == 1
-    assert (
-        row.next == r'memory.get(namespace="n", memory_key="a", agent="writer", user_id="u\"2\\")'
-    )
+    assert row.next == r'memory.get(namespace="n", memory_key="pr/\"7\\")'
 
 
 def test_a_summary_the_retry_pass_served_short_is_counted(excerpt_chars: int):
@@ -450,20 +490,22 @@ def test_the_mark_a_row_served_short_ends_with_is_the_one_the_plugins_keep() -> 
     from server.memory.domain.memory_kinds import cut_mark
 
     root = pathlib.Path(__file__).resolve().parents[2]
-    call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")'
+    call = 'memory.get_by_id(memory_id="0e9f1c2a-5b7d-4c3e-9a8b-1f2e3d4c5b6a")'
+    line = "- [memory:ns/pr/7] PR#7 head…"
     for plugin in ("claude-code-plugin", "codex-plugin"):
         lib = root / "integrations" / plugin / "lib" / "prompt-recall.mjs"
         server_rest = re.search(r"^const SERVER_REST = /(.+)/;$", lib.read_text(), re.M)
         assert server_rest, plugin
-        rest = re.search(server_rest.group(1), f"- [memory:ns/pr/7] PR#7 head…{cut_mark(call)}")
-        assert rest and rest.group(1) == call, plugin
+        rest = re.search(server_rest.group(1), f"{line}{cut_mark(call)}")
+        assert rest and (rest.group(1), rest.group(2)) == (line, call), plugin
 
 
 def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):
     import server.memory.store as repo
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
-        return [SimpleNamespace(memory_key=k, value="w" * 600, sensitivity="") for k in keys]
+        row = {"value": "w" * 600, "sensitivity": ""}
+        return [SimpleNamespace(memory_key=k, memory_id=f"id-{k}", **row) for k in keys]
 
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
     search_state.hits_by_ns["ns"] = [
@@ -496,11 +538,19 @@ def test_the_search_serves_a_summary_by_its_head(search_state):
     assert out.retrieval_work["summaries_short"] == 1
 
 
-def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_state):
-    """Two rows of one summary key, under two sessions: under `render="reader"` each
-    paragraph of the block ends with the call that reads its own row."""
+def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_state, monkeypatch):
+    """Two rows of one summary key, under two sessions: each is read by its identity for its
+    id, and under `render="reader"` each paragraph of the block ends with the call that
+    reads its own row."""
     from dataclasses import replace
 
+    import server.memory.store as repo
+
+    async def ids(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        assert (identity.namespace, identity.agent, identity.user_id) == ("ns", "pr-bot", "-")
+        return [SimpleNamespace(memory_key=k, memory_id=f"id-{identity.session_id}") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", ids)
     search_state.hits_by_ns["ns"] = [
         replace(
             _svc("pr/7", sim, "kind:summary", text=f"PR#7 as told in {s}: " + "changes " * 120),
@@ -511,8 +561,7 @@ def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_st
     ]
     out = _search(render="reader", bodies="full", short_summaries=True)
     assert {r.session_id: r.next for r in out.results} == {
-        s: f'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="{s}")'
-        for s in ("s1", "s2")
+        s: f'memory.get_by_id(memory_id="id-{s}")' for s in ("s1", "s2")
     }
     for r in out.results:
         assert r.body_truncated is True

@@ -156,16 +156,26 @@ from the tags the search legs already read with each hit:
   about time. A `tags` filter serves only the named kinds instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
-  `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
-  `next`. The call names the row's `namespace` and `agent`, and its `user_id` and
-  `session_id` where they are not `-`, so it reads that row: one key holds a row per writer
-  and session, and a client that follows the call fills a missing namespace with its own
-  default. Under `render="reader"` the row's paragraph
-  of `reader_block` ends with `[cut here: <call> reads the whole record]`. Every other row keeps
-  `bodies`, a decision or constraint is served as stored, and `unit` and `source` serve
-  whole values as asked. The stored row is not changed. `loom_search` and `context.pack`
-  (the coding plugins' per-prompt recall) turn it on; `memory.search` and `memory.ask`
-  leave it off, so a reader that answers from whole bodies keeps them.
+  `bodies` `full` and `excerpt`, with `body_truncated: true` and the call that reads the
+  rest in `next`. The call is `memory.get_by_id(memory_id="<id>")`: one key holds a row per
+  writer and session, and the id names exactly this row with no identity field, which an
+  MCP listing hides and fills with the caller's. It answers `found: false` when the caller
+  can no longer read the row's namespace, or can read two namespaces that hold the id (a
+  restored namespace keeps its ids); `memory.get` by the row's namespace and key reads it
+  then. A shared row, which no memory id names, gets
+  `memory.get(namespace=…, memory_key=…)`. Under a token whose read scope only a request
+  body completes (`own_session`, or `own_user` with no `read_user_id`),
+  `memory.get_by_id`, which takes no user or session, is refused, so the call is
+  `memory.get` naming the row's namespace, key, agent, user and session. Every other row
+  keeps `bodies`, a decision or constraint is served as stored, and `unit` and `source`
+  serve whole values as asked. The stored row is not changed. `loom_search` and
+  `context.pack` (the coding plugins' per-prompt recall) turn it on; `memory.search` and
+  `memory.ask` leave it off, so a reader that answers from whole bodies keeps them.
+- A row served short, a summary served by its head or a `bodies="unit"` value over the
+  body budget, ends with `[cut here: <its next> reads the whole record]` in its paragraph
+  of `reader_block` (`render="reader"`) and in its `loom_search` line. For a governed
+  definition over the budget, `next` is the same `memory.search` with a larger
+  `body_budget_tokens`.
 
 ### Ranking terms beyond relevance
 

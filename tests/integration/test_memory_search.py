@@ -246,13 +246,13 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
     # the excerpt is of the stored JSON string, so it opens with its quote
     assert short.content_excerpt.startswith('"PR#136432') and len(short.content_excerpt) <= 200
     assert short.body_truncated is True
-    # the call names the row's namespace and agent; its user and session are '-', so it names neither
-    assert short.next == (
-        f'memory.get(namespace="{agent.namespace}", memory_key="{summary_key}", agent="test-agent")'
-    )
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt
+    # the call names the row by its id, and reads the stored value whole
     stored = await agent.memory.get(summary_key)
     assert stored is not None and stored["value"] == summary
+    assert short.next == f'memory.get_by_id(memory_id="{stored["memory_id"]}")'
+    got = await _follow(agent, short.next)
+    assert got is not None and got["value"] == summary
 
 
 @pytest.mark.asyncio
@@ -289,28 +289,26 @@ async def test_a_summary_served_short_names_the_get_that_reads_it(agent) -> None
         assert got["value"] == summaries[row["memory_key"]][1]
 
 
-def _get_args(call_text: str) -> dict[str, str]:
-    """The fields the `memory.get` in a hit's `next` names, each value a JSON string."""
-    return {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', call_text)}
+def _hinted(call_text: str) -> tuple[str, dict[str, str]]:
+    """The op a hit's `next` names and the fields it names, each value a JSON string."""
+    found = re.fullmatch(r"([a-z_.]+)\((.*)\)", call_text)
+    assert found, call_text
+    args = re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', found.group(2))
+    return found.group(1), {k: json.loads(v) for k, v in args}
 
 
 async def _follow(agent: Any, call_text: str) -> dict[str, Any] | None:
-    """The `memory.get` a hit's `next` names, called with every field it names. The SDK's
-    agent reads the namespace it is bound to, which the call names."""
-    call = _get_args(call_text)
-    assert call["namespace"] == agent.namespace, call_text
-    return await agent.memory.get(
-        call["memory_key"],
-        agent_id=call.get("agent"),
-        user_id=call.get("user_id"),
-        session_id=call.get("session_id"),
-    )
+    """The call a hit's `next` names, with exactly the fields it names: a row of
+    loom.memory is named by its id alone. The SDK sends the org with it."""
+    op, call = _hinted(call_text)
+    assert (op, list(call)) == ("memory.get_by_id", ["memory_id"]), call_text
+    return await agent.memory.get_by_id(call["memory_id"])
 
 
 @pytest.mark.asyncio
-async def test_each_row_of_one_key_names_the_get_that_reads_that_row(agent) -> None:
-    """One key holds a row per writer and session. Each row served short names the
-    memory.get that reads that row, not the newest row of the key."""
+async def test_each_row_of_one_key_names_its_own_id(agent) -> None:
+    """One key holds a row per writer and session. Each row served short names its own id,
+    and the call with that id alone reads that row, not the newest row of the key."""
     query = "lightweight update of TTL columns"
     key = "review/summary/136432"
     rows = {
@@ -332,12 +330,15 @@ async def test_each_row_of_one_key_names_the_get_that_reads_that_row(agent) -> N
         return served if len(served) == 3 else None
 
     served = await eventually(all_served, description="the three embedding rows to be flushed")
+    ids = set()
     for row in served:
         marker = next(m for m in texts if m in row["content_excerpt"])
+        ids.add(_hinted(row["next"])[1]["memory_id"])
         got = await _follow(agent, row["next"])
         assert got is not None and got["value"] == texts[marker], row["next"]
+    assert len(ids) == 3
 
-    # a search narrowed to the writer, the user or the session names the same calls
+    # a search narrowed to the writer, the user or the session names the same rows
     narrowed = {
         "agent": ({"agent_id": "pr-bot"}, {"PR#136432", "PR#136433", "PR#136434"}),
         "user": ({"user_id": "u2"}, {"PR#136434"}),
@@ -361,13 +362,15 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any
     return dict(r.json())
 
 
-def _mcp_get(base: str, token: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """The MCP `tools/call` result of `loom_memory_get`."""
+def _mcp_follow(base: str, token: str, call_text: str) -> dict[str, Any]:
+    """The MCP `tools/call` result of `loom_op` with the op a hit's `next` names and
+    exactly the arguments it names."""
+    op, arguments = _hinted(call_text)
     rpc = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "loom_memory_get", "arguments": arguments},
+        "params": {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}},
     }
     with httpx.Client(base_url=base, timeout=60.0) as c:
         r = c.post(
@@ -380,9 +383,11 @@ def _mcp_get(base: str, token: str, arguments: dict[str, Any]) -> dict[str, Any]
 
 
 def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: str) -> None:
-    """Under a token pinned to one user, and under an own-session token, each summary
-    served short names a memory.get that reads its own row with the same token, over HTTP
-    and over MCP. search.query takes no session, so the own-session read is memory.search."""
+    """Under a token pinned to one user each summary served short names its row's id, and
+    the call with exactly that id reads its own row with the same token, over HTTP and over
+    MCP through `loom_op`. Under an own-session token it names memory.get by its row's
+    identity, which reads it. search.query takes no session, so the own-session read is
+    memory.search."""
     from server.auth.jwt import mint_token
 
     org, ns = unique_org("short-summary"), f"ss-{uuid.uuid4().hex[:8]}"
@@ -418,11 +423,11 @@ def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: 
     def marker_of(row: dict[str, Any]) -> str:
         return next(m for m in texts if m in row["content_excerpt"])
 
-    def follow(token: str, row: dict[str, Any]) -> None:
-        call = _get_args(row["next"])
-        assert row["body_truncated"] is True, row
+    def follow(token: str, row: dict[str, Any], named: str = "memory.get_by_id") -> None:
+        op, call = _hinted(row["next"])
+        assert row["body_truncated"] is True and op == named, row
         # only the fields the hint names, and the org an HTTP body carries
-        got = _post(control_plane_url, token, "memory.get", {"org": org, **call})
+        got = _post(control_plane_url, token, op, {"org": org, **call})
         assert got["value"] == texts[marker_of(row)], row["next"]
 
     pinned = mint(read_user_id="u1")
@@ -436,15 +441,17 @@ def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: 
     assert sorted(marker_of(r) for r in rows) == ["PR#136432", "PR#136433"]
     for row in rows:
         follow(pinned, row)
-    call = _get_args(rows[0]["next"])
-    res = _mcp_get(control_plane_url, pinned, call)
-    assert res["structuredContent"]["value"] == texts[marker_of(rows[0])], res
+        # the rows of one key under s1 and s2, each read over MCP by its own id
+        res = _mcp_follow(control_plane_url, pinned, row["next"])
+        assert res["structuredContent"]["value"] == texts[marker_of(row)], res
 
     own_session = mint(read_scope="own_session")
     narrowed = {**search, "user_id": "u1", "session_id": "s1", "short_summaries": True}
     out = _post(control_plane_url, own_session, "memory.search", narrowed)
     assert [marker_of(r) for r in out["results"]] == ["PR#136432"]
-    follow(own_session, out["results"][0])
+    # memory.get_by_id takes no session, so this token is refused it: the call names the
+    # row's agent, user and session, as every call under this token names its own
+    follow(own_session, out["results"][0], named="memory.get")
 
 
 @pytest.mark.asyncio

@@ -114,9 +114,13 @@ them. A decision from the scoped repository names its namespace beside its type,
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
 changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
-similar, and the hit's `code_changed_places` counts only the home rows. A `kind:summary` hit served by its head
-ends with `[cut here: <call> reads the whole record]`, naming the `memory.get` call in its `next`, in the block and
-in the plain hit lines of a later page.
+similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit
+served by its head or a `bodies="unit"` value over the body budget, ends with
+`[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
+is `memory.get_by_id(memory_id="<id>")`, called through `loom_op`, or `memory.get` by namespace and key for a shared
+row or under a token whose read scope only a request body completes ([kinds](./memory/search-and-ask.md#kinds)); for
+a governed definition over the budget it is the same
+`memory.search` with a larger `body_budget_tokens`.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).

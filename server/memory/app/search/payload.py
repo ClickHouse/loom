@@ -10,7 +10,7 @@ from typing import Any
 
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
-from server.identity.app.request_scope import request_scope
+from server.identity.app.request_scope import request_scope, token_scope_complete
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
@@ -270,28 +270,90 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s row. memory.get reads the addressed namespace
-    as the caller's agent, user '-' and session '-' unless the call names others, and its
-    first read is of that identity (`handlers._point_lookup`); its fallback reads the
-    newest row of the key, which one key's other writers and sessions can hold. So the call
-    names the row's namespace, its agent, and its user and session where they are not '-'.
-    The namespace is named even when it is the addressed one: the client that follows the
-    call (an MCP tool, a hook) fills a missing one with its own default, which need not be
-    the namespace the search addressed. A shared row, which no loom.memory identity holds,
-    names its namespace only."""
+    """The call that reads the whole of `h`'s row. With the row's id read,
+    `memory.get_by_id`: it takes no identity field (an MCP listing hides `agent`, `user_id`
+    and `session_id`, and fills them with the caller's), and reads exactly that row; it
+    answers `found: false` when the caller cannot read the row's namespace, or reads two
+    namespaces that hold the id (a restored one keeps it), where `memory.get` by key reads
+    it. Without it (a shared row, which no loom.memory id names), `memory.get` by the row's
+    namespace and key, the namespace named even when it is the addressed one: the client
+    that follows the call fills a missing one with its own default. Under a token whose
+    read scope only a body completes (`own_session`, an unpinned `own_user`), an op with
+    no user or session is refused, so the call is `memory.get` naming the row's agent,
+    user and session (the scope's user and session for a shared row), as that caller
+    names its own on every call."""
+    complete = token_scope_complete()
+    if complete and (memory_id := str(getattr(h, "_row_memory_id", "") or "")):
+        return f"memory.get_by_id(memory_id={json.dumps(memory_id)})"
     fields = [("memory_key", str(h.memory_key))]
     if ns := str(getattr(h, "namespace", "") or getattr(input, "namespace", "") or ""):
         fields.insert(0, ("namespace", ns))
-    who = getattr(h, "_row_identity", None)
-    if who is not None and who[0] != SHARED_AGENT:
-        agent, user_id, session_id = (str(v) for v in who)
-        fields.append(("agent", agent))
-        fields += [
-            (n, v) for n, v in (("user_id", user_id), ("session_id", session_id)) if v != SENTINEL
-        ]
-    # each value a JSON string, so a quote or a backslash in a user or session id stays in it
+    if not complete:
+        who = getattr(h, "_row_identity", None)
+        if who is not None and who[0] != SHARED_AGENT:
+            fields += zip(("agent", "user_id", "session_id"), (str(v) for v in who), strict=True)
+        else:
+            scope = request_scope()
+            fields += [("user_id", scope.user_id or ""), ("session_id", scope.session_id or "")]
+        fields = [(name, value) for name, value in fields if value not in ("", SENTINEL)]
+    # each value a JSON string, so a quote or a backslash in a key stays in it
     args = (f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in fields)
     return f"memory.get({', '.join(args)})"
+
+
+async def _name_summaries_by_id(hits: list[Any], input: Any) -> None:
+    """Under `short_summaries`, each summary served by its head is read by the identity the
+    leg read it under, one read per writer (`get_many_by_keys`, the read `bodies="unit"`
+    makes for its bodies, whose rows name their ids already), so its `next` names
+    `memory.get_by_id`. A shared row, a row read under no identity, and one the read does
+    not return keep `memory.get` by key. Fail-open: a read error leaves the calls as they
+    are. Off (memory.ask's search), or under a token that cannot call memory.get_by_id
+    (`_get_call`), it reads nothing."""
+    bodies = getattr(input, "bodies", "full") or "full"
+    if not getattr(input, "short_summaries", False) or bodies not in ("full", "excerpt"):
+        return
+    if not token_scope_complete():
+        return  # its calls name the row's identity, not its id
+    by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
+    for h in hits:
+        who = getattr(h, "_row_identity", None)
+        if (
+            getattr(h, "body_truncated", False)
+            and served_by_its_head(h)
+            and not getattr(h, "_row_memory_id", "")
+            and who is not None
+            and who[0] != SHARED_AGENT
+        ):
+            ns = str(getattr(h, "namespace", "") or input.namespace)
+            agent, user_id, session_id = (str(v) for v in who)
+            by_writer.setdefault((ns, agent, user_id, session_id), []).append(h)
+    if not by_writer:
+        return
+    from server.memory.store import Identity, get_many_by_keys
+
+    async def _ids(writer: tuple[str, str, str, str], group: list[Any]) -> dict[str, str]:
+        ns, agent, user_id, session_id = writer
+        identity = Identity(
+            org=input.org, namespace=ns, agent=agent, user_id=user_id, session_id=session_id
+        )
+        try:
+            rows = await get_many_by_keys(
+                identity,
+                [str(h.memory_key) for h in group],
+                scope=request_scope(),
+                exclude_high_sensitivity=True,
+            )
+        except Exception as e:  # noqa: BLE001 — naming a row by its id never fails a search
+            log.debug("row id read failed for %s/%s: %s", ns, session_id, e)
+            return {}
+        return {str(r.memory_key): str(r.memory_id) for r in rows}
+
+    found = await asyncio.gather(*(_ids(w, group) for w, group in by_writer.items()))
+    for group, ids in zip(by_writer.values(), found, strict=True):
+        for h in group:
+            if memory_id := ids.get(str(h.memory_key)):
+                h._row_memory_id = memory_id
+                h.next = _get_call(h, input)
 
 
 async def _expand_unit_bodies(
@@ -416,6 +478,7 @@ async def _expand_unit_bodies(
             tokens += cost
         else:
             h.body_truncated = True
+            h._row_memory_id = str(body_row.memory_id)
             h.next = _get_call(h, input)
             elided += 1
     return (returned, elided, tokens)

@@ -486,9 +486,10 @@ const partText = (parts) =>
 // Where a sentence, a procedure's step or a line of a record's text ends.
 const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
 
-// What the server ends a record served by its head with: the call that reads the rest,
-// which names the row's session where its key alone would not.
-const SERVER_REST = / \[cut here: (.+) reads the whole record\]$/;
+// What the server ends a record served short with: the call that reads the rest of that
+// row (`memory.get_by_id`), where its key alone can read another row of the key. The last
+// mark on the line: the record's own text can quote one.
+const SERVER_REST = /^(.*) \[cut here: (.+?) reads the whole record\]$/;
 
 /** `text`, one record's line, in at most `max` characters, as a record that is
  *  cut: its text up to the end of the last sentence, step or line that fits
@@ -499,8 +500,8 @@ const SERVER_REST = / \[cut here: (.+) reads the whole record\]$/;
  *  no record. */
 function cutRecord(text, max, key) {
   const rest = text.match(SERVER_REST);
-  const line = rest ? text.slice(0, rest.index) : text;
-  const mark = ` ...[cut here: ${rest ? `${rest[1]} reads the whole record` : `the whole record is under ${key}`}]`;
+  const line = rest ? rest[1] : text;
+  const mark = ` ...[cut here: ${rest ? `${rest[2]} reads the whole record` : `the whole record is under ${key}`}]`;
   const labels = line.indexOf("] ") + 2;
   const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
   if (labels < 2 || !body) return null;

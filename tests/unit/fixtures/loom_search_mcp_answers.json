@@ -990,7 +990,7 @@
     "content": [
      {
       "type": "text",
-      "text": "loom_search 'q': 3 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n[2026-03-02] [pr/7] (semantic) PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\") reads the whole record]\n\n[2026-03-02] [pr/7] (semantic) PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\") reads the whole record]\n\n[2026-03-02] [fp/ttl] (semantic) A TTL warning on a view is not a bug.\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
+      "text": "loom_search 'q': 3 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n[2026-03-02] [pr/7] (semantic) PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026 [cut here: memory.get_by_id(memory_id=\"7d0b6a2e-1c4f-4e8a-9b3d-2f5e6a7c8d91\") reads the whole record]\n\n[2026-03-02] [pr/7] (semantic) PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026 [cut here: memory.get_by_id(memory_id=\"3f9e2c1b-8a7d-4b6e-a5c4-d3e2f1a0b9c8\") reads the whole record]\n\n[2026-03-02] [fp/ttl] (semantic) A TTL warning on a view is not a bug.\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
      }
     ],
     "isError": false,
@@ -1005,7 +1005,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
-        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\")"
+        "next": "memory.get_by_id(memory_id=\"7d0b6a2e-1c4f-4e8a-9b3d-2f5e6a7c8d91\")"
        },
        {
         "memory_key": "pr/7",
@@ -1015,7 +1015,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
-        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\")"
+        "next": "memory.get_by_id(memory_id=\"3f9e2c1b-8a7d-4b6e-a5c4-d3e2f1a0b9c8\")"
        },
        {
         "memory_key": "fp/ttl",
@@ -1095,7 +1095,7 @@
     "content": [
      {
       "type": "text",
-      "text": "loom_search 'q': 3 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [pr/7] (ns=alice) PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\") reads the whole record]\n  - [pr/7] (ns=alice) PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\") reads the whole record]\n  - [fp/ttl] (ns=alice) A TTL warning on a view is not a bug.\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
+      "text": "loom_search 'q': 3 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [pr/7] (ns=alice) PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026 [cut here: memory.get_by_id(memory_id=\"7d0b6a2e-1c4f-4e8a-9b3d-2f5e6a7c8d91\") reads the whole record]\n  - [pr/7] (ns=alice) PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026 [cut here: memory.get_by_id(memory_id=\"3f9e2c1b-8a7d-4b6e-a5c4-d3e2f1a0b9c8\") reads the whole record]\n  - [fp/ttl] (ns=alice) A TTL warning on a view is not a bug.\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
      }
     ],
     "isError": false,
@@ -1110,7 +1110,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
-        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\")"
+        "next": "memory.get_by_id(memory_id=\"7d0b6a2e-1c4f-4e8a-9b3d-2f5e6a7c8d91\")"
        },
        {
         "memory_key": "pr/7",
@@ -1120,7 +1120,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
-        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\")"
+        "next": "memory.get_by_id(memory_id=\"3f9e2c1b-8a7d-4b6e-a5c4-d3e2f1a0b9c8\")"
        },
        {
         "memory_key": "fp/ttl",

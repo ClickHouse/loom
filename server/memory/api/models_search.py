@@ -544,9 +544,12 @@ class _MemorySearchHit(BaseModel):
     _row_agent: str | None = None
     _row_scope: str | None = None
     # The stored memory's (agent, user_id, session_id) as the leg read them, private and
-    # never on the wire: the code annotation reads that memory's links, and a `memory.get`
-    # hint in `next` names them so it reads this row. None = not read.
+    # never on the wire: the code annotation reads that memory's links, and a row served
+    # short is read by them for its id. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The stored memory's id, private and never on the wire, read for a row served short:
+    # its `next` is then `memory.get_by_id`. '' = not read.
+    _row_memory_id: str = ""
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # The stored version when the wire's is 0.
