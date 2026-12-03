@@ -205,3 +205,11 @@ async def test_a_failed_count_is_kept_briefly_and_named_on_each_answer(
     index_status._SYMBOL_STATS_CACHE[("o", "n")] = (at - PROBE_ERROR_TTL_S - 1, rows, stamp, kind)
     await index_status.symbol_stats_summary_cached("o", "n")
     assert counts == 3
+    # a full memo keeps the failure: eviction runs only before a write
+    for i in range(300):
+        index_status._SYMBOL_STATS_CACHE[("o", f"other-{i}")] = (at, 1, "", "")
+    degradations.begin()
+    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+    assert counts == 3 and degradations.current() == note
+    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+    assert counts == 3, "the next poll still finds the failure"
