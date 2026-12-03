@@ -657,8 +657,9 @@ def _schema_at(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] 
 
 def _check_selectors(mapping: MCPToolMapping, *, rows: bool) -> None:
     """Refuses a mapping whose output schema pins a selector to a value evidence cannot
-    use: a search's rows to a non-array, or an id, title, text, URI, revision or cursor
-    to a non-string. A part the schema leaves undescribed is checked on each reply."""
+    use: a search's rows to a non-array, an id, title, text, URI or cursor to a
+    non-string, or a revision to anything but a string or null. A part the schema leaves
+    undescribed is checked on each reply."""
     document = _schema_at(mapping.output_schema, mapping.items_path)
     if document is not None and rows:
         if document["type"] != "array":
@@ -671,7 +672,8 @@ def _check_selectors(mapping: MCPToolMapping, *, rows: bool) -> None:
     if mapping.revision_path is not None:
         targets.append((document, mapping.revision_path, ("string", "null")))
     if mapping.next_cursor_path is not None:
-        targets.append((mapping.output_schema, mapping.next_cursor_path, ("string", "null")))
+        # A cursor mapping whose schema can never issue a cursor never paginates.
+        targets.append((mapping.output_schema, mapping.next_cursor_path, ("string",)))
     for base, path, kinds in targets:
         node = None if base is None else _schema_at(base, path)
         if node is not None and node["type"] not in kinds:

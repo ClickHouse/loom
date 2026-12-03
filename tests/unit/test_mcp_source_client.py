@@ -1184,12 +1184,12 @@ async def test_state_guard_search_cannot_publish_after_terminal_failure(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("present", [False, True])
-async def test_status_cursor_null_schema_distinguishes_presence_from_omission(
+async def test_a_null_cursor_is_refused_and_an_omitted_one_ends_the_listing(
     monkeypatch: pytest.MonkeyPatch, present: bool
 ) -> None:
     conf = paginated_config()
     assert conf.search is not None
-    conf.search.output_schema["properties"]["cursor"] = {"type": "null"}
+    conf.search.output_schema["properties"]["cursor"] = STRING
     async with synthetic_server(monkeypatch, tools=True) as state, client(conf) as remote:
         state["search_output_schema"] = conf.search.output_schema
         state["paginate"], state["page_cursor"] = present, None
@@ -1213,6 +1213,7 @@ async def test_status_cursor_null_schema_distinguishes_presence_from_omission(
     [
         {"type": "boolean"},
         {"type": "integer"},
+        {"type": "null"},
         {"type": "array", "maxItems": 1, "items": STRING},
         {"type": "object", "additionalProperties": False},
     ],
@@ -1621,3 +1622,10 @@ def test_a_shared_tool_compares_its_schemas_as_sent() -> None:
     read.input_schema["properties"]["flag"] = {"type": "boolean", "const": 1}
     assert search.input_schema == read.input_schema
     _setup_refused(shared)
+
+
+def test_a_cursor_a_closed_object_leaves_out_is_refused_at_setup() -> None:
+    conf = paginated_config()
+    assert conf.search is not None
+    assert conf.search.output_schema["additionalProperties"] is False
+    _setup_refused(replace(conf, search=replace(conf.search, next_cursor_path=("next",))))
