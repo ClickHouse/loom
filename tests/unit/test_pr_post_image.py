@@ -488,21 +488,29 @@ def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
         )
     )
     assert repo.inserted == [] and payload["overlay_note"] == note and payload["stored"] is False
-    note = "1 changed file(s) whose parse ran past its limits"  # stable: stored with the note
-    payload = asyncio.run(
-        rbb.build_for_open(
-            repo,
-            "acme",
-            "code-ch",
-            git_dir="",
-            pr_number=7,
-            title="",
-            head_sha="cd" * 20,
-            base_sha="ef" * 20,
-            call=None,
-            diff=DIFF,  # type: ignore[arg-type]
+
+    def again() -> dict[str, Any]:
+        return asyncio.run(
+            rbb.build_for_open(
+                repo,
+                "acme",
+                "code-ch",
+                git_dir="",
+                pr_number=7,
+                title="",
+                head_sha="cd" * 20,
+                base_sha="ef" * 20,
+                call=None,
+                diff=DIFF,  # type: ignore[arg-type]
+            )
         )
-    )
+
+    # a file whose parse ran past its limits holds no symbols of its head
+    note = "1 changed file(s) whose parse ran past its limits"
+    payload = again()
+    assert repo.inserted == [] and payload["stored"] is False
+    note = ""  # every changed file read
+    payload = again()
     assert repo.inserted == ["code_review_briefs"] and "stored" not in payload
 
 

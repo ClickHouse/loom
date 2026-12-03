@@ -32,7 +32,7 @@ HEADS = [
     "template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>> void f(T x)",
     "const handler = function handler(req)",
     "public: void g(int)",
-    # the server's splitlines ends the line at \x85, so neither side names `h`
+    # a hunk header's context ends at \x85 on both sides, so neither names `h`
     "void\x85h(int)",
     "    if (ready) {",
     "public:",

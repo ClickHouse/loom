@@ -151,6 +151,13 @@ class _Repo:
         self.calls: list[tuple[str, Any]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
 
+    async def file_rows_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        from server.code.app.index.ingest_parse import detect_lang
+
+        return {p: {"lang": detect_lang(p, b""), "index_error": ""} for p in paths}
+
     async def functions_for_paths(
         self, org: str, ns: str, paths: list[str], *, limit: int = 400, **_kw
     ) -> list[dict[str, Any]]:

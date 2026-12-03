@@ -389,7 +389,7 @@ def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function
     _, _, changes = _parse_unified_diff_full(diff)
     touched, _, _ = _touched_rows_for_diff([f], changes)
     assert [(t["qualified_name"], t["via"]) for t in touched] == [("DB::f", "header")]
-    assert unmapped_lines([f], changes) == {"src/R.cpp": [(20, 20, False)]}
+    assert unmapped_lines([f], changes) == {"src/R.cpp": [(20, 20, "removed")]}
 
 
 async def test_callers_carries_envelope_and_hop_counts(intel) -> None:

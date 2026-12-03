@@ -1742,8 +1742,8 @@ _SETTING_FN_CHANGES = (
     ),
     ("    FunctionAccessCheck access_check;\n\n", ""),
 )
-# the include and the member: lines in no function the PR adds
-_SETTING_FN_DECLARATIONS = (_SETTING_FN_CHANGES[0], _SETTING_FN_CHANGES[-1])
+# the include, the two comment moves and the member: lines in no function the PR changes
+_SETTING_FN_OUTSIDE = tuple(_SETTING_FN_CHANGES[i] for i in (0, 1, 3, -1))
 _ROW_POLICY_TEST = """#!/usr/bin/env bash
 # Tags: no-parallel
 
@@ -1771,17 +1771,17 @@ def _unified_diff(path: str, before: str, after: str) -> str:
     return f"diff --git a/{path} b/{path}\n" + "".join(lines)
 
 
-@pytest.mark.parametrize("adds_declarations", [True, False])
+@pytest.mark.parametrize("changes_outside", [True, False])
 @pytest.mark.parametrize("tested", [True, False])
 async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_verdict(
-    code_env, monkeypatch, tested, adds_declarations
+    code_env, monkeypatch, tested, changes_outside
 ) -> None:
     """The brief lists the functions the PR changed at the merge commit, not the ones its
-    base's line numbers land on there, and the comments are no change in a function. The
-    include and the member the PR adds are lines in no function that may change behaviour,
-    so with them the brief cannot settle. On a base that already holds both, its verdict
-    is the claims': `covered_no_gaps` with the PR's test, which names the function's SQL
-    name, and `gaps` without it."""
+    base's line numbers land on there. The include, the comments the PR moves and the
+    member it adds are lines in no function, where only a blank line is no change, so with
+    them the brief cannot settle. On a base that already holds them, its verdict is the
+    claims': `covered_no_gaps` with the PR's test, which names the function's SQL name,
+    and `gaps` without it."""
     from server.code.api.models_review import CodeReviewBriefInput
     from server.code.app import coverage, memory_links
     from server.code.app.index import review_brief as rb
@@ -1804,7 +1804,7 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
     merge = "c" * 40
     base = _SETTING_FN
     for head_text, base_text in _SETTING_FN_CHANGES:
-        if not adds_declarations and (head_text, base_text) in _SETTING_FN_DECLARATIONS:
+        if not changes_outside and (head_text, base_text) in _SETTING_FN_OUTSIDE:
             continue
         assert base.count(head_text) == 1, head_text
         base = base.replace(head_text, base_text)
@@ -1840,18 +1840,15 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
     }
     assert {r["qualified_name"] for r in sym["rows"]} == changed, sym
     # a file only the parser reads is noted, not unread
-    unmapped = ["unmapped_changes"] if adds_declarations else []
+    unmapped = ["unmapped_changes"] if changes_outside else []
     assert sym["causes"] == ["treesitter_only_files", *unmapped] and "collapsed" not in sym
     claims = {r["subject"]: r for r in out.sections["tests"]["rows"] if r["kind"] == "symbol"}
     assert set(claims) == changed, out.sections["tests"]
     if tested:
         verdict = (
             ("unsettled", ["symbols:unmapped_changes"])
-            if adds_declarations
-            else (
-                "covered_no_gaps",
-                [],
-            )
+            if changes_outside
+            else ("covered_no_gaps", [])
         )
         assert (out.verdict, out.verdict_causes) == verdict, out.sections
         assert all(r["verdict"] == "covered_by" and r["tests_at_tier"] for r in claims.values())

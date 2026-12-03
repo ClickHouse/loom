@@ -23,7 +23,7 @@ tokens, truncated}`:
 - `symbols`   — the functions the hunks touch, with hop-1 call sites and
                 weekly fan-in; the wiring the PR adds that nothing but a registry
                 or its own class reaches (`WIRING_KINDS`) is a count per kind in
-                `collapsed`, not a row, and no other section fans out over it;
+                `collapsed`, not a row, and is claimed like any other row;
 - `tests`     — a coverage claim per touched function and setting, with the
                 claim's strongest evidence tier and only the tests of that tier,
                 and the test file this PR's fingerprint belongs in;
@@ -61,7 +61,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import string
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
@@ -166,7 +165,8 @@ _TEST_SET_MORE_RE = re.compile(r",\s*([a-z][a-z0-9_]{2,80})\s*=")
 
 @dataclass
 class DiffFacts:
-    """What the brief reads off the unified diff: the paths (new side), the
+    """What the brief reads off the unified diff: the paths (new side; old side for a
+    file it deletes), the
     OLD-side ranges of deleted lines per path (for blame at the parent), the
     NEW-side runs of lines added where the diff deletes none (`_Insertions`: a
     definition inside one is one the PR adds, not one it changes),
@@ -298,7 +298,8 @@ def parse_diff(diff: str) -> DiffFacts:
     in_hunk = False
     seen_settings: dict[str, str] = {}
     inserted = _Insertions(facts.added)
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")  # a form feed in a line is no line break
         if not line.startswith(("+", "-", "\\")) or line.startswith(("+++ ", "--- ")):
             inserted.end()  # a context line or a header ends the change block
         if line.startswith(("diff --git ", "--- ", "+++ ")):
@@ -307,8 +308,9 @@ def parse_diff(diff: str) -> DiffFacts:
                 old_path = _side_path(line, "a/")
             elif line.startswith("+++ "):
                 new_path = _side_path(line, "b/")
-                if new_path and new_path not in facts.paths:
-                    facts.paths.append(new_path)
+                changed = new_path or old_path
+                if changed and changed not in facts.paths:
+                    facts.paths.append(changed)
             continue
         if line.startswith("@@"):
             m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,\d+)? @@", line)
@@ -504,11 +506,11 @@ def refused(exc: BaseException) -> bool:
     """Whether a read raised because its request is invalid, as it will on every build (a
     compiler-tier name past an op's 300-character field): the subject is left out as a
     cap is, and the brief is stored, where a read that failed is not."""
-    from pydantic import ValidationError as RequestInvalid
+    from pydantic import ValidationError as PydanticValidationError
 
     from server.core.errors import ValidationError
 
-    return isinstance(exc, RequestInvalid | ValidationError)
+    return isinstance(exc, PydanticValidationError | ValidationError)
 
 
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
@@ -608,9 +610,12 @@ NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
 # differ between the commit the diff's old side is and the one the index rows are at
-# (`drifted:<n>`), and source files the index holds no row of (`ungraphed:<n>`)
+# (`drifted:<n>`), changed files the index holds no row of and source files it holds no
+# function or class of (`ungraphed:<n>`), and changed files whose row records an index
+# error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
 UNGRAPHED = "ungraphed"
+INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
 UNDECIDED = "unknown"
 # Section verdicts that leave nothing open.
@@ -640,7 +645,8 @@ def brief_verdict(
       or was cut (`symbols:not_read:<n>`), a changed source line in no function it
       holds (`symbols:unmapped_changes`), a changed source file whose lines are mapped
       onto rows of another commit (`symbols:drifted:<n>`) or that has no row
-      (`symbols:ungraphed:<n>`), an open PR's overlay that was off
+      (`symbols:ungraphed:<n>`), a changed file whose row records an index error
+      (`symbols:index_error:<n>`), an open PR's overlay that was off
       (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
       payload `version`, which records no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
@@ -675,12 +681,14 @@ def brief_verdict(
     if v["symbols"] in _UNREAD_SYMBOLS:
         unread.append(f"symbols:{v['symbols']}")
     # a read that raised, a cap, lines mapped to no function (outside every definition, in
-    # a class body or in a source file with none) or onto rows of another commit
+    # a class body or in a source file with none) or onto rows of another commit or none
     failed = set(symbols.get("failed") or [])
     unread += [
         f"symbols:{c}"
         for c in symbols.get("causes") or []
-        if c.startswith((NOT_READ, DRIFTED, UNGRAPHED)) or c == CAUSE_UNMAPPED or c in failed
+        if c.startswith((NOT_READ, DRIFTED, UNGRAPHED, INDEX_ERROR))
+        or c == CAUSE_UNMAPPED
+        or c in failed
     ]
     if overlay_note:
         from server.code.app.index.pr_overlay import overlay_off
@@ -756,71 +764,15 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     return WIRING_ONE_LINE if lines == 1 else ""
 
 
-# The languages whose whole-line `//` is a comment: C++ and the C-family lanes.
-_SLASH_COMMENTS = frozenset(
-    {"cpp", "typescript", "javascript", "go", "rust", "java", "proto", "thrift", "prisma"}
-)
-_HASH_COMMENTS = frozenset({"python", "shell"})
-# A literal, or the `=` of a default, in a prototype's parameters
-_PARAM_LITERAL = re.compile(r"[='\"]|(?<!\w)\d|\b(?:true|false|nullptr)\b")
-_QUALIFIERS = frozenset({"const", "override", "final", "noexcept", "volatile", "&", "&&"})
-_STATEMENTS = frozenset(
-    {"return", "throw", "delete", "goto", "case", "else", "new", "using", "typedef", "if"}
-    | {"while", "for", "switch", "co_return", "co_yield", "co_await", "operator"}
-)
-_HEAD_CHARS = frozenset(string.ascii_letters + string.digits + "_:<>,*& []~")
-
-
-# ponytail: a line inside a multi-line string, raw string or heredoc reads as a blank or a
-# comment; read the file's tokens when a verdict turns on one.
-def explained_by(path: str, text: str) -> str | None:
-    """What a changed source line in no function leaves to check: '' when it has no
-    behaviour of its own, a blank line or a whole-line comment (`//` in a C-family file,
-    unless a trailing `\\` splices the next line into it; `#` in Python or shell, not a
-    `#!` line or a coding cookie); the name a one-line C++ function prototype declares
-    (`void check(const String & table) const;`), which explains the line only as a touched
-    function of the class that holds it; None for every other line, which keeps
-    `unmapped_changes`."""
-    from server.code.domain.extract.lang_detect import detect_by_extension
-    from server.code.domain.extract.treesitter import lang_for_path
-
-    s = text.strip()
-    if not s:
-        return ""
-    lang = lang_for_path(path) or detect_by_extension(path)
-    if lang in _SLASH_COMMENTS and s.startswith("//") and not s.endswith("\\"):
-        return ""
-    if lang in _HASH_COMMENTS and s.startswith("#") and not s.startswith("#!"):
-        return None if "coding:" in s or "coding=" in s else ""
-    return _prototype(s) or None if lang == "cpp" else None
-
-
-def _prototype(s: str) -> str:
-    """The name a one-line C++ function prototype declares, '' for any other line: a head
-    of words, `::`, templates, `*`, `&` and attributes ending in the name, one parameter
-    list with no literal or default, qualifiers, `;`."""
-    if not s.endswith(";") or s.count("(") != 1 or s.count(")") != 1:
-        return ""
-    head, rest = s[:-1].split("(", 1)
-    params, tail = rest.split(")", 1)
-    if _PARAM_LITERAL.search(params) or not set(tail.split()) <= _QUALIFIERS:
-        return ""
-    if not set(head) <= _HEAD_CHARS:
-        return ""
-    words = head.replace("*", " ").replace("&", " ").split()
-    name = words[-1] if words else ""
-    if not name.lstrip("~").isidentifier() or _STATEMENTS & set(words):
-        return ""
-    return name
-
-
-def deleted_files(diff: str) -> dict[str, list[str]]:
-    """The lines of each file the diff deletes (`+++ /dev/null`), by its old path."""
+def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
+    """The lines of each file the diff deletes (`+++ /dev/null`), by its old path, or with
+    `added` of each file it adds (`--- /dev/null`), by its new path."""
     out: dict[str, list[str]] = {}
-    old = ""
+    old = path = ""
     lines: list[str] = []
-    left = 0  # lines left in a deleted file's hunk, read by its count: `-- x` is one
-    for line in diff.splitlines():
+    left = 0  # lines left in a whole file's hunk, read by its count: `-- x` is one
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
         if left:
             if not line.startswith("\\"):  # `\ No newline at end of file` counts none
                 left -= 1
@@ -828,11 +780,11 @@ def deleted_files(diff: str) -> dict[str, list[str]]:
         elif line.startswith("--- "):
             old = _side_path(line, "a/")
         elif line.startswith("+++ "):
-            deleted = bool(old) and not _side_path(line, "b/")
-            lines = out.setdefault(old, []) if deleted else []
-            old = old if deleted else ""
-        elif old and (m := _HUNK_HEADER.match(line)):
-            left = int(m.group(2) or 1)
+            new = _side_path(line, "b/")
+            path = (new if not old else "") if added else (old if not new else "")
+            lines = out.setdefault(path, []) if path else []
+        elif path and (m := _HUNK_HEADER.match(line)):
+            left = int(m.group(4 if added else 2) or 1)
     return out
 
 
@@ -1112,9 +1064,10 @@ class BriefInputs:
     author: str = ""  # The PR author's login, for the revert prior
     # An open PR: its diff is the head's, which the index does not hold
     open: bool = False
-    # The changed source files that differ between the commit the diff's old side is and
-    # the one the index rows are at, and the read of them that raised (`failure_cause`)
-    drifted: int = 0
+    # The changed paths inside the indexed prefixes, tests aside, that differ between the
+    # commit the diff's old side is and the one the index rows are at, and the read of
+    # them that raised (`failure_cause`)
+    drifted: tuple[str, ...] = ()
     drift_failed: str = ""
 
 
@@ -1151,6 +1104,7 @@ __all__ = [
     "NOT_CLAIMED",
     "NOT_READ",
     "DRIFTED",
+    "INDEX_ERROR",
     "UNDECIDED",
     "UNGRAPHED",
     "OPTIONAL_SECTIONS",
@@ -1165,8 +1119,6 @@ __all__ = [
     "DiffFacts",
     "added_text",
     "apply_budget",
-    "deleted_files",
-    "explained_by",
     "brief_verdict",
     "canonical",
     "checked_names",
@@ -1178,6 +1130,7 @@ __all__ = [
     "has_check",
     "names_in",
     "parse_diff",
+    "whole_files",
     "rationale_section",
     "refused",
     "reversed_diff",

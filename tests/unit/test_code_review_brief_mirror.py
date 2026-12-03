@@ -244,6 +244,13 @@ class _LedgerlessRepo:
     ) -> dict[str, Any] | None:
         return None  # the PR predates the backfill horizon
 
+    async def file_rows_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        from server.code.app.index.ingest_parse import detect_lang
+
+        return {p: {"lang": detect_lang(p, b""), "index_error": ""} for p in paths}
+
     async def functions_for_paths(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return []  # the index holds no function of the PR's files
 

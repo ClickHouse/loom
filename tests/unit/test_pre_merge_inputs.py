@@ -818,6 +818,7 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
             whole=False,
             diff="",
             failed=[],
+            kinds={},
         )
     )
     rows = {r["qualified_name"]: r for r in sec["rows"]}
