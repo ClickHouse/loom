@@ -115,7 +115,10 @@ python scripts/codegen/sdk_rust_gen.py --fixtures --check
 
 `--out` writes a separate model artifact. `--ops` requires `--out` and selects registry operations for
 a preview; production generation covers the full registry. The generator owns
-`wire_models.rs`, `operations.rs`, `blocking_operations.rs` and `registry_contracts.rs`.
+`wire_models.rs`, the serde default helpers in `wire_defaults.rs`, `operations.rs`,
+`blocking_operations.rs` and `registry_contracts.rs`. The helpers are a separate module so
+`wire_models.rs` stays inside the per-file source limit a static analyser reads; `--out`
+keeps them in the one artifact it writes.
 The models include identity, idempotence and
 read-only policies for the full registry, used by the public generic client call.
 Caller and authorship inputs receive bound identity; reader filters remain explicit.

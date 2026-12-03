@@ -244,6 +244,7 @@ mod operations;
 mod retry;
 mod routes;
 mod token;
+mod wire_defaults;
 mod wire_models;
 
 #[cfg(feature = "blocking")]
