@@ -576,11 +576,8 @@ async def test_an_issue_gets_the_places_it_is_about(deployment: Deployment) -> N
     ]
     listed = [entry.split(" ")[1] for entry in entries]
     ranked = [f"{u['path']}:{u['start_line']}-{u['end_line']}" for u in served]
-    # The highest-ranked place in the first result's file leads; the others keep the index's order.
-    in_order = [pointer for pointer in ranked if pointer in listed]
-    first_file = served[0]["path"] + ":"
-    front = [pointer for pointer in in_order if pointer.startswith(first_file)][:1]
-    assert listed == front + [pointer for pointer in in_order if pointer not in front]
+    # The lead rule moves nothing in this answer: the block is in the index's order.
+    assert listed == [pointer for pointer in ranked if pointer in listed]
     # Unasked, the answer is three results, and the block lists the places among them.
     assert len(deployment.answers[1]["results"]) == 3
     assert first.split("\n") == [lead, *entries[: len(first.split("\n")) - 1]]

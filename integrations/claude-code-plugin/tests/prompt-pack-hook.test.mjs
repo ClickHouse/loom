@@ -1071,16 +1071,16 @@ test("the test line is for the first listed pointer the prompt names: the first 
   const [parser] = replies["code.search"].results;
   const header = { path: "src/parser.py", start_line: 1, end_line: 3, kind: "file_header", symbol: "" };
   const records = { path: "src/records.py", start_line: 1, end_line: 2, kind: "function", symbol: "merge_prefixes" };
-  const listed = "- src/records.py:1-2 merge_prefixes";
-  const [lead, parsers] = POINTERS.split("\n");
+  const recordsLine = "- src/records.py:1-2 merge_prefixes";
+  const [lead, parserLine] = POINTERS.split("\n");
   // The prompt names a definition of each file, and each file has one test named after it.
   const both = "Why does parse_record drop the prefix that merge_prefixes built?";
   // The first result is no place: its file's function is listed first, and the line is for that file.
   replies["code.search"].results = [header, records, parser];
-  assert.equal(context(await ask(both, "one")), `${POINTERS}\n${listed}\n${testLine(dir)}`);
+  assert.equal(context(await ask(both, "one")), `${POINTERS}\n${recordsLine}\n${testLine(dir)}`);
   // The other file's function ranked first is listed first, and the line is for its file.
   replies["code.search"].results = [records, parser];
-  assert.equal(context(await ask(both, "two")), `${lead}\n${listed}\n${parsers}\n${testLine(dir, "records")}`);
+  assert.equal(context(await ask(both, "two")), `${lead}\n${recordsLine}\n${parserLine}\n${testLine(dir, "records")}`);
 });
 
 test("a prompt carries no test line where the checkout shows no single test or no pytest", async (t) => {
