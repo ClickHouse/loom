@@ -50,7 +50,8 @@ creating a preparation branch. A refused update requires resolution under those 
 branch or changing its target does not resolve the refusal.
 
 Create the maintained line after publishing its first final release, or, after a final tag whose run
-published nothing, from the commit that should ship ([what the release workflow does](#what-the-release-workflow-does)). Preparation branches carry
+published nothing, from the commit that should ship
+([what the release workflow does](#what-the-release-workflow-does)). Preparation branches carry
 the version bump and notes through their pull request; they do not become maintained lines. Keep
 published tags fixed. Select backports according to the [supported release lines](../operations/supported-versions.md#release-lines).
 
@@ -113,7 +114,8 @@ final's run reads it there.
    runs that gate a release build both images uncached and fail on a scan finding: a weekly or
    dispatched run, a pull request or pushed commit titled `Release X.Y.Z`, with or without
    ` (#N)` (the release pull request and its merge commit), and a pull request into a
-   `release/X.Y` line and a push there (`scripts/gates/docker_smoke_gate.sh`). On other pull requests and pushes the scan warns. A red
+   `release/X.Y` line and a push there (`scripts/gates/docker_smoke_gate.sh`). On other pull
+   requests and pushes the scan warns. A red
    scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
    or a lock file) on `main` first. The base image's own packages move only with a new base-image
    digest; a package an `apt-get install` layer adds moves with any uncached build.
@@ -126,15 +128,21 @@ final's run reads it there.
    pull request raises `MIN_SERVER_VERSION` in
    `integrations/claude-code-plugin/lib/server-version.mjs` to this version, syncs it into the
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
+   Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
+   a one-commit pull request's squash title is otherwise its commit's subject, and only the
+   release title makes the merge commit's docker-smoke run gate.
 3. After the release pull request merges, tag only a commit a gating docker-smoke run passed on:
    that run builds and scans the commit the tag will name, as the tag run does, and a pushed
    `vX.Y.Z` tag is never moved or deleted. A gating run (`scripts/gates/docker_smoke_gate.sh`) is a
    push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
    a dispatch; any other push run passes with a scan finding.
-   - By default, wait for the push run on the merge commit and push the final tag once it passed.
-   - With another title, or after a scan fix merged to the target, dispatch `docker-smoke.yml` on
-     the target and tag that run's `headSha` once it passed; when that commit is past the release
-     pull request, refresh the [release notes](#release-notes) there first.
+   - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push
+     the final tag once it passed.
+   - With another title, or after a scan fix merged to the target, name the target's commit
+     first, dispatch `docker-smoke.yml` on the target, and tag that commit once a dispatched run
+     on it passed: `gh workflow run` returns before the run exists, so a listing by branch can
+     show an older dispatch. When that commit is past the release pull request, refresh the
+     [release notes](#release-notes) there first.
    - For a requested candidate soak, push `vX.Y.Z-rc.1` on the merge commit instead, without
      waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
      candidate fix is tagged on its merge commit the same way.
@@ -144,9 +152,11 @@ final's run reads it there.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
-   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>   # another title, or after a scan fix
-   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --branch <target> -L 1 --json conclusion,headSha   # success: tag its headSha
-   git tag vX.Y.Z <commit>
+   # Another title, or after a scan fix: name the commit, then dispatch.
+   git fetch origin <target> && sha=$(git rev-parse origin/<target>)
+   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --json status,conclusion,createdAt   # completed, success: tag $sha
+   git tag vX.Y.Z <commit>   # the merge commit, or $sha
    git push origin vX.Y.Z
    ```
 
@@ -160,14 +170,16 @@ final's run reads it there.
 A release candidate is a `vX.Y.Z-rc.N` tag, and makes a GitHub pre-release; the release refuses any
 other prerelease tag. The first candidate goes on the release pull request's merge commit, whose
 files name `X.Y.Z`, so the candidate's server already reports `X.Y.Z`; a later one, after a fix,
-goes on the fix's merge commit on the release target. The final `vX.Y.Z` tag goes on the highest-numbered candidate's
+goes on the fix's merge commit on the release target. The final `vX.Y.Z` tag goes on the
+highest-numbered candidate's
 commit after the soak. The final's bundle keeps the ClickHouse release of the highest-numbered
 candidate on that commit with a published bundle; its images are built again from the same
 commit, uncached, so an OS package may be newer than in the soaked image. A run of a
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
 tag stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a
-later dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's own run does not repeat
+later dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's
+own run does not repeat
 that check and still finishes it; once that run can no longer be re-run (30 days after it, or
 after a "Re-run all jobs"), what the final did not publish ships as the next patch. The chart's
 `appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
