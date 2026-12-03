@@ -56,6 +56,9 @@ def test_named_projects_are_indexed_through_their_own_or_a_generated_tsconfig(
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(repo, "rev-parse", "HEAD")
+    # A project the commit removed, kept on disk by a stub an earlier pass left.
+    (repo / "gone").mkdir()
+    (repo / "gone/package.json").write_text('{"name": "scip-gone"}')
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in (("scip-typescript", _FAKE_SCIP), ("python", _FAKE_PYTHON)):
@@ -71,7 +74,7 @@ def test_named_projects_are_indexed_through_their_own_or_a_generated_tsconfig(
         "PYTHON": str(bin_dir / "python"),
         "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
-        "SCIP_TS_PROJECTS": "app plug lib missing",
+        "SCIP_TS_PROJECTS": "app plug lib missing gone",
     }
     subprocess.run(
         ["bash", str(_SCRIPT), str(repo), "--full", head],
@@ -98,5 +101,5 @@ def test_named_projects_are_indexed_through_their_own_or_a_generated_tsconfig(
     }
     assert '"scip-plug"' in present["plug/package.json"]
     assert '"lib"' in present["lib/package.json"], "an existing package.json is kept as it is"
-    assert _git(repo, "status", "--porcelain") == "", "generated files are removed on exit"
+    assert _git(repo, "status", "--porcelain") == "?? gone/", "generated files are removed on exit"
     assert (repo / "lib/package.json").read_text() == '{"name": "lib"}'
