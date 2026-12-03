@@ -1322,7 +1322,7 @@ class CHClient:
         retried batch lands once); a replica-bound server error gets up to two
         more connections; a class deadline and every other error raise at once."""
         self._ensure_state()
-        held = await self._hold_best_effort(op_name)
+        claim = await self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
         if session is not None:
@@ -1346,9 +1346,9 @@ class CHClient:
                 session.inflight -= 1
             if took:
                 self._release_slot()
-            if held is not None:
-                held.slots.in_use -= 1
-                held.width.release()
+            if claim is not None:
+                claim.slots.in_use -= 1
+                claim.width.release()
 
     async def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
         """Count a statement of a `best_effort()` block against its kind's slots, once one
