@@ -605,20 +605,63 @@ def test_a_document_is_known_by_its_namespace_or_its_access_list(
 
     monkeypatch.setattr("server.knowledge.store.documents.get_many_by_uris", documents)
 
-    async def mirrored(plan: Any, namespace: str, uri: str) -> Any:
-        return object() if uri == "drive://mine" else None
+    asked: list[list[str]] = []
 
-    monkeypatch.setattr(source_documents, "get", mirrored)
+    async def mirrored(plan: Any, namespace: str, uris: list[str]) -> set[str]:
+        asked.append(uris)
+        return {"drive://mine"} & set(uris)
+
+    monkeypatch.setattr(source_documents, "admitted_uris", mirrored)
     uris = ["kb://deleted", "drive://mine", "drive://theirs", "kb://deleted"]
     # A namespace's own document, deleted ones included, is known to its every reader.
     assert asyncio.run(document_reads.known_documents(ORG, NS, uris)) == {"kb://deleted"}
-    assert reads == [True]
-    # A mirrored copy is known only where the caller's access list admits it.
+    assert reads == [True] and asked == []
+    # A mirrored copy is known only where the caller's access list admits it, asked once
+    # for every address the namespace's documents leave.
     plan.marked = True
     assert asyncio.run(document_reads.known_documents(ORG, NS, uris)) == {
         "kb://deleted",
         "drive://mine",
     }
+    assert asked == [["drive://mine", "drive://theirs"]]
+
+
+def test_a_mirrored_address_is_admitted_from_metadata_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = source_access.ReadPlan(ORG)
+    plan._bindings = (("mirror-a", "src", NS), ("mirror-b", "src", "elsewhere"))
+    discovered: list[list[tuple[str, str]]] = []
+
+    async def discover(plan: Any, pairs: list[tuple[str, str]]) -> list[dict[str, str]]:
+        discovered.append(pairs)
+        return [{"namespace": m, "source_uri": s} for m, s in pairs]
+
+    monkeypatch.setattr(source_documents, "_discover", discover)
+    listed = {"drive://mine#src", "drive://stale#src"}
+
+    async def check(candidates: list[dict[str, str]], *, chunks: bool = False) -> Any:
+        return [
+            source_access.Admitted(namespace=NS, candidate=c, document={})
+            for c in candidates
+            if c["source_uri"] in listed
+        ]
+
+    monkeypatch.setattr(plan, "check", check)
+    monkeypatch.setattr(plan, "current", lambda item: "stale" not in item.candidate["source_uri"])
+
+    async def no_text(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an address check reads no document text")
+
+    monkeypatch.setattr(source_documents.store, "contents", no_text)
+    uris = ["drive://mine", "drive://stale", "drive://theirs"]
+    # Admitted, with a current proof, and only through this namespace's mirrors: one read
+    # for the whole page, however many addresses it holds.
+    assert asyncio.run(source_documents.admitted_uris(plan, NS, uris)) == {"drive://mine"}
+    assert discovered == [[("mirror-a", f"{u}#src") for u in uris]]
+    # A failed check admits nothing, as every mirror leg fails closed.
+    plan.failed = True
+    assert asyncio.run(source_documents.admitted_uris(plan, NS, uris)) == set()
 
 
 def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

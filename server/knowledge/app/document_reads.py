@@ -399,7 +399,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def known_documents(org: str, namespace: str, source_uris: list[str]) -> set[str]:
     """The source URIs among `source_uris` whose documents the caller may know of: the
     namespace's own, deleted ones included, as `knowledge.get` serves them to every reader,
-    and mirrored copies the caller's access list admits now. Nothing is served."""
+    and mirrored copies the caller's access list admits now, read once for all of them
+    (`source_documents.admitted_uris`). No text is read or served."""
     from server.knowledge.app import source_access, source_documents
     from server.knowledge.store import documents as documents_repo
 
@@ -407,10 +408,9 @@ async def known_documents(org: str, namespace: str, source_uris: list[str]) -> s
     plan = await source_access.prepare(org, [namespace])
     rows = await documents_repo.get_many_by_uris(org, namespace, uris, include_superseded=True)
     known = {row.source_uri for row in rows}
-    if plan.marked:
-        for uri in uris:
-            if uri not in known and await source_documents.get(plan, namespace, uri) is not None:
-                known.add(uri)
+    rest = [uri for uri in uris if uri not in known]
+    if plan.marked and rest:
+        known |= await source_documents.admitted_uris(plan, namespace, rest)
     return known
 
 

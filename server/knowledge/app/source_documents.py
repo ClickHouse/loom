@@ -122,6 +122,31 @@ async def get(plan: ReadPlan, namespace: str, source_uri: str) -> CheckedDocumen
     return None
 
 
+async def admitted_uris(plan: ReadPlan, namespace: str, source_uris: list[str]) -> set[str]:
+    """The URIs among `source_uris` with a mirrored copy the reader's access list admits
+    now, decided from metadata in bounded batches: no text is read. A failed read admits
+    none, as every mirror leg fails closed."""
+    by_pair = {
+        (mirror, uri + "#" + source): uri
+        for uri in source_uris
+        for (mirror, source), original in plan.discovery_sources.items()
+        if original == namespace
+    }
+    set_query_tag("knowledge.mirror.document_admission")
+    with private_work(), sequential_reads():
+        candidates = await _discover(plan, sorted(by_pair))
+        admitted: list[Admitted] = []
+        for start in range(0, len(candidates), 64):
+            admitted.extend(await plan.check(candidates[start : start + 64]))
+    if plan.failed or plan.unread:
+        return set()
+    return {
+        by_pair[(item.candidate["namespace"], item.candidate["source_uri"])]
+        for item in admitted
+        if plan.current(item)
+    }
+
+
 async def _chunk_batch(plan: ReadPlan, batch: list[dict[str, Any]], model: str) -> list[Hydrated]:
     admitted = await plan.check(batch, chunks=True)
     hydrated = await source_search.hydrate(

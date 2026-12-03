@@ -85,7 +85,9 @@ A mirrored document's address belongs to its readers ([document sources](documen
 An admin who may not know of a report's document sees no `target_key`, revision or
 resolution for it: `known_documents` (`server/knowledge/app/document_reads.py`) knows a
 document of the namespace, deleted ones included, and a mirrored copy the caller's
-access list admits now. The reporter wrote the address, so always reads it.
+access list admits now. A page's mirrored copies are checked together from their
+metadata, without reading their text, and a failed check admits none. The reporter wrote
+the address, so always reads it.
 
 `knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
 kind, target, assignee or reporter. Its rows carry no one's words and read no target, so
