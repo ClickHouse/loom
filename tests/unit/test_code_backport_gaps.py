@@ -397,6 +397,32 @@ async def test_tip_presence_and_line_history_read_the_real_mirror(mirror) -> Non
 
 
 @pytest.mark.asyncio
+async def test_the_history_stage_of_a_namespace_no_entry_indexes_names_the_missing_entry(
+    mirror, mirror_here, monkeypatch
+) -> None:
+    """Each branch row of a namespace no repository entry indexes names the missing
+    entry, not a ref the mirror lacks. The entry's own namespace reads its branch."""
+    from server.code.app.index import mirrors
+    from server.code.domain.index import repos
+    from tests.unit.code_fixtures import repo_config
+
+    git_dir, branch = mirror
+    entries = [
+        repo_config(namespace="code-a", repo="o/a", git_dir=git_dir, git_branch="main"),
+        repo_config(namespace="code-a-rel", repo="o/a", git_dir=git_dir, git_branch=branch),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    groups = _mirror_groups(
+        ["    return x;", "int keep_me(int x)"],
+        ["    return x + fixed(x);", "int keep_me(int x, bool fixed)"],
+    )
+    out = await h._history_stage("o", "code-b", ["code-a-rel"], groups, wall_ms=10_000)
+    assert out["code-a-rel"].reason == mirrors.NO_REPO_ENTRY
+    out = await h._history_stage("o", "code-a", ["code-a-rel"], groups, wall_ms=10_000)
+    assert (out["code-a-rel"].reason, out["code-a-rel"].verdict) == ("", "gap")
+
+
+@pytest.mark.asyncio
 async def test_branch_history_decides_from_the_tip_then_the_history(mirror) -> None:
     git_dir, branch = mirror
     gate = asyncio.Semaphore(2)

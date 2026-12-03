@@ -5,10 +5,12 @@ reads the same mirror and finds the canary, so an empty answer cannot pass by ac
 
 The test builds that mirror at its entry's clone path under this checkout, so the server
 under test must run from this checkout on this host (as in CI). When that namespace's read
-answers `no_git_mirror:`, the server does not see the mirror and the test skips."""
+answers `no_git_mirror:` (the server does not see the mirror) or `no_git_history:` (the
+host keeps no mirrors), the test skips."""
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import shutil
 import subprocess
@@ -63,12 +65,16 @@ def entry_mirror(tmp_path: Path) -> Any:
     (work / PATH).write_text("a = 1\nb = 20\nc = 3\n")
     _git(work, "commit", "-qam", f"{nonce} (#7)")
     to = _git(work, "rev-parse", "HEAD")
+    made = [p for p in mirror.parents if not p.exists()]  # deepest first
     mirror.parent.mkdir(parents=True, exist_ok=True)
     _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
     try:
         yield entry.org, entry.namespace, base, to, nonce
     finally:
         shutil.rmtree(mirror)
+        for p in made:  # the directories the test made, once nothing else is in them
+            with contextlib.suppress(OSError):
+                p.rmdir()
 
 
 def _blame(url: str, token: str, org: str, ns: str, base: str, to: str) -> httpx.Response:
@@ -96,8 +102,9 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(
     # Positive control first: the deployment's code namespace reads its entry's mirror.
     owner = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
     r = _blame(control_plane_url, owner, org, ns, base, to)
-    if str((r.json().get("window") or {}).get("error") or "").startswith("no_git_mirror:"):
-        pytest.skip("the server does not see this checkout's mirror: it runs elsewhere")
+    error = str((r.json().get("window") or {}).get("error") or "")
+    if error.startswith(("no_git_mirror:", "no_git_history:")):
+        pytest.skip(f"the server reads no mirror of this checkout: {error}")
     assert [c["pr_number"] for c in r.json()["candidates"]] == [7] and nonce in r.text, r.text[:300]
 
     if where == "other_org":
