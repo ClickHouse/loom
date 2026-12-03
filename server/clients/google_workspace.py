@@ -27,8 +27,8 @@ from server.clients._vendor import (
     Unreachable,
     VendorError,
     raise_for_status,
-    read_capped,
 )
+from server.core.capped_body import read_capped
 
 _now = time.monotonic
 _pace = asyncio.sleep

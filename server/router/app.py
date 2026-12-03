@@ -7,6 +7,8 @@
   cell's own credential only, which its processes read until they have read `serving`,
   answered from each replica's read of the row at most once per
   `LOOM_ROUTER_DIRECTORY_CACHE_S` (a failed read answering 503 for that window);
+- `GET /cells/v1/cells/<cell>/capacity`: fresh placement limits, identity and database
+  observation time for the named cell's own credential, with Cache-Control: no-store;
 - `GET /cells/lookup?org=`: which cell, and at which host, an org lives in (unauthenticated,
   rate-limited per client address); a placed org's answer is cached and given while the
   directory cannot be read, and before any cell is registered the lookup answers 503 with
@@ -21,7 +23,8 @@
   cell's at its `probe_url`) answers its deployment id, prepare's nonces and the bucket and
   prefix it stores under;
 - `GET /cells/v1/cells/<cell>/administration`: the cell's two public bot identities,
-  automation and recovery, for that cell's own credential only, rate-limited per cell;
+  automation and recovery, for that cell's own credential only, rate-limited per cell
+  (a budget `/capacity` shares);
 - `GET /cells/v1/operator/cells`: the census `loom cell each` runs over, every registered
   cell's identity, origin, configuration fingerprints and public bot identities, refused
   while any cell is not serving and enforced;
@@ -214,11 +217,13 @@ class Router:
         self._probe_transport = probe_transport
         self.placements = Limiter(settings.router_placements_per_minute, clock=clock)
         self.lookups = Limiter(settings.router_lookups_per_minute, clock=clock)
-        # A cell's fresh administration identity reads, per authenticated cell, share lookup
-        # admission's configured budget, with separate counters so they do not consume
-        # ordinary lookups. The operator's administration reads, like its other routes, are
-        # unlimited.
+        # A cell's fresh administration identity and capacity reads, per authenticated cell,
+        # share lookup admission's configured budget, with separate counters so they do not
+        # consume ordinary lookups. The operator's administration reads, like its other
+        # routes, are unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
+        # The cells with a capacity read in flight: one each, never queued.
+        self._capacity_reading: set[str] = set()
         # The cells' credential hashes, read from the directory at most once per
         # LOOM_ROUTER_DIRECTORY_CACHE_S: a call with a wrong credential reads nothing.
         # A failed read stands for the window too, so an outage is not read once per call.
@@ -393,6 +398,48 @@ class Router:
         if not row.holds(presented):
             return _refused(401, "the credential names no cell of this directory")
         return JSONResponse({"cell": row.cell, "state": row.state})
+
+    async def capacity(self, request: Request) -> JSONResponse:
+        """Read only this cell's fresh placement limits with its own credential."""
+        headers = {"Cache-Control": "no-store"}
+        name = request.path_params["cell"]
+        presented = await self._authenticated(request, name)
+        if isinstance(presented, JSONResponse):
+            presented.headers.update(headers)
+            return presented
+        # Checked first, so a read refused as in progress spends none of the budget.
+        if name in self._capacity_reading:
+            return _refused(
+                429, "a capacity read is already in progress", {**headers, "Retry-After": "1"}
+            )
+        # The administration read's per-cell limit, keyed after authentication.
+        if not self._administration.admit(name):
+            return _refused(
+                429,
+                "administration read limit reached",
+                {**headers, "Retry-After": str(self._administration.wait_s(name))},
+            )
+        self._capacity_reading.add(name)
+        try:
+            found = await directory.capacity(name)
+        except directory.DirectoryUnavailable as e:
+            return _refused(503, e.reason, headers)
+        finally:
+            self._capacity_reading.discard(name)
+        if found is None or not found.holds(presented):
+            self._forget_credentials()
+            return _refused(401, "the credential names no cell of this directory", headers)
+        return JSONResponse(
+            {
+                "cell": found.cell,
+                "deployment_id": found.deployment_id,
+                "placed_orgs": found.placed,
+                "placements_max": found.placements_max,
+                "closed": found.closed,
+                "observed_at": found.observed_at.isoformat(),
+            },
+            headers=headers,
+        )
 
     async def _state_row(self, name: str) -> _StateRead:
         """Cell `name`'s row for its state route, read from the directory at most once per
@@ -814,7 +861,12 @@ class Router:
             return refusal
         return await _answered(
             lambda: directory.attach_read(request.path_params["cell"], audited=True),
-            lambda found: {**_attach_answer(found), "other": found.other},
+            lambda found: {
+                **_attach_answer(found),
+                "other": found.other,
+                "closed": found.row.closed,
+                "placements_max": found.row.placements_max,
+            },
         )
 
     async def set_administration(self, request: Request) -> JSONResponse:
@@ -1821,6 +1873,7 @@ def build_app(router: Router | None = None) -> Starlette:
                 methods=["POST"],
             ),
             Route("/cells/v1/cells/{cell}", router.cell_state, methods=["GET"]),
+            Route("/cells/v1/cells/{cell}/capacity", router.capacity, methods=["GET"]),
             Route(
                 "/cells/v1/cells/{cell}/administration",
                 router.administration_identity,

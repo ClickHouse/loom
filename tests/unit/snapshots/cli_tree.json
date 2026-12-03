@@ -3540,7 +3540,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "The org of the namespace holding the document",
            "metavar": null
           },
           {
@@ -3797,7 +3797,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "The org of the namespace the sources live in",
            "metavar": null
           },
           {
@@ -7996,7 +7996,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8011,7 +8011,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8029,7 +8029,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "GraphML (graphml, the default) or JSON-LD (jsonld)",
        "metavar": null
       },
       {
@@ -8124,7 +8124,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8139,7 +8139,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8249,7 +8249,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8264,7 +8264,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8309,7 +8309,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Dump the output model as JSON",
        "metavar": null
       }
      ]
@@ -8388,7 +8388,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Port to bind (default: LOOM_BIND_PORT, 7777)",
        "metavar": null
       },
       {
@@ -8403,7 +8403,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "uvicorn's log level",
        "metavar": null
       },
       {
@@ -9225,7 +9225,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9382,7 +9382,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9539,7 +9539,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9554,7 +9554,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Destination namespace for MEMORY.md profile sections and memory/contexts/*.md knowledge docs (use a dedicated one so rollback = namespace.delete).",
        "metavar": null
       },
       {
@@ -9677,7 +9677,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the claim",
        "metavar": null
       },
       {
@@ -9692,7 +9692,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace of the claim to release",
        "metavar": null
       },
       {
@@ -9783,7 +9783,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The token's subject (sub claim).",
        "metavar": null
       },
       {
@@ -9798,7 +9798,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The org the token belongs to.",
        "metavar": null
       },
       {
@@ -9834,7 +9834,7 @@
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Roles the token grants (default writer).",
        "metavar": null
       },
       {
@@ -11257,6 +11257,9 @@
         "pg_allow_role",
         "stray_orgs",
         "stray_orgs_budget",
+        "capacity",
+        "capacity_org",
+        "capacity_namespace",
         "token"
        ]
       }
@@ -11367,6 +11370,51 @@
        "type": "builtins:float",
        "required": false,
        "help": "Seconds --stray-orgs may read for, smallest tables first (default 60).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity"
+       ],
+       "dest": "capacity",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Read bounded capacity observations from the configured deployment.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity-org"
+       ],
+       "dest": "capacity_org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The single org to observe.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity-namespace"
+       ],
+       "dest": "capacity_namespace",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The single namespace to observe with --capacity-org.",
        "metavar": null
       },
       {
@@ -14344,7 +14392,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
        "metavar": null
       },
       {
@@ -14479,7 +14527,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
        "metavar": null
       },
       {
@@ -14647,7 +14695,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14662,7 +14710,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14677,7 +14725,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14692,7 +14740,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse host of the record",
            "metavar": null
           },
           {
@@ -14707,7 +14755,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "ClickHouse port of the record (default 8443)",
            "metavar": null
           },
           {
@@ -14722,7 +14770,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Dedicated database of the record",
            "metavar": null
           },
           {
@@ -14806,7 +14854,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14821,7 +14869,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14836,7 +14884,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14851,7 +14899,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -14994,7 +15042,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -15009,7 +15057,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -15024,7 +15072,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -15039,7 +15087,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -15065,7 +15113,23 @@
         "configure": "loom tracker-feed configure",
         "sync": "loom tracker-feed sync"
        },
-       "choices_help": []
+       "choices_help": [
+        {
+         "dest": "init",
+         "help": "Initialize the team's tracker record database",
+         "metavar": "init"
+        },
+        {
+         "dest": "configure",
+         "help": "Seal the provider token and enable one allowlisted repository for a source",
+         "metavar": "configure"
+        },
+        {
+         "dest": "sync",
+         "help": "Import issues, pull requests and comments from an allowlisted repository into the tracker record",
+         "metavar": "sync"
+        }
+       ]
       }
      ]
     },
@@ -15664,7 +15728,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the namespace",
        "metavar": null
       },
       {
@@ -15679,7 +15743,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose knowledge documents are re-chunked",
        "metavar": null
       },
       {
@@ -15789,7 +15853,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "json: MCP tools/list manifest with loom extras; cedar: Cedar schema",
        "metavar": null
       },
       {
@@ -15869,7 +15933,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the namespace",
        "metavar": null
       },
       {
@@ -15884,7 +15948,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose lexical stats are recomputed",
        "metavar": null
       },
       {
@@ -15899,7 +15963,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip knowledge chunks",
        "metavar": null
       },
       {
@@ -15914,7 +15978,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip memory excerpts",
        "metavar": null
       }
      ]
@@ -16401,7 +16465,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16749,7 +16813,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16764,7 +16828,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with a workload token, only this flag or LOOM_API_KEY).",
        "metavar": null
       },
       {
@@ -16794,7 +16858,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to search.",
        "metavar": null
       },
       {
@@ -16809,7 +16873,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Agent identifier sent with the search (default cli).",
        "metavar": null
       },
       {
@@ -16824,7 +16888,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "User to filter the search by (default '-' leaves the user filter unset, so rows written for any user can match).",
        "metavar": null
       },
       {
@@ -16839,7 +16903,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Text to search for.",
        "metavar": null
       },
       {
@@ -16854,7 +16918,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Number of results to print (default 10).",
        "metavar": null
       },
       {
@@ -16869,7 +16933,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal (default bm25_hybrid).",
        "metavar": null
       },
       {

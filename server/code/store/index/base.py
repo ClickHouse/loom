@@ -75,6 +75,27 @@ class CodeRepoBase:
         )
         return str(row["state_value"] or "") if row else None
 
+    async def state_generation(self, org: str, ns: str) -> int:
+        """The sum of the versions of the namespace's live state rows, one per key, 0
+        when it has none. Each `set_state` writes past its key's newest row
+        (`set_state`), so the sum moves on every write that FINAL reads, whatever another
+        key's clock, and every writer of the name table records state after its write: the
+        stream's `git_head`, a bootstrap's or backfill's cursor and `git_head`, every heal and a
+        `--paths-file` repair (`name_table`, so the server's reconcile and re-chunk and
+        `loom code reconcile --heal`), the dependents drain (`dependents_pending`), and
+        the compiler tier's watermarks. So the value moves when the name table does,
+        also at a fixed indexed commit. Routine rows written on every ingest pass
+        (`clone_head`) move it too: name answers live about one ingest interval. A point
+        read on the namespace's few rows."""
+        row = await self._ch.query_one(
+            """
+            SELECT sum(toUInt128(version)) AS generation FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            """,
+            {"org": org, "ns": ns},
+        )
+        return int(row["generation"] or 0) if row else 0
+
     async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[tuple[str, str], str]]:
         """key -> (org, namespace) -> value of the `keys` state rows in every namespace
         that has one, across orgs, in one read; the org stays in the key because two orgs
@@ -153,6 +174,31 @@ class CodeRepoBase:
         `state_generation` nor, under FINAL, replace that row. The floor is the key's
         alone: a previous build still writes on its own clock, and another key's row
         ahead of it must not put this build's rows past that build's next write."""
+        version = await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        )
+        await self._ch.insert(
+            "loom.code_index_state",
+            [
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "state_key": key,
+                    "state_value": value,
+                    "detail": detail,
+                    "updated_at": _now(),
+                    "version": version,
+                }
+            ],
+        )
+
+    async def rewrite_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = ""
+    ) -> None:
+        """`set_state` for a key that processes on several hosts rewrite in turn under a
+        claim (the dependents record): the row's version is past the key's newest row, on
+        ClickHouse's clock (`next_version`), so the writer that holds the claim replaces
+        that row under FINAL whatever its own clock."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )

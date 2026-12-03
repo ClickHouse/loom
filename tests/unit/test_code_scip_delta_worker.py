@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index.output_mask import Unmasked
 from server.code.workers.scip_delta import run_pass
 from tests.unit.code_fixtures import repo_config
 
@@ -100,6 +101,7 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
         git_kwargs.append(kw)
 
     monkeypatch.setattr(w, "git", fake_git)
+    monkeypatch.setattr("server.code.app.index.compiler_tier.git", fake_git)
 
     from server.code.app.index.sandbox import JobResult
 
@@ -126,8 +128,18 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
     assert fetches, "the delta path never fetched"
     assert "--recurse-submodules=no" in fetches[0]
     assert "token" not in git_kwargs[git_calls.index(fetches[0])]
+    # each submodule's URL is synced from the target's .gitmodules, locally, before the
+    # update fetches its pins: one moved to another remote is fetched from the new one
+    subs = [(c, git_kwargs[i]) for i, c in enumerate(git_calls) if c[0] == "submodule"]
+    assert [c[1:3] for c, _ in subs] == [
+        ("sync", "--quiet"),
+        ("update", "--init"),
+        ("sync", "--recursive"),
+        ("update", "--init"),
+    ]
+    assert not any(kw.get("network") or kw.get("token") for c, kw in subs if c[1] == "sync")
     # the submodule pins come with the entry's token, so a private submodule is fetched
-    sub = git_kwargs[next(i for i, c in enumerate(git_calls) if c[0] == "submodule")]
+    sub = subs[-1][1]
     assert sub["token"] == "ghs_test" and sub["remote"] == "https://github.com/o/private"
     assert sub["proxy_identity"] == "acme.widgets-indexer"
 
@@ -150,6 +162,7 @@ async def test_a_hold_records_the_translation_unit_cap_its_harness_ran_under(mon
     monkeypatch.setattr(settings, "code_scip_delta_max_nodes", 10)
     monkeypatch.setattr(settings, "code_scip_delta_max_tus", 200)
     monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr("server.code.app.index.compiler_tier.git", AsyncMock())
     runs: list[str] = []
     files = [{"path": f"src/f{i}.cpp", "symbols": [], "edges": []} for i in range(5)]
 
@@ -160,7 +173,7 @@ async def test_a_hold_records_the_translation_unit_cap_its_harness_ran_under(mon
         runs.append(env["MAX_TUS"])
         write(Path(env["DELTA_OUT"]), args[1])
         settings.code_scip_delta_max_tus = 100  # changed while the harness runs
-        return 0, ""
+        return 0, "", Unmasked(b"")
 
     monkeypatch.setattr(w, "run_harness", harness)
     state = {"git_head": "a" * 40, "scip_commit": "b" * 40}

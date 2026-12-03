@@ -103,8 +103,8 @@ const SHUNT_GREP = envSwitch("LOOM_SHUNT_GREP", true);
 const SHUNT_BASH = envSwitch("LOOM_SHUNT_BASH", true);
 // `gh issue list --search` / `gh search issues` inside an
 // indexed checkout is answered by the tracker record first. `LOOM_TRACKER_SHUNT=off`.
-// It asks tracker.duplicate_check, which is no code op, and names a tool the
-// listing of code tools alone leaves out: a session with both planes only.
+// It asks tracker.duplicate_check, which is no code op, and names `loom_op`, which
+// the listing of code tools alone leaves out: a session with both planes only.
 const SHUNT_TRACKER = planeEnabled("memory") && envSwitch("LOOM_TRACKER_SHUNT", true);
 const TRACKER_SEARCH_TIMEOUT_MS = Math.max(500, Number(process.env.LOOM_TRACKER_SHUNT_TIMEOUT_MS || 3000) || 3000);
 // One symbol or outline answer, asked only for a call the local rules would

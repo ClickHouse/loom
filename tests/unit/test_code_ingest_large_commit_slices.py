@@ -101,7 +101,7 @@ def _wire(
     monkeypatch.setattr(rr, "RoundReads", _Reads)
     monkeypatch.setattr(ingest_commit, "_ingest_round_files", round_files)
     monkeypatch.setattr(ingest_commit, "_prefetch_round_models", nothing)
-    monkeypatch.setattr(ingest_commit, "_resolve_dependents", nothing)
+    monkeypatch.setattr(ingest_commit, "resolve_dependents", nothing)
     monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
     monkeypatch.setattr(ingest_commit, "time", clock)
     monkeypatch.setattr(ingest, "time", clock)
@@ -241,7 +241,7 @@ def test_a_one_round_commit_is_fenced_from_its_first_write_until_git_head_moves(
         seen.append(dict(repo.state))
 
     monkeypatch.setattr(ingest_commit, "_ingest_round_files", first_write)
-    monkeypatch.setattr(ingest_commit, "_resolve_dependents", dependents)
+    monkeypatch.setattr(ingest_commit, "resolve_dependents", dependents)
     _pass(clock, [_plan("code-feat", repo, ["s"])])
     assert len(seen) == 2 and all(s["git_head"] == "w0" for s in seen)
     assert all(_fenced(s) for s in seen), "the commit's rows sit under the old head"

@@ -36,11 +36,13 @@ from server.code.app.index.compiler_tier import (
     git,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_binary,
     resolve_checkout,
     run_harness,
     run_tier,
+    update_submodules,
 )
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -127,26 +129,16 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # repository's .gitmodules names, so it goes through the egress proxy.
     await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
     await git(checkout, "checkout", "--force", target)
-    await git(
-        checkout,
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--quiet",
-        network=True,
-        token=cfg.github_token,
-        remote=cfg.git_remote,
-        proxy_identity=cfg.git_proxy_identity,
-    )
+    await update_submodules(checkout, cfg)
 
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
-        returncode, out = await run_harness(
+        returncode, out, printed = await run_harness(
             _HARNESS,
             checkout,
             [scip_commit, target, "-"],
             {
+                **passthrough_env(cfg),
                 **git_config_env(),
                 "PATH": "/usr/bin:/bin:/usr/local/bin",
                 # converter needs the server's venv (protobuf runtime)
@@ -163,7 +155,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
         )
         if returncode != 0:
             # base unknown clears scip_commit: code_scip_full re-indexes the entry
-            raise harness_failure(returncode, out[-2000:])
+            raise harness_failure(returncode, out, printed)
 
         try:
             delta = await open_tier_delta(

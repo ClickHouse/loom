@@ -145,7 +145,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `bad_version` | `str` | `''` | The first release on which the caller or an upstream test observed the bug (`26.3`, or a full version cut to its minor); Loom does not test it, and the value wins over the issue's `reproduces_on`. "" = from the issue. |
 | `before` | `str` | `''` | The inclusive upper bound of an approximate merge-time investigation window when release observations are unavailable; it narrows candidate history and does not mean Loom reproduced the bug. |
 | `after` | `str` | `''` | Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`. |
-| `bad_sha` | `str` | `''` | A commit (hex) whose commit time on the code mirror becomes `before` when `before` is unset; a sha the mirror lacks, or holds past the namespace's indexed head, is refused with `BAD_SHA`. |
+| `bad_sha` | `str` | `''` | A commit (hex) whose commit time on the code mirror becomes `before` when `before` is unset; a namespace with no repository entry, or a sha the mirror lacks or holds past the namespace's indexed head, is refused with `BAD_SHA`. |
 | `good_version` | `str` | `''` | The newest release that the caller or an upstream test observed as clean; Loom does not test it, and the value wins over the issue's `clean_on`. "" = from the issue, or a lookback from `bad_version`. |
 | `widen_to_directories` | `bool` | `True` | widen the candidate set from the frames' files to their directories when frames or patterns can rank within it |
 | `wideners` | `list[str]` | *(computed)* | What may bound the scan when no frame resolves to a file — `patterns` (the window's diffs carrying the issue's rarest identifiers), `component` (the directories the issue's component touches), `fix_candidate` (the fix's own files: the… |
@@ -883,7 +883,8 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 | `symbol_id` | `str` | `''` | An index symbol id; wins over `name`. |
 | `path` | `str` | `''` | A repo-relative file; wins over `name` / `symbol_id`. |
 | `numbers` | `list[int]` | *(computed)* | Issue / PR numbers: the item facts and the merged PRs that are or close them, from the same reads code.search's history section uses. |
-| `limit` | `int` | `5` | At most this many PRs (1–20). |
+| `limit` | `int` | `5` | At most this many PRs (1–50). |
+| `offset` | `int` | `0` | Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger change between pages can shift a row. |
 | `reviews_per_pr` | `int` | `3` | review comments per PR row on the queried file (0 = none) |
 
 | Output field | Type | Meaning |
@@ -1780,6 +1781,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `diff` | `str` | `''` | A unified diff against the revision the index holds (the working tree against HEAD, a pull request against its merge base). |
 | `depth` | `int` | `2` | Reverse-edge hops to look for tests through. |
 | `limit` | `int` | `30` | At most this many rows in each of `tests`, `untested` and `unlinked` (at most 200). |
+| `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the reviewed PR: the head's links less the test files it does not hold and the coverage runs it does not contain; '' = the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1793,13 +1795,14 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `tests_unnamed` | `int` | At least this many test files are left out of `tests` when every row is a lead: a `static_call` row at two or more hops or a `file_neighbor` row, as for a base class every test reaches through its subclasses. |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
-| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`. |
+| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when more rows match than the test map's read (200 rows) or the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`) takes and `at_commit` left some of those… |
 | `untested_capped` | `bool` | True when `limit` cut `untested` short of `untested_total`. |
 | `unlinked_capped` | `bool` | True when `limit` cut `unlinked` short of `unlinked_total`. |
 | `counts_floor` | `bool` | Same epistemic contract as code.callers: the graph is a floor, so a test missing from `tests` is one the index cannot see. |
 | `epistemic` | `str` | `measured` when a verified coverage run settled every touched definition, every changed line sat in one and every changed source file touched one; otherwise `lower_bound`. |
-| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit), which limit `tests` under either… |
-| `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
+| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit, or `tests_capped` says a test-map or… |
+| `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}; with `at_commit`, the nodes kept at that commit. |
+| `at_commit` | `dict[str, Any]` | With `at_commit`: {sha, head, dropped}, the commit answered as of, the indexed head the links were read at and how many test files the index rows name that the commit does not hold (left out; the change's own files are never left out or… |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |
 
 ## `code.test_home`
@@ -1848,17 +1851,19 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 | `facets` | `list[dict[str, str]]` | required | {kind, name} per facet (kinds above; an unknown kind or an empty name is refused); duplicates are dropped. |
 | `limit` | `int` | `50` | At most this many `tests` rows (at most 500). |
 | `closest` | `bool` | `False` | `closest: true` answers "the existing test most like this one" instead of "the tests carrying every facet": candidates share at least one facet and rank by a weighted per-kind Jaccard over their whole facet sets; each row carries… |
+| `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the reviewed PR: the head's tests less the files it does not hold; '' = the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `tests` | `list[dict[str, Any]]` | {path, ordinals, lines, confidence, same_statement}, keyword-bound matches (confidence 1.0) before call-shaped ones (0.8), then by path; with `closest`: {path, similarity, shared, missing, extra_facets} by similarity descending. |
-| `total` | `int` | matching tests before `limit` |
-| `truncated` | `bool` | True when `total` exceeds the rows returned. |
+| `total` | `int` | Matching tests before `limit` (with `closest`, the candidates read). |
+| `truncated` | `bool` | True when `total` exceeds the rows returned, or with `closest` at an older commit when more candidates share a facet than were read. |
 | `facets` | `list[dict[str, str]]` | as resolved |
-| `verdict` | `str` | '' when rows were returned; `no_match` when the namespace holds facet rows of every asked kind but none carry these names (an answer); `not_covered` when some asked kind has no row in the namespace at all (its lanes never wrote that kind… |
+| `verdict` | `str` | '' when rows were returned, when `at_commit` left out every row read while more match (`truncated`), or when nothing matched at `at_commit` older than the head (the head's facets cannot show that no test the commit held carried them)… |
 | `abstain` | `bool` | True only for `not_covered` (the index cannot answer; grep instead). |
 | `uncovered_kinds` | `list[str]` | the kinds behind not_covered |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS), status. |
+| `at_commit` | `dict[str, Any]` | With `at_commit`: {sha, head, dropped}, the commit answered as of, the indexed head the facets were read at and how many of the files read the commit does not hold (left out): of the first 500 matches, or with `closest` of every candidate… |
 | `tokens_returned` | `int` | Estimated tokens of the returned paths (about 4 characters per token). |
 | `took_ms` | `int` | Server time spent on the call, in milliseconds. |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |

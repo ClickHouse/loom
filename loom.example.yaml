@@ -1240,6 +1240,16 @@ settings:
   # [restart]
   # code_compiler_share_mirror_packs: false
 
+  # CSV of environment variable names the compiler tiers copy from the worker's own
+  # environment into the harness and dependency install of an operator entry
+  # (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A
+  # self-registered repository gets none. A name the tier sets itself keeps the tier's
+  # value. A forwarded value is masked in the job's output, as printed and URL- or
+  # base64-encoded; one of one or two bytes, which base64 text can hold unmasked,
+  # withholds that output whole. Name only credentials: a named flag or port masks its
+  # characters everywhere in that output. Empty = none. [restart]
+  # code_tier_env_passthrough: ""
+
   # --- repository job sandbox ---
   # Resource limits (rlimits) for each process of a sandboxed repository job (clone,
   # fetch, dependency install, compiler-tier harness; code/app/index/sandbox.py). They
@@ -1773,9 +1783,14 @@ settings:
 
   # --- merged-PR backfill ---
 
-  # Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the
-  # churn window in code/app/risk.py. [restart]
+  # Months of merged-PR history the code_pr_history worker and `loom code backfill-prs`
+  # read back to; matches the churn window in code/app/risk.py. [restart]
   # code_pr_backfill_months: 12
+
+  # Merged PRs an hour the code_pr_history worker walks back through for GitHub entries
+  # (two or three requests each); 0 leaves the window to `loom code backfill-prs`.
+  # [restart]
+  # code_pr_backfill_prs_per_hour: 800
 
   # --- embedding recovery ---
 
@@ -1841,6 +1856,11 @@ settings:
 
   # Stale paths re-ingested per run. [restart]
   # code_reconcile_heal_per_pass: 200
+
+  # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
+  # stale, missing or gone, up to the count owed; the queued dependents drain takes the
+  # rest. 0 = the drain may take the whole budget. [restart]
+  # code_reconcile_heal_reserve_share: 0.5
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
   # (`truncated`). [restart]
@@ -3590,6 +3610,14 @@ settings:
   # Seconds between embedder calibration probes. [restart]
   # recalibration_interval_seconds: 604800
 
+  # Calibrate a code namespace once it is embedded and has no calibration under the
+  # served embedder (a first embed, or an embedder change); one namespace a pass.
+  # [restart]
+  # code_calibration_enabled: false
+
+  # Seconds between code calibration passes. [restart]
+  # code_calibration_interval_seconds: 3600
+
   # Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join
   # of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence
   # arrives a few rows a day. [restart]
@@ -5225,6 +5253,30 @@ settings:
   # the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of
   # agent_events. [live]
   # insights_agents_connected_ttl_s: 60.0
+
+  # Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At
+  # least 180: the rollup's watermark trails by 70 to 130 s plus the refresh's run time.
+  # [restart]
+  # capacity_rollup_max_lag_s: 300.0
+
+  # Outer deadline for one capacity read or scope authorization, seconds; expiry is
+  # unknown. [restart]
+  # capacity_observation_timeout_s: 3.0
+
+  # Rows a capacity count reads before it reports at_least; 1..1M, not a write quota.
+  # [restart]
+  # capacity_scope_max_rows: 1000000
+
+  # Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h,
+  # capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. [restart]
+  # capacity_read_max_execution_s: 2.0
+
+  # Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte.
+  # [restart]
+  # capacity_read_max_bytes: 67108864
+
+  # MiB of Postgres working memory for capacity statements; at least 1 MiB. [restart]
+  # capacity_pg_work_mem_mib: 4
 
   # Most audit rows one verifier pass checks; past it the newest go unchecked and the
   # pass says so. [live]
