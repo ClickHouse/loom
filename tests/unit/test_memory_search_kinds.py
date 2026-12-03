@@ -786,6 +786,41 @@ def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
     assert f"… [cut here: {summary['next']} reads the whole record]" in block
 
 
+@pytest.mark.parametrize("reader", ["memory.search", "loom_search"])
+def test_a_long_row_left_out_for_the_body_budget_ends_its_paragraph_with_its_call(
+    search_state, monkeypatch, reader: str
+):
+    """An answer-bearing fact's excerpt runs to 4,096 characters
+    (LOOM_MEMORY_STRUCTURED_ANSWER_EXCERPT_LIMIT), and the reader block cuts each excerpt
+    at READER_EXCERPT_CHARS. A row `bodies="unit"` leaves out for the budget keeps its
+    excerpt, so its paragraph is cut to fit the call that reads the rest."""
+    import server.memory.store as repo
+    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        # 5,000 tokens: over memory.search's 200 and loom_search's default 4,000
+        return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    answer = ("1. tag the release build and wait for the image; " * 90)[:4096]
+    search_state.hits_by_ns["ns"] = [_svc("release/checklist", 0.60, text=answer)]
+    if reader == "memory.search":
+        out = _search(top_k=1, bodies="unit", body_budget_tokens=200, render="reader")
+        (row,) = (r.model_dump() for r in out.results)
+        block = out.reader_block
+    else:
+        _stub_loom_search_legs(monkeypatch, [])
+        payload = _sections([], namespace_scope="this", bodies="unit")
+        (row,) = payload["memory"]["results"]
+        block = payload["memory"]["reader_block"]
+    assert row["body_truncated"] is True and row["content_excerpt"] == answer
+    mark = f" [cut here: {row['next']} reads the whole record]"
+    (paragraph,) = block.split("\n\n")
+    assert paragraph.endswith(mark)
+    excerpt = paragraph.split("(semantic) ", 1)[1]
+    assert len(excerpt) == READER_EXCERPT_CHARS and answer.startswith(excerpt[: -len(mark)])
+
+
 def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack

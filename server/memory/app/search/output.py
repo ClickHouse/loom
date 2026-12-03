@@ -435,12 +435,18 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
     )
     if getattr(input, "render", "") == "reader":
-        from server.memory.app.ask.reader_render import reader_instructions, render_reader_block
+        from server.memory.app.ask.reader_render import (
+            READER_EXCERPT_CHARS,
+            reader_instructions,
+            render_reader_block,
+        )
 
         # in memory.ask's order, not `kinds_first`'s; a row served short ends with the call
         # that reads the rest
         rows = ctx.reader_order or final_hits
-        _output.reader_block = render_reader_block([marked(h) for h in rows], input.query)
+        _output.reader_block = render_reader_block(
+            [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query
+        )
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output

@@ -229,14 +229,16 @@ def _payload(kind: str) -> dict[str, Any]:
             base["memory"]["reader_block"] = render_reader_block(hits, "q")
         return base
     if kind in ("summaries", "summaries_no_block"):
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
         from server.memory.domain.memory_kinds import marked
 
         hits = _summary_hits()
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind == "summaries":
             # as `search_sections` renders it
-            base["memory"]["reader_block"] = render_reader_block([marked(h) for h in hits], "q")
+            base["memory"]["reader_block"] = render_reader_block(
+                [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
+            )
         return base
     if kind == "no_block":
         base["memory"].pop("reader_block")

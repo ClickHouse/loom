@@ -277,10 +277,12 @@ def _get_call(h: Any, input: Any) -> str:
     names the row's namespace, its agent, and its user and session where they are not '-'.
     The namespace is named even when it is the addressed one: the client that follows the
     call (an MCP tool, a hook) fills a missing one with its own default, which need not be
-    the namespace the search addressed. A shared row, which no loom.memory identity holds,
-    names its namespace and key only. Every MCP toolset lists `agent`, `user_id` and
-    `session_id` on `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass
-    what the call names."""
+    the namespace the search addressed. A shared row names its namespace and key only: its
+    copy is in loom.shared, which no client read reaches by key (memory.get reads
+    loom.memory), so the call reads the key's loom.memory row the caller's identity reaches,
+    not the shared copy. It carries no tags, so only `bodies="unit"` serves one short. Every
+    MCP toolset lists `agent`, `user_id` and `session_id` on `loom_memory_get`
+    (`mcp_tools._with_identity`), so a model can pass what the call names."""
     fields = [("memory_key", str(h.memory_key))]
     if ns := str(getattr(h, "namespace", "") or getattr(input, "namespace", "") or ""):
         fields.insert(0, ("namespace", ns))

@@ -43,13 +43,15 @@ def rest_call(hit: Any) -> str:
     return str(call or "") if truncated else ""
 
 
-def marked(hit: Any) -> Any:
+def marked(hit: Any, limit: int) -> Any:
     """`hit` as a reader block reads it: a row served short (`rest_call`) ends with
-    `cut_mark`, on a copy; any other row as it is."""
+    `cut_mark`, on a copy, its excerpt cut so the two fit in `limit` characters, the cut the
+    block makes to every excerpt; any other row as it is."""
     if not (call := rest_call(hit)):
         return hit
-    excerpt = str(getattr(hit, "content_excerpt", "") or "")
-    return hit.model_copy(update={"content_excerpt": excerpt + cut_mark(call)})
+    mark = cut_mark(call)
+    excerpt = str(getattr(hit, "content_excerpt", "") or "")[: max(0, limit - len(mark))]
+    return hit.model_copy(update={"content_excerpt": excerpt + mark})
 
 
 def kind_tags(kinds: Iterable[str]) -> frozenset[str]:

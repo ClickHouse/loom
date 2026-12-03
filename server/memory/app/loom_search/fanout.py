@@ -29,7 +29,7 @@ from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
-from server.memory.app.ask.reader_render import render_reader_block
+from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
 from server.memory.app.loom_search.answer_first import Lead, answer_first
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
@@ -480,7 +480,9 @@ async def search_sections(
             # repository's rows are labelled, unless the search is addressed to it.
             label = "" if repo_namespace == namespace else repo_namespace
             payload["memory"]["reader_block"] = render_reader_block(
-                [marked(m) for m in read_in], settled.query, label_namespace=label
+                [marked(m, READER_EXCERPT_CHARS) for m in read_in],
+                settled.query,
+                label_namespace=label,
             )
         return payload
 

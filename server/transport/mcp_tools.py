@@ -339,11 +339,11 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
     }
 
 
-# The identity arguments an assistant read lists: the other toolsets hide them, since the
-# caller's own identity fills in, but the assistant writes nothing and reads other writers'
-# rows, so it names the row a search hit showed it. Every toolset lists them on
-# `memory.get`, the call a hit's `next` names.
-_ASSISTANT_IDENTITY_ARGS: dict[str, str] = {
+# The identity arguments `_with_identity` lists again, each with its description. The
+# listing hides them elsewhere, since the caller's own identity fills in. The assistant
+# writes nothing and reads other writers' rows, so its memory and mentor reads list them;
+# every toolset lists them on `memory.get`, the call a search hit's `next` names.
+_IDENTITY_ARG_DESCRIPTIONS: dict[str, str] = {
     "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
     "user_id": "The user the row belongs to: a search hit's `user_id`.",
     "session_id": "The session the row belongs to: a search hit's `session_id`.",
@@ -360,7 +360,7 @@ def _with_identity(schema: dict[str, Any], op: Operation) -> dict[str, Any]:
     fields = op.input_model.model_fields
     named = {
         arg: {"type": "string", "description": text}
-        for arg, text in _ASSISTANT_IDENTITY_ARGS.items()
+        for arg, text in _IDENTITY_ARG_DESCRIPTIONS.items()
         if arg in fields
     }
     if not named:
