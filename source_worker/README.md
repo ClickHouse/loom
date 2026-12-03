@@ -246,13 +246,13 @@ print(profile_digests(Path("config.json").read_bytes()))
 PYTHON
 ```
 
-Because a digest covers parsed defaults, a worker version that adds a
-configuration field or changes a default changes every digest, and records and
-grants bound to the old digest are refused as `denied`. Before switching
-versions, compute the new digests with the new version, rewrite each record at
-its existing path with the new `profile_digest` and the next `generation`, and
-have the issuer sign grants with the new digest and generation; then switch the
-worker. Reads are refused from the rewrite until the new version is serving, so
+Because a digest covers a profile's parsed defaults, a worker version that adds
+a profile field or changes a profile default can change a profile's digest, and
+records and grants bound to the old digest are refused as `denied`. Before
+switching versions, compute each digest with the new version; for each profile
+whose digest changed, rewrite its records at their existing paths with the new
+`profile_digest` and the next `generation`, and have the issuer sign grants with
+the new digest and generation; then switch the worker. Reads are refused from the rewrite until the new version is serving, so
 make the switch straight after it.
 
 For a first secret version, write this record under
