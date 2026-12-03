@@ -107,7 +107,9 @@ final's run reads it there.
 
    Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and read
    it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as the
-   release does, and a scheduled run's failure notifies only the last editor of its schedule. A red
+   release does, and a scheduled run's failure notifies only the last editor of its schedule. The
+   scan also fails the release pull request (titled `Release X.Y.Z`), a pull request into a
+   `release/X.Y` line and a push there; on other pull requests and on `main` it warns. A red
    scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
    or a lock file) on `main` first. The base image's own packages move only with a new base-image
    digest; a package an `apt-get install` layer adds moves with any uncached build.
