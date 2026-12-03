@@ -76,6 +76,10 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             "scripts": {"preinstall": "touch lifecycle-ran", "postinstall": "touch lifecycle-ran"},
             "devDependencies": {"@types/node": "22.10.2"},
         }
+        if name == "yarn-modern":
+            # A workspace root that pins Yarn 4: the harness lists it with `yarn`, which
+            # Yarn classic refuses for a pinned modern Yarn.
+            package.update(workspaces=[], packageManager="yarn@4.14.1")
         (source / "package.json").write_text(json.dumps(package))
         (source / "tsconfig.json").write_text(
             '{"compilerOptions":{"target":"es2022","module":"commonjs","types":["node"]},"include":["*.ts"]}'

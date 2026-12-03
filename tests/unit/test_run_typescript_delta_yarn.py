@@ -18,7 +18,8 @@ _SCRIPT = (
 
 # Records the `yarn` scip-typescript would list the workspaces with.
 _FAKE_SCIP = """#!/usr/bin/env bash
-echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-} rc=${YARN_RC_FILENAME-}" >>"$CALLS"
+echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-} scripts=${YARN_ENABLE_SCRIPTS-}\
+ rc=${YARN_RC_FILENAME-}" >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
@@ -37,14 +38,16 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("lockfile", "yarn"),
+    ("lockfile", "projects", "yarn"),
     [
-        ("__metadata:\n  version: 10\n", "modern"),
-        ("# yarn lockfile v1\n", "classic"),
+        ("__metadata:\n  version: 10\n", None, "modern"),
+        ("# yarn lockfile v1\n", None, "classic"),
+        # Named projects pass no workspace flag, so scip-typescript never runs yarn.
+        ("__metadata:\n  version: 10\n", "pkgs/a", "classic"),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
-    tmp_path: Path, lockfile: str, yarn: str
+    tmp_path: Path, lockfile: str, projects: str | None, yarn: str
 ) -> None:
     repo = tmp_path / "repo"
     for rel, text in {
@@ -80,8 +83,10 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
         "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
     }
-    env.pop("YARN_IGNORE_PATH", None)
-    env.pop("YARN_RC_FILENAME", None)
+    for name in ("YARN_IGNORE_PATH", "YARN_ENABLE_SCRIPTS", "YARN_RC_FILENAME"):
+        env.pop(name, None)
+    if projects is not None:
+        env["SCIP_TS_PROJECTS"] = projects
     result = subprocess.run(
         ["bash", str(_SCRIPT), str(repo), "--full", head], env=env, capture_output=True, text=True
     )
@@ -89,7 +94,6 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
     [line] = calls.read_text().splitlines()
     assert line.startswith(f"yarn={yarn} ")
     if yarn == "modern":
-        assert "ignore_path=true" in line
-        assert " rc=.loom-indexer-" in line
+        assert "ignore_path=true scripts=false rc=.loom-indexer-tmp." in line
     else:
-        assert line.endswith("ignore_path= rc=")
+        assert line.endswith("ignore_path= scripts= rc=")
