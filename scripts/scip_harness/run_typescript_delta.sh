@@ -186,7 +186,7 @@ JSONEOF
   local ws=() modern_yarn
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
   # scip-typescript lists a yarn workspace by running `yarn`: never the repository's own
-  # Yarn binary (yarnPath), as the dependency install runs it. Yarn classic refuses a
+  # Yarn binary (yarnPath), like the dependency install. Yarn classic refuses a
   # modern-Yarn tree, so that gets the shipped modern Yarn, with the repository's rc file
   # (its plugins) ignored. The rc name takes WORK's random suffix: a name the repository
   # can guess would load its own rc file.

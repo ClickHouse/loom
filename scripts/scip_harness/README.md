@@ -202,7 +202,8 @@ What the converter makes of a scip-typescript symbol
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
-enough), `pnpm` on PATH for a pnpm workspace. **An unbuilt monorepo loses
+enough), `pnpm` on PATH for a pnpm workspace or `yarn-modern` for a modern-Yarn
+workspace. **An unbuilt monorepo loses
 every cross-package reference**: a package's `exports` table points at its
 `dist/`, which does not exist, so `import { f } from "@langfuse/shared"`
 resolves to nothing. Run `scip_ts_paths.py <checkout>` first — it derives
