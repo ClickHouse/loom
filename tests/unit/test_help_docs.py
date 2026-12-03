@@ -399,18 +399,25 @@ def test_every_shipped_section_longer_than_one_read_is_read_to_its_end() -> None
 
 def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
     # A help citation links its section on the docs site by this index's anchor. The site
-    # ids a numbered `## N.` step from its Markdown (`procedureHeadingId` in
-    # docs/scripts/prepare-content.mjs, ported here) and any other heading from its
+    # renders a page's first run of numbered `## N.` headings as steps and ids each from
+    # its Markdown (`procedureMdx` and `procedureHeadingId` in
+    # docs/scripts/prepare-content.mjs, ported here). It ids any other heading from its
     # rendered text, which outside code spans differs from the Markdown the index slugs
     # only for a link or underscore emphasis.
     mismatched = []
     for path, text in docs.pages(DOCS_DIR):
+        steps = "before"
         for section in docs_index.split_page(path, text):
             if not section.breadcrumb:
                 continue
             first = section.text.split("\n", 1)[0]
             step = re.fullmatch(r"## (\d+)\. (.+)", first)
-            if step:
+            if first.startswith("## "):
+                if steps == "before" and step:
+                    steps = "in"
+                elif steps == "in" and not step:
+                    steps = "after"
+            if step and steps == "in":
                 site = re.sub(r"[^\w\s-]|_", "", f"{step[1]}-{step[2]}".lower()).strip()
                 wrong = section.anchor != re.sub(r"\s+", "-", site)
             else:

@@ -113,8 +113,7 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
 an entity to see its connections. See [entity graph](entity-graph.md).
 
-**Documentation** opens the [Loom docs site](https://loom.clickhouse.com/docs) in a new
-tab.
+**Documentation** opens the [Loom docs site](https://loom.clickhouse.com/docs) in a new tab.
 
 On Namespaces in your org, a search for the exact name of a namespace the list does not
 show offers **Request access**, which is how a private namespace is asked for by name; a
@@ -192,15 +191,14 @@ or document citation found in Loom opening where the dashboard shows it, a help 
 found in the build's docs linking its section on the docs site, and any citation not found
 reading "not confirmed" with why, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. While it answers, its
-working line names the latest call it made ("Read the audit"), or "Answering…" before the
-first; a call that failed or was refused reads "Couldn't read …", muted. Under the finished
-answer the disclosure **What it read (n)** lists every call (see
-[steps](../architecture/assistant.md#steps)). **Stop** ends an answer; closing the panel or
-leaving the page does not. Once the text is complete Stop goes, and the answer shows
-"Checking sources…" until its check ends; the next question waits for that check. An answer
-whose check never came back (the connection was lost, or the page was left) reads "Check
-didn't finish". Each question goes with the conversation's newest 50 messages.
+such as a greeting or an abstention. While it answers, its working line names the latest call
+it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
+reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
+lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;
+closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
+answer shows "Checking sources…" until its check ends; the next question waits for that check.
+An answer whose check never came back (the connection was lost, or the page was left) reads
+"Check didn't finish". Each question goes with the conversation's newest 50 messages.
 
 An answer's actions are small named icon buttons under it (44 px under a coarse pointer).
 **Copy** copies a finished answer as stored, Markdown and citation markers included. The
