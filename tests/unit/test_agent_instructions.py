@@ -259,6 +259,7 @@ DENIED = (
     "git push origin --all",
     "git push --tags",
     "git push origin refs/tags/v1.2.3",
+    # A v* tag deletion in a plain spelling; the organization's tag ruleset refuses every other.
     "git push origin --delete v1.2.3",
     "git push --delete origin v1.2.3",
     "git push origin -d v1.2.3",
@@ -322,12 +323,8 @@ ASKED = (
     "python3 /w/bench/locomo_qa.py --repeats 3",
 )
 NOT_DENIED = (
-    # The release skill pushes the tag and the line's branch and dispatches the release itself,
-    # and loom-ship-pr deletes a merged branch.
-    # `gh release create` is not denied; the skill never runs it before the tag run's
-    # `github-release` job, which would keep the hand-made notes. A `git push` deleting a v*
-    # tag in a plain spelling stays denied (DENIED above); the organization's tag ruleset
-    # refuses every deletion or move of a v* tag, whatever the spelling.
+    # The release skill's pushes and dispatch, and loom-ship-pr's branch deletion. The skill never
+    # runs `gh release create` before `github-release`, which would keep the hand-made notes.
     "git push origin v1.2.3",
     'git push origin "v1.2.3^{commit}:refs/heads/release/1.2"',
     "git push origin --delete prep/release-1.2.3",
