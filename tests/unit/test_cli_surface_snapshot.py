@@ -188,3 +188,31 @@ def test_cli_argument_tree_is_pinned(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 def test_cli_help_output_is_pinned(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _check(_HELP, _helps(_build_parser(monkeypatch, tmp_path), {}))
+
+
+def test_maintenance_commands_options_have_help(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every option of `demote-activity-narration`, `reextract`,
+    `reconcile-status` and `period-digest` describes itself in --help
+    (https://github.com/ClickHouse/loom/issues/1988)."""
+    root = _build_parser(monkeypatch, tmp_path)
+    expected = {
+        "demote-activity-narration": {"--org", "--namespace", "--action"},
+        "reextract": {"--org", "--base-url", "--concurrency"},
+        "reconcile-status": {"--org", "--limit"},
+        "period-digest": {"--org", "--namespace", "--max-identities", "--max-periods"},
+    }
+    missing: list[str] = []
+    for action in root._actions:
+        if not isinstance(action, argparse._SubParsersAction):
+            continue
+        for name, parser in action.choices.items():
+            wanted = expected.get(name)
+            if wanted is None:
+                continue
+            for arg in parser._actions:
+                for opt in arg.option_strings:
+                    if opt in wanted and not arg.help:
+                        missing.append(f"{name} {opt}")
+    assert not missing, f"missing help text for options: {missing}"

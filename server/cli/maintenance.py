@@ -118,9 +118,14 @@ def _add_activity_trivia_parser(sub: Any) -> None:
         "demote (confidence x0.25) or label them through memory.apply. Dry run by default; "
         "keys an agent read by name in the last --days are left alone. Never deletes.",
     )
-    p.add_argument("--org", required=True)
-    p.add_argument("--namespace", required=True)
-    p.add_argument("--action", choices=["demote", "label"], default="demote")
+    p.add_argument("--org", required=True, help="org to read and write")
+    p.add_argument("--namespace", required=True, help="namespace to read and write")
+    p.add_argument(
+        "--action",
+        choices=["demote", "label"],
+        default="demote",
+        help="demote: lower confidence x0.25; label: tag instead (default: demote)",
+    )
     p.add_argument(
         "--classifier",
         choices=["narration", "fact_quality"],
@@ -173,11 +178,14 @@ def _add_reextract_parser(sub: Any) -> None:
         "running server's write path into ANOTHER namespace — the current extractor over "
         "the stored transcripts; the source is never written.",
     )
-    p_rx.add_argument("--org", required=True)
+    p_rx.add_argument("--org", required=True, help="org of the source namespace and --into")
     p_rx.add_argument("--namespace", required=True, help="Source namespace (read only)")
     p_rx.add_argument("--into", required=True, help="Target namespace (must differ)")
     p_rx.add_argument(
-        "--base-url", default=os.environ.get("LOOM_BASE_URL", "http://127.0.0.1:7777")
+        "--base-url",
+        default=os.environ.get("LOOM_BASE_URL", "http://127.0.0.1:7777"),
+        help="running server the sessions are posted to "
+        "(default: $LOOM_BASE_URL, else http://127.0.0.1:7777)",
     )
     p_rx.add_argument(
         "--token",
@@ -191,7 +199,9 @@ def _add_reextract_parser(sub: Any) -> None:
         help="auto: send each session's day from its evidence (skipped for rows that "
         "carry the ingest minute); none: never send observation_date",
     )
-    p_rx.add_argument("--concurrency", type=int, default=2)
+    p_rx.add_argument(
+        "--concurrency", type=int, default=2, help="sessions posted at once (default 2)"
+    )
     p_rx.add_argument(
         "--limit-sessions", type=int, default=0, help="Replay only the first N sessions"
     )
@@ -361,7 +371,7 @@ def _add_memory_repair_parsers(sub: Any) -> None:
         "re-emitted per identity row (org, namespace, agent, user_id, session_id, key). "
         "Dry run by default (counts by status, the rows it would write); --apply writes.",
     )
-    p_rs.add_argument("--org", required=True)
+    p_rs.add_argument("--org", required=True, help="org to read and write")
     p_rs.add_argument("--namespace", default="", help="one namespace (or --all-namespaces)")
     p_rs.add_argument(
         "--all-namespaces",
@@ -382,7 +392,13 @@ def _add_memory_repair_parsers(sub: Any) -> None:
         help="with --all-namespaces: skip namespaces matching this glob (repeatable), "
         "e.g. --exclude 'bench-*' for data another team owns",
     )
-    p_rs.add_argument("--limit", type=int, default=5000)
+    p_rs.add_argument(
+        "--limit",
+        type=int,
+        default=5000,
+        help="most diverged identity rows read per namespace (default 5000); "
+        "rows held back for the Postgres authority count against it",
+    )
     add_apply_flags(p_rs, writes="re-emit the diverged rows")
     p_rs.set_defaults(func=_cmd_reconcile_status)
 
@@ -392,11 +408,22 @@ def _add_memory_repair_parsers(sub: Any) -> None:
         "session digests of each identity in one namespace. Additive and "
         "idempotent. Dry run by default (plans only); --apply writes.",
     )
-    p_pd.add_argument("--org", required=True)
-    p_pd.add_argument("--namespace", required=True)
+    p_pd.add_argument("--org", required=True, help="org to read and write")
+    p_pd.add_argument("--namespace", required=True, help="namespace to read and write")
     p_pd.add_argument("--sessions", type=int, default=5, help="digests per period (K)")
-    p_pd.add_argument("--max-identities", type=int, default=50)
-    p_pd.add_argument("--max-periods", type=int, default=50)
+    p_pd.add_argument(
+        "--max-identities",
+        type=int,
+        default=50,
+        help="most identities planned in one run, those with the most session "
+        "digests first (default 50)",
+    )
+    p_pd.add_argument(
+        "--max-periods",
+        type=int,
+        default=50,
+        help="most periods written per identity (default 50)",
+    )
     add_apply_flags(p_pd, writes="write the period digests")
     p_pd.add_argument(
         "--rewrite",
