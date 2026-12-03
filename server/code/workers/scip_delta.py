@@ -34,6 +34,7 @@ from server.code.app.index.compiler_tier import (
     compiler_target,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -127,11 +128,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
 
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
-        returncode, out = await run_harness(
+        returncode, out, printed = await run_harness(
             _HARNESS,
             checkout,
             [scip_commit, target, "-"],
             {
+                **passthrough_env(cfg),
                 **git_config_env(),
                 "PATH": "/usr/bin:/bin:/usr/local/bin",
                 # converter needs the server's venv (protobuf runtime)
@@ -148,7 +150,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
         )
         if returncode != 0:
             # base unknown clears scip_commit: code_scip_full re-indexes the entry
-            raise harness_failure(returncode, out[-2000:])
+            raise harness_failure(returncode, out, printed)
 
         try:
             delta = await open_tier_delta(

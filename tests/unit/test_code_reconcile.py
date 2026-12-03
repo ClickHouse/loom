@@ -31,6 +31,11 @@ class _Repo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
+    rewrite_state = set_state
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        return {p: [] for p in paths}
+
 
 HEAD = "h" * 40
 
@@ -98,7 +103,7 @@ def test_heal_reingests_only_listed_paths_and_counts_moves():
 
     res = asyncio.run(
         heal(
-            object(),
+            _Repo([]),
             _Cfg(),
             HEAD,
             ["src/a.cpp", "src/deleted.cpp", "src/boom.cpp"],
@@ -111,6 +116,7 @@ def test_heal_reingests_only_listed_paths_and_counts_moves():
         "missing file skipped without an ingest call"
     )
     assert (res.files, res.chunks_moved, res.symbols_moved, res.errors) == (1, 3, 2, 1)
+    assert [type(s) for s in res.file_stats] == [_Stats], "kept for the dependents step"
 
 
 @pytest.mark.asyncio
@@ -212,7 +218,7 @@ def test_heal_passes_the_scope_and_the_live_hash_through_and_counts_identical_fi
 
     res = asyncio.run(
         heal(
-            object(),
+            _Repo([]),
             _Cfg(),
             HEAD,
             ["src/same.cpp", "src/diff.cpp"],
@@ -236,7 +242,7 @@ def test_heal_passes_the_scope_and_the_live_hash_through_and_counts_identical_fi
     calls.clear()
     res = asyncio.run(
         heal(
-            object(),
+            _Repo([]),
             _Cfg(),
             HEAD,
             ["src/a.cpp"],
@@ -247,6 +253,177 @@ def test_heal_passes_the_scope_and_the_live_hash_through_and_counts_identical_fi
     )
     assert "stages" not in calls[0] and "live_content_hash" not in calls[0]
     assert (res.scoped, res.identical) == (0, 0)
+
+
+class _Generations(_Repo):
+    """A repo whose state generation moves on each state write, as the store's does."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.writes: list[str] = []
+
+    async def set_state(self, org, ns, key, value, detail=""):
+        self.writes.append(key)
+        await super().set_state(org, ns, key, value, detail)
+
+    async def state_generation(self, org, ns):
+        return len(self.writes)
+
+
+class _Emb:
+    model_name = "text-embedding-3-small"
+
+
+class _Moved:
+    chunks_new, chunks_moved, symbols_moved = 0, 1, 1
+
+
+def _heal_cfg(*_a: Any, **_k: Any) -> Any:
+    return repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+
+
+def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`loom code reconcile --heal` rewrites names at the branch head and moves no
+    watermark; the heal's `name_table` row moves the generation a server keys its
+    name answers on."""
+    import argparse
+
+    from server.cli import code_maintenance
+    from server.code.app.index import gitrepo, ingest, reconcile
+    from server.code.store import index as code_index
+
+    repo = _Generations()
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def head_sha(*_a: Any) -> str:
+        return HEAD
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return b"int x;"
+
+    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+        return _Moved()
+
+    class _Found:
+        stale = ["src/a.cpp", "src/b.cpp"]
+        stale_count, paths_total, commits_distinct, commits_checked = 2, 2, 1, 1
+        commits_failed, truncated, took_ms = 0, False, 1
+
+    async def find(*_a: Any, **_k: Any) -> Any:
+        return _Found()
+
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", _heal_cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(gitrepo, "head_sha", head_sha)
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    monkeypatch.setattr(reconcile, "find_stale_paths", find)
+    # The CLI may also re-resolve the heal's dependents; that step has its own tests.
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", nothing, raising=False)
+    monkeypatch.setattr("server.code.app.index.denylist.load_denylist", nothing)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Emb)
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
+
+    before = asyncio.run(repo.state_generation("o", "n"))
+    assert asyncio.run(code_maintenance._reconcile(args)) == 0
+    assert asyncio.run(repo.state_generation("o", "n")) > before
+    # The dependents step's own rows (its queue) are its tests' to pin.
+    writes = [k for k in repo.writes if not k.startswith("dependents_")]
+    assert writes == ["name_table"], "no watermark moves: a repair proves nothing else"
+    row = repo.state["name_table"]
+    detail = json.loads(row["detail"])
+    assert row["value"] == HEAD and (detail["by"], detail["files"]) == ("heal", 2)
+
+
+def test_a_heal_that_raises_after_a_write_still_moves_the_generation() -> None:
+    """The first round writes; the second raises. The caller sees the heal's own
+    exception, and the rows already written are recorded."""
+    repo = _Generations()
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        if path == "src/b.cpp":
+            raise RuntimeError("mirror gone")
+        return b"int x;"
+
+    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+        return _Moved()
+
+    with pytest.raises(RuntimeError, match="mirror gone"):
+        asyncio.run(
+            heal(
+                repo,
+                _heal_cfg(),
+                HEAD,
+                ["src/a.cpp", "src/b.cpp"],
+                embedder=_Emb(),
+                ingest_file=ingest_file,
+                show_file=show_file,
+                round_files=1,
+            )
+        )
+    assert repo.writes == ["name_table"]
+    assert json.loads(repo.state["name_table"]["detail"])["files"] == 1
+
+
+def test_a_heal_that_raises_keeps_its_exception_when_the_state_write_fails() -> None:
+    """A held model call ends the heal and the caller keeps its cursor by that
+    exception; a failed `name_table` write does not replace it."""
+
+    class _StateDown(_Repo):
+        async def set_state(self, *_a: Any, **_k: Any) -> None:
+            raise ConnectionError("down")
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return b"int x;"
+
+    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+        raise LookupError("held")
+
+    with (
+        patch("server.code.app.index.reconcile.customer.HOLDS", LookupError),
+        pytest.raises(LookupError, match="held"),
+    ):
+        asyncio.run(
+            heal(
+                _StateDown([]),
+                _heal_cfg(),
+                HEAD,
+                ["src/a.cpp"],
+                embedder=_Emb(),
+                ingest_file=ingest_file,
+                show_file=show_file,
+            )
+        )
+
+
+def test_a_heal_that_wrote_nothing_leaves_the_generation() -> None:
+    """Every path gone at head, or nothing to heal: no file was ingested, no row."""
+    repo = _Generations()
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return None
+
+    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing to ingest")
+
+    for paths in (["src/deleted.cpp"], []):
+        res = asyncio.run(
+            heal(
+                repo,
+                _heal_cfg(),
+                HEAD,
+                paths,
+                embedder=_Emb(),
+                ingest_file=ingest_file,
+                show_file=show_file,
+            )
+        )
+        assert res.files == 0
+    assert repo.writes == [] and asyncio.run(repo.state_generation("o", "n")) == 0
 
 
 class _RepoWithBlobs(_Repo):
@@ -531,3 +708,148 @@ async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_keeps_
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert detail["missing"] == 3 and detail["backfilled"] == 1
     assert detail["unindexable"] == {"old": "b0", "logo.bin": "b2"}
+
+
+def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom code reconcile --heal` leaves its files no longer stale, so no later
+    reconcile rebuilds what they changed in the name table: the CLI records the files
+    before it heals them and runs the dependents step from the rows against that
+    record, then clears it. The clear is its last state write, after the step's own
+    writes, so a reader keyed on the newest state row sees them."""
+    import argparse
+    import types
+    from unittest.mock import AsyncMock
+
+    from server.cli import code_maintenance
+    from server.code.app.index import dependents, gitrepo, reconcile
+    from server.code.store import index as code_index
+    from server.core import ch as ch_mod
+    from server.embedding import embedder as embedder_mod
+
+    head = "h" * 40
+    cfg = types.SimpleNamespace(org="o", namespace="n", git_dir="/g", git_branch="main")
+    stats = [types.SimpleNamespace(path="src/a.py")]
+    healed = types.SimpleNamespace(
+        files=1, chunks_new=0, chunks_moved=0, symbols_moved=0, errors=0, file_stats=stats
+    )
+    seen: dict[str, Any] = {}
+
+    async def find(*_a: Any, **_k: Any) -> Any:
+        return reconcile.ReconcileResult(head=head, stale=["src/a.py"])
+
+    async def do_heal(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_k: Any) -> Any:
+        assert paths == ["src/a.py"]
+        events.append("heal")
+        return healed
+
+    async def resolve(_repo: Any, cfg_: Any, head_: str, stats_: Any, **kw: Any) -> Any:
+        seen.update(cfg=cfg_, head=head_, stats=stats_)
+        events.append("step")
+        kw["result"].closure_resolved += 1
+        return dependents.DependentsResult(candidates=2, reingested=2)
+
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
+    monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    repo = _Repo([])
+    events: list[str] = []
+    write = repo.set_state
+
+    async def logged(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        events.append(key)
+        await write(org, ns, key, value, detail)
+
+    monkeypatch.setattr(repo, "set_state", logged)
+    monkeypatch.setattr(repo, "rewrite_state", logged)
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    monkeypatch.setattr(reconcile, "find_stale_paths", find)
+    monkeypatch.setattr(reconcile, "heal", do_heal)
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", resolve, raising=False)
+    monkeypatch.setattr(
+        embedder_mod, "get_embedder", lambda: types.SimpleNamespace(model_name="m-real")
+    )
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
+
+    assert asyncio.run(code_maintenance._reconcile(args)) == 0
+    assert (seen["cfg"], seen["head"]) == (cfg, head)
+    assert [s.path for s in seen["stats"]] == ["src/a.py"], "the healed path, from the record"
+    assert json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"] == {}
+    assert events == ["dependents_owed", "heal", "step", "dependents_owed"], (
+        "recorded before the heal, cleared after the step"
+    )
+
+
+@pytest.mark.parametrize("failure", ["partial", "outright", "settle"])
+def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A dependents step that ran but failed on some of its paths queued them and
+    cleared the batch's record, so `loom code reconcile --heal` goes on to its next
+    batch; it still exits 1. Only a step that failed outright, or failed to clear its
+    record, stops the run, its record kept for the next, and exits 1 too."""
+    import argparse
+    import types
+    from unittest.mock import AsyncMock
+
+    from server.cli import code_maintenance
+    from server.code.app.index import dependents, gitrepo, reconcile
+    from server.code.store import index as code_index
+    from server.core import ch as ch_mod
+    from server.embedding import embedder as embedder_mod
+    from server.settings import settings
+
+    head = "h" * 40
+    cfg = types.SimpleNamespace(org="o", namespace="n", git_dir="/g", git_branch="main")
+    heals: list[list[str]] = []
+
+    async def find(*_a: Any, **_k: Any) -> Any:
+        return reconcile.ReconcileResult(head=head, stale=["src/a.py", "src/b.py"])
+
+    async def do_heal(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_k: Any) -> Any:
+        heals.append(list(paths))
+        return types.SimpleNamespace(
+            files=len(paths), chunks_new=0, chunks_moved=0, symbols_moved=0, errors=0
+        )
+
+    async def resolve(_repo: Any, _cfg: Any, _head: str, _stats: Any, **kw: Any) -> Any:
+        if failure == "outright":
+            kw["result"].errors.append(f"{head[:12]} dependents: RuntimeError")
+            raise RuntimeError("ch down")
+        if failure == "settle":
+            return dependents.DependentsResult(candidates=2, reingested=2)
+        kw["result"].errors.append(f"{head[:12]} dependents: 1 path(s) failed")
+        return dependents.DependentsResult(candidates=2, reingested=1, queued=1)
+
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
+    monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    repo = _Repo([])
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    monkeypatch.setattr(reconcile, "find_stale_paths", find)
+    monkeypatch.setattr(reconcile, "heal", do_heal)
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", resolve, raising=False)
+    monkeypatch.setattr(
+        embedder_mod, "get_embedder", lambda: types.SimpleNamespace(model_name="m-real")
+    )
+
+    async def no_settle(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("ch down")
+
+    if failure == "settle":
+        monkeypatch.setattr(dependents, "settle_owed", no_settle)
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
+
+    assert asyncio.run(code_maintenance._reconcile(args)) == 1, "the failure is reported"
+    if failure != "partial":
+        assert heals == [["src/a.py"]], "the run stops at the failed step"
+        assert list(json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"]) == [
+            "src/a.py"
+        ], "its record stays"
+    else:
+        assert heals == [["src/a.py"], ["src/b.py"]], "the second batch is healed"
+        assert json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"] == {}

@@ -266,3 +266,16 @@ async def test_dependency_failure_does_not_run_indexer_or_advance_watermark(monk
     harness.assert_not_awaited()
     # the only write is the failure's health record, never the watermark
     assert [c.args[2] for c in repo.set_state.await_args_list] == ["tier_health:typescript"]
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("NPM_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", " NPM_TOKEN, PATH,UNSET ")
+    env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg())
+    assert env["NPM_TOKEN"] == "t0k"
+    assert "OTHER_TOKEN" not in env and "UNSET" not in env
+    assert env["PATH"] != "/usr/bin", "a variable the tier sets keeps the tier's value"
+    registry = w._harness_env(tmp_path / "delta.json", (), True, _Cfg(source="registry"))
+    assert "NPM_TOKEN" not in registry

@@ -64,12 +64,16 @@ def _go(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[An
 
 def _py(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[Any]]:
     monkeypatch.setattr(code_scip_py_delta, "_harness_env", lambda *a: {})
-    return lambda: code_scip_py_delta._run_harness(tmp, "a", "b", tmp / "d.json")
+    cfg = repo_config()
+    return lambda: code_scip_py_delta._run_harness(tmp, "a", "b", tmp / "d.json", cfg=cfg)
 
 
 def _ts(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[Any]]:
     monkeypatch.setattr(code_scip_ts_delta, "_harness_env", lambda *a: {})
-    return lambda: code_scip_ts_delta._run_harness(tmp, "a", "b", tmp / "d.json", (), paths=True)
+    cfg = repo_config()
+    return lambda: code_scip_ts_delta._run_harness(
+        tmp, "a", "b", tmp / "d.json", (), paths=True, cfg=cfg
+    )
 
 
 _HARNESSES = {"cpp": _cpp, "go": _go, "py": _py, "ts": _ts}

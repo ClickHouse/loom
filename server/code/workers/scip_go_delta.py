@@ -49,7 +49,6 @@ import json
 import logging
 import os
 import posixpath
-import re
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -64,6 +63,7 @@ from server.code.app.index.compiler_tier import (
     git,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_checkout,
     run_harness,
@@ -76,13 +76,11 @@ from server.code.app.index.gitrepo import (
     git_config_env,
     nul_fields,
 )
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
-    module_failures,
-    split_module_failures,
-    without_module_failures,
 )
 from server.core.datetimes import utc_now
 from server.core.paths import SCIP_HARNESS_DIR
@@ -101,8 +99,6 @@ WATERMARK = "scip_commit_go"
 # module dir -> the base of the window it failed in ("" for a full run), as JSON
 RETRY = f"{WATERMARK}_retry"
 _MODULE_FILES = ("go.mod", "go.sum")
-# the module dir of a `module_failures` line: `<dir>: go mod download failed: ...`
-_FAILED_DIR = re.compile(r"(.*?): (?:go mod download|scip-go) failed")
 
 
 @dataclass
@@ -267,9 +263,24 @@ async def _retry(repo: CodeRepo, cfg: RepoConfig) -> dict[str, str]:
     return {str(k): str(v) for k, v in owed.items()} if isinstance(owed, dict) else {}
 
 
-def _failed_dir(line: str) -> str:
-    found = _FAILED_DIR.match(line)
-    return found.group(1) if found else line
+async def _known_retry(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, retry: dict[str, str]
+) -> dict[str, str]:
+    """The stored retry map without the keys that are no `go.mod` dir of the checkout.
+    A build that ran beside this one can have stored a name such as `../x`, and every
+    retry pass would select it again. The map is rewritten without them; the log
+    counts them and does not name them."""
+    known = {d or "." for d in await _module_dirs(checkout)}
+    kept = {m: base for m, base in retry.items() if m in known}
+    if dropped := len(retry) - len(kept):
+        logger.warning(
+            "code_scip_go_delta: %s: %d stored retry keys are not modules of the checkout; dropped",
+            cfg.namespace,
+            dropped,
+        )
+        value = json.dumps(kept, sort_keys=True) if kept else ""
+        await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
+    return kept
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
@@ -299,7 +310,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     ):
         # Held whole: the pass writes the hold's record, as a held run does (`_record_pass`).
         run = f"{scip_commit[:12]}..{target[:12]}" if scip_commit else "full run"
-        return await _record_pass(repo, cfg, [], [f"{run}: delta refused; {REFUSAL_HELD}"])
+        return await _record_pass(repo, cfg, [], [], [f"{run}: delta refused; {REFUSAL_HELD}"])
     checkout, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
@@ -317,6 +328,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         target,
         timeout_s=settings.code_git_fetch_timeout_s,
     )
+    retry = await _known_retry(repo, cfg, checkout, retry)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.
@@ -336,10 +348,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return not await _kept_when_nothing_built(repo, cfg)
 
-    failed, held, still_failing, applied = await _build(
+    broken, unreachable, held, still_failing, applied = await _build(
         repo, cfg, checkout, runs, target, shape, result
     )
-    result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in failed)
+    result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     # Before the watermark: a pass stopped in between runs the window again.
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
@@ -353,10 +365,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         target[:8],
         applied,
     )
-    return await _record_pass(repo, cfg, failed, held)
+    return await _record_pass(repo, cfg, broken, unreachable, held)
 
 
-async def _record_pass(repo: CodeRepo, cfg: RepoConfig, failed: list[str], held: list[str]) -> bool:
+async def _record_pass(
+    repo: CodeRepo, cfg: RepoConfig, broken: list[str], unreachable: list[str], held: list[str]
+) -> bool:
     """Write the record this pass's modules give, whatever record it finds, and return
     whether `run_tier` writes ok. First a module that failed to build in this pass: kind
     `module`, whose cause only this pass's output names; once it builds, the next pass
@@ -364,7 +378,6 @@ async def _record_pass(repo: CodeRepo, cfg: RepoConfig, failed: list[str], held:
     cap to raise. Else a module whose dependency cannot be fetched from this host: noted
     `unavailable`, not failed. Else ok. Each record names the held and unreachable
     modules too, the broken last, where the kept tail keeps them."""
-    broken, unreachable = split_module_failures(failed)
     # The refusal's own words name the cap it met: kept while the record carries them.
     record = await _tier_record(repo, cfg) if held else None
     cause = _refusal_cause(record)
@@ -408,13 +421,16 @@ async def _build(
     target: str,
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
-) -> tuple[list[str], list[str], dict[str, str], int]:
+) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
     """Run the harness once per base in `runs` and apply each module's delta. Returns
-    the module failure lines, a line per module of a held run (`refusal_held`), the
-    modules to run again with the base each ran from, and the number of deltas applied."""
+    the module failure lines (masked) that fail the tier, those whose dependency cannot
+    be fetched here, a line per module of a held run (`refusal_held`), the modules to
+    run again with the base each ran from (their dirs as printed), and the number of
+    deltas applied."""
     from server.code.app.index.scip_delta import apply_delta
 
     failed: list[str] = []
+    unreachable_lines: list[str] = []
     held: list[str] = []
     still_failing: dict[str, str] = {}
     unfetched: dict[str, str] = {}
@@ -431,15 +447,28 @@ async def _build(
             log = await _run_harness(
                 checkout, base or "--full", target, out_dir, sorted(modules), cfg
             )
-            lines = module_failures(log)
-            failed.extend(lines)
+            # The lines are shown masked, and the kind and the dir come from the output as
+            # printed: a value it carries can spell part of a line, or withhold it.
+            shown_broken, shown_unreachable = log.module_failures()
+            failed.extend(shown_broken)
+            unreachable_lines.extend(shown_unreachable)
             # A dependency this host cannot fetch is noted; it is retried only beside a
             # module that failed (below).
-            broken, unreachable = split_module_failures(lines)
-            still_failing.update((_failed_dir(line), base) for line in broken)
-            unfetched.update((_failed_dir(line), base) for line in unreachable)
             # One delta per module the harness ran over (a full run: every go.mod it lists)
             expected = modules or await _module_dirs(checkout)
+            # The retry map keys the next pass's builds: only a module this run selected
+            # enters it, whatever the output names.
+            selected = {d or "." for d in expected}
+            broken_dirs, unreachable_dirs = log.module_dirs()
+            still_failing.update((m, base) for m in broken_dirs if m in selected)
+            unfetched.update((m, base) for m in unreachable_dirs if m in selected)
+            if foreign := len({*broken_dirs, *unreachable_dirs} - selected):
+                logger.warning(
+                    "code_scip_go_delta: %s: %d module names in the harness output are not "
+                    "modules of this run; not retried",
+                    cfg.namespace,
+                    foreign,
+                )
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
             for path in paths:
                 delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
@@ -455,9 +484,9 @@ async def _build(
             applied += len(paths)
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
-    if held or split_module_failures(failed)[0]:
+    if held or failed:
         still_failing.update(unfetched)
-    return failed, held, still_failing, applied
+    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
 
 
 def _bin_dirs() -> list[str]:
@@ -495,10 +524,12 @@ def _delta_shape(cfg: RepoConfig) -> dict[str, object]:
 
 def _harness_env(out_dir: Path, modules: list[str], cfg: RepoConfig) -> dict[str, str]:
     """The runner's environment (sync: resolves the binaries' paths). It carries
-    no credential: `go mod download` runs the repository's module graph, so a
-    private dependency the entry's token could read is not fetched."""
+    none of the entry's credentials: `go mod download` runs the repository's module
+    graph, so a private dependency the entry's token could read is not fetched. The
+    variables `code_tier_env_passthrough` names reach an operator's entry only."""
     modcache, gopath = _cache_dirs(cfg)
     env = {
+        **passthrough_env(cfg),
         **git_config_env(),
         "PATH": ":".join([*_bin_dirs(), os.environ.get("PATH", os.defpath)]),
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)
@@ -540,14 +571,15 @@ async def _run_harness(
     out_dir: Path,
     modules: list[str],
     cfg: RepoConfig,
-) -> str:
+) -> Unmasked:
     """`run_go_monorepo_delta.sh` in DELTA_OUT_DIR mode over `modules` (every
     module when empty): index, convert, write one JSON delta per module — no
-    upload, no watermark read (the worker owns both). Returns the log. Module
-    downloads go through the sandbox's egress proxy."""
+    upload, no watermark read (the worker owns both). Returns its output as printed,
+    whose module lines `_run_repo` reads. Module downloads go through the sandbox's
+    egress proxy."""
     env = await asyncio.to_thread(_harness_env, out_dir, modules, cfg)
     caches = await asyncio.to_thread(_make_cache_dirs, cfg)
-    returncode, text = await run_harness(
+    returncode, text, printed = await run_harness(
         _HARNESS,
         checkout,
         [base, head],
@@ -560,8 +592,8 @@ async def _run_harness(
     )
     if returncode != 0:
         # failed outright: a module it skipped earlier is not the cause
-        raise harness_failure(returncode, without_module_failures(text)[-2000:])
-    return text
+        raise harness_failure(returncode, text, printed, without_module_lines=True)
+    return printed
 
 
 __all__ = ["PRODUCER", "WATERMARK", "CodeScipGoDeltaResult", "modules_for_window", "run_pass"]

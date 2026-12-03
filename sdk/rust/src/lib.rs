@@ -232,9 +232,12 @@
 //! }
 //! ```
 
+mod auth;
 mod call;
 mod capabilities;
 mod client;
+mod credentials;
+mod credentials_lock;
 mod error;
 mod models;
 mod operations;
@@ -248,9 +251,11 @@ pub mod blocking;
 #[cfg(feature = "blocking")]
 mod blocking_operations;
 
+pub use auth::{CredentialFuture, CredentialProvider};
 pub use call::{CallFailure, CallMetadata, CallOptions, CallResult, RateLimit};
 pub use capabilities::{Capabilities, ProbeReport, ProbeRequest};
 pub use client::{Client, ClientBuilder};
+pub use credentials::StoredLogin;
 pub use error::{ApiError, Error, ErrorCategory, ErrorKind};
 pub use models::*;
 pub use retry::{RetryPolicy, RetryTimeouts};
