@@ -28,10 +28,10 @@ contract between the two. Running the worker is in its
 
 ## Invariants
 
-- A read needs a current grant from the pinned issuer whose worker, operation,
-  requester, organization, connection, generation and profile digest match the worker
-  and the connection record, whose profile admits the organization, and whose
-  resource the returned document names.
+- A read needs a current grant from the pinned issuer whose operation matches the
+  route, whose worker, requester, organization, connection, generation and profile
+  digest match the worker and the connection record, whose profile admits the
+  organization, and whose resource the returned document names.
 - The connection record's generation equals the secret's current version, so rotating
   or revoking the secret ends every grant made for the old one.
 - The worker checks the connection record before each upstream request and once after
