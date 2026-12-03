@@ -39,7 +39,7 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 ## Build the block
 
-These SDK methods and the `loom pointers` command need Loom 1.4.0 or later: install the
+These SDK methods and the `loom pointers` command need Loom 1.4.1 or later: install the
 [Python SDK](../reference/python-sdk.md#install) (`python -m loom pointers`) or the
 [TypeScript SDK](../reference/typescript-sdk.md#install).
 
