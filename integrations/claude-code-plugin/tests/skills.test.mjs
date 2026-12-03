@@ -79,8 +79,9 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
     }
   }
   const mentor = fs.readFileSync(path.join(here, "..", "skills", "loom-mentor", "SKILL.md"), "utf8");
+  // The plugin's entry does not list the duplicate check, so the skill names its op.
   for (const tool of [
-    "loom_tracker_duplicate_check",
+    "tracker.duplicate_check",
     "loom_tracker_similar",
     "loom_code_bisect_candidates",
     "loom_code_pr_check",
