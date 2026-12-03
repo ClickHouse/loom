@@ -16,7 +16,7 @@ import pytest
 from server.core import lease_writes, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.erasure.store import steps_ledgers
-from server.erasure.store.predicates import LABEL_ACTOR
+from server.erasure.store.predicates import LABEL_ACTOR, label_actors
 from server.memory.app import run_feedback
 from server.memory.store import usage_credit
 from server.memory.workers import usage_fold
@@ -436,9 +436,9 @@ async def test_a_scrubbed_label_and_its_compensation_still_net_in_the_fold(
     await _labels(
         kept,
         (M1, "used", 1, "r8", "process:sa-bot", "2026-01-04 10:00:00"),
-        (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"),
+        (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"),
     )
-    await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:U42"])
+    await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:u42"])
     before = await _target(kept, M1)
     assert await steps_ledgers.scrub_usage_labels_by_user("o", ["u42"], ["n"], ch=kept) == 2
     after = await _target(kept, M1)
@@ -465,12 +465,12 @@ async def test_a_half_scrubbed_label_and_its_compensation_still_net_in_the_fold(
     await _labels(
         kept,
         (M1, "used", 1, "r8", "process:sa-bot", "2026-01-04 10:00:00"),
-        (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"),
+        (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"),
     )
-    await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:U42"])
+    await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:u42"])
     await kept.execute(
         f"ALTER TABLE loom.memory_usage_events {steps_ledgers.USAGE_LABEL_SCRUB} "
-        f"WHERE actor = 'human:user:U42' AND {rewritten} SETTINGS mutations_sync = 2"
+        f"WHERE actor = 'human:user:u42' AND {rewritten} SETTINGS mutations_sync = 2"
     )
     rows = await kept.query_all(
         "SELECT event_count, actor FROM loom.memory_usage_events WHERE run_id != 'r8' "
@@ -491,18 +491,22 @@ async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) ->
     lose their principal and run id and keep their counts; nobody else's change."""
     await _labels(
         kept,
-        (M1, "used", 2, "r7", "human:user:U42", "2026-01-05 10:00:00"),
-        (M1, "harm", 1, "", "human:Alice@Example.com", "2026-01-05 10:00:00"),
+        (M1, "used", 2, "r7", "human:user:u42", "2026-01-05 10:00:00"),
+        (M1, "harm", 1, "", "human:alice@example.com", "2026-01-05 10:00:00"),
         (M2, "used", 1, "r8", "process:sa-bot", "2026-01-05 10:00:00"),
         (M2, "evidence", 1, "", "", "2026-01-05 10:00:00"),
     )
     spellings = ["u42", "alice@example.com"]
     residue = f"SELECT count() AS n FROM loom.memory_usage_events WHERE org = 'o' AND {LABEL_ACTOR}"
-    assert (await kept.query_all(residue, params={"spellings": spellings}))[0]["n"] == 2
+    assert (await kept.query_all(residue, params={"label_actors": label_actors(spellings)}))[0][
+        "n"
+    ] == 2
     totals = await _totals(kept)
     n = await steps_ledgers.scrub_usage_labels_by_user("o", spellings, ["n"], ch=kept)
     assert n == 2
-    assert (await kept.query_all(residue, params={"spellings": spellings}))[0]["n"] == 0
+    assert (await kept.query_all(residue, params={"label_actors": label_actors(spellings)}))[0][
+        "n"
+    ] == 0
     rows = await kept.query_all(
         "SELECT event_type, event_count, run_id, actor FROM loom.memory_usage_events "
         "ORDER BY event_type, actor"
@@ -514,6 +518,18 @@ async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) ->
         ("used", 1, "r8", "process:sa-bot"),
     ]
     assert await _totals(kept) == totals
+
+
+async def test_the_user_steps_label_read_is_served_by_the_actor_index(kept: KeptCH) -> None:
+    """The user step's reads match a label's principal exactly, so `actor_bloom_idx`
+    skips the granules that hold none of the user's labels."""
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"))
+    plan = await kept.query_all(
+        "EXPLAIN indexes = 1 SELECT count() FROM loom.memory_usage_events "
+        f"WHERE org = 'o' AND {LABEL_ACTOR}",
+        params={"label_actors": label_actors(["u42"])},
+    )
+    assert "Name: actor_bloom_idx" in "\n".join(r["explain"] for r in plan)
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
@@ -541,7 +557,7 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
         return await take(name, **kw)
 
     monkeypatch.setattr(leases, "take", recorded)
-    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"))
     sending, answer = asyncio.Event(), asyncio.Event()
     insert = kept.insert
 
@@ -595,11 +611,11 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
         return ["u42"]
 
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
-    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"))
     await kept.execute(
         "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
         f"event_count, run_id, actor, agent, ts) VALUES ('{M2}', 'o', 'n2', 'used', 1, "
-        "'r9', 'human:user:U42', 'bot', '2026-01-06 10:00:00')"
+        "'r9', 'human:user:u42', 'bot', '2026-01-06 10:00:00')"
     )
     take = leases.take
     # the other erasure's step's claim
@@ -632,8 +648,8 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
         "ORDER BY namespace"
     )
     assert [(r["namespace"], r["event_count"], r["run_id"], r["actor"]) for r in left] == [
-        ("n", 1, "r7", "human:user:U42"),
-        ("n2", 1, "r9", "human:user:U42"),
+        ("n", 1, "r7", "human:user:u42"),
+        ("n2", 1, "r9", "human:user:u42"),
     ]
 
 
@@ -710,7 +726,7 @@ async def test_a_label_posted_after_the_users_namespaces_were_read_waits_for_the
 
     monkeypatch.setattr(leases, "take", recorded)
     if earlier:
-        await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+        await _labels(kept, (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"))
     read = steps_ledgers.usage_label_namespaces
 
     async def then_a_label_in_n2(org: str, spellings: Any, **kw: Any) -> list[str]:
@@ -718,7 +734,7 @@ async def test_a_label_posted_after_the_users_namespaces_were_read_waits_for_the
         await kept.execute(
             "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
             f"event_count, run_id, actor, agent, ts) VALUES ('{M2}', 'o', 'n2', 'used', 1, "
-            "'r9', 'human:user:U42', 'bot', '2026-01-06 10:00:00')"
+            "'r9', 'human:user:u42', 'bot', '2026-01-06 10:00:00')"
         )
         return names
 
@@ -728,11 +744,11 @@ async def test_a_label_posted_after_the_users_namespaces_were_read_waits_for_the
     labels = "SELECT namespace, run_id, actor FROM loom.memory_usage_events ORDER BY namespace"
     assert [(r["namespace"], r["run_id"], r["actor"]) for r in await kept.query_all(labels)] == [
         *[("n", "<erased>", "<erased>")] * earlier,
-        ("n2", "r9", "human:user:U42"),
+        ("n2", "r9", "human:user:u42"),
     ]
     (left,) = await kept.query_all(
         f"SELECT count() AS n FROM loom.memory_usage_events WHERE org = 'o' AND {LABEL_ACTOR}",
-        params={"spellings": ["u42"]},
+        params={"label_actors": label_actors(["u42"])},
     )
     assert left["n"] == 1
     reopened = census.steps_to_reopen({"loom.memory_usage_events": left["n"]}, "user_id")
@@ -778,7 +794,7 @@ async def test_only_a_mutation_that_rewrites_or_removes_rows_holds_a_retraction(
         ddl("memory_usage_events"),
         *migration("120_usage_label_provenance.sql"),
         "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
-        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n', 'used', 1, 'r7', 'human:user:U42')",
+        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n', 'used', 1, 'r7', 'human:user:u42')",
         "SYSTEM STOP MERGES loom.memory_usage_events",
         *([statement] if statement else []),
     ]
@@ -791,7 +807,7 @@ async def test_a_finished_mutation_holds_no_retraction() -> None:
         ddl("memory_usage_events"),
         *migration("120_usage_label_provenance.sql"),
         "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
-        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n', 'used', 1, 'r7', 'human:user:U42')",
+        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n', 'used', 1, 'r7', 'human:user:u42')",
         f"{_SCRUB} SETTINGS mutations_sync = 2",
     ]
     assert await usage_credit.mutation_running(LocalCH(*setup)) is False
@@ -812,7 +828,7 @@ async def test_an_erasure_step_keeps_the_claim_while_its_mutation_runs_long(
         return lease(name, ttl_s=1.0, **kw)
 
     monkeypatch.setattr(leases, "cluster_lease", short)
-    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"))
     mutating, settled = asyncio.Event(), asyncio.Event()
 
     async def long_mutation(org: str, namespace: Any) -> int:
@@ -849,7 +865,7 @@ async def test_the_user_step_reads_its_namespaces_in_sequence(
 ) -> None:
     """The scrub claims the namespaces this read names, so a replica behind the latest
     label must not answer it."""
-    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:u42", "2026-01-05 10:00:00"))
     read = kept.query_all
     sequential: list[bool] = []
 

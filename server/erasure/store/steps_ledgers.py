@@ -27,6 +27,7 @@ from server.erasure.store.predicates import (
     PAYLOAD_UID,
     SUPPORTED_LEARNINGS,
     UID,
+    label_actors,
 )
 from server.erasure.store.steps_memory import ERASED
 from server.erasure.store.steps_pg import delete_pg_idempotency
@@ -241,7 +242,7 @@ async def usage_label_namespaces(
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT namespace FROM loom.memory_usage_events "
             f"WHERE org = {{org:String}} AND {LABEL_ACTOR}",
-            params={"org": org, "spellings": list(spellings)},
+            params={"org": org, "label_actors": label_actors(spellings)},
         )
     return [str(r["namespace"]) for r in rows]
 
@@ -263,7 +264,7 @@ async def scrub_usage_labels_by_user(
         mutation_where=where,
         # Sorted: the mutation's tag hashes the values bound, so a rerun over the same
         # namespaces in another order finds its own pending mutation.
-        params={"org": org, "ns": sorted(set(namespaces)), "spellings": list(spellings)},
+        params={"org": org, "ns": sorted(set(namespaces)), "label_actors": label_actors(spellings)},
         final=False,
         ch=ch,
     )

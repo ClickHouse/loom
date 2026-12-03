@@ -13,6 +13,8 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
@@ -186,13 +188,19 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
-# A usage label the user posted: its principal (`actor`) is the user's token subject under
-# one of the user's spellings (`spellings`, lower-cased), as a person (`human:<spelling>`)
-# or as an end user (`human:user:<id>`); compared lower-cased, as the spellings are.
-LABEL_ACTOR = (
-    "has(arrayConcat(arrayMap(s -> concat('human:', s), {spellings:Array(String)}),"
-    " arrayMap(s -> concat('human:user:', s), {spellings:Array(String)})), lowerUTF8(actor))"
-)
+# A usage label the user posted: its principal (`actor`, stamped lower-cased) is one of
+# `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
+LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+
+
+def label_actors(spellings: Iterable[str]) -> list[str]:
+    """The principals a label the user posted carries: each of the user's spellings, as a
+    person (`human:<spelling>`) and as an end user (`human:user:<id>`), lower-cased as
+    `label_actor` stamps them. Sorted: a mutation's tag hashes the values bound, so a
+    rerun whose spellings came in another order finds its own pending mutation."""
+    return sorted({f"{kind}{s.lower()}" for kind in ("human:", "human:user:") for s in spellings})
+
+
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
 # the identity of a retired row it owes the record of.
 PAYLOAD_UID = (

@@ -258,10 +258,10 @@ flowchart TD
   The sweep of sagas past their attempts still can, when the copy checkpointed an
   earlier step at the budget before it stepped aside. A step whose mutation outlives its
   claim (its wait runs out, or it loses the lease) leaves the mutation running, and a
-  retraction refuses with `503` until it ends. A user's step rewrites only the namespaces it read, so a label the user
-  posts in another one after that read is left alone. The census counts the user's labels
-  across the org, so the saga runs the step again, and the rerun claims that namespace and
-  rewrites the label.
+  retraction refuses with `503` until it ends. A user's step rewrites only the namespaces
+  it read, so a label the user posts in another one after that read is left alone. The
+  census counts the user's labels across the org, so the saga runs the step again, and the
+  rerun claims that namespace and rewrites the label.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule

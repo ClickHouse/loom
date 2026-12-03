@@ -42,6 +42,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    label_actors,
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
@@ -985,8 +986,10 @@ async def table_residue(
             # only, and pass while those filed under another remain.
             raise TypeError("a user-scope census needs the user's spellings (census_spellings)")
         params["uid"] = scope_value
-        # The spellings a step keyed by spelling deletes under (`search_misses`), lower-cased.
+        # The spellings a step keyed by spelling deletes under (`search_misses`), lower-cased,
+        # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
+        params["label_actors"] = label_actors(spellings)
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the
     # live ones.

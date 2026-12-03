@@ -89,7 +89,8 @@ export interface CollectionDeleteResult {
   deleted: boolean;
   /** The erasure of what it held; `erasure.status` follows it. */
   erasure_id: string;
-  /** `completed`, or `failed` while the recovery worker retries it. */
+  /** `completed`, `failed` while the recovery worker retries it, or `in_progress` while
+   *  another run of it is still at work. */
   erasure_status: string;
 }
 

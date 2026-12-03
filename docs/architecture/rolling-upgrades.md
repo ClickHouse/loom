@@ -1049,32 +1049,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     the delta N-1 reads, and the mixed-version gate does not check this rule.
 
 71. **An agent's usage label names its run and principal** (migration
-    `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at`
-    (default `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and
-    `actor` and a minmax index on `credited_at`, and stamps the run and principal on
-    every `used`, `evidence` and `harm` label it writes.
-    N-1 stamps neither, so its labels read as the server's own events and
-    `run.retract_credit` never reaches them. A compensation is an event of an existing
-    `event_type` with a negative `event_count`, and every reader of the table (the totals
-    view, the fold, the search payload, the label gauge) sums `event_count`, so N-1 nets it
-    as N does: nothing double counts and nothing new is parsed. Two differences while an
-    N-1 process leads the fold: it skips a memory whose every total is zero after a
-    retraction and leaves its last folded boost, and it takes a compensation's time as the
-    memory's last activity, so a retracted memory's decay restarts. What it folded so stays
-    after N leads: no counter N compares is behind, so the memory is folded again only at
-    its next event. N counts the compensations, writes the base back and keeps the time of
-    the last credit. N saves its watermark as the fold's cursor at the end of every complete
-    pass that pending mutations did not skip, so an N leader that starts cold folds what
-    the last one had not reached; an N-1 leader
-    reads that cursor as a partial scan's and resumes from it too, and N reads the reset an
-    N-1 pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
+    `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at` (default
+    `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and `actor` and a
+    minmax index on `credited_at`, and stamps the run and principal on every `used`,
+    `evidence` and `harm` label it writes. N-1 stamps neither, so its labels read as the
+    server's own events and `run.retract_credit` never reaches them. A compensation is an
+    event of an existing `event_type` with a negative `event_count`, and every reader of the
+    table (the totals view, the fold, the search payload, the label gauge) sums
+    `event_count`, so N-1 nets it as N does: nothing double counts and nothing new is
+    parsed. Two differences while an N-1 process leads the fold: it skips a memory whose
+    every total is zero after a retraction and leaves its last folded boost, and it takes a
+    compensation's time as the memory's last activity, so a retracted memory's decay
+    restarts. What it folded so stays after N leads: no counter N compares is behind, so the
+    memory is folded again only at its next event. N counts the compensations, writes the
+    base back and keeps as the last activity the later of the last recall, the newest credit
+    that still counts, and the memory's own last write. N saves its watermark as the fold's
+    cursor at the end of every complete pass that pending mutations did not skip, so an N
+    leader that starts cold folds what the last one had not reached; an N-1 leader reads
+    that cursor as a partial scan's and resumes from it too, and N reads the reset an N-1
+    pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
     columns, and its census does not count them, so it verifies clean while it leaves the
     namespace's events, or the user's principal and run on the labels N stamped; step 19 of
     the [upgrade procedure](../operations/upgrades.md#upgrade-procedure) and the rollback
-    note run those erasures again once N serves alone. N-1 ignores
-    `run.complete`'s `memories_delivered` and credits every `memories_used` key, so the
-    Python SDK's `RunScope` sends as `memories_used` only the used keys among those it
-    delivered (or an answer cited), and N-1 credits the same keys as N.
+    note run those erasures again once N serves alone. N-1 ignores `run.complete`'s
+    `memories_delivered` and credits every `memories_used` key, so the Python SDK's
+    `RunScope` sends as `memories_used` only the used keys among those it delivered (or an
+    answer cited), and N-1 credits the same keys as N.
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
 
