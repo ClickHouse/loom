@@ -649,9 +649,9 @@ async def sources_lease(
     """Hold the lease that serializes every write of a namespace's sources. Busy
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
     (LeaseUnavailable), never writes unlocked."""
+    end = time.monotonic() + wait_s
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
-    end = time.monotonic() + wait_s
     async with leases.holding(
         _sources_lease_name(org, namespace),
         ttl_s=60.0,
