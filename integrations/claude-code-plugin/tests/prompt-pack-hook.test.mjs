@@ -804,7 +804,8 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   assert.deepEqual(away.seen, ["/v1/code.search"]);
   const asked = JSON.parse(away.bodies[0]);
   assert.equal(asked.rerank, "builtin:pick");
-  // a deadline under 200 ms reads as 200 on the server, so the hook sends no less
+  // Less than 500 ms is left, and less the 300 ms margin that is under the server's 200 ms
+  // floor: the floor is sent. Zero would be no deadline to the server.
   assert.equal(asked.deadline_ms, 200);
   // and the server refuses one over 60,000 ms, so a longer bound sends no more
   const quick = await listening(t, { cached: true });

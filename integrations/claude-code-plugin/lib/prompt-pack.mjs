@@ -354,6 +354,21 @@ export function issueShaped(query) {
 /** Whether a search body asks for the listwise pick. */
 export const pickAsked = (body) => body?.rerank === PICK;
 
+// The server's bounds on `deadline_ms` (tests/fixtures/search-intent.json holds both
+// sides to them). It reads 1 to 199 as the smaller, 0 as no deadline, and refuses a
+// negative one and one over the larger.
+export const DEADLINE_MIN_MS = 200;
+export const DEADLINE_MAX_MS = 60000;
+// What the deadline leaves of the prompt's bound for the page and the network.
+export const DEADLINE_MARGIN_MS = 300;
+
+/** The `deadline_ms` of a search the pick is asked for, with `left` ms of the
+ *  prompt's bound left when it is sent: `left` less the margin, inside the
+ *  server's bounds. The floor is what bounds a search sent with the margin or
+ *  less left, where the difference is zero or negative. */
+export const pickDeadline = (left) =>
+  Math.min(DEADLINE_MAX_MS, Math.max(DEADLINE_MIN_MS, Math.round(left) - DEADLINE_MARGIN_MS));
+
 /** Gate on the index's own verdict, not on the caller's optimism: the answer
  *  it labels low-risk (`retrieval_risk`, banded by the deployment's own
  *  settings), or `minConfidence` when the caller names one. Low risk says the

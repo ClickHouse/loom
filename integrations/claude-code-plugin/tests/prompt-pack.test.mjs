@@ -3,6 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  DEADLINE_MARGIN_MS,
+  DEADLINE_MAX_MS,
+  DEADLINE_MIN_MS,
   DOC_WORDS,
   INTENT_HEAD_LEXEMES,
   ISSUE_MIN_WORDS,
@@ -21,6 +24,7 @@ import {
   lookupBody,
   memoryRequested,
   pickAsked,
+  pickDeadline,
   places,
   pointerBlock,
   renderPack,
@@ -883,6 +887,22 @@ test("the hook reads a bug report as the search does", () => {
   assert.equal(ISSUE_MIN_WORDS, INTENT.issue_min_words);
   assert.deepEqual(ISSUE_WORD_PREFIXES, INTENT.issue_word_prefixes);
   for (const { query, issue } of INTENT.issue) assert.equal(issueShaped(query), issue, query);
+});
+
+test("a search the pick is asked for carries a deadline the server takes", () => {
+  assert.equal(DEADLINE_MIN_MS, INTENT.deadline_min_ms);
+  assert.equal(DEADLINE_MAX_MS, INTENT.deadline_max_ms);
+  // what is left of the prompt's bound, less the margin for the page and the network
+  assert.equal(pickDeadline(6000), 6000 - DEADLINE_MARGIN_MS);
+  // The margin or less is left: the difference is zero, which the server reads as no
+  // deadline, or negative, which it refuses. The floor is sent.
+  for (const left of [DEADLINE_MARGIN_MS + DEADLINE_MIN_MS - 1, DEADLINE_MARGIN_MS, 1])
+    assert.equal(pickDeadline(left), DEADLINE_MIN_MS, String(left));
+  // more than the server takes: the most it takes
+  assert.equal(pickDeadline(DEADLINE_MAX_MS + DEADLINE_MARGIN_MS + 1), DEADLINE_MAX_MS);
+  assert.equal(pickDeadline(90000), DEADLINE_MAX_MS);
+  // an integer, as the field is
+  assert.equal(pickDeadline(1500.4), 1200);
 });
 
 test("the pick is asked for every bug report and for no other request", () => {

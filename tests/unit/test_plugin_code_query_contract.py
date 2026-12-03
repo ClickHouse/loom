@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from server.code.api.models_search import QUERY_MAX_CHARS, CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
@@ -18,6 +19,7 @@ from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, shape
 from server.code.app.search.definitions import _traces
 from server.code.app.symbol import neighbours
+from server.code.domain import deadline
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.index import verdicts
@@ -110,6 +112,24 @@ def test_prompt_pack_reads_a_bug_report_as_the_search_does():
     for case in wire["issue"]:
         read = shape.classify_query_shape(case["query"]) == "issue"
         assert read == case["issue"], case["query"]
+
+
+def test_prompt_pack_sends_a_deadline_the_search_takes():
+    """The hook sends `deadline_ms` with the search it asks the pick for, held to the
+    bounds the search has: a refused request is a prompt with no pointers."""
+    wire = _intent()
+    assert wire["deadline_min_ms"] == deadline.MIN_MS
+    assert wire["deadline_max_ms"] == deadline.MAX_MS
+    for sent in (wire["deadline_min_ms"], wire["deadline_max_ms"]):
+        request = CodeSearchInput(query="upload fails", deadline_ms=sent)
+        budget = deadline.start(request.deadline_ms)
+        assert budget is not None and budget.ms == sent
+    with pytest.raises(ValidationError):
+        CodeSearchInput(query="upload fails", deadline_ms=wire["deadline_max_ms"] + 1)
+    # What the floor keeps the hook from sending: no deadline at all, and a refusal.
+    assert deadline.start(CodeSearchInput(query="upload fails", deadline_ms=0).deadline_ms) is None
+    with pytest.raises(ValidationError):
+        CodeSearchInput(query="upload fails", deadline_ms=-1)
 
 
 def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():

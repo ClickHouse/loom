@@ -99,8 +99,9 @@ is JSON on stdin.
   one bound** (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms), which their repository lookup
   and their answer share: pointers that have not arrived by then are
   skipped. A prompt that reads as a bug report asks for the listwise pick, a
-  model call on a server that names a pick model, and its bound is
-  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms). The recall
+  model call on a server that names a pick model, and has another bound in
+  place of that one: `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), on every
+  server and whatever the first variable says. The recall
   beside them has the request bound.
 - **It is safe without Loom.** No credential means no request (the only
   exception is the first-session sign-up below). A server that is down,
@@ -886,8 +887,9 @@ in.
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
-  bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms): when the lookup uses it
-  up, no search is sent.
+  bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
+  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`, **The listwise pick** below): when the
+  lookup uses it up, no search is sent.
   **The test line.** Below the pointers of a search answer the hook adds
   the test gate's two lines (**loom-test-gate**, below) when all of these
   hold, and says nothing about tests otherwise. One of the pointers sent
@@ -934,7 +936,15 @@ in.
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms) on every server, with or
   without a pick model, and the repository lookup, the answer and the test
   line share it; the model call takes two to three seconds on a provider's
-  smallest model, and the server pays for it. Any other request is searched
+  smallest model, and the server pays for it. `LOOM_PROMPT_PACK_TIMEOUT_MS`
+  does not bound such a request: an install that set it lower to keep
+  prompts quick, or higher for a slow link, sets this variable too. Under
+  Claude Code the launcher stops waiting for the hook's answer a second
+  before its own exit (above): 15,000 ms where the request bound is its
+  3,000 ms floor.
+  Neither bound holds past that, and the server's deadline is taken from the
+  variable: with a bound set above the launcher's wait, a pick still running
+  then is no answer. Any other request is searched
   with no pick, under the 2,500 ms bound. The plugin has no switch for the
   pick: the server's pick model is the one switch. A request of twelve words
   or more that reports no failure asks for the pick too, and gets no
@@ -944,7 +954,15 @@ in.
   of its picks that is a place to edit was in a file the fix changed for
   about four in five of those: more than nine in ten on `high`, about two in
   three on `medium`. On `low` it was about one in three, and for the ranking
-  with no pick about half. The replies were scored with no deadline, so a
+  with no pick about half. About three reports in ten held no word of a
+  failure and were asked for the pick by their length alone. The model said
+  `low` of fewer than one in ten of them, as of the others, and its `high`
+  or `medium` picks were right as often; of the three it said `low` of, the
+  ranking with no pick was right for one at most. Every prompt measured
+  reports a change to make. A long prompt that asks for none (a question, an
+  instruction about something other than the code) is not measured: neither
+  how often the model says `low` of one, nor what the ranking it then
+  withholds was worth. The replies were scored with no deadline, so a
   pick the server skips or cuts is not in these figures. A model may know
   those repositories: about three quarters of the pick's gain was on reports
   where the model could name the changed function with no index, so the gain
@@ -1446,8 +1464,8 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                   | the bound of a prompt that reads as a bug report, whose search asks for the listwise pick       |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt that is no bug report waits for the pointers at most: lookup and answer, together |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                   | a bug report's bound, in place of the one above: its search asks for the listwise pick          |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |
 | `LOOM_SESSION_END_WAIT` (off)                                                                                                                 | loom-record                   | on: the SessionEnd hook sends the session's close itself, for a host that ends with the client  |
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                       | tools never observed; read dedupe window                                                        |
