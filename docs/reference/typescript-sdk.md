@@ -119,17 +119,22 @@ the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `
 `fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal` and `retry`.
 
-While `timeoutMs` is unset, `memory.redact`, `erasure.request` and
-`collection.delete` get 300 s per attempt, as long as Node's built-in `fetch`
-waits for response headers. Under the Postgres storage authority they first wait
-out the publishers of what they remove: up to 110 s with the server's default
-settings, longer on a server that raises `LOOM_PG_DELIVERY_LEASE_SECONDS` or
-`LOOM_CH_TIMEOUT_WRITE_S`. A redaction's mutations then wait for every replica.
-An erasure waits for its memories' publishers and then its knowledge documents',
-up to 220 s, before its ClickHouse steps. A client-wide `timeoutMs` applies to
-every op, these three included; a per-call `timeoutMs` changes one call alone.
-On Node, an attempt longer than 300 s needs a `fetch` whose dispatcher waits as
-long for headers.
+While `timeoutMs` is unset, an op the server declares a longer client timeout for
+(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets
+that per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
+`knowledge.move` and `knowledge.restore`, the time Node's built-in `fetch` waits for
+response headers. Under the Postgres storage authority these ops first wait until no
+server process can still be copying what they remove into ClickHouse: up to 110 s
+with the server's default settings, longer on a server that raises
+`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS` or
+`LOOM_CH_TIMEOUT_WRITE_S`. A redaction then waits for its mutations on every
+replica. An erasure, which `collection.delete` runs inline, waits twice, for its
+memories and then its knowledge documents, up to 220 s, before its ClickHouse steps.
+`knowledge.move` and `knowledge.restore` wait only when they take back what they
+wrote: a move whose source a concurrent write took, a restore that failed or that an
+erasure overlapped. A client-wide `timeoutMs` applies to every op, these included;
+a per-call `timeoutMs` changes one call alone. On Node, an attempt longer than 300 s
+needs a `fetch` whose dispatcher waits as long for headers.
 
 ## Typed operations
 

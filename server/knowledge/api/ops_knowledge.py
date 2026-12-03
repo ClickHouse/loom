@@ -81,7 +81,7 @@ from server.knowledge.app.writes import (
     handle_knowledge_update_metadata,
     handle_knowledge_upsert,
 )
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 knowledge_add = Operation(
     name="knowledge.add",
@@ -135,6 +135,7 @@ knowledge_move = Operation(
     idempotent=True,  # a moved document is gone from where it was: a retry finds nothing
     required_role=Role.WRITER,
     audit=True,
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back a copy after a concurrent write
 )
 
 knowledge_restore = Operation(
@@ -146,6 +147,7 @@ knowledge_restore = Operation(
     idempotent=True,  # a second call finds the document live and restores nothing
     required_role=Role.WRITER,
     audit=True,
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back a restore an erasure overlapped
 )
 
 knowledge_update_metadata = Operation(

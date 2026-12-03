@@ -192,7 +192,7 @@ const loom = new LoomClient({
 await loom.memory.set(input, { idempotencyKey: "order-1234-confirmed", timeoutMs: 5_000 });
 ```
 
-A client-wide `timeoutMs` applies to every op. Left unset, `memory.redact`, `erasure.request` and `collection.delete` get 300 s per attempt, since under the Postgres storage authority they first wait out the publishers of what they remove; with a client-wide value set, give them a longer per-call `timeoutMs`.
+A client-wide `timeoutMs` applies to every op. Left unset, the ops that can run longer than 60 s (`memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move` and `knowledge.restore`, which under the Postgres storage authority wait until no server process can still be copying what they remove into ClickHouse) get 300 s per attempt; with a client-wide value set, give them a longer per-call `timeoutMs`.
 
 The policy is one object, set on the client and overridable per call; every field is optional and validated by name:
 

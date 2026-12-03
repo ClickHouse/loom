@@ -18,7 +18,7 @@ from server.erasure.app.handlers import (
     handle_erasure_request,
     handle_erasure_status,
 )
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 # ============================================================
 # Operation declarations
@@ -38,6 +38,7 @@ erasure_request = Operation(
     required_role=Role.WRITER,
     skip_namespace_authz=True,
     audit=True,
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
 )
 
 erasure_status = Operation(

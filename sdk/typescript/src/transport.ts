@@ -82,22 +82,6 @@ import { trimTrailingSlashes } from "./slashes.js";
 import { decodeTokenClaims, type TokenClaims } from "./token.js";
 import { SDK_IDENT } from "./version.js";
 
-/**
- * Ops that under the Postgres storage authority first wait out the publishers of what
- * they remove: up to a delivery's lease and the insert bound after it, 110 s with the
- * server's default settings. A redaction then waits for its mutations on every replica;
- * an erasure, which `collection.delete` runs inline, waits for its memories' publishers
- * and then its knowledge documents', up to 220 s, before its ClickHouse steps. While
- * `timeoutMs` is unset each attempt of these ops gets 300 s, as long as Node's built-in
- * fetch waits for response headers.
- */
-const PUBLISHER_WAIT_OPS: ReadonlySet<OpName> = new Set<OpName>([
-  "collection.delete",
-  "erasure.request",
-  "memory.redact",
-]);
-const PUBLISHER_WAIT_TIMEOUT_MS = 300_000;
-
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface TransportOptions {
@@ -109,8 +93,8 @@ export interface TransportOptions {
   tokenProvider?: TokenProvider;
   /**
    * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
-   * Default 60 s; while unset, `memory.redact`, `erasure.request` and `collection.delete` get 300 s, since under
-   * the Postgres storage authority they first wait out the publishers of what they remove. Set, it applies to every op.
+   * Default 60 s; while unset, an op whose spec names a `clientTimeoutMs` gets that (docs/reference/typescript-sdk.md,
+   * "Options"). Set, it applies to every op.
    */
   timeoutMs?: number;
   /** The retry policy; every field optional, validated by name. */
@@ -211,9 +195,9 @@ export class Transport {
   #provider: TokenProvider | undefined;
   /** Every non-credential header sent with each request. */
   private readonly headers: Record<string, string>;
-  /** Each attempt's timeout, but for `PUBLISHER_WAIT_OPS` while `timeoutMs` is unset; it also bounds durable Session state barriers. */
+  /** Each attempt's timeout, but for an op with a `clientTimeoutMs` while `timeoutMs` is unset; it also bounds durable Session state barriers. */
   readonly timeoutMs: number;
-  /** `timeoutMs` was not given, so an op in `PUBLISHER_WAIT_OPS` gets `PUBLISHER_WAIT_TIMEOUT_MS`. */
+  /** `timeoutMs` was not given, so an op's own `clientTimeoutMs` applies. */
   private readonly timeoutUnset: boolean;
   /** The resolved retry policy. */
   readonly retry: RetryPolicy;
@@ -619,9 +603,8 @@ export class Transport {
 
   private async postWithRetries<T>(ctx: AttemptContext): Promise<CallResult<T>> {
     const { op, method, url, payload, headers, opts, policy } = ctx;
-    const publisherWaitMs =
-      this.timeoutUnset && PUBLISHER_WAIT_OPS.has(op as OpName) ? PUBLISHER_WAIT_TIMEOUT_MS : undefined;
-    const timeoutMs = opts.timeoutMs ?? publisherWaitMs ?? this.timeoutMs;
+    const opTimeoutMs = this.timeoutUnset ? OP_BY_NAME[op as OpName]?.clientTimeoutMs : undefined;
+    const timeoutMs = opts.timeoutMs ?? opTimeoutMs ?? this.timeoutMs;
     const requestId = headers["X-Request-Id"] ?? "";
     let sleptMs = 0;
     const budgetLeft = () => policy.totalBackoffBudgetMs - sleptMs;
