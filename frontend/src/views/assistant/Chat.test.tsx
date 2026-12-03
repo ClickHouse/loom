@@ -577,7 +577,10 @@ describe("AssistantChat", () => {
     expect(within(sources).getByText(/no such page in this build/)).toBeInTheDocument();
     expect(within(sources).getAllByRole("link")).toHaveLength(1);
     const docsLink = within(sources).getByRole("link", { name: `${text.slice(6, -1)} (opens in a new tab)` });
-    expect(docsLink).toHaveAttribute("href", "https://loom.clickhouse.com/docs/guides/tokens-and-grants#revoke-and-rotate");
+    expect(docsLink).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/guides/tokens-and-grants#revoke-and-rotate",
+    );
     expect(docsLink).toHaveAttribute("target", "_blank");
     expect(docsLink).toHaveAttribute("rel", "noreferrer");
     // Its number takes the keyboard to the row's link.
