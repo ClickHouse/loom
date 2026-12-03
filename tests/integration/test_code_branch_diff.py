@@ -476,13 +476,17 @@ async def test_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
-async def test_a_handoff_to_a_worker_on_a_slower_clock_keeps_its_commit_fenced(
+async def test_a_previous_build_single_round_apply_on_a_slower_clock_is_not_stable(
     ch_client, tmp_path, monkeypatch
 ) -> None:
-    """The worker that published `main`'s head ran two minutes ahead of the one that
-    takes over, which ingests the next commit: its slice cursor, its rows and then its
-    `git_head`, each on its own clock. The cursor fences the commit until `git_head`
-    names it, whatever the clocks: every state write lands past its key's newest row."""
+    """An N-1 worker whose clock trails the one that wrote `main`'s head runs a commit
+    of one round: no slice cursor, its `code_files` row at its clock, then its
+    `git_head`, which FINAL drops because its version is below the head's. Both state
+    reads still name the old head, and the row's version is below that head's, so the
+    version count cannot see the row either — the head's tree does: `src/half.py` is
+    not a file of the commit the head names. Once N's worker moves `git_head` (its
+    state write lands past the head row whatever the clocks) the row is that head's
+    file and the pair is stable."""
     import time
 
     from server.code.api.models_branch import CodeBranchDiffInput
@@ -515,21 +519,43 @@ async def test_a_handoff_to_a_worker_on_a_slower_clock_keeps_its_commit_fenced(
         ],
     )
     assert (await handle_code_branch_diff(ask)).heads_stable
-    repo, nxt = CodeRepo(), "e" * 40
-    await repo.set_state(ORG, ns["main"], SLICE_KEY, f"{commits['main']}..{nxt}:0")
-    file_row = build_row(
+    # the commit the previous-build worker is applying, on that worker's clock
+    _git(root, "checkout", "-q", "main")
+    nxt = _commit(root, {"src/half.py": "def half():\n    return 0.5\n"})
+    blob = _git(root, "rev-parse", "HEAD:src/half.py")
+    repo = CodeRepo()
+    await repo.insert_rows(
         "code_files",
-        org=ORG,
-        namespace=ns["main"],
-        path="src/half.py",
-        indexed_commit=nxt,
-        version=version_now(),
+        [
+            build_row(
+                "code_files",
+                org=ORG,
+                namespace=ns["main"],
+                path="src/half.py",
+                blob_sha=blob,
+                indexed_commit=nxt,
+                version=version_now(),
+            )
+        ],
     )
-    await repo.insert_rows("code_files", [file_row])
+    await get_client().insert(
+        "loom.code_index_state",
+        [
+            {
+                "org": ORG,
+                "namespace": ns["main"],
+                "state_key": "git_head",
+                "state_value": nxt,
+                "detail": "",
+                "updated_at": naive_utc_now(),
+                "version": version_now(),  # below `ahead`: FINAL keeps the old head
+            }
+        ],
+    )
     out = await handle_code_branch_diff(ask)
     assert out.base.git_head == commits["main"] and "src/half.py" in out.files_removed
     assert not out.heads_stable
-    await repo.set_state(ORG, ns["main"], "git_head", nxt)
+    await repo.set_state(ORG, ns["main"], "git_head", nxt, detail=f"base {commits['main'][:12]}")
     await repo.set_state(ORG, ns["main"], SLICE_KEY, "")
     out = await handle_code_branch_diff(ask)
     assert out.base.git_head == nxt and out.heads_stable

@@ -490,6 +490,35 @@ async def test_a_previous_build_one_round_commit_is_not_a_stable_diff(world) -> 
 
 
 @pytest.mark.asyncio
+async def test_an_older_worker_on_a_slower_clock_is_fenced_by_the_tree(world, monkeypatch) -> None:
+    """N-1's one-round apply from a worker whose clock trails the one that wrote the
+    head: no slice cursor, and its `git_head` write loses under FINAL, so both state
+    reads name the old head. Its row's version is below the head's too, so the version
+    count cannot see it. The row is not the head's file: the head's tree does not hold
+    `half.py`, which is the evidence that works whatever the writers' clocks."""
+    fake, _ = world
+    trees = {
+        H[TRUNK]: {p: b for p, (b, _) in fake.files[TRUNK].items()},
+        H[FEATURE]: {p: b for p, (b, _) in fake.files[FEATURE].items()},
+    }
+
+    async def tree(org: str, ns: str, head: str, prefix: str):
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.head_set_at[TRUNK] = fake.clock + 10  # the worker that wrote the head ran ahead
+    fake.write_files(TRUNK, {"half.py": blob("half")}, "e" * 40)
+    assert fake.row_writes[TRUNK][-1][2] <= fake.head_set_at[TRUNK]
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == H[TRUNK] and "half.py" in out.files_removed
+    assert not out.heads_stable
+    fake.set_state(TRUNK, "git_head", "e" * 40)
+    trees["e" * 40] = {p: b for p, (b, _) in fake.files[TRUNK].items()}
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
 async def test_a_previous_build_cursor_cleared_before_git_head_is_not_a_stable_diff(
     world,
 ) -> None:
@@ -881,7 +910,7 @@ async def test_a_head_that_could_pass_for_an_option_is_refused_before_the_diverg
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.divergence.state == "unknown" and out.divergence.merge_base == ""
     assert out.divergence.reason.startswith("git_failed")
-    assert [a[0] for a in ran if a[0] != "cat-file"] == []
+    assert not any("--output=refused.txt" in " ".join(a) for a in ran)
     # the tip-to-tip comparison is answered all the same
     assert out.files_changed == ["lib.py"]
 
@@ -967,3 +996,54 @@ async def test_a_merge_base_timeout_is_reported_as_a_timeout(mirror, monkeypatch
     monkeypatch.setattr(gitrepo, "_git", slow_merge_base)
     out = await branch_diff.handle_code_branch_diff(call())
     assert (out.divergence.state, out.divergence.reason) == ("unknown", "git_timeout")
+
+
+def test_the_head_tree_is_read_from_the_mirror(tmp_path) -> None:
+    """`tree_blobs` is one `ls-tree -r -z` over the prefix: path -> blob, the same
+    objects `git rev-parse <rev>:<path>` names, and only the prefix's files."""
+    import asyncio
+    import subprocess
+
+    from server.code.app.index import gitrepo
+
+    work = tmp_path / "r"
+    work.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(work), *args], check=True, capture_output=True
+        ).stdout.decode()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (work / "a.py").write_text("a\n")
+    (work / "d").mkdir()
+    (work / "d" / "b.py").write_text("b\n")
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    head = git("rev-parse", "HEAD").strip()
+    tree = asyncio.run(gitrepo.tree_blobs(str(work / ".git"), head))
+    assert set(tree) == {"a.py", "d/b.py"}
+    for path, blob in tree.items():
+        assert git("rev-parse", f"{head}:{path}").strip() == blob
+    assert asyncio.run(gitrepo.tree_blobs(str(work / ".git"), head, "d")) == {
+        "d/b.py": tree["d/b.py"]
+    }
+
+
+def test_the_index_must_hold_the_head_tree() -> None:
+    """A row whose blob is not the head's, a row the head's tree does not have, and a
+    tree path with no live row are each a commit the head does not name yet; rows of
+    unchanged older commits are the head's files."""
+    tree = {"a.py": "b" * 40, "d/b.py": "c" * 40}
+    assert branch_diff._holds_tree({"a.py": ("b" * 40, "x"), "d/b.py": ("c" * 40, "y")}, tree, None)
+    assert not branch_diff._holds_tree(
+        {"a.py": ("e" * 40, "x"), "d/b.py": ("c" * 40, "y")}, tree, None
+    )
+    assert not branch_diff._holds_tree({"a.py": ("b" * 40, "x")}, tree, None)
+    assert not branch_diff._holds_tree(
+        {"a.py": ("b" * 40, "x"), "d/b.py": ("c" * 40, "y"), "z.py": ("f" * 40, "z")},
+        tree,
+        None,
+    )

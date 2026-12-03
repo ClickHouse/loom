@@ -1059,10 +1059,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N writes every state row past its key's newest one, so its cursor holds whatever
     the worker clocks. The row count compares N-1's clock with the head's version: an
     N-1 row whose clock trails that version by more than the time since the head was
-    written reads as older and is missed, and a worker hand-over leaves at least a
-    third of the supervisor lease between the two writers.
-    `tests/unit/test_code_branch_diff.py` replays N-1's write order. The mixed-version
-    gate does not check this rule.
+    written reads as older and is missed. Where the process holds the namespace's
+    mirror, the fence also reads the head's tree once and compares the rows the read
+    saw with it: a live row whose blob is not the head's file, or a head path with no
+    live row, is a commit the head does not name yet whatever the clocks — an N-1
+    one-round apply from a slower clock is caught by content, not by time. A process
+    without the mirror, or a head it cannot read, keeps the version count alone.
+    `tests/unit/test_code_branch_diff.py` replays N-1's write order;
+    `tests/integration/test_code_branch_diff.py` runs its slower-clock apply against a
+    real head. The mixed-version gate does not check this rule.
 
 ## What checks them
 

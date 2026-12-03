@@ -118,7 +118,13 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
     stable = (
         not publishing
         and overlaps_stable
-        and await _settled(repo, org, {ns: head_commit, against: base_commit}, input.path_prefix)
+        and await _settled(
+            repo,
+            org,
+            {ns: head_commit, against: base_commit},
+            input.path_prefix,
+            manifests={ns: head_files, against: base_files},
+        )
     )
     limit = input.limit
     out = CodeBranchDiffOutput(
@@ -185,7 +191,54 @@ async def _published_heads(
     return tuple(value(s, "git_head") for s in sides), any(busy(s) for s in sides)
 
 
-async def _settled(repo: CodeRepo, org: str, heads: dict[str, str], prefix: str) -> bool:
+async def _head_tree(org: str, ns: str, head: str, prefix: str) -> dict[str, str] | None:
+    """`head`'s tree (path -> blob) from the mirror this process holds, None when it
+    holds none or git cannot read it (a head the mirror lacks): the fence then keeps
+    the evidence it has. One read, bounded by the divergence budget."""
+    from server.code.app.index import gitrepo, mirrors
+    from server.code.domain.index.repos import repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns)
+    git_dir = await mirrors.present_dir(cfg)
+    if not git_dir:
+        return None
+    try:
+        return await gitrepo.tree_blobs(
+            git_dir, head, prefix, timeout_s=settings.code_branch_diff_divergence_timeout_s
+        )
+    except gitrepo.GitError as e:
+        logger.debug("code.branch.diff: tree of %s at %s: %s", ns, head[:12], e)
+        return None
+
+
+def _holds_tree(
+    manifest: dict[str, tuple[str, str]], tree: dict[str, str], paths: set[str] | None
+) -> bool:
+    """Whether the live rows `manifest` holds are exactly the files of `tree`: each
+    row's blob is the blob at its path, and every tree path in scope has a row. A row
+    of an older commit whose file is unchanged at the head is that head's file; one
+    whose content differs, and a tree path with no live row, belong to a commit the
+    head does not name yet. `paths` limits the comparison (an overlap's wanted set);
+    None is every path of the manifest and of the tree."""
+    for path, (blob, _hash) in manifest.items():
+        if paths is not None and path not in paths:
+            continue
+        if tree.get(path) != blob:
+            return False
+    if paths is None:
+        return set(tree) <= set(manifest)
+    return all(p in manifest for p in paths if p in tree)
+
+
+async def _settled(
+    repo: CodeRepo,
+    org: str,
+    heads: dict[str, str],
+    prefix: str,
+    *,
+    manifests: dict[str, Manifest] | None = None,
+    paths: set[str] | None = None,
+) -> bool:
     """After the reads: every namespace still at the head read before them, none
     partway through publishing, and none holding a row under `prefix` written after
     its `git_head` for another commit. Every writer moves `git_head` only after a
@@ -194,14 +247,34 @@ async def _settled(repo: CodeRepo, org: str, heads: dict[str, str], prefix: str)
     but a tombstone is: it keeps the commit of the row it retires, so it cannot be told
     from a previous-build commit's deletion. A reconcile that tombstones rows after the
     head therefore reads as unstable until the branch's next commit; unstable is a lower
-    bound, never a false stable."""
+    bound, never a false stable.
+
+    The version count is a writer's clock read against another's, and a previous build
+    on a clock behind the head's is invisible to it. So when `manifests` is given and
+    this process holds the namespace's mirror, the rows the read saw must also be the
+    head's tree: a row whose blob is not the head's, or a head path with no row, is a
+    commit the head does not name yet whatever the clocks say. A tree the mirror cannot
+    serve leaves the count as the evidence, as before; a differing tree is a lower
+    bound the same way."""
     after, publishing = await _published_heads(repo, org, list(heads))
     if publishing or after != tuple(heads.values()):
         return False
     unnamed = await asyncio.gather(
         *(repo.rows_after_head(org, n, head, prefix, _chunk_model()) for n, head in heads.items())
     )
-    return not any(unnamed)
+    if any(unnamed):
+        return False
+    if manifests:
+        trees = await asyncio.gather(
+            *(_head_tree(org, n, head, prefix) for n, head in heads.items())
+        )
+        for (n, _head), tree in zip(heads.items(), trees, strict=True):
+            manifest = manifests.get(n)
+            if tree is None or manifest is None:
+                continue
+            if not _holds_tree(manifest, tree, paths):
+                return False
+    return True
 
 
 async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:
@@ -424,7 +497,9 @@ async def _overlap_with(
     there, _moved = diff_definitions(
         symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints
     )
-    held = not publishing and await _settled(repo, org, {sibling: head}, base.prefix)
+    held = not publishing and await _settled(
+        repo, org, {sibling: head}, base.prefix, manifests={sibling: theirs}, paths=set(wanted)
+    )
     return head, shared_changes(here, there), held
 
 

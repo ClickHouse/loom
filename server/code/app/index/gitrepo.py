@@ -823,6 +823,35 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
+async def tree_blobs(
+    git_dir: str, rev: str, prefix: str = "", *, timeout_s: float | None = None
+) -> dict[str, str]:
+    """Path -> blob id for every file at `rev`: one `git ls-tree -r -z --end-of-options`,
+    metadata only, the same object ids `ls_tree_blobs` reads. `prefix` keeps the paths
+    that start with it (the store's `file_manifest` prefix is a string prefix, not a
+    directory). A rev the mirror does not hold is a GitError, never an empty tree."""
+    if not _is_rev(rev):
+        raise GitError(f"not a revision: {rev[:12]!r}")
+    out = await _git(
+        git_dir,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--end-of-options",
+        _rev(rev),
+        timeout_s=timeout_s,
+    )
+    blobs: dict[str, str] = {}
+    for record in nul_fields(out):
+        meta, _, path = record.partition("\t")
+        fields = meta.split()
+        if path and len(fields) == 3:
+            blobs[path] = fields[2]
+    if prefix:
+        blobs = {p: b for p, b in blobs.items() if p.startswith(prefix)}
+    return blobs
+
+
 async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
     """`git merge-base a b`, '' when unrelated or unknown. A caller that sets `timeout_s`
     gets the GitTimedOut of a read that ran out of it, so it can tell a timeout from no
