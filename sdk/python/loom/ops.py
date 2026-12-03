@@ -362,6 +362,7 @@ OpName = Literal[
     "run.get",
     "run.grade",
     "run.list",
+    "run.retract_credit",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -744,6 +745,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.get",
     "run.grade",
     "run.list",
+    "run.retract_credit",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -4678,6 +4680,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "run.retract_credit": OpSpec(
+        "run.retract_credit",
+        "RunRetractCreditInput",
+        "RunRetractCreditBody",
+        "RunRetractCreditOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        True,
+        False,
     ),
     "search.query": OpSpec(
         "search.query",
@@ -19359,6 +19373,7 @@ class RunCompleteInput(TypedDict, total=False):
     final_response: NotRequired[str]
     confidence: NotRequired[float]
     memories_used: NotRequired[list[str]]
+    memories_delivered: NotRequired[Optional[list[str]]]
     recalled_keys: NotRequired[list[str]]
     outcome: NotRequired[Literal["", "positive", "negative", "none"]]
     weight: NotRequired[int]
@@ -19391,6 +19406,7 @@ class RunCompleteBody(TypedDict, total=False):
     final_response: NotRequired[str]
     confidence: NotRequired[float]
     memories_used: NotRequired[list[str]]
+    memories_delivered: NotRequired[Optional[list[str]]]
     recalled_keys: NotRequired[list[str]]
     outcome: NotRequired[Literal["", "positive", "negative", "none"]]
     weight: NotRequired[int]
@@ -19405,6 +19421,7 @@ class RunCompleteOutput(TypedDict, total=False):
     status: Required[Literal["active", "completed", "failed", "cancelled"]]
     duration_ms: Required[int]
     used_applied: NotRequired[int]
+    undelivered: NotRequired[int]
     evidence_applied: NotRequired[int]
     harm_applied: NotRequired[int]
     memories_written: NotRequired[list[str]]
@@ -19566,6 +19583,38 @@ class RunListBody(TypedDict, total=False):
 class RunListOutput(TypedDict, total=False):
     runs: Required[list["RunRow"]]
     total: NotRequired[Optional[int]]
+
+
+class RunRetractCreditInput(TypedDict, total=False):
+    "Cancel the usage credit of one run, or of the caller's labels over at most 30 days."
+
+    org: Required[str]
+    namespace: Required[str]
+    run_id: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class RunRetractCreditBody(TypedDict, total=False):
+    "Cancel the usage credit of one run, or of the caller's labels over at most 30 days."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    run_id: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class RunRetractCreditOutput(TypedDict, total=False):
+    run_id: NotRequired[str]
+    used_retracted: NotRequired[int]
+    evidence_retracted: NotRequired[int]
+    harm_retracted: NotRequired[int]
+    events_written: NotRequired[int]
+    more: NotRequired[bool]
+    dry_run: NotRequired[bool]
 
 
 class SearchQueryInput(TypedDict, total=False):
