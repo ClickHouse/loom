@@ -125,7 +125,6 @@ def test_a_host_clones_an_entry_for_a_read_only_where_it_may(
         source="registry" if case == "network_refused" else "config",
     )
     assert mirrors.clones_here(cfg) is clones
-    assert mirrors.clones_here(None) is False
 
 
 @pytest.mark.parametrize(

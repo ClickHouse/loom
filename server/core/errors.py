@@ -339,9 +339,12 @@ class ModelCallDeferred(ModelCallRefused):
 
 
 class BackendUnavailableError(LoomServerError):
-    """503 — ClickHouse, the document bucket, or a cell's tenancy read or placement
-    failed; the router's lookup and operator API send the code when their directory
-    fails. `retry_after_s` is the wait: 1 s, unless the router named one (at most 60 s).
+    """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the
+    git mirror an `at_commit` read needs failed; the router's lookup and operator API send
+    it when their directory fails. The mirror fails while it is still cloning or lacks the
+    indexed head, and when git does not answer. `retry_after_s` is the wait: 1 s, unless
+    the router named one or the mirror read asks for half of
+    `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way).
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

@@ -235,18 +235,32 @@ async def test_an_abbreviation_of_several_objects_and_no_commit_is_refused_as_am
         await at_commit.resolve(_State(head), "o", "n", prefix, op="code.tests_for")
 
 
-async def test_a_batch_the_mirror_does_not_answer_is_a_retry(mirror, monkeypatch) -> None:
-    async def short(git_dir, shas, paths):
-        raise gitrepo.GitError("cat-file answered 1 line for 2 names")
+@pytest.mark.parametrize("reader", ["blob_ids_at", "commit_ids"])
+async def test_a_batch_the_mirror_answers_short_is_a_retry(mirror, monkeypatch, reader) -> None:
+    """A `cat-file --batch-check` that answers one name fewer than it was sent failed:
+    neither a file nor a commit the mirror lacks, but a retry."""
+    real = gitrepo._git
 
-    monkeypatch.setattr(gitrepo, "blob_ids_at", short)
-    at = at_commit.AtCommit(mirror["old"], mirror["head"], mirror["git_dir"])
-    with pytest.raises(BackendUnavailableError, match="did not read the files") as e:
-        await at_commit.files_at(at, [MAPPED], op="code.test_gate")
+    async def short(git_dir: str, *args: str, **kw: Any) -> str:
+        out = await real(git_dir, *args, **kw)
+        batch = any(a.startswith("--batch-check") for a in args)
+        return out.split("\n", 1)[-1] if batch else out
+
+    monkeypatch.setattr(gitrepo, "_git", short)
+    head = mirror["head"]
+
+    async def read(sha: str) -> Any:
+        if reader == "commit_ids":
+            return await at_commit.resolve(_State(head), "o", "n", sha, op="code.test_gate")
+        at = at_commit.AtCommit(sha, head, mirror["git_dir"])
+        return await at_commit.files_at(at, [MAPPED], op="code.test_gate")
+
+    why = "git did not answer" if reader == "commit_ids" else "did not read the files"
+    with pytest.raises(BackendUnavailableError, match=why) as e:
+        await read(mirror["old"])
     assert e.value.extra["retry_after_s"] == 30
-    # at the head nothing is read, so nothing can fail
-    head = at_commit.AtCommit(mirror["head"], mirror["head"], mirror["git_dir"])
-    assert await at_commit.files_at(head, [MAPPED], op="code.test_gate") == at_commit.FilesAt()
+    # at the head's full sha nothing is read, so nothing can fail
+    await read(head)
 
 
 # ---- resolving the commit -----------------------------------------------------------
@@ -527,7 +541,7 @@ async def test_a_full_neighbour_read_the_commit_left_rows_out_of_is_capped(intel
     later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(250)]
     repo.neighbors = [{"path": p, "callees": 1} for p in [STEADY, *later]]
     out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
-    assert repo.neighbor_limit == settings.code_test_neighbor_rows
+    assert repo.neighbor_limit == settings.code_test_neighbor_rows + 1
     assert [(t["test_path"], t["why"]) for t in out.tests] == [
         (MAPPED, "test_map"),
         (STEADY, "file_neighbor"),
@@ -630,18 +644,43 @@ async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror, width,
 async def test_a_full_read_the_commit_holds_every_row_of_is_not_capped(
     intel, mirror, monkeypatch
 ) -> None:
-    """Both reads come back full, with more rows past them, and the commit holds every
-    row read: `at_commit` cut nothing short, so neither `tests_capped` nor `truncated`."""
+    """Both reads find a row past their cap, and the commit holds every row within it:
+    `at_commit` cut nothing short, so neither `tests_capped` nor `truncated`."""
     monkeypatch.setattr(settings, "code_test_neighbor_rows", 2)
     repo = _GateRepo(mirror["head"])
     held = [_map_row((MAPPED, STEADY)[i % 2], f"src/s{i:03}.cpp") for i in range(TEST_MAP_ROWS)]
     repo.map_rows = [*held, _map_row(GTEST)]
     repo.neighbors = [{"path": p, "callees": 1} for p in (STEADY, MAPPED, GTEST)]
     out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
-    assert repo.neighbor_limit == 2
+    assert repo.neighbor_limit == 3
     assert {t["test_path"] for t in out.tests} == {MAPPED, STEADY}
     assert out.tests_capped is False and "truncated" not in out.causes
     assert out.at_commit["dropped"] == 1  # the later fix's test, off the call chain
+
+
+@pytest.mark.parametrize("past_cap", [False, True], ids=["exactly_the_cap", "one_past_it"])
+@pytest.mark.parametrize("read", ["test_map", "neighbours"])
+async def test_a_read_of_exactly_its_cap_the_commit_left_a_row_out_of_is_not_capped(
+    intel, mirror, monkeypatch, read, past_cap
+) -> None:
+    """A read that matches exactly its cap, one row of which the commit lacks, left no row
+    unchecked: neither `tests_capped` nor `truncated`. With one row more past the cap,
+    that row was never checked, and both are set."""
+    monkeypatch.setattr(settings, "code_test_neighbor_rows", 2)
+    later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(1 + past_cap)]
+    repo = _GateRepo(mirror["head"])
+    if read == "test_map":
+        held = [
+            _map_row((MAPPED, STEADY)[i % 2], f"src/s{i:03}.cpp") for i in range(TEST_MAP_ROWS - 1)
+        ]
+        repo.map_rows = [*held, *map(_map_row, later)]
+    else:
+        repo.neighbors = [{"path": p, "callees": 1} for p in [STEADY, *later]]
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
+    assert repo.neighbor_limit == 3
+    assert out.tests_capped is past_cap and ("truncated" in out.causes) is past_cap
+    # the later fix's test, off the call chain, and the later row within the cap
+    assert out.at_commit["dropped"] == 2
 
 
 async def test_a_coverage_run_the_commit_does_not_contain_is_left_out(mirror) -> None:
@@ -967,7 +1006,7 @@ def test_over_http_an_unknown_commit_is_a_422_and_an_unreadable_mirror_a_503(
     monkeypatch, mirror, tmp_path
 ) -> None:
     """The refusal and the retry reach a client as the transport serves them: a 422 that
-    names why, and a 503 whose `Retry-After` is the hint."""
+    names why, and a 503 whose `Retry-After` is the hint, at most the 60 s the SDKs wait."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -986,6 +1025,9 @@ def test_over_http_an_unknown_commit_is_a_422_and_an_unreadable_mirror_a_503(
     r = client.post("/v1/code.tests_for", json={**ask, "at_commit": mirror["old"]})
     assert r.status_code == 503, r.text
     assert r.headers["Retry-After"] == "30" and "git did not answer" in r.text
+    monkeypatch.setattr(settings, "code_bootstrap_mirror_retry_s", 300.0)
+    r = client.post("/v1/code.tests_for", json={**ask, "at_commit": mirror["old"]})
+    assert r.status_code == 503 and r.headers["Retry-After"] == "60", r.text
 
 
 def _glob(path: str, ordinal: int = 1) -> dict[str, Any]:

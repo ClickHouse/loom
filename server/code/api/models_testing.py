@@ -245,8 +245,9 @@ class CodeTestGateOutput(BaseModel):
     # Rows of `unlinked` before `limit`.
     unlinked_total: int = 0
     # True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when
-    # the test map's read (200 rows) or the file-neighbour read (`code_test_neighbor_rows`)
-    # came back full and `at_commit` left some of it out (`truncated` too).
+    # more rows match than the test map's read (200 rows) or the file-neighbour read
+    # (`code_test_neighbor_rows`) takes and `at_commit` left some of those read out
+    # (`truncated` too).
     tests_capped: bool = False
     # True when `limit` cut `untested` short of `untested_total`.
     untested_capped: bool = False

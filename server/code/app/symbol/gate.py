@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
+from typing import Any
 
 from server.code.api.models_testing import CodeTestGateInput, CodeTestGateOutput
 from server.code.app import at_commit
@@ -32,6 +34,7 @@ from server.code.app.symbol.edges import _hop_counts
 from server.code.app.symbol.test_links import (
     READ_LIMIT,
     TEST_MAP_ROWS,
+    Links,
     gate_of,
     link_tests,
     touched_of,
@@ -78,6 +81,8 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     unseen = set(src_paths) - {t["path"] for t in touched}
 
     near_rows = settings.code_test_neighbor_rows
+    # an older commit reads one row past each cap: a row there says the read was cut
+    over = int(past)
     with code_span("test_gate.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
         known_paths, bare_paths = _graph_paths(src_paths, symbol_rows)
         (
@@ -94,7 +99,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
                 symbol_rows,
                 depth=input.depth,
                 read_limit=READ_LIMIT,
-                neighbors=near_rows,
+                neighbors=near_rows + over,
             ),
             _declined_safe(repo, org, ns, touched),
             _scip_coverage(repo, org, ns, known_paths, symbol_rows),
@@ -105,24 +110,16 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         # at an older commit a coverage run counts only through `gate_inputs`, which keeps
         # the runs the commit contains: this read does not say which run wrote a row
         test_map = (
-            await repo.test_map_for(org, ns, src_paths, limit=TEST_MAP_ROWS, coverage=not past)
+            await repo.test_map_for(
+                org, ns, src_paths, limit=TEST_MAP_ROWS + over, coverage=not past
+            )
             if src_paths
             else []
         )
         span_attrs(sp, results=len(test_map))
-    seen = at_commit.FilesAt()
-    cut = False
+    seen, cut = at_commit.FilesAt(), False
     if at is not None:
-        with code_span("test_gate.at_commit") as sp:
-            mapped, near = len(test_map), len(links.neighbors)
-            links, test_map, seen = await at_commit.gate_inputs(
-                at, links, test_map, changed, op="code.test_gate"
-            )
-            span_attrs(sp, at_dropped=seen.dropped)
-        # the rows past a full read were never checked: the commit may hold their tests
-        cut = (mapped == TEST_MAP_ROWS and len(test_map) < mapped) or (
-            near == near_rows and len(links.neighbors) < near
-        )
+        links, test_map, seen, cut = await _held_at(at, links, test_map, changed, near_rows)
 
     gate = gate_of(links, changed, touched, test_map, limit=input.limit)
     # a test or unlinked row whose file differs between the commit and the head says so
@@ -205,3 +202,27 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         at_commit=seen.block(at) if at is not None else {},
         trace_run_id=trace_run_id,
     )
+
+
+async def _held_at(
+    at: at_commit.AtCommit,
+    links: Links,
+    test_map: list[dict[str, Any]],
+    changed: list[str],
+    near_rows: int,
+) -> tuple[Links, list[dict[str, Any]], at_commit.FilesAt, bool]:
+    """The gate's inputs as `at` holds them, and whether `at` thinned a read that has rows
+    past its cap: those rows were never checked, and the commit may hold their tests. At
+    an older commit each read takes one row past its cap to tell; it is left out here."""
+    map_over, near_over = len(test_map) > TEST_MAP_ROWS, len(links.neighbors) > near_rows
+    test_map = test_map[:TEST_MAP_ROWS]
+    links = replace(links, neighbors=links.neighbors[:near_rows])
+    with code_span("test_gate.at_commit") as sp:
+        held, held_map, seen = await at_commit.gate_inputs(
+            at, links, test_map, changed, op="code.test_gate"
+        )
+        span_attrs(sp, at_dropped=seen.dropped)
+    cut = (map_over and len(held_map) < len(test_map)) or (
+        near_over and len(held.neighbors) < len(links.neighbors)
+    )
+    return held, held_map, seen, cut

@@ -94,7 +94,7 @@ def _absent_reason(cfg: Any) -> str:
 def clones_here(cfg: Any) -> bool:
     """Whether this host clones `cfg`'s mirror for a read, so a read `history_dir` turns
     away while that clone runs or retries can be retried."""
-    return cfg is not None and history_enabled() and not _absent_reason(cfg)
+    return history_enabled() and not _absent_reason(cfg)
 
 
 def _present(cfg: Any) -> bool:

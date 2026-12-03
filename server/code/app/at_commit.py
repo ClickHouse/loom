@@ -20,10 +20,10 @@ mirror (`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror plac
 the head, or an abbreviation that matches more than one object on it and no single commit,
 is refused with a validation error. An entry's mirror still cloning, retrying a failed
 clone or not yet holding the indexed head answers `BackendUnavailableError`, a retry, when
-this host clones or fetches it: the read starts that clone or fetch. A mirror nothing
-fetches into for the read (the scalar entry's, or an entry's whose remote this host may
-not reach) is refused what it lacks. A git call that fails or times out is a retry. No
-refusal falls back to an answer at the head.
+this host clones or fetches it: the read starts that clone or fetch. A read whose mirror
+nothing fetches into for it (the scalar entry's, or an entry's whose remote this host may
+not reach) is refused (422) when it lacks the mirror or the indexed head. A git call that
+fails or times out is a retry. No refusal falls back to an answer at the head.
 """
 
 from __future__ import annotations
@@ -90,8 +90,9 @@ class FilesAt:
 
 def _retry(op: str, why: str) -> BackendUnavailableError:
     # half the wait before a failed clone or fetch is tried again: one under way, such as
-    # the fetch of a missing head the refused read started, lands sooner
-    wait = max(1, round(settings.code_bootstrap_mirror_retry_s / 2))
+    # the fetch of a missing head the refused read started, lands sooner. At most the 60 s
+    # the SDKs wait for a `Retry-After`.
+    wait = min(60, max(1, round(settings.code_bootstrap_mirror_retry_s / 2)))
     return BackendUnavailableError(
         f"{op}: `at_commit` reads the namespace's git mirror: {why}",
         operation=op,
