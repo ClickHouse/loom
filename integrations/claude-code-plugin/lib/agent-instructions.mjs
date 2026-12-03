@@ -159,10 +159,9 @@ function agentsFile(root) {
   return files.find(holdsBlock) || files[0];
 }
 
-/** `file` with its symbolic links resolved and the rest of its spelling as given, unlike
- *  `realPath`: the spelling Claude Code knows its own CLAUDE.md by (letter case checked on
- *  Claude Code 2.1.335). As given where the file is missing. */
-function clientSpelling(file) {
+/** `file` with its symbolic links resolved and the rest of its spelling as written, unlike
+ *  `realPath`; as written where the file is missing. */
+function asWritten(file) {
   try {
     return realpathSync(file);
   } catch {
@@ -173,12 +172,8 @@ function clientSpelling(file) {
 /** Whether a line of `file` imports `target`: `@` and the path, from the
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
  *  fenced code block is none: Claude Code evaluates no import there. Both
- *  sides are named by `spelling`. By default that is the file system's
- *  (`realPath`): the client reads an import under any letter case of its path
- *  where the file system ignores case (checked on Claude Code 2.1.335 with
- *  `~/` under another case of HOME), which is how this machine reads a file
- *  outside the repository. */
-function imports(file, target, spelling = realPath) {
+ *  sides are named by `spelling`. */
+function imports(file, target, spelling) {
   const want = spelling(target);
   let fence = "";
   return read(file)
@@ -213,10 +208,13 @@ function agentsUnreadFor(root, agents) {
     files.push(...names.map((name) => join(dir, name)));
   }
   // The client knows its own CLAUDE.md by the spelling of the home folder (HOME, USERPROFILE on
-  // Windows) or of CLAUDE_CONFIG_DIR; where that differs from the file system's, the file is one above the checkout.
-  const user = clientSpelling(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  const own = files.filter((file) => hasText(file) && clientSpelling(file) !== user);
-  return own.some((file) => imports(file, agents)) ? undefined : own[0];
+  // Windows) or of CLAUDE_CONFIG_DIR, as written; where that differs from the file system's, the
+  // file is one above the checkout (letter case checked on Claude Code 2.1.335).
+  const user = asWritten(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
+  const own = files.filter((file) => hasText(file) && asWritten(file) !== user);
+  // This machine's file system resolves an import of these files: the client reads one under any
+  // letter case where the file system ignores it (checked on Claude Code 2.1.335, `~/` under another case of HOME).
+  return own.some((file) => imports(file, agents, realPath)) ? undefined : own[0];
 }
 
 /** The file the block belongs in, the same one on every machine: no file
@@ -239,7 +237,7 @@ export function instructionFile(root, client) {
     return files.find((f) => existsSync(f)) || files[0];
   }
   // The repository's own import as written: a file system that folds letter case must not pick another file.
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, clientSpelling));
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, asWritten));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
 

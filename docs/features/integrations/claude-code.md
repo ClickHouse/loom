@@ -309,7 +309,8 @@ or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout
 your home folder: the client reads it in every checkout, and `AGENTS.md` beside it. The
 client knows that file by the spelling of the home folder (`HOME`, `USERPROFILE` on
 Windows) or of `CLAUDE_CONFIG_DIR`; where that spelling differs from the file system's
-(other letter case, for one), the file counts as one of yours above the checkout.
+(other letter case, for one), the file counts as one of yours above the checkout (checked on
+Claude Code 2.1.335).
 Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
 file that imports it. Setup picks the block's file from the repository alone, so it
 names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
