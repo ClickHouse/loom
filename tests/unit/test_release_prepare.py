@@ -791,9 +791,10 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
     error = prepare.check_tag("1.2.0", tmp_path)
     assert error and "v1.2.0 is not on v1.2.0-rc.1's commit" in error
     assert error.endswith(
-        "If no v1.2.0 run passed its version job, nothing was published: add v1.2.0 to"
-        " UNRELEASED in scripts/release/prepare.py and release the next patch from the commit that"
-        ' should ship. Otherwise "Re-run failed jobs" on that run skips this check; what it cannot'
+        "If no v1.2.0 run passed its version job, the release run published nothing: add"
+        " v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch from"
+        ' the commit that should ship. Otherwise "Re-run failed jobs" on that run skips this'
+        " check; what it cannot"
         " publish ships as the next patch, with v1.2.0 in UNRELEASED if the run published nothing:"
         " a scan finding or a build that needs a fix, a refused ClickHouse downgrade, or a run past"
         ' 30 days or after "Re-run all jobs"'
@@ -1309,4 +1310,4 @@ def test_a_soaked_candidate_run_again_after_its_final_is_told_to_run_the_final(
     error = prepare.check_tag("1.2.0-rc.3", tmp_path)
     assert error and "v1.2.0 is already tagged" in error
     assert "v1.2.0-rc.3 is not run and its tag stays" in error
-    assert "If no v1.2.0 run passed its version job, nothing was published" in error
+    assert "If no v1.2.0 run passed its version job, the release run published nothing" in error

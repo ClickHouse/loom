@@ -160,7 +160,7 @@ final's run reads it there.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json status,conclusion,event,displayTitle,createdAt   # push, Release X.Y.Z (#N), completed, success, within six hours
-   # Name the commit, then dispatch. Another title, or after a scan fix: the target.
+   # Name the commit, then dispatch. Another title, a run too old, or after a scan fix: the target.
    git fetch origin <target> && sha=$(git rev-parse origin/<target>) && ref=<target>
    # After a soak: the highest candidate's tag.
    git fetch origin --tags && sha=$(git rev-parse 'vX.Y.Z-rc.N^{commit}') && ref=vX.Y.Z-rc.N
