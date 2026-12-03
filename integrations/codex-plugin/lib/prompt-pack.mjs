@@ -574,6 +574,11 @@ export const LONG_RANGE_LINES = 200;
  * and kind: it does not say the fix is made there, and no rule here drops an
  * answer that holds only other places.
  *
+ * The first-ranked result's file leads: the first of the pointers in that
+ * file is listed first, also when the unit sent for it ranks below another
+ * file's (a class sent as a method, a first result that is no place). The
+ * others keep rank order, as all do when that file has no pointer.
+ *
  * A range and the ranges inside it (a class and its own methods) send one
  * pointer, chosen in two steps:
  * 1. The names (`byName`): each innermost definition inside the range that
@@ -590,8 +595,8 @@ export const LONG_RANGE_LINES = 200;
  * a mention anywhere in it counts, also in a sentence that tells the agent
  * what not to edit and in a pasted traceback). For a `picked` answer the
  * server's confidence is in its first result, and the pick was measured on
- * its first `cap`: when the first is no place nothing is sent, and no result
- * below them is.
+ * its first `cap`: when the first is no place nothing is sent, no result
+ * below them is, and the places keep rank order.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
@@ -623,7 +628,9 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
   const sent = new Set(outermost.flatMap(byName).map(byLength));
   // No range inside another: two ranges that overlap without one holding the other can each choose a unit inside both.
   const apart = (unit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const chosen = ranked.filter((unit) => sent.has(unit) && apart(unit));
+  const lead = picked ? undefined : chosen.find((unit) => unit.path === results[0].path);
+  return (lead ? [lead, ...chosen.filter((unit) => unit !== lead)] : chosen).slice(0, cap);
 }
 
 export function pointerOf(unit) {

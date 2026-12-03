@@ -870,7 +870,12 @@ in.
   part of it the search matched, so a long class the prompt names is sent as
   that method; with none inside it, it is sent as its first line, the
   definition's signature, with its length
-  (`path:643 Permutation (372 lines)`). For a
+  (`path:643 Permutation (372 lines)`).
+  **The first result's file leads.** The first place in the file of the
+  answer's first result is listed first, also when that result is no place
+  itself or is sent as a definition ranked below another file's. The other
+  places keep the index's order, as all do when that file has no place and
+  in a picked answer. For a
   picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
   first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where

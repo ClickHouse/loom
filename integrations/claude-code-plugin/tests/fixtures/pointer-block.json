@@ -1311,6 +1311,163 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/parser.c:10-60 parse_record\n- src/parser.c:40-90 parse_tail"
     },
     {
+      "name": "the first place is one of the first-ranked file, also when its class is sent as a method ranked below another file",
+      "prompt": "objects are written twice when memory runs low",
+      "query": "objects are written twice when memory runs low",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/store.py",
+            "start_line": 10,
+            "end_line": 300,
+            "kind": "class_skeleton",
+            "symbol": "store::Store"
+          },
+          {
+            "path": "src/cache.py",
+            "start_line": 12,
+            "end_line": 20,
+            "kind": "function",
+            "symbol": "cache::Cache::evict"
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 50,
+            "end_line": 90,
+            "kind": "function",
+            "symbol": "store::Store::put_object"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:12-20 cache::Cache::evict"
+    },
+    {
+      "name": "a first-ranked unit that is no place gives the first slot to a place of its file",
+      "prompt": "the transfer is never tried again after the bucket answers slowly once",
+      "query": "the transfer is never tried again after the bucket answers slowly once",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 1,
+            "end_line": 3,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/uploads/client.py",
+            "start_line": 20,
+            "end_line": 23,
+            "kind": "function",
+            "symbol": "uploads.client::Client::put"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+    },
+    {
+      "name": "a first-ranked file with no place leaves the places in rank order",
+      "prompt": "objects are written twice when memory runs low",
+      "query": "objects are written twice when memory runs low",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/uploads/settings.py",
+            "start_line": 1,
+            "end_line": 2,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 10,
+            "end_line": 300,
+            "kind": "class_skeleton",
+            "symbol": "store::Store"
+          },
+          {
+            "path": "src/cache.py",
+            "start_line": 12,
+            "end_line": 20,
+            "kind": "function",
+            "symbol": "cache::Cache::evict"
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 50,
+            "end_line": 90,
+            "kind": "function",
+            "symbol": "store::Store::put_object"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/cache.py:12-20 cache::Cache::evict\n- src/store.py:50-90 store::Store::put_object"
+    },
+    {
+      "name": "a place of the first-ranked file ranked below the count is listed first, and the last of the others is not listed",
+      "prompt": "objects are written twice when memory runs low",
+      "query": "objects are written twice when memory runs low",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/store.py",
+            "start_line": 10,
+            "end_line": 300,
+            "kind": "class_skeleton",
+            "symbol": "store::Store"
+          },
+          {
+            "path": "src/cache.py",
+            "start_line": 12,
+            "end_line": 20,
+            "kind": "function",
+            "symbol": "cache::Cache::evict"
+          },
+          {
+            "path": "src/uploads/client.py",
+            "start_line": 20,
+            "end_line": 23,
+            "kind": "function",
+            "symbol": "uploads.client::Client::put"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 50,
+            "end_line": 90,
+            "kind": "function",
+            "symbol": "store::Store::put_object"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:12-20 cache::Cache::evict\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+    },
+    {
       "name": "a line carries the name and the signature cut at 80 characters; a span is listed once",
       "prompt": "the handler ignores the strict flag for uploads",
       "top_k": 5,

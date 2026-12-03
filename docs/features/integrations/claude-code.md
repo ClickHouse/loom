@@ -624,7 +624,11 @@ chosen so, when it is a range of more than 200 lines, gives way to the first-ran
 definition the answer holds inside it, which is the part of it the search matched, so a
 long class the prompt names is sent as that method; with none inside it, it is sent as
 its first line, the definition's signature, with its length
-(`path:643 Permutation (372 lines)`). The low-risk label says the index holds code about
+(`path:643 Permutation (372 lines)`). The first place in the file of the answer's first
+result is listed first, also when that result is no place itself or is sent as a
+definition ranked below another file's; the other places keep the index's order, as all
+do when that file has no place or the answer is a picked one
+([below](#model-picked-pointers-for-a-bug-report)). The low-risk label says the index holds code about
 the prompt, not that the pointers are where a fix is made, and no field of the answer
 tells the two apart. The place test reads a unit's path and kind and does not tell them
 apart either: an answer that holds only other places is sent.
