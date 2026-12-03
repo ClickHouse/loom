@@ -4,7 +4,6 @@ keeps fetching from the URL a submodule was first initialized with."""
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -12,27 +11,12 @@ import pytest
 
 from server.code.app.index import compiler_tier
 from tests.unit.code_fixtures import repo_config
-
-_ENV = {
-    "GIT_AUTHOR_NAME": "t",
-    "GIT_AUTHOR_EMAIL": "t@example.com",
-    "GIT_COMMITTER_NAME": "t",
-    "GIT_COMMITTER_EMAIL": "t@example.com",
-    "GIT_CONFIG_GLOBAL": "/dev/null",
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "PATH": "/usr/bin:/bin:/usr/local/bin",
-}
-# file:// submodules are refused by default since git 2.38.1
-_FILE_OK = ("-c", "protocol.file.allow=always")
+from tests.unit.git_repo import git as _plain_git
 
 
 def _git(cwd: Path, *args: str) -> str:
-    out = subprocess.run(
-        ["git", *_FILE_OK, *args], cwd=cwd, env=_ENV, capture_output=True, text=True
-    )
-    if out.returncode:
-        raise RuntimeError(out.stderr)
-    return out.stdout.strip()
+    # file:// submodules are refused by default since git 2.38.1
+    return _plain_git(cwd, "-c", "protocol.file.allow=always", *args).strip()
 
 
 def _repo(path: Path, file: str) -> str:

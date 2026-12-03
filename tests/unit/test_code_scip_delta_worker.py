@@ -157,6 +157,7 @@ async def test_a_hold_records_the_translation_unit_cap_its_harness_ran_under(mon
     monkeypatch.setattr(settings, "code_scip_delta_max_nodes", 10)
     monkeypatch.setattr(settings, "code_scip_delta_max_tus", 200)
     monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr("server.code.app.index.compiler_tier.git", AsyncMock())
     runs: list[str] = []
     files = [{"path": f"src/f{i}.cpp", "symbols": [], "edges": []} for i in range(5)]
 
