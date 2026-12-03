@@ -942,7 +942,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
 test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by any", () => {
   const home = scratch();
   // Other spellings of the same folder: letter case, where the file system ignores it (macOS, Windows; a
-  // lowercase drive letter there). Linux keeps `home` alone.
+  // lowercase drive letter there). A Linux file system usually tells letter case apart, leaving `home` alone.
   const spellings = [...new Set([home, home.toUpperCase(), home.toLowerCase()])].filter((at) => fs.existsSync(at));
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine, above] = [
@@ -959,17 +959,18 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
     // and leaves AGENTS.md unread, so setup adds the import.
     fs.mkdirSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(mine, "Mine.\n");
-    for (const [env, tmp] of [
+    for (const [env, homeFolder] of [
       [{}, at],
       [{ CLAUDE_CONFIG_DIR: path.join(at, ".claude") }, scratch()],
     ]) {
       fs.writeFileSync(agents, RULES);
-      const wrote = setup(root, [], { LOOM_MODE: "code", ...env }, tmp);
+      const wrote = setup(root, [], { LOOM_MODE: "code", ...env }, homeFolder);
       if (at === home) {
         assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${wrote.stderr}`);
         assert.equal(fs.existsSync(claude), false);
       } else {
-        assert.equal(wrote.stdout.startsWith(`loom: ${claude} now holds the line \`@AGENTS.md\`: `), true, at);
+        const added = `loom: ${claude} now holds the line \`@AGENTS.md\`: `;
+        assert.equal(wrote.stdout.startsWith(added), true, `${at}: ${wrote.stdout}${wrote.stderr}`);
         assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
         fs.rmSync(claude);
       }

@@ -159,7 +159,8 @@ function agentsFile(root) {
   return files.find(holdsBlock) || files[0];
 }
 
-/** `file` with its symbolic links resolved, as given where there is none. */
+/** `file` with its symbolic links resolved and its letter case and 8.3 names as given, as Claude Code
+ *  tells its own CLAUDE.md (checked for letter case); as given where there is none. */
 function real(file) {
   try {
     return realpathSync(file);
@@ -207,9 +208,7 @@ function agentsUnreadFor(root, agents) {
     dir = dirname(dir);
     files.push(...names.map((name) => join(dir, name)));
   }
-  // Claude Code knows its own CLAUDE.md by the spelling HOME or CLAUDE_CONFIG_DIR gives it: under another
-  // spelling, such as other letter case, it reads that file as one above the checkout and leaves AGENTS.md
-  // unread. So that spelling is kept here, where `realPath` would name the file as the checkout's root does.
+  // Under another spelling of HOME or CLAUDE_CONFIG_DIR the client reads its own CLAUDE.md as one above the checkout.
   const user = real(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
   const own = files.filter((file) => hasText(file) && real(file) !== user);
   return own.some((file) => imports(file, agents)) ? undefined : own[0];
