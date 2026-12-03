@@ -13,7 +13,7 @@ import ssl
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -187,30 +187,32 @@ def _prepare(node, router, operator, *, later):
 
 def _ready(node, certificate, end):
     context = ssl.create_default_context(cafile=str(certificate))
-    with httpx.Client(verify=context, follow_redirects=False, trust_env=False, timeout=5) as client:
+    with (
+        httpx.Client(verify=context, follow_redirects=False, trust_env=False, timeout=5) as client,
+        closing(
+            ch_client_from_env(
+                database=node["database"],
+                connect_timeout=2,
+                send_receive_timeout=2,
+                query_retries=0,
+            )
+        ) as ch,
+    ):
 
         def ready():
             response = client.get(node["origin"] + "/v1/health")
             if response.status_code != 200:
                 return False
             body = response.json()
-            if body.get("readiness", {}).get("ready") is not True:
+            if body.get("readiness", {}).get("ready") is not True or time.monotonic() >= end:
                 return False
             # Health permits recording mode. Bot proof requires this web process to
             # have read enforced mode from the store.
-            rows = (
-                node["ch"]
-                .query(
-                    "SELECT tenancy_mode FROM {db:Identifier}.cell_heartbeats "
-                    "WHERE instance_id = {instance:String}",
-                    parameters={
-                        "db": node["database"],
-                        "instance": body["deployment_config"]["instance_id"],
-                    },
-                )
-                .result_rows
-            )
-            return bool(rows) and rows[0][0] == "enforced"
+            rows = ch.query(
+                "SELECT tenancy_mode FROM cell_heartbeats WHERE instance_id = {instance:String}",
+                parameters={"instance": body["deployment_config"]["instance_id"]},
+            ).result_rows
+            return bool(rows) and rows[0][0] == "enforced" and time.monotonic() < end
 
         remaining = end - time.monotonic()
         assert remaining > 0, "The original preparation budget expired"
