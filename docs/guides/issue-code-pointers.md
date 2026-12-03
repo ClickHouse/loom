@@ -216,8 +216,10 @@ What the plugins do and the SDKs do not:
   key. A Loom token is a signed token, which the shapes above replace.
 - **Cut inside a character.** A plugin cuts at 2,000 UTF-16 code units even inside a
   character outside the Basic Multilingual Plane. The SDKs stop one character earlier.
-- **Wait 2.5 seconds at most, 6 for a bug report.** The SDK call follows the Agent's
-  timeout and retry policy.
+- **Bound the wait at 2.5 seconds, 6 for a bug report.** A plugin's repository lookup
+  that is not cached can end up to 1.5 s past either bound
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The SDK call follows the Agent's timeout and retry policy.
 
 ## With a coding-agent plugin installed
 
