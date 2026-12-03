@@ -442,6 +442,7 @@ async def test_impact_with_pr_number_seeds_added_functions_and_counts_pr_call_si
         "start_line": 50,
         "tier": "overlay",
         "via": "added",
+        "end_line": 60,
     }
     # hop 1: X::x from the index (once), and the PR's own site old() -> fresh()
     names = sorted((r["qualified_name"], r["tier"], r["hop"]) for r in data["impacted_symbols"])
@@ -777,7 +778,17 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
         "by_hop_counts": {},
     }
     sec = asyncio.run(
-        review_brief_build._symbols_section(impact, impact["touched_symbols"], inp, None)
+        review_brief_build._symbols_section(
+            impact,
+            impact["touched_symbols"],
+            inp,
+            None,
+            [],
+            facts=rb.DiffFacts(),
+            whole=False,
+            diff="",
+            failed=[],
+        )
     )
     rows = {r["qualified_name"]: r for r in sec["rows"]}
     assert "via" not in rows["a"] and rows["b"]["via"] == "added"

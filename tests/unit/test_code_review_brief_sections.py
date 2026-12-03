@@ -114,41 +114,86 @@ def test_a_reversed_diff_reads_from_the_new_side_and_keys_lines_as_impact_maps_t
         "@@ -5,2 +5,3 @@ f()\n x\n-new\n+old1\n+old2\n"
         "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1,2 @@\n+-- x\n SELECT 1;\n"
     )
-    # old line n removed or replaced at (n, False); a run inserted after old line n at
-    # (n, True), from a block that removes nothing
-    text = rb.old_side_text(rb.reversed_diff(added + changed) + "@@ -9,0 +10,2 @@\n+p\n+q\n")
-    assert text == {
-        "n.cpp": {(1, False): ["a"], (2, False): ["b"]},
-        "c.cpp": {(6, False): ["new"], (9, True): ["p", "q"]},
-    }
+    # "\\ No newline at end of file" stays after its line, the hunk's last one too
+    eof = "--- a/e.cpp\n+++ b/e.cpp\n@@ -1 +1 @@\n-old\n\\ No newline\n+new\n\\ No newline\n"
+    assert rb.reversed_diff(eof) == (
+        "--- a/e.cpp\n+++ b/e.cpp\n@@ -1 +1 @@\n-new\n\\ No newline\n+old\n\\ No newline\n"
+    )
 
 
-def test_a_line_outside_every_function_is_inert_or_declares_a_name() -> None:
-    inert = ["", "   ", "// why", "/* why */", "{", "};", "#include <memory>", "#pragma once"]
-    # namespace openers and closers, access specifiers
-    inert += ["namespace DB", "namespace DB {", "namespace {", "namespace DB::Detail"]
-    inert += ["}  // namespace DB", "public:", "  private:", "protected :"]
-    assert all(rb.inert_line("a.cpp", t) for t in inert)
-    assert rb.inert_line("a.ts", "namespace Shapes {")
-    assert all(rb.inert_line("a.py", t) for t in ("# why", "import os", "from a import b"))
-    code = ("int counter = 0;", "#define N 8", "namespace DB { int x; }", "public: int x;")
-    assert not any(rb.inert_line("a.cpp", t) for t in code)
-    assert not rb.inert_line("a.py", "x: int = 0")
-    declares = {
-        # a C++ prototype, a data member, an `extern` constant, a namespace
-        "    void checkNoRowPolicy(const ColumnsWithTypeAndName & args) const;": "checkNoRowPolicy",
-        "    std::shared_ptr<const ContextAccess> access;": "access",
-        "    extern const int ACCESS_DENIED;": "ACCESS_DENIED",
-        "namespace ErrorCodes": "ErrorCodes",
-        # a Python class attribute: its `:` ends the name, and `::` does not
-        "    x: int = 0": "x",
-        "DB::Shift::Shift(ContextPtr context_)": "Shift",
-        "    int values[8];": "values",
-        # mapped only when a listed function names `counter` (`_explained`)
-        "int counter = compute();": "counter",
-        "};": "",
-    }
-    assert {t: rb.declared_name(t) for t in declares} == declares
+def test_a_block_in_no_function_is_inert_or_declares_a_name_and_no_value() -> None:
+    """Blank lines, comments and punctuation leave nothing to check in any block. An
+    include, an import, a namespace or access line and a C-family declaration that
+    carries no value do only in a block the PR inserts, whose braces close what they
+    open; the declarations' names are left to check, a prototype's apart."""
+
+    def names(path: str, *lines: str, inserted: bool = True) -> Any:
+        return rb.block_names(path, lines, inserted=inserted)
+
+    noise = ("", "   ", "// why", "/* why */", "{", "};", "#pragma once")
+    assert names("a.cpp", *noise, inserted=False) == (set(), set())
+    assert names("a.py", "# why", "", inserted=False) == (set(), set())
+    scope = ("#include <memory>", "namespace DB", "{", "namespace {", "}", "}  // namespace DB")
+    scope += ("public:", "  private:", "protected :")
+    assert names("a.cpp", *scope) == (set(), set())
+    assert names("a.py", "import os", "from a import b") == (set(), set())
+    # replaced, each changes what the code reads: an include, an import that rebinds
+    # `loads`, an access specifier, a namespace
+    for path, line in (
+        ("a.cpp", "#include <memory>"),
+        ("a.py", "from orjson import loads"),
+        ("a.cpp", "public:"),
+        ("a.cpp", "namespace DB"),
+    ):
+        assert names(path, line, inserted=False) is None
+    # a namespace opened around lines the PR does not add, or a brace that closes one
+    for lines in (("namespace detail {",), ("}  // namespace DB",), ("}", "namespace X {")):
+        assert names("a.cpp", *lines) is None
+    declares = (
+        "    void checkNoRowPolicy(std::string_view name, const String & table) const;",
+        "    virtual void f() const = 0;",
+        "    X(const X &) = delete;",
+        "    [[nodiscard]] bool isDeterministic() const override;",
+    )
+    assert names("a.cpp", *declares) == ({"checkNoRowPolicy", "f", "X", "isDeterministic"}, set())
+    members = (
+        "    std::shared_ptr<const ContextAccess> access;",
+        "    extern const int ACCESS_DENIED;",
+        "    FunctionAccessCheck access_check;",
+        "    int values[8];",
+        "    std::unordered_map<String, std::vector<int>> by_name;",
+    )
+    assert names("a.cpp", *members) == (
+        set(),
+        {"access", "ACCESS_DENIED", "access_check", "values", "by_name"},
+    )
+    # each carries a value, is no declaration, or is a call
+    for line in (
+        "int counter = 0;",
+        "int counter{0};",
+        'static constexpr auto name = "getFoo";',
+        "    void f(int retries = 3) const;",
+        "#define N 8",
+        "using Map = std::map<int, int>;",
+        "using namespace std;",
+        "typedef int Id;",
+        "class FunctionGetFoo final : public IFunction",
+        "namespace DB { int x; }",
+        "public: int x = 1;",
+        "std::function<void()> callback;",
+        "return check(x);",
+        "check(x);",
+    ):
+        assert names("a.cpp", line) is None, line
+    # no declaration in Python or shell carries no value
+    for path, line in (
+        ("a.py", "RETRIES = 10"),
+        ("a.py", "HANDLERS.append(h)"),
+        ("a.py", '    "timeout": 30,'),
+        ("a.py", "x: int"),
+        ("a.sh", "export PATH=/opt/bin:$PATH"),
+    ):
+        assert names(path, line) is None, line
 
 
 def test_section_verdicts_are_decisions_not_lists() -> None:
@@ -280,10 +325,12 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         ["overlay:partial"],
     )
     # an open brief whose overlay was off holds the base's functions alone
-    assert rb.brief_verdict(secs(), overlay_note="no_merge_base") == (
-        "unsettled",
-        ["overlay:no_merge_base"],
-    )
+    for note, cause in (
+        ("no_merge_base", "overlay:no_merge_base"),
+        ("no_git_mirror: the mirror is still cloning", "overlay:no_git_mirror"),
+        ("error", "overlay:error"),
+    ):
+        assert rb.brief_verdict(secs(), overlay_note=note) == ("unsettled", [cause])
     # a brief stored before its caps and failed reads were recorded cannot settle
     assert rb.brief_verdict(secs(), version=1) == ("unsettled", ["brief:v1"])
     assert rb.brief_verdict(secs(tests="uncovered"), version=1) == ("gaps", ["uncovered_symbol"])
@@ -316,13 +363,16 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
     wiring = secs(tests="no_subjects", history="no_symbols")
     wiring["symbols"]["collapsed"] = {"registration": 1}
     assert rb.brief_verdict(wiring) == ("nothing_to_check", [])
-    # every hunk outside a function: impact names the lines it mapped to none
+    # every hunk outside a function: impact names the lines it mapped to none, and when
+    # the brief finds each without behaviour of its own the cause is gone
     unmapped = secs(
         symbols=("no_seeds_in_hunks", ["unmapped_changes"]),
         tests="no_subjects",
         history="no_symbols",
     )
     assert rb.brief_verdict(unmapped) == ("unsettled", ["symbols:unmapped_changes"])
+    inert = secs(symbols="no_seeds_in_hunks", tests="no_subjects", history="no_symbols")
+    assert rb.brief_verdict(inert) == ("nothing_to_check", [])
     # a change only in a language the call graph is not built for
     assert rb.brief_verdict(
         secs(symbols="no_indexed_paths", tests="no_subjects", history="no_symbols")
@@ -848,6 +898,31 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_test_home_decides_no_verdict() -> None:
+    """The test home is advice: a read of it that raised or was refused leaves a settled
+    brief settled, and one that raised keeps the brief unstored."""
+    from server.core.errors import ValidationError
+
+    async def build(fail: set[str], error: type[Exception] = RuntimeError) -> dict[str, Any]:
+        calls = _WiringCalls(covered=True, repo=_ShiftRepo())
+        calls.fail, calls.error = fail, error
+        inp = dataclasses.replace(_inputs(), diff=_SHIFT_DIFF, changed_paths=[_SHIFT])
+        out = await review_brief_build.build_brief(
+            inp, call=calls, repo=_ShiftRepo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+        )
+        return {**out["sections"], "rationale": {"verdict": "none"}}
+
+    base = await build(set())
+    assert rb.brief_verdict(base) == ("covered_no_gaps", [])
+    assert any(r["kind"] == "home" for r in base["tests"]["rows"])
+    for error, failed in ((RuntimeError, ["tests:test_home:RuntimeError"]), (ValidationError, [])):
+        secs = await build({"code.test_home"}, error)
+        assert rb.brief_verdict(secs) == ("covered_no_gaps", [])
+        assert rb.failed_reads(secs) == failed
+        assert not any(r["kind"] == "home" for r in secs["tests"]["rows"])
+
+
+@pytest.mark.asyncio
 async def test_a_compiler_tier_name_past_a_field_limit_is_refused_not_failed() -> None:
     """The brief's op seam builds each op's input model: a name past `symbol`'s 300
     characters (a compiler-tier name with its anonymous-namespace path and parameter list)
@@ -1118,11 +1193,19 @@ class _WiringCalls(_Calls):
     """Impact as it answers a diff: its touched functions and `unmapped_changes` from the
     mapping code.impact runs (`symbol.diff`) over `repo`'s rows, every file read.
     `covered` claims every subject covered; `overlay` answers as for an open PR, whose
-    overlay seeds the functions of the files it adds."""
+    overlay seeds the functions of the files it adds, or the functions `added` at its
+    head."""
 
-    def __init__(self, *, covered: bool = False, overlay: bool = False, repo: Any = None) -> None:
+    def __init__(
+        self,
+        *,
+        covered: bool = False,
+        overlay: bool = False,
+        repo: Any = None,
+        added: list[dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__()
-        self.covered, self.overlay = covered, overlay
+        self.covered, self.overlay, self.added = covered, overlay or bool(added), added
         self.repo = repo or _WiringRepo()
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1146,10 +1229,11 @@ class _WiringCalls(_Calls):
         keys = ("qualified_name", "path", "start_line", "tier")
         rows = [{k: t[k] for k in keys} for t in touched if t["kind"] != "class"]
         if self.overlay:
+            new = [f for f in fns if f["path"] in _NEW_FILES and f["kind"] != "class"]
             rows += [
-                {**{k: f[k] for k in keys}, "tier": "overlay", "via": "added"}
-                for f in fns
-                if f["path"] in _NEW_FILES and f["kind"] != "class"
+                {**{k: f[k] for k in keys}, "end_line": f["end_line"], "tier": "overlay"}
+                | {"via": "added"}
+                for f in self.added or new
             ]
         return {
             "touched_symbols": rows,
@@ -1252,6 +1336,8 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
         "factory": 1,
         "one_line": 1,
     }
+    # and the read is named, so the brief is not stored
+    assert payload["sections"]["symbols"]["failed"] == ["edges_for_symbols:RuntimeError"]
     # call sites uncounted, or an open PR (its index rows are its base's, its added
     # functions the overlay's): nothing folds
     for inp, repo, calls in (
@@ -1328,8 +1414,8 @@ _SHIFT_DIFF = (
     + "".join(f"+// note {n}\n" for n in range(1, 11))
     + "@@ -13 +23 @@\n-        return 1;\n+        return 2 + step;\n"
 )
-# and the class's `step` member, which no function holds
-_STEP = "@@ -18 +28 @@\n-    int step = 1;\n+    int step = 0;\n"
+# and a `step` member the PR adds to the class, in no function
+_STEP = "@@ -17,0 +28 @@\n+    int step;\n"
 
 
 class _ShiftRepo(_WiringRepo):
@@ -1438,16 +1524,28 @@ class _GetFooRepo(_WiringRepo):
 
 
 @pytest.mark.asyncio
-async def test_a_pr_that_adds_a_whole_file_whose_functions_are_covered_settles() -> None:
-    """Every line of the file outside a function is inert (its include, namespace lines,
-    braces and access specifier) or declares a name a listed function uses (the class,
-    which `create` makes, and `name`, which `getName` returns): no cause is left, the
-    wiring folds, and the covered `executeImpl` settles the brief."""
+async def test_a_pr_that_adds_a_whole_file_holds_its_class_head_and_constant() -> None:
+    """Of the file's lines outside a function, its include, namespace lines, braces and
+    access specifier have no behaviour of their own; the class head and the `name`
+    constant, whose value `getName` returns, are lines a rule cannot tell from a change,
+    so the brief keeps `unmapped_changes`, though the wiring folds and the covered
+    `executeImpl` is the one claim."""
+    from server.code.app.symbol.diff import _parse_unified_diff_full, unmapped_lines
+
     lines = _GET_FOO_TEXT.splitlines()
     diff = (
         f"diff --git a/{_GET_FOO} b/{_GET_FOO}\n--- /dev/null\n+++ b/{_GET_FOO}\n"
         f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
     )
+    _, _, changes = _parse_unified_diff_full(rb.reversed_diff(diff))
+    missed = unmapped_lines(await _GetFooRepo().functions_for_paths(), changes)[_GET_FOO]
+    outside = [lines[n - 1] for a, b, _ in missed for n in range(a, b + 1)]
+    held = ["class FunctionGetFoo : public IFunction", '    static constexpr auto name = "getFoo";']
+    rest = [t for t in outside if t not in held]
+    assert len(rest) == len(outside) - 2
+    assert rb.block_names(_GET_FOO, rest, inserted=True) == (set(), set())
+    for t in held:
+        assert rb.block_names(_GET_FOO, [*rest, t], inserted=True) is None
     repo = _GetFooRepo()
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_GET_FOO])
     payload = await review_brief_build.build_brief(
@@ -1461,22 +1559,191 @@ async def test_a_pr_that_adds_a_whole_file_whose_functions_are_covered_settles()
     sym = secs["symbols"]
     assert [r["qualified_name"] for r in sym["rows"]] == ["DB::FunctionGetFoo::executeImpl"]
     assert sym["collapsed"] == {"registration": 1, "factory": 1, "one_line": 1}
-    assert sym["causes"] == []
     with_rationale = {**secs, "rationale": {"verdict": "none"}}
-    assert rb.brief_verdict(with_rationale) == ("covered_no_gaps", [])
+    assert rb.brief_verdict(with_rationale) == ("unsettled", ["symbols:unmapped_changes"])
 
 
 @pytest.mark.asyncio
-async def test_a_changed_class_member_is_mapped_only_when_a_listed_function_names_it() -> None:
-    """`step` is in the class body, in no function: it is mapped when the text of `k`,
-    which the brief lists, uses it, and stays a change in no function when it does not or
-    when that text is not whole in the index."""
-    k = "    int k() const\n    {\n        return 2 + step;\n    }\n"
-    sym = await _shift_symbols(_SHIFT_DIFF + _STEP, _ShiftRepo(k))
+async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> None:
+    """An open PR's diff is mapped on its base, where a function it inserts into `Shift`
+    sits in the class body: the overlay's extent of that function at the head holds its
+    lines, the blank above it has no behaviour, and the covered new function settles the
+    brief. Without the overlay's extent the lines are a change in no function."""
+    body = "+\n+    int h() const\n+    {\n+        return 3;\n+    }\n"
+    diff = _file_diff(_SHIFT, f"@@ -18,0 +19,5 @@\n{body}")
+    inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=True)
+    h = _fn("o-h", _SHIFT, "DB::Shift::h", 20, 23, "overlay")
+    for added, verdict in (
+        ([h], ("covered_no_gaps", [])),
+        ([{**h, "end_line": 0}], ("unsettled", ["symbols:unmapped_changes"])),
+    ):
+        calls = _WiringCalls(covered=True, repo=_ShiftRepo(), added=added)
+        payload = await review_brief_build.build_brief(
+            inp, call=calls, repo=_ShiftRepo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+        )
+        secs = {**payload["sections"], "rationale": {"verdict": "none"}}
+        assert [r["qualified_name"] for r in secs["symbols"]["rows"]] == ["DB::Shift::h"]
+        assert rb.brief_verdict(secs) == verdict
+
+
+@pytest.mark.parametrize("open_pr", [False, True])
+@pytest.mark.asyncio
+async def test_a_pr_whose_source_changes_are_comments_has_nothing_to_check(open_pr: bool) -> None:
+    """Comment lines above the class, in no function, merged or open: no function is
+    touched, no cause is left, and there is nothing to check."""
+    diff = _file_diff(_SHIFT, "@@ -0,0 +1,2 @@\n+// why\n+// and how\n")
+    inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=open_pr)
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(repo=_ShiftRepo()),
+        repo=_ShiftRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = {**payload["sections"], "rationale": {"verdict": "none"}}
+    assert (secs["symbols"]["verdict"], secs["symbols"]["causes"]) == ("no_seeds_in_hunks", [])
+    assert rb.brief_verdict(secs) == ("nothing_to_check", [])
+
+
+_K = "    int k() const\n    {\n        return 2 + step;\n    }\n"
+
+
+def _file_diff(path: str, hunks: str) -> str:
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n{hunks}"
+
+
+@pytest.mark.asyncio
+async def test_a_member_the_pr_adds_is_mapped_only_when_a_listed_function_names_it() -> None:
+    """`step` is in the class body, in no function: inserted with no value, it is mapped
+    when the text of `k`, which the brief lists, uses it, and stays a change in no
+    function when it does not or when that text is not whole in the index."""
+    sym = await _shift_symbols(_SHIFT_DIFF + _STEP, _ShiftRepo(_K))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
-    for repo in (_ShiftRepo(k.replace("step", "1")), _ShiftRepo()):
+    for repo in (_ShiftRepo(_K.replace("step", "1")), _ShiftRepo()):
         sym = await _shift_symbols(_SHIFT_DIFF + _STEP, repo)
         assert sym["causes"] == ["unmapped_changes"]
+
+
+_CONF, _RUN = "src/pkg/conf.py", "src/scripts/run.sh"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # in the class `k` reads `step` from: an initializer, a changed one, a default
+        # argument of the listed `k`, a macro and an alias
+        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int step = 0;\n"),
+        _file_diff(_SHIFT, "@@ -18 +28 @@\n-    int step = 1;\n+    int step = 0;\n"),
+        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int k(int base = 2) const;\n"),
+        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+#define step 2\n"),
+        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    using step = int;\n"),
+        # a Python module's constant, registry and default, an import that rebinds a name
+        _file_diff(_CONF, "@@ -1 +1 @@\n-RETRIES = 3\n+RETRIES = 10\n"),
+        _file_diff(_CONF, "@@ -1,0 +2 @@\n+HANDLERS.append(h)\n"),
+        _file_diff(_CONF, '@@ -1,0 +2 @@\n+    "timeout": 30,\n'),
+        _file_diff(_CONF, "@@ -1 +1 @@\n-from json import loads\n+from orjson import loads\n"),
+        # a shell script's environment
+        _file_diff(_RUN, "@@ -1,0 +2 @@\n+export PATH=/opt/bin:$PATH\n"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
+    """A line in no function that may change behaviour is never mapped by the name it
+    declares, even one a listed function names: it stays `unmapped_changes`."""
+    sym = await _shift_symbols(_SHIFT_DIFF + change, _ShiftRepo(_K))
+    assert sym["causes"] == ["unmapped_changes"]
+
+
+@pytest.mark.asyncio
+async def test_an_import_or_name_the_pr_inserts_in_no_function_is_no_change() -> None:
+    """The controls of the test above: an import, and a member with no value that `k`
+    uses, inserted, leave no cause."""
+    diff = _SHIFT_DIFF + _STEP + _file_diff(_CONF, "@@ -1,0 +2 @@\n+import os\n")
+    sym = await _shift_symbols(diff, _ShiftRepo(_K))
+    assert sym["causes"] == []
+
+
+class _OverrideRepo(_ShiftRepo):
+    """`DB::Shift` with a one-line override at line 19, which both tiers hold."""
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        det = _fn("s-det", _SHIFT, "DB::Shift::isDeterministic", 19, 19, "scip", "function")
+        det["tier_ids"] = ["s-det", "s-det-ts"]
+        return [*(await super().functions_for_paths()), det]
+
+
+@pytest.mark.asyncio
+async def test_an_override_the_pr_inserts_into_an_existing_class_is_a_claim() -> None:
+    """A one-line definition folds only as a member of a class the PR adds: inserted into
+    `Shift`, which the index held before, it changes that class and keeps its row and its
+    coverage claim."""
+    line = "    bool isDeterministic() const override { return false; }"
+    diff = _file_diff(_SHIFT, f"@@ -18,0 +19 @@\n+{line}\n")
+    repo = _OverrideRepo()
+    calls = _WiringCalls(repo=repo)
+    inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT])
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    sym = payload["sections"]["symbols"]
+    assert [r["qualified_name"] for r in sym["rows"]] == ["DB::Shift::isDeterministic"]
+    assert "collapsed" not in sym and sym["causes"] == []
+    claimed = [b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"]
+    assert claimed == ["DB::Shift::isDeterministic"]
+
+
+class _DownRepo(_ShiftRepo):
+    """`_ShiftRepo` whose read `down` raises."""
+
+    def __init__(self, down: str) -> None:
+        super().__init__(_K)
+        self.down = down
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        if self.down == "functions_for_paths" and kw:
+            raise TimeoutError("symbols down")
+        return await super().functions_for_paths()
+
+    async def caller_counts(self, *a: Any, **kw: Any) -> Any:
+        if self.down == "caller_counts":
+            raise TimeoutError("edges down")
+        return await super().caller_counts(*a, **kw)
+
+    async def source_chunks_for_span(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        if self.down == "symbol_body":
+            raise TimeoutError("chunks down")
+        return await super().source_chunks_for_span(*a, **kw)
+
+
+@pytest.mark.parametrize("down", ["functions_for_paths", "caller_counts", "symbol_body"])
+@pytest.mark.asyncio
+async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_open(
+    down: str,
+) -> None:
+    """The function rows, the caller counts and a listed function's text decide what the
+    section lists, folds and maps: a read of them that raised is a cause and a failed
+    read, so the brief is `unsettled` and not stored, and the next read builds it again.
+    (The callers of a factory or constructor: in the wiring test.)"""
+    inp = dataclasses.replace(_inputs(), diff=_SHIFT_DIFF + _STEP, changed_paths=[_SHIFT])
+
+    async def sections(down: str) -> dict[str, Any]:
+        repo = _DownRepo(down)
+        payload = await review_brief_build.build_brief(
+            inp,
+            call=_WiringCalls(covered=True, repo=repo),
+            repo=repo,
+            tracker_rows=_tracker_not_bound,
+            now=_fixed_now,
+        )
+        return {**payload["sections"], "rationale": {"verdict": "none"}}
+
+    # with every read up, the brief settles
+    assert rb.brief_verdict(await sections("")) == ("covered_no_gaps", [])
+    secs = await sections(down)
+    assert secs["symbols"]["failed"] == [f"{down}:TimeoutError"]
+    assert rb.failed_reads(secs) == [f"symbols:{down}:TimeoutError"]
+    verdict, causes = rb.brief_verdict(secs)
+    assert verdict == "unsettled" and f"symbols:{down}:TimeoutError" in causes
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -594,7 +594,8 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # An OPEN pull request whose head the mirror holds. With no `files` / `diff` the
     # PR's own range (merge-base .. head) is the diff; either way its post-image is
     # parsed and merged over the index: the functions the PR ADDS become seeds
-    # (`touched_symbols` rows with `via: "added"`, tier `overlay`) and the call sites
+    # (`touched_symbols` rows with `via: "added"`, tier `overlay`, and the function's
+    # `end_line` at the head) and the call sites
     # inside the PR count as hop-1 callers. `overlay: true` on the answer; 0 = the index
     # only.
     pr_number: int = Field(default=0, ge=0)

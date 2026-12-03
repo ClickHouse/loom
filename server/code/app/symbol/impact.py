@@ -106,8 +106,9 @@ def _page_by_hop(
 
 def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The touched rows on the wire: the index's rows (first 200) and then every function
-    the PR adds (at most 200 more). The added seeds are the rows a pre-merge reader came
-    for, so a wide PR's master rows never push them off the list."""
+    the PR adds (at most 200 more), with its `end_line` at the head. The added seeds are the
+    rows a pre-merge reader came for, so a wide PR's master rows never push them off the
+    list."""
     wire = [
         {
             "qualified_name": str(r["qualified_name"]),
@@ -115,6 +116,7 @@ def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "start_line": int(r["start_line"] or 0),
             "tier": str(r["tier"]),
             "via": r["via"],
+            **({"end_line": int(r.get("end_line") or 0)} if r["via"] == "added" else {}),
         }
         for r in touched_rows
     ]

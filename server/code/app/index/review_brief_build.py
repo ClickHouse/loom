@@ -36,17 +36,15 @@ from server.code.app.index.review_brief import (
     CallOp,
     DiffFacts,
     blame_verdict,
+    block_names,
     canonical,
     class_member,
     decisions_of,
-    declared_name,
     deleted_ranges,
     failed_reads,
     failed_section,
     failure_cause,
     history_verdict,
-    inert_line,
-    old_side_text,
     parse_diff,
     paths_verdict,
     refused,
@@ -110,10 +108,20 @@ async def build_brief(
     ]
     touched = every_touched[:MAX_SYMBOL_ROWS]
     fn_paths = [*(str(t.get("path") or "") for t in touched), *filter(_source_path, paths)]
-    fn_rows, fn_whole = await _function_rows(inp, repo, fn_paths)
+    # The symbols section's reads that raised: the brief is then served and not stored
+    failed: list[str] = []
+    fn_rows, fn_whole = await _function_rows(inp, repo, fn_paths, failed)
     if impact is not None:
         sections["symbols"] = await _symbols_section(
-            impact, every_touched, inp, repo, fn_rows, facts=facts, fn_whole=fn_whole, diff=diff
+            impact,
+            every_touched,
+            inp,
+            repo,
+            fn_rows,
+            facts=facts,
+            whole=fn_whole,
+            diff=diff,
+            failed=failed,
         )
     ranked = sorted(
         sections["symbols"].get("rows") or [],
@@ -185,6 +193,15 @@ def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
     sec["causes"] = [*(c for c in sec["causes"] if c not in prior), f"{cause}:{left}"]
 
 
+def _tally(res: BaseException, op: str, causes: list[str]) -> int:
+    """A read of `op` that raised: 1 when the op refused its request (`refused`), a cap the
+    caller counts; else 0, and the failure is added to `causes`."""
+    if refused(res):
+        return 1
+    causes.append(failure_cause(op, res))
+    return 0
+
+
 def _source_path(path: str) -> bool:
     """A file of a language the call graph is built for, and not a test: what impact's
     `unmapped_changes` reads."""
@@ -236,13 +253,13 @@ _CLASS_KINDS = ("class", "struct")
 
 
 async def _function_rows(
-    inp: BriefInputs, repo: Any, paths: list[str]
+    inp: BriefInputs, repo: Any, paths: list[str], failed: list[str]
 ) -> tuple[list[dict[str, Any]], bool]:
     """(the functions and classes the index holds in the touched paths and the PR's source
     paths, whether that is every one of them). Read once, shared by the symbols section:
     the functions the PR adds, the ids for the caller counts, the extents and the classes
     the collapse reads, and the lines it maps. Not whole when the read failed or reached
-    its 60 paths or 400 rows."""
+    its 60 paths or 400 rows; a read that raised is named in `failed`."""
     from server.code.store.index.symbols import FUNCTION_KINDS
 
     wanted = list(dict.fromkeys(p for p in paths if p))
@@ -252,8 +269,9 @@ async def _function_rows(
         rows = await repo.functions_for_paths(
             inp.org, inp.ns, wanted[:60], limit=400, kinds=(*FUNCTION_KINDS, *_CLASS_KINDS)
         )
-    except Exception as e:  # noqa: BLE001 — decoration; the sections degrade
+    except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
         logger.info("review_brief: functions_for_paths failed for PR %s: %s", inp.pr_number, e)
+        failed.append(failure_cause("functions_for_paths", e))
         return [], False
     return list(rows), len(wanted) <= 60 and len(rows) < 400
 
@@ -266,27 +284,34 @@ async def _symbols_section(
     fn_rows: list[dict[str, Any]],
     *,
     facts: DiffFacts,
-    fn_whole: bool,
+    whole: bool,
     diff: str,
+    failed: list[str],
 ) -> dict[str, Any]:
     """The functions impact touched, the first `MAX_SYMBOL_ROWS` of them with their
-    callers, less the wiring the PR adds (`_collapse`). An open PR's index rows are its
-    base's and its diff its head's: nothing folds, and its `unmapped_changes` stands."""
+    callers, less the wiring the PR adds (`_collapse`); `whole` when `fn_rows` holds every
+    function and class of the PR's files. An open PR's index rows are its base's and its
+    diff its head's, so nothing folds. A read the section rests on that raised (the
+    function rows, the caller counts, the callers of a factory or constructor, a listed
+    function's text) is a cause and in `failed`, read off the `failed` it is handed."""
     rows = [_symbol_row(t) for t in touched[:MAX_SYMBOL_ROWS]]
     ids: dict[tuple[str, str], list[str]] = {}
     if rows and repo is not None:
         try:
             ids = await _decorate_callers(rows, inp, repo, fn_rows)
-        except Exception as e:  # noqa: BLE001 — counts are decoration
+        except Exception as e:  # noqa: BLE001 — the rows stay uncounted; the section names it
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
+            failed.append(failure_cause("caller_counts", e))
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
     kept, collapsed = (
-        (rows, {}) if inp.open else await _collapse(rows, fn_rows, ids, facts.added, inp, repo)
+        (rows, {})
+        if inp.open
+        else await _collapse(rows, fn_rows, ids, facts.added, inp, repo, failed)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
-    if CAUSE_UNMAPPED in causes and fn_whole and not inp.open:
-        if await _explained(diff, inp, repo, fn_rows, touched):
+    if CAUSE_UNMAPPED in causes and whole:
+        if await _explained(diff, inp, repo, fn_rows, touched, failed):
             causes.remove(CAUSE_UNMAPPED)
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
@@ -296,9 +321,10 @@ async def _symbols_section(
         SERVED,
         verdict=verdict,
         epistemic=str(impact.get("epistemic") or "lower_bound"),
-        causes=causes,
+        causes=[*causes, *failed],
         rows=kept,
         note=f"{note}; {hop1} hop-1 call sites in total" if rows else "",
+        failed=failed,
     )
     if collapsed:
         # The key rides only when the brief folded something
@@ -327,13 +353,15 @@ async def _explained(
     repo: Any,
     fn_rows: list[dict[str, Any]],
     touched: list[dict[str, Any]],
+    failed: list[str],
 ) -> bool:
     """Whether every changed source line impact maps to no function (`diff.unmapped_lines`
-    over the same `diff` and rows) has no behaviour of its own (`inert_line`), or declares
-    a name (`declared_name`) that is a touched function's or that a touched function's
-    text at the indexed head uses: a prototype, a data member, an `extern` constant. A
-    member or declaration no touched function names changes functions the brief does
-    not list, so it stays a change in no function."""
+    over the same `diff` and rows) leaves nothing to check. Each is read with its block,
+    the lines of the other side included (`block_names`); a block the PR only inserts may
+    declare names, and each must be a listed function's, or, for a declaration that is
+    no prototype, a word of a listed function's text at the indexed head. On an open PR's
+    diff, a line its overlay places in a function the PR adds is that function's. A line
+    the diff carries no text of leaves its change unread."""
     from server.code.app.symbol.diff import (
         DEFINITION_KINDS,
         _parse_unified_diff_full,
@@ -342,22 +370,69 @@ async def _explained(
 
     _, _, changes = _parse_unified_diff_full(diff)
     defs = [f for f in fn_rows if str(f.get("kind")) in DEFINITION_KINDS]
-    text = old_side_text(diff)
+    added = _added_extents(touched) if inp.open else {}
+    functions: set[str] = set()
     names: set[str] = set()
     for p, missed in unmapped_lines(defs, changes).items():
-        for first, last, inserted in missed:
-            for n in range(first, last + 1):
-                lines = text.get(p, {}).get((n, inserted))
-                if lines is None:
-                    return False  # a line the diff carries no text of
-                names |= {declared_name(t) for t in lines if not inert_line(p, t)}
-    names -= {class_member(str(t.get("qualified_name") or ""))[1] for t in touched}
-    if "" in names:
+        blocks = [b for h in changes[p] for b in h.blocks]
+        for block, index_side in _missed_blocks(blocks, missed).items():
+            if block is None:
+                return False
+            other = [
+                t
+                for n, t in enumerate(block.added, block.new)
+                if not any(a <= n <= b for a, b in added.get(p, []))
+            ]
+            # An open PR's diff is as written; a merged one's reversed, its `+` lines the
+            # ones the PR removed
+            inserted = not (block.removed if inp.open else block.added)
+            got = block_names(p, [*index_side, *other], inserted=inserted)
+            if got is None:
+                return False
+            functions |= got[0]
+            names |= got[1]
+    listed = {class_member(str(t.get("qualified_name") or ""))[1] for t in touched}
+    if functions - listed:
         return False
-    if not names:
+    if not names - listed:
         return True
-    bodies = await _touched_text(inp, repo, fn_rows, touched)
-    return all(any(re.search(rf"\b{re.escape(n)}\b", b) for b in bodies) for n in names)
+    bodies = await _touched_text(inp, repo, fn_rows, touched, failed)
+    return all(any(re.search(rf"\b{re.escape(n)}\b", b) for b in bodies) for n in names - listed)
+
+
+def _missed_blocks(blocks: list[Any], missed: list[tuple[int, int, bool]]) -> dict[Any, list[str]]:
+    """The block (`diff.Block`) of each line `unmapped_lines` gives (None for one the diff
+    carries no text of), with the text of its old lines among them: `(n, n, False)` is old
+    line n, which a block removes, `(after, after, True)` a block that removes nothing."""
+    out: dict[Any, list[str]] = {}
+    for first, last, inserted in missed:
+        for n in range(first, last + 1):
+            block = next(
+                (
+                    b
+                    for b in blocks
+                    if (
+                        (b.after == n and not b.removed)
+                        if inserted
+                        else b.after < n <= b.after + len(b.removed)
+                    )
+                ),
+                None,
+            )
+            lines = out.setdefault(block, [])
+            if block is not None and not inserted:
+                lines.append(block.removed[n - block.after - 1])
+    return out
+
+
+def _added_extents(touched: list[dict[str, Any]]) -> dict[str, list[tuple[int, int]]]:
+    """Per path, the head extents of the functions an open PR's overlay adds."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    for t in touched:
+        if str(t.get("via") or "") == "added" and int(t.get("end_line") or 0):
+            span = (int(t.get("start_line") or 0), int(t["end_line"]))
+            out.setdefault(str(t.get("path") or ""), []).append(span)
+    return out
 
 
 async def _touched_text(
@@ -365,9 +440,11 @@ async def _touched_text(
     repo: Any,
     fn_rows: list[dict[str, Any]],
     touched: list[dict[str, Any]],
+    failed: list[str],
 ) -> list[str]:
     """The text of each touched function at the indexed head, as its live chunks hold it
-    (`resolve.symbol_body`); a function whose text is not whole there has none."""
+    (`resolve.symbol_body`); a function whose text is not whole there has none, and a read
+    that raised is named in `failed`."""
     from server.code.app.symbol.resolve import symbol_body
 
     keys = {(str(t.get("path") or ""), str(t.get("qualified_name") or "")) for t in touched}
@@ -383,6 +460,7 @@ async def _touched_text(
         *(symbol_body(repo, inp.org, inp.ns, f) for f in defs[:MAX_SYMBOL_ROWS]),
         return_exceptions=True,
     )
+    failed += [failure_cause("symbol_body", b) for b in got if isinstance(b, BaseException)]
     return [b for b in got if isinstance(b, str) and b]
 
 
@@ -407,6 +485,7 @@ async def _collapse(
     added: dict[str, list[tuple[int, int]]],
     inp: BriefInputs,
     repo: Any,
+    failed: list[str],
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """(the rows the symbols section keeps, how many touched functions of each wiring kind
     it folds, in `WIRING_KINDS` order). A touched function folds only when the PR adds it
@@ -415,14 +494,15 @@ async def _collapse(
     (`ids`, one definition of that name in the file). Then a registration function of at
     most `WIRING_MAX_LINES` lines folds when it has at most one call site and that one is
     a registration (a registry method such as `registerFunction` is called by every
-    registration); a one-line definition when nothing but a registration calls it; a
-    factory or a constructor of at most `WIRING_MAX_LINES` lines, a member of a class the
-    index holds in the touched files, when nothing but a registration or a method of that
-    class does (`_own_class_only`)."""
+    registration). A one-line definition, a factory or a constructor folds only as a member
+    of a class the PR adds in its file (one it inserts into an existing class changes that
+    class): a one-line definition when nothing but a registration calls it, a factory or a
+    constructor of at most `WIRING_MAX_LINES` lines when nothing but a registration or a
+    method of that class does (`_own_class_only`)."""
     classes = {
-        class_member(str(f.get("qualified_name") or ""))[1]
+        (str(f.get("path")), class_member(str(f.get("qualified_name") or ""))[1])
         for f in fn_rows
-        if str(f.get("kind")) in _CLASS_KINDS
+        if str(f.get("kind")) in _CLASS_KINDS and _is_added(f, added.get(str(f.get("path"))) or [])
     }
     alone = _single_definitions(fn_rows)
     candidates: list[tuple[int, str]] = []  # (row index, wiring kind) that may fold
@@ -435,8 +515,8 @@ async def _collapse(
             continue
         if not _is_added(f, added.get(r["path"]) or []) or lines > WIRING_MAX_LINES:
             continue
-        built = kind in (WIRING_FACTORY, WIRING_CONSTRUCTOR)
-        if built and class_member(r["qualified_name"])[0] not in classes:
+        member = kind != WIRING_REGISTRATION
+        if member and (r["path"], class_member(r["qualified_name"])[0]) not in classes:
             continue
         candidates.append((i, kind))
     outside = {
@@ -452,7 +532,7 @@ async def _collapse(
     ]
     keys = {i: (rows[i]["path"], rows[i]["qualified_name"]) for i, _ in candidates}
     own = await _own_class_only(
-        repo, inp, [(ids[keys[i]], rows[i]["qualified_name"]) for i in asked]
+        repo, inp, [(ids[keys[i]], rows[i]["qualified_name"]) for i in asked], failed
     )
     folds: dict[int, str] = {}
     for i, k in candidates:
@@ -489,12 +569,12 @@ def _is_added(f: dict[str, Any], runs: list[tuple[int, int]]) -> bool:
 
 
 async def _own_class_only(
-    repo: Any, inp: BriefInputs, asked: list[tuple[list[str], str]]
+    repo: Any, inp: BriefInputs, asked: list[tuple[list[str], str]], failed: list[str]
 ) -> set[str]:
     """The definitions among `asked` (the tier ids and qualified name of a factory or a
     constructor of a class), by their first id, whose every caller is a registration
     function or a method of that class, from one read of their callers in both tiers;
-    none when the read fails, so the rows stay."""
+    none when the read raises, so the rows stay and `failed` names it."""
     if not asked or repo is None:
         return set()
     from server.code.domain.extract.registration import is_registration_caller
@@ -511,8 +591,9 @@ async def _own_class_only(
             per_match=2 * OWN_CLASS_SITES,
             limit=2 * OWN_CLASS_SITES * len(asked),
         )
-    except Exception as e:  # noqa: BLE001 — the rows stay; folding them is decoration
+    except Exception as e:  # noqa: BLE001 — the rows stay; the symbols section names it
         logger.info("review_brief: wiring callers read failed for PR %s: %s", inp.pr_number, e)
+        failed.append(failure_cause("edges_for_symbols", e))
         return set()
     callers: dict[str, list[str]] = {}
     for edge in edges:
@@ -645,8 +726,7 @@ async def _tests_section(
     epistemic = "lower_bound"
     for (kind, subject), res in zip(subjects, results[: len(subjects)], strict=True):
         if isinstance(res, BaseException):
-            left += refused(res)
-            causes += [] if refused(res) else [failure_cause("coverage_claim", res)]
+            left += _tally(res, "coverage_claim", causes)
             continue
         # The claim's strongest evidence tier and the tests of that tier alone, by their
         # repository paths: a count of the claim's every tier would carry the grep of a
@@ -664,11 +744,13 @@ async def _tests_section(
                 "epistemic": str(res.get("epistemic") or "lower_bound"),
             }
         )
+    # The home is advice no verdict rests on: a read of it that raised only keeps the
+    # brief unstored, and a refused one leaves the row out
+    home_failed: list[str] = []
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
-            left += refused(res)
-            causes += [] if refused(res) else [failure_cause("test_home", res)]
+            _tally(res, "test_home", home_failed)
         else:
             rows.append(
                 {
@@ -690,7 +772,7 @@ async def _tests_section(
         epistemic=epistemic,
         causes=causes,
         rows=rows,
-        failed=causes,  # every cause here is a read that raised
+        failed=[*causes, *home_failed],  # every cause here is a read that raised
     )
     _cut(out, NOT_CLAIMED, left)
     return out
@@ -718,8 +800,7 @@ async def _settings_section(
     left = 0  # settings an op refused to read: a cap
     for (name, source), res in zip(settings, results, strict=True):
         if isinstance(res, BaseException):
-            left += refused(res)
-            causes += [] if refused(res) else [failure_cause("setting_facts", res)]
+            left += _tally(res, "setting_facts", causes)
             continue
         rand = dict(res.get("randomized_in_ci") or {})
         hist = list(res.get("history") or [])
@@ -764,8 +845,7 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     left = 0  # functions an op refused to read: a cap
     for name, res in zip(names, results, strict=True):
         if isinstance(res, BaseException):
-            left += refused(res)
-            causes += [] if refused(res) else [failure_cause("symbol_history", res)]
+            left += _tally(res, "symbol_history", causes)
             continue
         s = dict(res.get("summary") or {})
         rows.append(
@@ -837,9 +917,9 @@ async def _blame_section(
     left = 0  # ranges an op refused to read: a cap
     for (p, s, e), res in zip(ranges, results, strict=True):
         if isinstance(res, BaseException):
-            left += refused(res)
-            failed += [] if refused(res) else [failure_cause("blame_range", res)]
-            causes += failed[-1:] if not refused(res) else []
+            n = len(failed)
+            left += _tally(res, "blame_range", failed)
+            causes += failed[n:]
             exact = False
             continue
         exact = exact and str(res.get("epistemic") or "") == "exact"
@@ -1173,8 +1253,7 @@ async def build_for_open(
     failed = failed_reads(payload.get("sections") or {})
     diff_unread = bool(changed_paths) and not diff
     note = str(payload.get("overlay_note") or "")
-    off = note in (po.HEAD_NOT_IN_MIRROR, po.NO_MERGE_BASE, po.NO_REPO)
-    overlay_partial = off or po.NOT_REACHED in note
+    overlay_partial = po.overlay_off(note) or po.NOT_REACHED in note
     if store and (failed or diff_unread or overlay_partial):
         logger.info(
             "review_brief: open PR %s served unstored (diff unread %s, overlay off or partial %s,"

@@ -244,6 +244,9 @@ class _LedgerlessRepo:
     ) -> dict[str, Any] | None:
         return None  # the PR predates the backfill horizon
 
+    async def functions_for_paths(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []  # the index holds no function of the PR's files
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))
 

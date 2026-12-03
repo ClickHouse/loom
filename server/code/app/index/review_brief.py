@@ -61,13 +61,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.epistemic import CAUSE_UNMAPPED
-from server.code.domain.index.verdicts import ABSTAIN_VERDICTS
+from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -178,7 +178,7 @@ class DiffFacts:
     settings: list[tuple[str, str]] = field(default_factory=list)  # (name, source)
 
 
-_HUNK_HEADER = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+_HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)")
 # What may follow a hunk whose counted lines ran out (`--- ` starts the next file of a
 # plain `diff -u` with no `diff` lines).
 _AFTER_HUNK = ("diff ", "@@", "--- ")
@@ -257,8 +257,8 @@ def _between_hunks(cur: _Cursor, line: str) -> None:
         if m is None:
             cur.malformed = True
             return
-        cur.old_left = int(m.group(1) if m.group(1) is not None else 1)
-        cur.new_left = int(m.group(2) if m.group(2) is not None else 1)
+        cur.old_left = int(m.group(2) if m.group(2) is not None else 1)
+        cur.new_left = int(m.group(4) if m.group(4) is not None else 1)
         cur.ended = not cur.in_hunk()
 
 
@@ -342,89 +342,46 @@ def parse_diff(diff: str) -> DiffFacts:
     return facts
 
 
-_HUNK_RANGES = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
-
-
-def _diff_lines(diff: str) -> Iterator[tuple[str, re.Match[str] | None, bool]]:
-    """(line, its hunk header's match, whether a hunk's counts hold it) for each line of
-    `diff`, so a line that looks like a file header (`--- x` removing a SQL comment) is
-    read as the hunk line it is."""
-    old_left = new_left = 0
-    for line in diff.split("\n"):
-        marker = line[:1] or " "
-        if (old_left > 0 or new_left > 0) and (marker in "+- \\"):
-            if marker != "\\":
-                old_left -= marker != "+"
-                new_left -= marker != "-"
-            yield line, None, True
-            continue
-        m = _HUNK_RANGES.match(line)
-        if m:
-            old_left = int(m.group(2) if m.group(2) is not None else 1)
-            new_left = int(m.group(4) if m.group(4) is not None else 1)
-        yield line, m, False
-
-
 def reversed_diff(diff: str) -> str:
     """`diff` read from its new side to its old one: each `+` line a `-` line and back,
     each hunk's ranges swapped, both file headers naming the file, and the `-` lines of a
     block that replaces lines ahead of its `+` lines, as git writes them. A merged PR's
     diff reversed has the merge commit, which the index holds, as its old side: its added
     and changed lines fall on the definitions the index holds there, and the lines it
-    removed are inserted where they were."""
+    removed are inserted where they were. Hunks are walked as `_walk_hunks` walks them, so
+    a body line that looks like a header (`--- x` removing a SQL comment) stays one, and a
+    "\\ No newline at end of file" stays after its line."""
     out: list[str] = []
     old = last = ""
     # The block's lines by their marker in `diff`; `+` lines are written first, flipped
     block: dict[str, list[str]] = {"+": [], "-": []}
-    for line, m, body in _diff_lines(diff):
+    cur = _Cursor()
+    for line in diff.split("\n"):
+        if line.startswith("\\") and last:
+            block[last].append(line)
+            continue
+        body = cur.in_hunk() and _hunk_line(cur, line)
         if body and line[:1] in ("+", "-"):
             last = line[0]
             block[last].append(("-" if last == "+" else "+") + line[1:])
             continue
-        if body and line.startswith("\\") and last:
-            block[last].append(line)  # "\ No newline at end of file" after its line
-            continue
         out += block["+"] + block["-"]
         block, last = {"+": [], "-": []}, ""
-        if body:
-            out.append(line)
-        elif m:
+        m = None if body else _HUNK_HEADER.match(line)
+        if not body:
+            _between_hunks(cur, line)
+        if m:
             new_range = m.group(3) + (f",{m.group(4)}" if m.group(4) is not None else "")
             old_range = m.group(1) + (f",{m.group(2)}" if m.group(2) is not None else "")
             out.append(f"@@ -{new_range} +{old_range} @@{m.group(5)}")
-        elif line.startswith("--- "):
+        elif not body and line.startswith("--- "):
             old = line
-        elif line.startswith("+++ "):
+        elif not body and line.startswith("+++ "):
             path = _side_path(line, "b/") or _side_path(old, "a/")
             out += [f"--- a/{path}", f"+++ b/{path}"]
         else:
             out.append(line)
     return "\n".join(out + block["+"] + block["-"])
-
-
-def old_side_text(diff: str) -> dict[str, dict[tuple[int, bool], list[str]]]:
-    """Per path, the text of the changed lines under the keys `symbol.diff.unmapped_lines`
-    gives them: `(n, False)` for old line n the diff removes or replaces, `(after, True)`
-    for the run it inserts after old line `after` in a block that removes nothing."""
-    out: dict[str, dict[tuple[int, bool], list[str]]] = {}
-    lines: dict[tuple[int, bool], list[str]] = {}
-    old_line, deletes = 0, False
-    for line, m, body in _diff_lines(diff):
-        if m:
-            # The next old line: `-12,0` inserts after line 12
-            old_line = int(m.group(1)) + (m.group(2) == "0")
-            deletes = False
-        elif body and line.startswith("-"):
-            lines[(old_line, False)] = [line[1:]]
-            old_line, deletes = old_line + 1, True
-        elif body and line.startswith("+"):
-            if not deletes:
-                lines.setdefault((old_line - 1, True), []).append(line[1:])
-        elif body and not line.startswith("\\"):
-            old_line, deletes = old_line + 1, False
-        elif line.startswith("+++ "):
-            lines = out.setdefault(_side_path(line, "b/"), {})
-    return out
 
 
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
@@ -517,7 +474,8 @@ def section(
     failed: list[str] | None = None,
 ) -> dict[str, Any]:
     """One section. `failed` names the reads of it that raised (`failure_cause`), which are
-    among its `causes` too; the key rides only when there are any."""
+    among its `causes` too unless no verdict rests on the read (`code.test_home`); the key
+    rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -654,9 +612,6 @@ _SETTLED_RATIONALE = frozenset({"clear", "none"})
 # A symbols verdict under which the brief cannot say which functions the PR touched: the
 # section failed (`unknown`) or the index could not answer.
 _UNREAD_SYMBOLS = frozenset({"unknown", *ABSTAIN_VERDICTS})
-# An open brief's `overlay_note` when its overlay is off (`pr_overlay`'s reasons): the
-# symbols are the base's alone.
-_OVERLAY_OFF = frozenset({"head_not_in_mirror", "no_merge_base", "no_repo_entry"})
 
 
 def brief_verdict(
@@ -684,9 +639,10 @@ def brief_verdict(
       `settings` that raised or was cut (`<section>:<cause>`), `rationale` unread on
       this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
       that did not decide (`<section>:<verdict>`);
-    - `nothing_to_check`: the PR touches only the wiring the symbols section collapses;
-      any other PR with no claim (a change only in a language the call graph is not
-      built for, `symbols:<verdict>`) is `unsettled`;
+    - `nothing_to_check`: the PR touches only the wiring the symbols section collapses,
+      or its source lines are all in no function and leave no cause
+      (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
+      language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
     - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
       or file-level, every setting is known and the rationale clear.
 
@@ -718,8 +674,11 @@ def brief_verdict(
         if c.startswith(NOT_READ) or c == CAUSE_UNMAPPED or c in failed
     ]
     if overlay_note:
-        # why the overlay is off (`no_merge_base`), or what it did not read
-        unread.append(f"overlay:{overlay_note if overlay_note in _OVERLAY_OFF else 'partial'}")
+        from server.code.app.index.pr_overlay import overlay_off
+
+        # why the overlay is off (`no_merge_base`), or that it did not read every file
+        off = overlay_off(overlay_note)
+        unread.append(f"overlay:{overlay_note.split(':', 1)[0] if off else 'partial'}")
     if version < PAYLOAD_VERSION:
         unread.append(f"brief:v{version}")
     if unread:
@@ -742,7 +701,8 @@ def brief_verdict(
     if checks:
         return "unsettled", list(dict.fromkeys(checks))  # each failed read named once
     if v["tests"] == "no_subjects":
-        if symbols.get("collapsed") and not symbols.get("rows"):
+        wiring = symbols.get("collapsed") and not symbols.get("rows")
+        if wiring or v["symbols"] == VERDICT_NO_SEEDS_IN_HUNKS:
             return "nothing_to_check", []
         return "unsettled", [f"symbols:{v['symbols']}"]
     return "covered_no_gaps", []
@@ -788,36 +748,77 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     return WIRING_ONE_LINE if lines == 1 else ""
 
 
-# An include or import line: what it brings in is read where it is used
-_IMPORTS = ("#include", "import ", "from ")
+# An include or import line, by the file's language: what it brings in is read where it
+# is used.
+# ponytail: an import that rebinds a name already in scope (`from orjson import loads`
+# beside `json`'s), or whose module runs code on import, still reads as inert; parse the
+# imports when a PR's verdict turns on one.
+_IMPORTS = {"cpp": ("#include",), "python": ("import ", "from ")}
 # A namespace opener (`namespace X {`, `namespace X`, `namespace {`) or closer
 # (`}  // namespace X`), or an access specifier: they scope declarations and do nothing
-_SCOPE_LINE = re.compile(
-    r"namespace(\s+[A-Za-z_][\w:]*)?\s*\{?|\}\s*//.*|(public|private|protected)\s*:"
+_SCOPE_LINE = re.compile(  # fullmatch only
+    r"\A(?:namespace(\s+[A-Za-z_][\w:]*)?\s*\{?|\}\s*//.*|(public|private|protected)\s*:)"
 )
-# Where a declaration's name ends: its parameters, initializer, end, body, array bound or
-# type annotation (a `:` that is not half of `::`)
-_DECLARATION_END = re.compile(r"[(=;{\[]|(?<!:):(?!:)")
-_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# A C-family declaration that carries no value: a member, variable, `extern` or forward
+# declaration with no initializer (`Access access;`, `extern const int ACCESS_DENIED;`,
+# `int values[8];`), or a prototype whose only `=` makes it pure, defaulted or deleted
+# (`void check(const String & table) const;`, `virtual void f() = 0;`). A statement
+# keyword, `using`, `typedef` or `#` starts none. A type is words, `::`, `*`, `&` and one
+# level of template arguments.
+_DECLARATION = re.compile(  # fullmatch only
+    r"\A(?!(?:using|typedef|return|throw|delete|goto|case|else|co_\w+)\b)(?:\[\[[^\]]*\]\]\s*)*"
+    r"(?P<type>(?:[\w:]++(?:<(?:[^;=(){}<>]|<[^;=(){}<>]*>)*>)?[\s*&]++)*)"
+    r"(?P<name>~?[A-Za-z_]\w*)\s*"
+    r"(?:\[\w*\]\s*|(?P<params>\([^=(){}]*\))[\w\s&]*(?P<tail>=\s*(?:0|default|delete)\s*)?)?;"
+)
 
 
-def inert_line(path: str, text: str) -> bool:
-    """Whether a changed line has no behaviour of its own: blank, a comment or punctuation
-    in the file's language (`blame_range.is_noise_line`), an include or import, a
-    namespace opener or closer, or an access specifier."""
+def block_names(
+    path: str, lines: Sequence[str], *, inserted: bool
+) -> tuple[set[str], set[str]] | None:
+    """What a block of changed lines in no function leaves to check: None when a line of it
+    may change behaviour, else (the functions its prototypes declare, the names its other
+    declarations declare). A line has no behaviour of its own when it is blank, a comment
+    or punctuation in the file's language (`blame_range.is_noise_line`); in a block the PR
+    only inserts (`inserted`), also when it is an include or import, a C-family namespace
+    opener or closer, access specifier or declaration that carries no value
+    (`_DECLARATION`). The block's braces close what they open, in order (`_balanced`), so a
+    namespace line or brace never moves lines the PR does not add into another scope."""
+    from server.code.domain.extract.treesitter import lang_for_path
     from server.code.domain.index.blame_range import is_noise_line
 
-    s = text.strip()
-    return is_noise_line(text, path) or s.startswith(_IMPORTS) or bool(_SCOPE_LINE.fullmatch(s))
+    lang = lang_for_path(path)
+    functions: set[str] = set()
+    names: set[str] = set()
+    for text in lines:
+        s = text.strip()
+        if is_noise_line(text, path):
+            continue
+        if not inserted:
+            return None
+        if s.startswith(_IMPORTS.get(lang, ())):
+            continue
+        if lang == "cpp" and _SCOPE_LINE.fullmatch(s):
+            continue
+        m = _DECLARATION.fullmatch(s) if lang == "cpp" else None
+        # a declarator with no type is a call (`f(x);`) unless its `=` says otherwise
+        if m is None or not (m["type"] or m["tail"]):
+            return None
+        (functions if m["params"] is not None else names).add(m["name"])
+    return (functions, names) if _balanced(lines) else None
 
 
-def declared_name(text: str) -> str:
-    """The name a declaration line declares: the last identifier before its first `(`,
-    `=`, `;`, `{`, `[` or `:` that is not half of `::` (`void check(...) const;`,
-    `Access access;`, `extern const int ACCESS_DENIED;`, `namespace ErrorCodes`,
-    `x: int = 0`); '' when there is none."""
-    names = _IDENTIFIER.findall(_DECLARATION_END.split(text.strip(), maxsplit=1)[0])
-    return names[-1] if names else ""
+def _balanced(lines: Sequence[str]) -> bool:
+    """Whether the braces of `lines`, comments left out, close what they open, in order."""
+    depth = 0
+    for text in lines:
+        s = text.strip().split("//", 1)[0]
+        if s.startswith(("/*", "*", "#")):
+            continue
+        depth += s.count("{") - s.count("}")
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def class_member(qualified_name: str) -> tuple[str, str]:
@@ -1142,19 +1143,17 @@ __all__ = [
     "DiffFacts",
     "added_text",
     "apply_budget",
+    "block_names",
     "brief_verdict",
     "canonical",
     "checked_names",
     "class_member",
     "decisions_of",
-    "declared_name",
     "deleted_ranges",
     "failed_reads",
     "failure_cause",
     "has_check",
-    "inert_line",
     "names_in",
-    "old_side_text",
     "parse_diff",
     "rationale_section",
     "refused",

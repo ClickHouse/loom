@@ -34,6 +34,16 @@ class Insertion(NamedTuple):
     continues: bool = False
 
 
+class Block(NamedTuple):
+    """A run of changed lines between two context lines, as the hunk shows them: the old
+    lines `after + 1` on that it removes, and the lines it adds from new line `new` on."""
+
+    after: int
+    new: int
+    removed: tuple[str, ...]
+    added: tuple[str, ...]
+
+
 class Hunk(NamedTuple):
     """What one hunk changes on the old side, the revision the index holds: a diff of a
     working tree starts from HEAD, a pull request's from its merge base."""
@@ -44,6 +54,8 @@ class Hunk(NamedTuple):
     removed: tuple[tuple[int, int], ...]
     # The runs of added lines that replace nothing.
     inserted: tuple[Insertion, ...]
+    # Its runs of changed lines with their text; none for a hunk sent without its lines.
+    blocks: tuple[Block, ...] = ()
 
 
 def _hunk_context_name(ctx: str) -> str:
@@ -112,13 +124,13 @@ def _parse_unified_diff_full(
         nm = _hunk_context_name(m.group(5) or "")
         if nm:
             names[path].add(nm)
-        removed, inserted, i = _hunk_body(lines, i, old_start, old_count, count)
+        removed, inserted, blocks, i = _hunk_body(lines, i, (old_start, start), old_count, count)
         if not removed and not inserted:
             if old_count:
                 removed = [(old_start, old_start + old_count - 1)]
             else:
                 inserted = [Insertion(old_start)]
-        changes[path].append(Hunk(nm, tuple(removed), tuple(inserted)))
+        changes[path].append(Hunk(nm, tuple(removed), tuple(inserted), blocks))
     return ranges, names, changes
 
 
@@ -158,15 +170,18 @@ def _insertion(after: int, added: list[str], above: str | None) -> Insertion:
 
 
 def _hunk_body(
-    lines: list[str], i: int, old_start: int, old_left: int, new_left: int
-) -> tuple[list[tuple[int, int]], list[Insertion], int]:
-    """(removed, inserted, next index): the old-side changes of the hunk body starting at
-    `lines[i]`, read for as long as the header's line counts last. A run of added lines
-    that follows removed lines replaces them and is no insertion of its own."""
+    lines: list[str], i: int, starts: tuple[int, int], old_left: int, new_left: int
+) -> tuple[list[tuple[int, int]], list[Insertion], tuple[Block, ...], int]:
+    """(removed, inserted, blocks, next index): the old-side changes of the hunk body
+    starting at `lines[i]`, whose header's ranges start at `starts` (old, new), read for as
+    long as the header's line counts last, and its runs of changed lines. A run of added
+    lines that follows removed lines replaces them and is no insertion of its own."""
     removed: list[tuple[int, int]] = []
     runs: list[tuple[int, list[str], str | None]] = []  # (after, added lines, the line above)
-    # A zero-count old range names the line the hunk follows, any other its first line.
-    old = old_start if old_left else old_start + 1
+    blocks: list[tuple[int, int, list[str], list[str]]] = []  # Block's fields, in lists
+    # A zero-count range names the line the hunk follows, any other its first line.
+    old = starts[0] if old_left else starts[0] + 1
+    new = starts[1] if new_left else starts[1] + 1
     in_run = False  # inside a run of changed lines that already removed or inserted
     seen = False
     above: str | None = None  # the old line before the next one, when the hunk showed it
@@ -179,27 +194,34 @@ def _hunk_body(
         if _file_header_at(lines, i, body_seen=seen):
             break
         if line.startswith("-") and old_left > 0:
+            if not in_run:
+                blocks.append((old - 1, new, [], []))
             if in_run and removed and removed[-1][1] == old - 1:
                 removed[-1] = (removed[-1][0], old)
             else:
                 removed.append((old, old))
             above, adding = line[1:], None
+            blocks[-1][2].append(line[1:])
             old, old_left, in_run = old + 1, old_left - 1, True
         elif line.startswith("+") and new_left > 0:
             if not in_run:
                 adding = []
                 runs.append((old - 1, adding, above))
+                blocks.append((old - 1, new, [], []))
             if adding is not None:
                 adding.append(line[1:])
-            new_left, in_run = new_left - 1, True
+            blocks[-1][3].append(line[1:])
+            new, new_left, in_run = new + 1, new_left - 1, True
         elif (line.startswith(" ") or not line) and old_left > 0 and new_left > 0:
             above, adding = line[1:], None
             old, old_left, new_left, in_run = old + 1, old_left - 1, new_left - 1, False
+            new += 1
         else:
             break
         seen = True
         i += 1
-    return removed, [_insertion(*r) for r in runs], i
+    text = tuple(Block(a, n, tuple(r), tuple(d)) for a, n, r, d in blocks)
+    return removed, [_insertion(*r) for r in runs], text, i
 
 
 def _name_matches(qualified: str, header_name: str) -> bool:
@@ -379,8 +401,9 @@ def _touched_rows_for_diff(
 
 def unmapped_changes(definitions: list[dict[str, Any]], changes: dict[str, list[Hunk]]) -> bool:
     """Whether a changed line of a source file sits in no function the index holds
-    (code.test_gate's `unmapped_changes`, `unmapped_lines`). The touched functions are
-    then a floor."""
+    (`unmapped_lines`): code.impact's `unmapped_changes`. The touched functions are then a
+    floor. code.test_gate counts its own from `_touched_rows_for_diff`, where a line of a
+    class body touches the class."""
     return bool(unmapped_lines(definitions, changes))
 
 

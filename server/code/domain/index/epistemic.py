@@ -56,9 +56,10 @@ CAUSE_STALE = "scip_stale_files"
 # The walk stopped before the graph did: whatever else holds, the rows are part of it.
 CAUSE_TRUNCATED = "truncated"
 # code.test_gate and code.impact's diff shape. A changed source line sits in no
-# definition the index holds (module-level code, text added above a definition, a class
-# body, a file with no definition or one the index does not hold), so no definition
-# answers for it.
+# definition the index holds (module-level code, text added above a definition, a file
+# with no definition or one the index does not hold), so no definition answers for it.
+# Each op counts its own: code.impact counts a line of a class body outside its methods
+# too (`symbol.diff.unmapped_changes`), where code.test_gate's line touches the class.
 CAUSE_UNMAPPED = "unmapped_changes"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.

@@ -9,6 +9,7 @@ whole files to the functions actually edited, and a co-change partner needs
 from __future__ import annotations
 
 from server.code.app.symbol.diff import (
+    Block,
     Hunk,
     Insertion,
     _parse_unified_diff_full,
@@ -76,7 +77,7 @@ def test_a_hunk_shorter_than_its_counts_does_not_swallow_the_next_file() -> None
     diff = one.format(p="src/A.cpp", n=12) + one.format(p="tests/t.sql", n=1) + "+++ b/src/B.cpp\n"
     ranges, _, changes = _parse_unified_diff_full(diff)
     assert list(ranges) == ["src/A.cpp", "tests/t.sql", "src/B.cpp"]
-    assert changes["src/A.cpp"] == [Hunk("f", (), (Insertion(11),))]
+    assert changes["src/A.cpp"] == [Hunk("f", (), (Insertion(11),), (Block(11, 12, (), ("x",)),))]
     assert changes["src/B.cpp"] == []
 
 
@@ -116,8 +117,21 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
     _, names, changes = _parse_unified_diff_full(_CONTEXT_DIFF)
     first, second = changes["pkg/m.py"]
     assert names["pkg/m.py"] == {"before", "other"}
-    assert first == Hunk("before", ((12, 13),), (Insertion(14),))
-    assert second == Hunk("other", ((41, 41),), ())
+    assert first == Hunk(
+        "before",
+        ((12, 13),),
+        (Insertion(14),),
+        # each run of changed lines with its text: old lines from `after + 1`, new from `new`
+        (
+            Block(11, 12, ("    a = 1", "    b = 2"), ("    a = 2",)),
+            Block(14, 14, (), ("", "NEW = 1")),
+        ),
+    )
+    header, replacement = (
+        "-- a removed line that reads like a file header",
+        "++ and its replacement",
+    )
+    assert second == Hunk("other", ((41, 41),), (), (Block(40, 42, (header,), (replacement,)),))
 
 
 def test_a_hunk_sent_without_its_lines_changes_what_its_header_says() -> None:
@@ -135,7 +149,9 @@ def test_a_hunk_sent_without_its_lines_changes_what_its_header_says() -> None:
         "a.py": [Hunk("f", ((12, 14),), ()), Hunk("", (), (Insertion(20),))],
         "b.py": [Hunk("", ((7, 7),), ())],
     }
-    assert _parse_unified_diff_full(whole)[2] == sent
+    # the same changes; only the hunks sent with their lines carry their text
+    got = _parse_unified_diff_full(whole)[2]
+    assert {p: [h._replace(blocks=()) for h in hunks] for p, hunks in got.items()} == sent
 
 
 def test_added_text_says_whether_it_decorates_or_continues_the_line_above() -> None:

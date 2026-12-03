@@ -59,8 +59,17 @@ NOT_REACHED = "not reached"
 # A Loom with no git mirror (still cloning, or LOOM_GIT_HISTORY=none) and no post-image
 # in the request.
 NO_GIT_MIRROR = "no_git_mirror"
+# The overlay raised as it loaded (`symbol.edges._pr_overlay`).
+LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
+
+
+def overlay_off(note: str) -> bool:
+    """Whether an `overlay_note` is why the overlay was off (`PrOverlay.reason`), not what
+    a live overlay left out (`_note_left_out`)."""
+    off = (NO_REPO, HEAD_NOT_IN_MIRROR, NO_MERGE_BASE, LOAD_FAILED)
+    return note in off or note.startswith(NO_GIT_MIRROR)
 
 
 @dataclass(frozen=True)
@@ -901,6 +910,7 @@ async def overlay_for_namespace(repo: Any, org: str, ns: str, pr_number: int) ->
 
 __all__ = [
     "HEAD_NOT_IN_MIRROR",
+    "LOAD_FAILED",
     "NO_GIT_MIRROR",
     "NO_MERGE_BASE",
     "NOT_REACHED",
@@ -920,6 +930,7 @@ __all__ = [
     "merge_name_table",
     "new_side_hunks",
     "overlay_for_namespace",
+    "overlay_off",
     "parsable_paths",
     "post_image_of",
     "posted",

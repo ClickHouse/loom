@@ -88,6 +88,8 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
     [
         (False, "", False),  # no diff
         (True, "no_merge_base", False),  # the overlay was off: the base's functions alone
+        (True, "no_git_mirror: the mirror is still cloning", False),
+        (True, "error", False),  # the overlay raised as it loaded
         (True, "2 changed file(s) not reached: the request's parse time was spent", False),
         (True, "", True),
     ],
