@@ -267,8 +267,8 @@ def _json(value: Any, maximum: int) -> None:
         raise MCPSourceError("limit")
 
 
-def _string(value: Any, maximum: int = 2048, *, empty: bool = False) -> str:
-    if not isinstance(value, str) or (not value and not empty):
+def _string(value: Any, maximum: int = 2048) -> str:
+    if not isinstance(value, str) or not value:
         raise MCPSourceError("schema")
     try:
         size = len(value.encode())
