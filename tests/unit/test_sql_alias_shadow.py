@@ -26,10 +26,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 
-# `<expr> AS name` where <expr> is a function call or a query parameter,
-# i.e. anything whose type or value can differ from the column `name`.
+# `<expr> AS name` where <expr> is a function call, a query parameter, a string or a
+# number, i.e. anything whose type or value can differ from the column `name`.
 _EXPR_ALIAS = re.compile(
-    r"(?:\)|\{[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_() ,]+\})\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)",
+    r"(?:\)|\{[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_() ,]+\}|'[^']*'|(?<![A-Za-z0-9_])\d+)"
+    r"\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)",
     re.IGNORECASE,
 )
 _SQL_HINT = re.compile(r"\bSELECT\b.*\bFROM\b", re.IGNORECASE | re.DOTALL)
@@ -160,6 +161,12 @@ def test_detector_catches_the_fold_back_shape() -> None:
 def test_detector_catches_the_parameter_alias_shape() -> None:
     sql = "SELECT {org:String} AS org, path FROM loom.code_edges WHERE org = {org:String}"
     assert shadowed_aliases(sql) == ["org"]
+
+
+def test_detector_catches_the_literal_alias_shape() -> None:
+    sql = "SELECT units, '' AS scope_value, 0 AS user_id FROM t WHERE scope_value = {ns:String}"
+    assert shadowed_aliases(sql) == ["scope_value"]
+    assert shadowed_aliases(sql.replace("scope_value = ", "user_id = ")) == ["user_id"]
 
 
 def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:
