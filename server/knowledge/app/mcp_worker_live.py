@@ -42,8 +42,10 @@ def _check_publication_size(document: KnowledgeSourceLiveDocument) -> None:
     # MCP sends a JSON value and an escaped copy as text. ASCII escaping
     # bounds the larger of the HTTP and MCP document encodings.
     value = json.dumps(fields, ensure_ascii=True)
-    size = len(value)
-    if size + len(json.dumps(value)) > _MAX_LIVE_DOCUMENT_WIRE_BYTES:
+    # `value` is ASCII with its control characters escaped, so its escaped copy adds
+    # two quotes and one backslash per backslash or quote: counted, not built.
+    escaped = len(value) + 2 + value.count("\\") + value.count('"')
+    if len(value) + escaped > _MAX_LIVE_DOCUMENT_WIRE_BYTES:
         raise WorkerReadRefused("unsupported")
 
 

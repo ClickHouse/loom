@@ -132,7 +132,9 @@ class Operation:
     audit_namespace: Callable[[Any, Any], str] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
-    # (`server.core.operation_privacy.PRIVATE_STATUSES`).
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
+    # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
+    # notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
 
     @property
