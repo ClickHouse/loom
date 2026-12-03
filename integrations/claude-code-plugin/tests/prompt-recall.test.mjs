@@ -410,6 +410,32 @@ test("a summary served by its head over several lines keeps the call that reads 
   assert.ok(noIds(cut).endsWith(`columns. ...[cut here: ${call} reads the whole record]\n</loom-recalled-data>`), cut);
 });
 
+test("a summary cited with its source resource keeps the call that reads its row", () => {
+  // context.pack cites a row with a source resource `memory:<ns>/<key>#<resource>`, and a
+  // key can hold a `#` of its own.
+  const head = `PR#7 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(60).trim()}…`;
+  for (const [cite, key] of [
+    ["memory:ns/pr/7#https://github.com/x/y/pull/7", "pr/7"],
+    ["memory:ns/pr#7#https://github.com/x/y/pull/7", "pr#7"],
+  ]) {
+    const call = `memory.get(namespace="ns", memory_key="${key}", agent="pr-bot", session_id="s1")`;
+    const line = `- [${cite} by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+    const [got] = recalled(renderRecall(memories([[cite, line]]), [], { maxChars: 600 }).text);
+    assert.ok(got.endsWith(` ...[cut here: ${call} reads the whole record]`), got);
+  }
+});
+
+test("a call whose values the server wrote escaped keeps the call that reads its row", () => {
+  // The server writes `<`, `>`, U+0085, U+2028 and U+2029 in a call's values as \uXXXX,
+  // which the text around the call would rewrite.
+  const cite = "memory:ns/pr/9\u2028x";
+  const call = String.raw`memory.get(namespace="ns", memory_key="pr/9\u2028x", agent="pr-bot", user_id="\u003cu\u003e")`;
+  const head = `PR#9 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(60).trim()}…`;
+  const line = `- [memory:ns/pr/9%E2%80%A8x by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const [got] = recalled(renderRecall(memories([[cite, line]]), [], { maxChars: 600 }).text);
+  assert.ok(got.endsWith(` ...[cut here: ${call} reads the whole record]`), got);
+});
+
 test("a record whose own text ends with a cut mark is cut under its key", () => {
   // The server's mark names the call that reads the line's own row. A mark with no call,
   // or one that names another key, is the record's text (a quoted line).

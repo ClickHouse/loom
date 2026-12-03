@@ -62,7 +62,6 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         # Per-hit bookkeeping the reader never acts on (otherwise a memory
         # hit carries ~15 fields for a one-word answer).
         "temporal_confidence",
-        "body_truncated",
         "verified",
         "about_other",
         "session_id",
@@ -75,6 +74,10 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "section_path",
     }
 )
+
+# Flags kept only when set: a row served short says so (`body_truncated`), which nothing
+# else says for a shared row, whose `next` is empty; every other hit leaves it off.
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
@@ -98,15 +101,16 @@ def _empty(v: Any) -> bool:
 
 
 def lean(payload: Any, *, top: bool = False) -> Any:
-    """The trimmed copy of `payload`: diagnostic keys removed at every depth,
-    empty values dropped (except the KEEP_EMPTY collections), order kept.
+    """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
+    KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
+    collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken"."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         for k, v in payload.items():
-            if k in DIAGNOSTIC_KEYS:
+            if k in DIAGNOSTIC_KEYS or (k in KEEP_WHEN_SET and v is not True):
                 continue
             lv = lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):

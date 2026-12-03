@@ -7,6 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -389,7 +395,6 @@ def test_a_question_about_order_in_time_leads_with_the_kinds(search_state, monke
 def test_on_a_question_about_time_the_reader_block_keeps_its_date_order(search_state):
     """`kinds_first` orders `results`; the reader block reads its rows as memory.ask does,
     in date order for a question about time."""
-    from dataclasses import replace
 
     search_state.hits_by_ns["ns"] = [
         replace(_svc("s0", 0.62, "kind:summary"), valid_at="2026-01-05"),
@@ -445,8 +450,6 @@ def test_the_mark_a_row_served_short_ends_with_is_the_one_the_plugins_keep() -> 
     with `cut_mark`, over the several lines `one_item` makes of a head; a mark reworded on
     one side would leave the plugins naming only the key. The mark of no call is not the
     server's to them: `context.pack` writes a mark only with a call."""
-    import pathlib
-    import re
 
     from server.memory.domain.context_layout import one_item
     from server.memory.domain.memory_kinds import cut_mark
@@ -504,7 +507,6 @@ def test_the_search_serves_a_summary_by_its_head(search_state):
 def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_state):
     """Two rows of one summary key, under two sessions: under `render="reader"` each
     paragraph of the block ends with the call that reads its own row."""
-    from dataclasses import replace
 
     search_state.hits_by_ns["ns"] = [
         replace(
@@ -831,7 +833,6 @@ def test_a_shared_row_left_out_for_the_body_budget_is_marked_with_no_call(
 ):
     """A shared row's copy is in loom.shared, which no client read reaches by key, so no
     call reads the rest of it: served short, it ends with the mark alone."""
-    from dataclasses import replace
 
     import server.memory.store as repo
     from server.memory.domain.memory_kinds import rest_call
@@ -854,6 +855,81 @@ def test_a_shared_row_left_out_for_the_body_budget_is_marked_with_no_call(
         block = payload["memory"]["reader_block"]
     assert row["body_truncated"] is True and row["next"] == "" and rest_call(row) == ""
     assert block.endswith(" [cut here]") and "memory.get" not in block
+
+
+# Rows whose call the text around it would break: context.pack cites a row with a source
+# resource `memory:<ns>/<key>#<resource>`, `escape_data` writes `<` and `>` as entities, and
+# `one_item` breaks a line at U+2028.
+_ROWS_TO_FOLLOW = {
+    "resource": ("pr/7", ("pr-bot", "-", "s1"), "https://github.com/x/y/pull/7"),
+    "angle-brackets": ("pr/8", ("pr-bot", "<u>", "-"), ""),
+    "line-separator": ("pr/9\N{LINE SEPARATOR}x", ("pr-bot", "-", "-"), ""),
+}
+_PACK_CALL = re.compile(r" \[cut here: (memory\.get\(.+\)) reads the whole record\]$", re.M)
+
+
+def _pack_of(search_state: Any, monkeypatch: Any, case: str) -> Any:
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    async def no_procedures(inp: Any) -> Any:
+        return SimpleNamespace(matches=[])
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", no_procedures)
+    key, identity, resource = _ROWS_TO_FOLLOW[case]
+    hit = _svc(key, 0.60, "kind:summary", text=LONG_SUMMARY)
+    search_state.hits_by_ns["ns"] = [replace(hit, identity=identity, source_resource_id=resource)]
+    return asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="claude-code",
+                query="lightweight update of TTL columns",
+                only_sections=["memories"],
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("case", list(_ROWS_TO_FOLLOW))
+def test_the_call_a_pack_line_ends_with_names_its_row_as_stored(search_state, monkeypatch, case):
+    """Each value the call names, read back as JSON, is the row's: the text around the
+    call leaves it whole."""
+    key, (agent, user_id, session_id), _ = _ROWS_TO_FOLLOW[case]
+    found = _PACK_CALL.search(_pack_of(search_state, monkeypatch, case).rendered)
+    assert found, case
+    named = {n: json.loads(v) for n, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', found[1])}
+    want = {"namespace": "ns", "memory_key": key, "agent": agent, "user_id": user_id}
+    want |= {"session_id": session_id}
+    assert named == {n: v for n, v in want.items() if v != "-"}, found[1]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+@pytest.mark.parametrize("case", list(_ROWS_TO_FOLLOW))
+def test_the_plugins_keep_the_call_a_pack_line_ends_with(search_state, monkeypatch, case, tmp_path):
+    """Cutting the pack's line to a smaller cap, each coding plugin's per-prompt recall
+    ends it with the pack's call, not with the key alone, which can read another row."""
+    pack = _pack_of(search_state, monkeypatch, case)
+    found = _PACK_CALL.search(pack.rendered)
+    assert found, case
+    root = pathlib.Path(__file__).resolve().parents[2]
+    for plugin in ("claude-code-plugin", "codex-plugin"):
+        lib = (root / "integrations" / plugin / "lib" / "prompt-recall.mjs").as_uri()
+        script = (
+            f"import {{ renderRecall }} from {json.dumps(lib)};"
+            "let res = ''; for await (const chunk of process.stdin) res += chunk;"
+            "process.stdout.write(renderRecall(JSON.parse(res), [], { maxChars: 560 }).text);"
+        )
+        out = subprocess.run(
+            [shutil.which("node") or "node", "--input-type=module", "-e", script],
+            input=pack.model_dump_json(),
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "HOME": str(tmp_path)},  # its recall key, not the user's
+        ).stdout
+        assert f" ...[cut here: {found[1]} reads the whole record]" in out, (plugin, out)
 
 
 def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):

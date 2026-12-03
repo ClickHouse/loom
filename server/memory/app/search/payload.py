@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from server.core.ch import get_client
@@ -296,9 +297,22 @@ def _get_call(h: Any, input: Any) -> str:
         fields += [
             (n, v) for n, v in (("user_id", user_id), ("session_id", session_id)) if v != SENTINEL
         ]
-    # each value a JSON string, so a quote or a backslash in a user or session id stays in it
-    args = (f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in fields)
+    args = (f"{name}={_call_value(value)}" for name, value in fields)
     return f"memory.get({', '.join(args)})"
+
+
+# What the text around a call would rewrite in its values: `escape_data` turns `<` and `>`
+# into entities, and `one_item` breaks a line at U+0085, U+2028 and U+2029, which JSON
+# leaves raw (it escapes every other break `str.splitlines` splits at).
+_CALL_REWRITTEN = re.compile("[<>\u0085\u2028\u2029]")
+
+
+def _call_value(value: str) -> str:
+    """`value` as a call names it: a JSON string, so a quote or a backslash stays in it,
+    with `_CALL_REWRITTEN` written as `\\uXXXX`, which decodes to the same value. The
+    plugins' per-prompt recall writes a call's values the same way (`prompt-recall.mjs`)."""
+    text = json.dumps(value, ensure_ascii=False)
+    return _CALL_REWRITTEN.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
 async def _expand_unit_bodies(

@@ -722,11 +722,13 @@ in.
   cap. It ends at its last whole sentence, procedure step or line (at a
   word when it holds none), followed by
   `...[cut here: the whole record is under <key>]`, the key being its
-  citation. A line the pack ends with `[cut here: <call> reads the whole
-record]`, where the call is the `memory.get` that names the citation's
-  namespace and key, is cut with that call instead: one key holds a row per
-  writer and session, and the call names the row's. Any other mark at the
-  end of a line is the record's own text. A cap with no room for that
+  citation. A line the pack ends with the call that reads its row,
+  `[cut here: <call> reads the whole record]`, is cut with that call
+  instead: one key holds a row per writer and session, and the call names
+  the row's. The call is the `memory.get` that names the citation's
+  namespace and key, the key cut at a `#` where the citation adds the row's
+  source resource (`memory:<namespace>/<key>#<resource>`). Any other mark at
+  the end of a line is the record's own text. A cap with no room for that
   record's labels adds nothing. The pack lists the records that state code
   as it was before a change their own session made (the cause of a bug it
   fixed, its fix record), each with the commit that holds that change when

@@ -1,9 +1,14 @@
-"""A memory's kind: the `<name>` of its `kind:<name>` tag.
+"""A memory's kind, the `<name>` of its `kind:<name>` tag, and the cut mark that every row
+served short carries, whatever its kind.
 
 A writer files what a row is (`kind:false_positive`, `kind:maintainer_preference`,
 `kind:summary`) in a `kind:` tag: the key names the row and `memory_type` the plane that
 retrieves it, so two rows of one type differ by kind only there. A search reads the tags
 its legs selected with each hit (`_row_tags`); a hit no leg read tags for has no kind.
+
+A row served short (`body_truncated`: a summary served by its head, or a `bodies="unit"`
+body left out) ends a reader's text with `cut_mark` of the call in its `next`
+(`rest_mark`, `marked`).
 """
 
 from __future__ import annotations

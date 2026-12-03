@@ -492,16 +492,29 @@ const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
 // quote one. A record's line can hold several lines.
 const SERVER_REST = /^(.*) \[cut here: (.+?) reads the whole record\]$/s;
 
+// A value as the server's call names it: a JSON string with `<`, `>`, U+0085, U+2028 and
+// U+2029 written as \uXXXX, which the text around the call would otherwise rewrite.
+const callValue = (value) =>
+  JSON.stringify(value).replace(
+    /[<>\u0085\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
 /** The server's mark that ends `text`, as [the line before it, its call], when the call
- *  opens with the namespace and key of the row `key` cites (`memory:<namespace>/<key>`),
- *  as the server's does; null otherwise: a mark that names another row, or no call, is
- *  the record's own text (a quoted line). */
+ *  opens with the namespace and key of the row `key` cites (`memory:<namespace>/<key>`,
+ *  or `memory:<namespace>/<key>#<resource>` for a row with a source resource), as the
+ *  server's does; null otherwise: a mark that names another row, or no call, is the
+ *  record's own text (a quoted line). A key can hold a `#`, so each cut at one is tried. */
 function serverRest(text, key) {
   const rest = text.match(SERVER_REST);
   const row = String(key).match(/^memory:([^/]*)\/(.+)$/s);
   if (!rest || !row) return null;
-  const head = `memory.get(namespace=${JSON.stringify(row[1])}, memory_key=${JSON.stringify(row[2])}`;
-  return rest[2] === `${head})` || rest[2].startsWith(`${head}, `) ? [rest[1], rest[2]] : null;
+  const keys = [row[2], ...[...row[2].matchAll(/#/g)].map((found) => row[2].slice(0, found.index))];
+  const named = keys.some((k) => {
+    const head = `memory.get(namespace=${callValue(row[1])}, memory_key=${callValue(k)}`;
+    return rest[2] === `${head})` || rest[2].startsWith(`${head}, `);
+  });
+  return named ? [rest[1], rest[2]] : null;
 }
 
 /** `text`, one record's line, in at most `max` characters, as a record that is
