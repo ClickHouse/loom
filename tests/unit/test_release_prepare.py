@@ -126,6 +126,25 @@ def test_a_bump_moves_every_version_and_nothing_else(tmp_path: Path) -> None:
         assert data["version"] == data["packages"][""]["version"] == target
 
 
+def test_a_bump_to_a_longer_version_keeps_every_later_pin_whole(tmp_path: Path) -> None:
+    """A file's pins are rewritten from its end, so a version of another length leaves the
+    spans after each one where they were."""
+    root = _copy(tmp_path)
+    current = prepare.read(prepare.SERVER)
+    major, minor, _ = prepare.parse(current)
+    target = f"{major}.{minor + 100}.0"
+    chart = prepare.read(prepare.CHART)
+    prepare.bump(target, prepare.planned_chart(target, current, chart, root), root)
+    counts = []
+    for pin in (pin for pin in prepare.PINS if pin.every):
+        before = prepare._matches(pin, (ROOT / pin.path).read_text())
+        after = prepare._matches(pin, (root / pin.path).read_text())
+        assert len(after) == len(before), pin.path
+        assert {m["v"] for m in after} == {target}, pin.path
+        counts.append(len(after))
+    assert max(counts) > 1  # a file with several pins, where a shifted span would show
+
+
 def test_a_pin_found_everywhere_names_one_version_at_least_once(tmp_path: Path) -> None:
     pin = prepare.Pin("doc.md", r"pkg==(?P<v>\d+\.\d+\.\d+)", every=True)
     (tmp_path / "doc.md").write_text("pkg==1.4.1\npkg==1.4.1\n")

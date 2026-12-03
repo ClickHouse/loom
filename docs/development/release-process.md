@@ -36,14 +36,14 @@ Two plugin pull requests that bump to the same number merge without a conflict, 
 Use `prep/release-X.Y.Z` for the preparation pull request unless the release owner specifies a
 branch name. Keep all three version components in the branch name. The pull request's base depends on the release:
 
-| Purpose                            | Branch or tag           | Starts from                                                                                        | Pull request base                                     |
-| ---------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                                      | `main`                                                |
-| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                                               | `release/X.Y`                                         |
-| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                                               | `release/X.Y`                                         |
-| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit, or the commit that should ship after a dead `vX.Y.0`                        | Receives backport and patch preparation pull requests |
-| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix                                 | —                                                     |
-| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, a scan fix after it, or the highest candidate's soaked commit | —                                                     |
+| Purpose                            | Branch or tag           | Starts from                                                                                                                        | Pull request base                                     |
+| ---------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                                                                      | `main`                                                |
+| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                                                                               | `release/X.Y`                                         |
+| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                                                                               | `release/X.Y`                                         |
+| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit, or the commit that should ship after a dead `vX.Y.0`                                                        | Receives backport and patch preparation pull requests |
+| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix                                                                 | —                                                     |
+| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, a later commit of its target a gating run passed on, or the highest candidate's soaked commit | —                                                     |
 
 Reserve `release/` for maintained `release/X.Y` lines. Check the repository's branch rules before
 creating a preparation branch. A refused update requires resolution under those rules; renaming a
