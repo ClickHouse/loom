@@ -323,9 +323,14 @@ error's kind only; the full text is in the server log.
 - An answer served from a fallback is not kept as a whole answer: `code.search` and
   `code.ask` do not cache it, `code.map` does not keep its map, the PR overlay that
   `code.callers` and `code.impact` read is not kept, `memory.ask` stores no precedent,
-  and `code.review_brief` serves the brief unstored (`stored: false`). Each
-  judges the entries its own reads recorded, so one the request recorded before it does
-  not stop the cache.
+  `tracker.duplicate_check` keeps no answer for `code.bisect_candidates` to reuse, and
+  `code.review_brief` serves the brief unstored (`stored: false`). Each judges the
+  entries its own reads recorded, so one the request recorded before it does not stop
+  the cache.
+- An answer replaced before it is served does not list what it recorded: a document
+  search that lost access to a mirrored document mid-request and answers from its
+  ordinary pass, and the `memory.ask` attempt discarded for the same reason, list only
+  the served answer's entries.
 - Some caches keep a fallback with its entries and name them on each answer served from
   it, for:
   - `LOOM_CODE_STATUS_TTL_S`: a `code.index_status` or `code.repos` status;

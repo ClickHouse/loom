@@ -94,7 +94,7 @@ async def collect_leg(
     except Exception:  # noqa: BLE001 — an unconditional discovery failure invalidates every mirror leg
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
     return [] if plan.failed or plan.unread else out
 
 

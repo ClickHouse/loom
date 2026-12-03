@@ -473,6 +473,71 @@ async def test_an_answer_computed_before_the_code_registry_is_read_is_not_rememb
     assert remembered == ["code-example-private"]
 
 
+def _remembering(monkeypatch) -> list[str]:
+    """A check bound to the private record whose namespaces answer at once; the list fills
+    with each namespace `remember_answer` keeps."""
+    from server.code.domain.index import repos
+
+    async def _bind(input):
+        return input.model_copy(update={"namespace": PRIV})
+
+    async def _one(input, wall, **_kw):
+        return _out("none", [])
+
+    remembered: list[str] = []
+    monkeypatch.setattr(tcommon, "_bound_input", _bind)
+    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
+    monkeypatch.setattr(hd, "_check_one", _one)
+    monkeypatch.setattr(hd, "remember_answer", lambda org, ns, text, out: remembered.append(ns))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", True)
+    return remembered
+
+
+@pytest.mark.asyncio
+async def test_a_note_the_request_held_before_the_check_does_not_stop_its_memo(
+    monkeypatch,
+) -> None:
+    from server.observability import degradations
+
+    _wire_namespaces(monkeypatch, readable={PRIV, PUB})
+    remembered = _remembering(monkeypatch)
+    degradations.begin()
+    degradations.partial("memory", "earlier_step_dropped")
+    await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(
+            org=ORG, namespace="code-example-private", title="x", related_prs=False
+        )
+    )
+    assert remembered == ["code-example-private"]
+    assert degradations.current() == ["memory: earlier_step_dropped"]
+
+
+@pytest.mark.asyncio
+async def test_a_target_the_gate_could_not_verify_keeps_the_answer_out_of_the_memo(
+    monkeypatch,
+) -> None:
+    """The public record's grant, and its repository's, could not be read: the check
+    answers without it, says so, and is not kept for `code.bisect_candidates`."""
+    from server.observability import degradations
+
+    _wire_namespaces(monkeypatch, readable={PRIV})
+
+    async def _unverified(org, n, role=None, *, hides_answer=True):
+        return True if n == PRIV else None
+
+    monkeypatch.setattr("server.auth.authz.row_reach", _unverified)
+    remembered = _remembering(monkeypatch)
+    degradations.begin()
+    await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(
+            org=ORG, namespace="code-example-private", title="x", related_prs=False
+        )
+    )
+    assert "identity: tracker_unverified" in degradations.current()
+    assert remembered == []
+
+
 @pytest.mark.asyncio
 async def test_prepared_duplicate_targets_do_not_discover_new_bindings(monkeypatch) -> None:
     from unittest.mock import AsyncMock

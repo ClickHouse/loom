@@ -196,7 +196,7 @@ async def select(
     except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
     return (
         []
         if plan.failed or plan.unread

@@ -340,10 +340,17 @@ def test_a_header_line_shows_the_line_that_declares_the_unit() -> None:
 
 
 def _handle(
-    monkeypatch: Any, model: Any, *, over_cap: bool = False, noted: bool = False, **kw: Any
+    monkeypatch: Any,
+    model: Any,
+    *,
+    over_cap: bool = False,
+    noted: bool = False,
+    literal_cut: bool = False,
+    **kw: Any,
 ) -> tuple[dict[str, Any], list[Any]]:
     """The registered op's reply over `_Repo`, and what it wrote to the memo. `noted`: a
-    read inside the search falls back and says so in `degraded`."""
+    read inside the search falls back and says so in `degraded`. `literal_cut`: the
+    definition leg's literal read reached its bound, which names nothing."""
     import server.operations  # noqa: F401 — handlers import wire models lazily
     from server.code.app import search_memo as memo
     from server.code.app.search import handler
@@ -390,6 +397,14 @@ def _handle(
     monkeypatch.setattr(handler, "index_as_of", as_of)
     monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
+    if literal_cut:
+        from server.code.app.search import gather
+
+        async def cut(*_a: Any, work: dict[str, int], **_k: Any) -> list[dict[str, Any]]:
+            work["literal_read_cut"] = 1  # what `_literal_leg` counts at its bound
+            return []
+
+        monkeypatch.setattr(gather, "_definition_leg", cut)
     monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(
         "server.llm.client.get_llm_client_without_fallback", lambda name, **k: model
@@ -421,6 +436,18 @@ def test_a_search_served_from_a_fallback_is_not_memoized(monkeypatch: pytest.Mon
     assert len(puts) == 1
     noted, puts = _handle(monkeypatch, _picks(2, 1), noted=True)
     assert noted["results"] == plain["results"] and puts == []
+
+
+def test_a_search_whose_literal_read_was_cut_is_not_memoized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cut names nothing, but under load it can drop a rare literal's function: the
+    run says so in its work counters and is not kept for the memo's lifetime."""
+    plain, puts = _handle(monkeypatch, _picks(2, 1))
+    assert "literal_read_cut" not in plain["retrieval_work"] and len(puts) == 1
+    cut, puts = _handle(monkeypatch, _picks(2, 1), literal_cut=True)
+    assert cut["results"] == plain["results"] and puts == []
+    assert cut["retrieval_work"]["literal_read_cut"] == 1
 
 
 def test_a_namespace_over_its_llm_cap_makes_no_pick_call(

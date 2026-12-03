@@ -96,7 +96,7 @@ server/code/app/repos.py::_code_repo_rows::1                                    
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
-server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # a literal read past its fixed bound names nothing: the answer, not a fault of the store
+server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and is not memoised
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
@@ -140,13 +140,13 @@ server/knowledge/app/source_listing.py::_Selection.take::1                      
 server/knowledge/app/source_listing.py::_Selection.take::2                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::collect::1                                     fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
-server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
-server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
-server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_sync.py::_extract_one::1                                   logged_only_nonanswer  # the sync worker's mining of one document; recorded as its failed try
 server/knowledge/app/source_sync.py::_extract_pending::1                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed read is counted
 server/knowledge/app/source_sync.py::_extract_pending::2                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed write is counted
@@ -181,7 +181,7 @@ server/llm/cache.py::CachedLLMClient._put::2                                    
 server/llm/cache.py::CachedLLMClient.complete::1                                       telemetry  # the saved-cost counter of a hit
 server/llm/cache.py::_record::1                                                        telemetry  # the response-cache metric
 server/llm/cache.py::wrap_scoped::1                                                    cache_fallback  # a client the cache cannot wrap calls the provider uncached
-server/llm/fallback.py::FallbackLLMClient.complete::1                                  noted_by_caller  # complete notes fallback_model_answered once the secondary has answered
+server/llm/fallback.py::FallbackLLMClient.complete::1                                  full_answer_fallback  # the secondary model answers in full; complete notes fallback_model_answered once it has
 server/llm/fallback.py::FallbackLLMClient.complete::2                                  telemetry  # the fallback metric; the answer and its note stand
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_report::1                                                       telemetry  # cost and content capture of the call
@@ -454,7 +454,7 @@ server/tracker/app/onboarding.py::_read_one_row_each::1                         
 server/tracker/app/onboarding.py::_read_one_row_each_mapped::1                         noted_by_caller  # the failure is the finding: sources._mapped_report_or_refuse refuses VIEWS_NOT_READABLE
 server/tracker/app/onboarding.py::probe_credential::3                                  write  # closing the probe's client; the probe's result is whole
 server/tracker/app/registry.py::ensure_configured_tracker_namespaces::1                logged_only_nonanswer  # the boot registration of the configured tracker namespaces
-server/tracker/app/registry_sources.py::_namespaces_of::1                              settings  # a malformed stored namespace map links no namespace; read by the registry refresh, not an answer
+server/tracker/app/registry_sources.py::_namespaces_of::1                              fail_closed  # a damaged stored map links no namespace, so each check on the source refuses (test_tracker_source_add)
 server/tracker/app/router.py::_record::1                                               telemetry  # the section's QA metric
 server/tracker/app/sources.py::_admits::1                                              noted_by_caller  # refuses; sources._authority marks it the server's with note_answered_unverified
 server/tracker/app/sources.py::_breaker_view::1                                        full_answer_fallback  # a source with no breaker slot has failed nothing: CLOSED is its state

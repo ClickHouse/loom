@@ -335,10 +335,10 @@ async def test_discovery_failure_marks_unread_and_never_reads_selected_fields(wo
     add("gdrive:a", 100)
     state.stream_error = RuntimeError("private candidate failure")
     mark = []
-    monkeypatch.setattr(request_work, "mark_mirrored", lambda **kwargs: mark.append(kwargs))
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: mark.append(True))
     degradations.begin()
     assert await collect(world) == []
-    assert plan.failed and plan.unread and mark == [{"unread": True}]
+    assert plan.failed and plan.unread and mark == [True]
     assert degradations.current() == ["knowledge: mirror_unread"]
     source_documents.store.list_projection.assert_not_awaited()
 

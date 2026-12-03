@@ -21,7 +21,8 @@ cases:
 
 An answer kept for a later call (a memo, a stored brief) is built inside `unit()`, and
 kept only when the unit's own notes are empty: an earlier note of the request is not
-the answer's.
+the answer's. An answer a later step may still replace lists its notes through `hold()`,
+and the replacement swaps them, so a discarded answer's notes go with it.
 
     degraded: ["classify: caller_type_kept (HTTPStatusError)",
                "rerank: input_order_kept (ReadTimeout)"]
@@ -42,9 +43,42 @@ log = logging.getLogger(__name__)
 _MAX_NOTES = 8
 _MAX_REASON = 160
 
-_notes: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+
+class Held:
+    """The notes of an answer a later step may replace (a checked document search that
+    falls back to its ordinary render): listed in the request while held, and replaced
+    whole by `swap`. Another holder of the same note keeps its own copy."""
+
+    __slots__ = ("entries",)
+
+    def __init__(self, entries: list[str]) -> None:
+        self.entries = list(entries)
+
+    def swap(self, entries: list[str]) -> None:
+        self.entries = list(entries)
+
+
+_notes: contextvars.ContextVar[list[str | Held] | None] = contextvars.ContextVar(
     "loom_degradations", default=None
 )
+
+
+def _flat(lst: list[str | Held] | None) -> list[str]:
+    """The distinct notes of a list, a held group's in its place, at most `_MAX_NOTES`."""
+    out: list[str] = []
+    for item in lst or ():
+        for entry in item.entries if isinstance(item, Held) else (item,):
+            if entry not in out and len(out) < _MAX_NOTES:
+                out.append(entry)
+    return out
+
+
+def _bound() -> list[str | Held]:
+    lst = _notes.get()
+    if lst is None:
+        lst = []
+        _notes.set(lst)
+    return lst
 
 
 def begin() -> None:
@@ -95,13 +129,11 @@ def note(provider: str, effect: str, reason: object = "", *, health: bool = True
             text = caller_text(reason)
         text = text.replace("\n", " ").strip()[:_MAX_REASON]
         entry = f"{provider}: {effect}" + (f" ({text})" if text else "")
-        lst = _notes.get()
-        if lst is None:
-            # No transport bound a list (a worker, a test): still count it
-            # for health, and start a list so a later reader sees it.
-            lst = []
-            _notes.set(lst)
-        if entry not in lst and len(lst) < _MAX_NOTES:
+        # No transport bound a list (a worker, a test): still count it for health, and
+        # start a list so a later reader sees it.
+        lst = _bound()
+        listed = _flat(lst)
+        if entry not in listed and len(listed) < _MAX_NOTES:
             lst.append(entry)
         if not health:
             return
@@ -125,24 +157,34 @@ def partial(provider: str, effect: str, reason: object = "") -> None:
 
 
 def current() -> list[str]:
-    """The notes recorded so far in this request (a copy)."""
-    lst = _notes.get()
-    return list(lst) if lst else []
+    """The notes recorded so far in this request (a copy), each held group's as it is now."""
+    return _flat(_notes.get())
 
 
 def restore(entries: Any) -> None:
     """List `entries`, the notes of the request whose stored answer this one serves (a
     later page), as they were. Provider health counted them when they happened. Bounded
-    like `note`; anything but a list is ignored."""
+    like `note`; anything but a list is ignored. A `Held` group (a unit's own list) is
+    listed as the group, so a later swap still replaces it."""
     if not isinstance(entries, list):
         return
-    lst = _notes.get()
-    if lst is None:
-        lst = []
-        _notes.set(lst)
-    for entry in map(str, entries):
-        if entry not in lst and len(lst) < _MAX_NOTES:
+    lst = _bound()
+    for item in entries:
+        if isinstance(item, Held):
+            if not any(item is held for held in lst):
+                lst.append(item)
+            continue
+        entry, listed = str(item), _flat(lst)
+        if entry not in listed and len(listed) < _MAX_NOTES:
             lst.append(entry)
+
+
+def hold(entries: list[str]) -> Held:
+    """List `entries` in this request as one `Held` group, which the answer's replacement
+    swaps."""
+    held = Held(entries)
+    _bound().append(held)
+    return held
 
 
 def on_response(body: Any) -> Any:
@@ -162,4 +204,15 @@ def on_response(body: Any) -> Any:
     return {k: v for k, v in body.items() if k != "degraded"} if "degraded" in body else body
 
 
-__all__ = ["begin", "current", "note", "on_response", "partial", "restore", "scoped", "unit"]
+__all__ = [
+    "Held",
+    "begin",
+    "current",
+    "hold",
+    "note",
+    "on_response",
+    "partial",
+    "restore",
+    "scoped",
+    "unit",
+]

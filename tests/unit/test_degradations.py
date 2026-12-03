@@ -53,6 +53,30 @@ def test_a_repeated_note_is_listed_once_and_the_cap_counts_distinct_notes():
     assert D.current()[-1] == "p: e6"
 
 
+def test_a_held_group_is_listed_until_its_swap_and_another_holder_keeps_its_copy():
+    D.begin()
+    D.partial("memory", "first")
+    held = D.hold(["rerank: input_order_kept (TimeoutError)", "knowledge: spans_unnarrowed"])
+    other = D.hold(["rerank: input_order_kept (TimeoutError)"])
+    with D.unit():
+        inner = D.hold(["llm: fallback_model_answered"])
+        assert D.current() == ["llm: fallback_model_answered"]
+    assert D.current() == [
+        "memory: first",
+        "rerank: input_order_kept (TimeoutError)",
+        "knowledge: spans_unnarrowed",
+        "llm: fallback_model_answered",
+    ]
+    held.swap([])
+    inner.swap([])  # still swappable once its unit has ended
+    assert D.current() == ["memory: first", "rerank: input_order_kept (TimeoutError)"]
+    other.swap([])
+    D.partial("memory", "first")
+    assert D.current() == ["memory: first"]
+    held.swap([f"x: {i}" for i in range(10)])
+    assert len(D.current()) == D._MAX_NOTES
+
+
 def test_notes_feed_provider_health():
     D.note("classify", "caller_type_kept", "HTTP 502")
     st = provider_health.status()

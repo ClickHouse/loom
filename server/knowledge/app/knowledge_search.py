@@ -120,6 +120,8 @@ class CheckedSearch:
     _ordinary_dropped: int
     lost: bool = False
     ordinary_rerank_possible: bool = False
+    # The served render's notes; the ordinary fallback swaps in its own.
+    held: degradations.Held | None = None
     _failed: bool = dataclasses.field(default=False, init=False)
     _checking: asyncio.Lock = dataclasses.field(
         default_factory=asyncio.Lock, init=False, repr=False
@@ -145,10 +147,16 @@ class CheckedSearch:
             source_publication.discard(self.proofs)
             self.proofs, self.lost = None, True
             try:
-                self.output = await self._renderer.render(self._ordinary, self._ordinary_dropped)
+                self.output, noted = await _attempt(
+                    self._renderer.render(self._ordinary, self._ordinary_dropped)
+                )
             except BaseException:
                 self._failed = True
                 raise
+            if self.held is not None:
+                self.held.swap(noted)  # the discarded render's notes go with it
+            else:
+                degradations.restore(noted)
         return self.output
 
     async def ordinary(self) -> KnowledgeSearchOutput:
@@ -247,9 +255,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     renderer = _SearchRenderer(input, embedder, query_vec, endpoint, pool, skipped, plan.marked)
     lost = False
     try:
-        output = await renderer.render(results_per_ns, dropped.count, proofs)
+        output, noted = await _attempt(renderer.render(results_per_ns, dropped.count, proofs))
     except LostCorpus:
-        output = await renderer.render(ordinary, ordinary_dropped)
+        output, noted = await _attempt(renderer.render(ordinary, ordinary_dropped))
         proofs, lost = None, True
     return CheckedSearch(
         output,
@@ -259,7 +267,19 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         ordinary_dropped,
         lost=lost,
         ordinary_rerank_possible=bool(endpoint) and sum(len(hits) for _, hits in ordinary) > 1,
+        held=degradations.hold(noted),
     )
+
+
+async def _attempt(
+    render: Awaitable[KnowledgeSearchOutput],
+) -> tuple[KnowledgeSearchOutput, list[str]]:
+    """A render's answer and the notes it took. A render that raises, one that lost a
+    mirrored document among them, takes its notes with it: a rerank or span fallback of
+    an answer not served must not be named."""
+    with degradations.scoped():
+        output = await render
+        return output, degradations.current()
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.

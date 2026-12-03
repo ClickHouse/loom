@@ -158,9 +158,10 @@ async def _repo_docs_scope(mp: pytest.MonkeyPatch) -> Any:
 
 async def _repo_docs_search(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import repo_docs
+    from server.knowledge.app.source_access import ReadPlan
 
     past = SimpleNamespace(extra=object(), extra_deadline=-1.0)  # its budget already spent
-    return await repo_docs.search_repo_docs(past, None)  # type: ignore[arg-type]
+    return await repo_docs.search_repo_docs(past, ReadPlan("o"))  # type: ignore[arg-type]
 
 
 async def _repo_docs_listing(mp: pytest.MonkeyPatch) -> Any:
@@ -737,3 +738,38 @@ async def test_a_refused_connection_is_an_answer_not_a_fallback(
     degradations.begin()
     assert await ca.available(account) is False  # type: ignore[arg-type]
     assert degradations.current() == []
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), RuntimeError("store down")])
+async def test_a_mirror_reading_docs_leg_names_no_timeout(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    """Under a plan that reads mirrors, the docs search and listing run their candidate
+    checks inside the bound, so a timeout names nothing; any other failure is named."""
+    from server.code.app import repo_scope
+    from server.knowledge.app import document_reads, knowledge_search, repo_docs, source_access
+    from server.knowledge.app.source_access import ReadPlan
+
+    async def _fail(*_a: Any, **_k: Any) -> Any:
+        raise failure
+
+    async def _docs(_org: str, _ns: str) -> str:
+        return "docs"
+
+    async def _marked(org: str, _namespaces: list[str]) -> ReadPlan:
+        return ReadPlan(org, marked=True)
+
+    async def _request(_input: Any) -> Any:
+        return SimpleNamespace(namespaces=("docs",))
+
+    monkeypatch.setattr(knowledge_search, "run_checked_search", _fail)
+    monkeypatch.setattr(repo_scope, "readable_repo_namespace", _docs)
+    monkeypatch.setattr(document_reads, "resolve_list", _request)
+    monkeypatch.setattr(source_access, "prepare", _marked)
+    monkeypatch.setattr(document_reads, "run_checked_list", _fail)
+    request = SimpleNamespace(extra=object(), extra_deadline=float("inf"))
+    degradations.begin()
+    assert await repo_docs.search_repo_docs(request, ReadPlan("o", marked=True)) is None  # type: ignore[arg-type]
+    assert (await repo_docs.list_repo_docs("o", "code")).docs == []
+    named = [] if isinstance(failure, TimeoutError) else ["repo_docs_dropped", "repo_docs_unlisted"]
+    assert degradations.current() == [f"knowledge: {effect}" for effect in named]

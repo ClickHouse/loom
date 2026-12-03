@@ -122,7 +122,7 @@ async def test_unconditional_read_failure_has_one_public_marker(world, stage):
         degradations.begin()
         plan = await app.prepare("acme", ["docs"])
         assert await plan.check(candidates, chunks=True) == []
-        assert plan.marked and plan.unread and world["bag"].mirror_unread
+        assert plan.marked and plan.unread and world["bag"].mirror_marked
         answers.append(degradations.current())
     assert answers == [["knowledge: mirror_unread"]] * 2
 
@@ -203,7 +203,7 @@ async def test_candidate_failure_discards_prior_results_without_read_marker(
         world["doc"]["access_json"] = to_json(AccessList(owner="alias@example.com"))
     world[stage].side_effect = RuntimeError("private candidate error")
     assert await plan.check([candidate()], chunks=True) == []
-    assert plan.failed and not plan.unread and not world["bag"].mirror_unread
+    assert plan.failed and not plan.unread
     assert await plan.check([candidate()], chunks=True) == []
 
 
@@ -427,7 +427,7 @@ async def test_content_is_discarded_if_access_changes_during_hydration(world, mo
     assert await source_search.hydrate(plan, {"semantic": [retained]}, model="fake") == {
         "semantic": []
     }
-    assert not plan.failed and not plan.unread and not world["bag"].mirror_unread
+    assert not plan.failed and not plan.unread
 
 
 @pytest.mark.parametrize(
@@ -447,7 +447,7 @@ async def test_each_batch_refreshes_current_source_and_reader_evidence(world, ch
     else:
         world["reader"].return_value = ReaderIdentity("lee", frozenset(), frozenset())
     assert await plan.check([candidate()], chunks=True) == []
-    assert not plan.failed and not plan.unread and not world["bag"].mirror_unread
+    assert not plan.failed and not plan.unread
 
 
 @pytest.mark.parametrize("stage", ["sources", "mirrors", "listings", "reader"])
@@ -456,7 +456,7 @@ async def test_scope_refresh_failures_are_conditional_without_unread(world, stag
     assert await plan.check([candidate()], chunks=True)
     world[stage].side_effect = RuntimeError("private refresh failure")
     assert await plan.check([candidate()], chunks=True) == []
-    assert plan.failed and not plan.unread and not world["bag"].mirror_unread
+    assert plan.failed and not plan.unread
 
 
 async def test_refresh_never_adds_new_source_legs_or_rebinds_initial_sources(world):

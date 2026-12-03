@@ -216,6 +216,15 @@ async def resolve_repo_search(
     return RepoSearchRequest(base, extra, repo_namespace, deadline)
 
 
+def _note_dropped(effect: str, e: BaseException, *, marked: bool) -> None:
+    """Name a dropped additive leg, except a timeout under a plan that reads mirrors: the
+    leg's mirror candidate checks run inside its bound, and how long they take depends on
+    documents the caller may not see, of which `degraded` says nothing
+    (docs/architecture/document-sources.md). The leg is dropped either way."""
+    if not (marked and isinstance(e, TimeoutError)):
+        degradations.partial("knowledge", effect)
+
+
 async def search_repo_docs(request: RepoSearchRequest, plan: ReadPlan) -> CheckedSearch | None:
     """Run the resolved additive leg within its remaining scope-and-search budget."""
     from server.knowledge.app.knowledge_search import run_checked_search
@@ -227,8 +236,8 @@ async def search_repo_docs(request: RepoSearchRequest, plan: ReadPlan) -> Checke
             raise TimeoutError()
         async with asyncio.timeout_at(request.extra_deadline):
             return await run_checked_search(request.extra, plan)
-    except Exception:  # noqa: BLE001 — a failed additive search cannot expose private details
-        degradations.partial("knowledge", "repo_docs_dropped")
+    except Exception as e:  # noqa: BLE001 — a failed additive search cannot expose private details
+        _note_dropped("repo_docs_dropped", e, marked=plan.marked)
         log.info("repo docs search did not answer")
         return None
 
@@ -332,6 +341,7 @@ async def list_repo_docs(
     ns = await readable_repo_namespace(org, code_namespace)
     if not ns:
         return RepoListing("", [])
+    marked = False
     try:
         from server.knowledge.app.document_reads import resolve_list, run_checked_list
         from server.knowledge.app.source_access import prepare
@@ -347,6 +357,7 @@ async def list_repo_docs(
                 )
             )
             plan = await prepare(org, list(request.namespaces))
+            marked = plan.marked
             if not plan.marked:
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None and hit[0] > time.monotonic():
@@ -356,8 +367,8 @@ async def list_repo_docs(
         # Check retained deadlines after the timeout context has finished its cleanup.
         if checked.proofs is not None and not checked.proofs.fresh():
             await checked.ordinary()
-    except Exception:  # noqa: BLE001 — a failed additive listing cannot expose private details
-        degradations.partial("knowledge", "repo_docs_unlisted")
+    except Exception as e:  # noqa: BLE001 — a failed additive listing cannot expose private details
+        _note_dropped("repo_docs_unlisted", e, marked=marked)
         log.info("repo docs listing did not answer")
         return RepoListing(ns, [])
     docs = [

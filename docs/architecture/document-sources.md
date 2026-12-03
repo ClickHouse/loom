@@ -928,10 +928,10 @@ inputs alone expose no mirrored document.
 A request keeps a monotonic mirror mark in its existing work bag, shared with child
 legs. An unbound direct helper serves no mirrored content. Active registrations, mirror
 bindings and listing starts are read in sequence before candidate permissions. A failed
-unconditional read marks `mirror_unread`; a failed candidate read invalidates the whole
-mirror plan without that marker. Checked adapters cover search, get, outline, download
-and listing. Other readers, marked-request sinks and session protections remain
-prerequisites to enabling mirrored sources.
+unconditional read names `knowledge: mirror_unread` in the answer's `degraded`; a failed
+candidate read invalidates the whole mirror plan without that marker. Checked adapters
+cover search, get, outline, download and listing. Other readers, marked-request sinks
+and session protections remain prerequisites to enabling mirrored sources.
 
 `documents.access_keys` and its bloom index select coarse candidates under the
 ClickHouse authority. Owner and group buckets retain candidates needing identity
@@ -992,21 +992,23 @@ nobody. A leg whose per-request reads (the statements it issues whatever matched
 reader's canonical subject and verified emails among them) fail shows no mirrored
 document and lists `knowledge: mirror_unread` in the answer's `degraded`; a read it
 issues only for candidates (the lists, the members rows, the heads) that fails drops
-every mirrored result without the marker, so the marker says nothing about what
-matched. Each leg reads
-the registry row and the listing row first and then the members rows and the lists,
-under `sequential_reads()`, so a lagging replica cannot pair a fresh listing row with an
-older list. It computes the addresses the reader may see before its `LIMIT`, so a page
-is never cut short by the check, and caches no admitted set. No score depends on a
-document the reader may not see: a mirror's chunks add nothing to any corpus statistic
-(the lexical leg's document counts, lengths and term frequencies), and a mirror leg
-scores its lexical hits with fixed corpus constants, which depend on no document, so a
-namespace fed only by mirrored sources still ranks by both legs. Under the Postgres
-authority each leg judges the addresses it is about to answer by their heads, so a
-narrowing or a retirement committed and not yet published already applies, and a missing
-head drops the address; a leg that cannot read the heads shows no mirrored document. The
-implementing pull request measures the leg on a mirror of a million documents under both
-storage authorities and puts the figures here.
+every mirrored result without the marker, so the marker says nothing about what matched.
+For the same reason a repository-docs search or listing that passes
+`knowledge_repo_docs_timeout_s` under a plan that reads mirrors is dropped without
+`knowledge: repo_docs_dropped` or `repo_docs_unlisted`: its candidate checks run inside
+that bound. Each leg reads the registry row and the listing row first and then the
+members rows and the lists, under `sequential_reads()`, so a lagging replica cannot pair
+a fresh listing row with an older list. It computes the addresses the reader may see
+before its `LIMIT`, so a page is never cut short by the check, and caches no admitted
+set. No score depends on a document the reader may not see: a mirror's chunks add
+nothing to any corpus statistic (the lexical leg's document counts, lengths and term
+frequencies), and a mirror leg scores its lexical hits with fixed corpus constants,
+which depend on no document, so a namespace fed only by mirrored sources still ranks by
+both legs. Under the Postgres authority each leg judges the addresses it is about to
+answer by their heads, so a narrowing or a retirement committed and not yet published
+already applies, and a missing head drops the address; a leg that cannot read the heads
+shows no mirrored document. The implementing pull request measures the leg on a mirror
+of a million documents under both storage authorities and puts the figures here.
 
 ### Every complete listing reads the lists again
 

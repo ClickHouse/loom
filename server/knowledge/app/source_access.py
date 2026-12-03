@@ -304,7 +304,7 @@ async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         degradations.partial("knowledge", "mirror_unread")
         plan.marked = plan.unread = True
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
     return plan
 
 

@@ -206,7 +206,7 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
     """The evidence ladder, the oldest ledger row in the window, how long the ledger keeps
     this namespace's rows, and the reads that failed ("step: reason"). Read at each brief,
     not from the cached profile; the five reads run at once and stand alone: a failed one
-    leaves its rungs without a count."""
+    leaves its rungs without a count and is noted (`mentor.brief: <step>_unread`)."""
     if agent in ANONYMOUS_AGENTS:
         # No agent in particular: the ledger's `-` and `*` rows are everyone's unattributed
         # calls, not one agent's.
@@ -238,6 +238,7 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
             return await coro, ""
         except Exception as exc:  # noqa: BLE001 — a failed read leaves its rungs uncounted
             log.warning("mentor %s read failed: %s", step, exc)
+            degradations.partial("mentor.brief", f"{step}_unread", exc)
             return None, type(exc).__name__
 
     outcomes = await asyncio.gather(*(read(step, coro) for step, coro in reads))
@@ -278,7 +279,9 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
     )
     if profile is None:
         # The mentor is off (TTL 0) or the read failed and is remembered:
-        # an honest empty brief, not an error.
+        # an honest empty brief, not an error. Only the failure is a fallback.
+        if int(settings.mentor_ttl_seconds) > 0:
+            degradations.partial("mentor.brief", "profile_unread")
         return MentorBriefOutput(
             org=inp.org,
             namespace=inp.namespace,

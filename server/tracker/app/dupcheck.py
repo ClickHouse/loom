@@ -70,36 +70,44 @@ async def prepare_duplicate_check(input: TrackerDuplicateCheckInput) -> Duplicat
     from server.tracker.app.dupcheck_fanout import readable_tracker_namespaces
     from server.tracker.domain.namespaces import tracker_namespace
 
-    input = common._with_default_org(input)
-    requested = list(input.namespaces or [])
     # A registry read may discover more bindings; resolve before remembering an answer.
-    cache = not registry_unread()
-    explicit = tracker_namespace(input.org, input.namespace) is not None and not requested
-    linked = [] if explicit else await common.linked_trackers(input.org, input.namespace)
-    code_ns = "" if explicit or tracker_namespace(input.org, input.namespace) else input.namespace
-    input = await common._bound_input(input)
-    if (
-        not str(input.title or "").strip()
-        and not str(input.body or "").strip()
-        and int(input.issue_number or 0) <= 0
-    ):
-        raise ValidationError("title, body or issue_number is required")
-    if explicit:
-        targets = [input.namespace]
-    else:
-        bound = input.namespace if tracker_namespace(input.org, input.namespace) is not None else ""
-        # An unbound repository must not receive clearance from an unrelated tracker.
-        targets = (
-            await readable_tracker_namespaces(
-                input.org,
-                bound,
-                requested,
-                int(settings.tracker_dupcheck_fanout_namespaces),
-                linked=linked,
-            )
-            if bound or linked or requested
-            else []
+    registry_read = not registry_unread()
+    with degradations.unit():
+        input = common._with_default_org(input)
+        requested = list(input.namespaces or [])
+        explicit = tracker_namespace(input.org, input.namespace) is not None and not requested
+        linked = [] if explicit else await common.linked_trackers(input.org, input.namespace)
+        code_ns = (
+            "" if explicit or tracker_namespace(input.org, input.namespace) else input.namespace
         )
+        input = await common._bound_input(input)
+        if (
+            not str(input.title or "").strip()
+            and not str(input.body or "").strip()
+            and int(input.issue_number or 0) <= 0
+        ):
+            raise ValidationError("title, body or issue_number is required")
+        if explicit:
+            targets = [input.namespace]
+        else:
+            bound = (
+                input.namespace if tracker_namespace(input.org, input.namespace) is not None else ""
+            )
+            # An unbound repository must not receive clearance from an unrelated tracker.
+            targets = (
+                await readable_tracker_namespaces(
+                    input.org,
+                    bound,
+                    requested,
+                    int(settings.tracker_dupcheck_fanout_namespaces),
+                    linked=linked,
+                )
+                if bound or linked or requested
+                else []
+            )
+        # A target a gate could not verify, or an unread binding, is noted: the answer
+        # may lack a tracker, so it is not remembered.
+        cache = registry_read and not degradations.current()
     return DuplicateCheckPlan(input, tuple(targets), code_ns, explicit, cache)
 
 

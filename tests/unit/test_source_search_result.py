@@ -124,3 +124,57 @@ async def test_each_span_embedding_is_guarded_and_proof_loss_is_not_swallowed(
         with pytest.raises(LostCorpus):
             await app._narrow_spans(embedder, [1.0], [hit], proofs=proofs)
         assert not hit.span and state["calls"] == (0 if lost == "before" else 1)
+
+
+def _rerank_fails_then(monkeypatch, *checks):
+    """A marked search over two mirrored hits whose rerank times out, its proof checks
+    answering `checks` in turn; the ordinary pass holds one hit, so it is not reranked."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import source_access, source_search_passes
+    from server.observability import degradations
+
+    async def rerank(_endpoint, _query, hits, _top):
+        degradations.partial("rerank", "input_order_kept", TimeoutError())
+        return hits, False
+
+    proofs = SimpleNamespace(mirrored=True, check=AsyncMock(side_effect=list(checks)))
+    mirrored = [("team", [ChunkHit("team", f"gdrive:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
+    ordinary = [("team", [ChunkHit("team", "ordinary:one", 0, "Ordinary", [], 0.1, score=0.9)])]
+    embedder = SimpleNamespace(model_name="fake", embed=AsyncMock(return_value=[1.0]))
+    monkeypatch.setattr(
+        source_search_passes, "SearchPasses", lambda _plan: SimpleNamespace(proofs=proofs)
+    )
+    monkeypatch.setattr(app, "get_embedder", lambda: embedder)
+    monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: "rerank")
+    monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
+    monkeypatch.setattr(app, "_search_marked", AsyncMock(return_value=(mirrored, ordinary, 0)))
+    monkeypatch.setattr(app, "_rerank", rerank)
+    monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
+    degradations.begin()
+    request = app.SearchRequest(
+        KnowledgeSearchInput(org="acme", namespace="team", query="q"), ("team",), ()
+    )
+    return app.run_checked_search(request, source_access.ReadPlan("acme", marked=True))
+
+
+async def test_a_render_that_lost_a_document_takes_its_rerank_note_with_it(monkeypatch):
+    """The rerank timed out, then the proof check lost a mirrored document: the ordinary
+    render is served, and names no rerank it never ran."""
+    from server.observability import degradations
+
+    result = await _rerank_fails_then(monkeypatch, None, LostCorpus())
+    assert result.lost
+    assert [h.source_uri for h in result.output.results] == ["ordinary:one"]
+    assert degradations.current() == []
+
+
+async def test_a_later_fallback_replaces_the_served_renders_notes(monkeypatch):
+    """A render served with its rerank note, then renewed after the document was lost:
+    the ordinary fallback's notes replace it."""
+    from server.observability import degradations
+
+    result = await _rerank_fails_then(monkeypatch, None, None, None, LostCorpus())
+    assert degradations.current() == ["rerank: input_order_kept (TimeoutError)"]
+    output = await result.current()
+    assert [h.source_uri for h in output.results] == ["ordinary:one"]
+    assert degradations.current() == []

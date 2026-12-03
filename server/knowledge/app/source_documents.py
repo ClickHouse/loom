@@ -45,7 +45,7 @@ async def _discover(plan: ReadPlan, pairs: list[tuple[str, str]]) -> list[dict[s
         except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
             degradations.partial("knowledge", "mirror_unread")
             plan.failed = plan.unread = True
-            request_work.mark_mirrored(unread=True)
+            request_work.mark_mirrored()
     return out
 
 

@@ -356,6 +356,7 @@ async def _literal_leg(
     literals: list[str],
     *,
     seconds: float,
+    work: dict[str, int],
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -365,7 +366,9 @@ async def _literal_leg(
     paths whatever the query asks for: a test that asserts on a message id is not where
     it is emitted. One read through the n-gram index that no key bounds, so the leg
     waits `seconds` for it and ClickHouse stops it after as long: the literals of a
-    read that runs longer name nothing. That is an answer, not a fault of the store."""
+    read that runs longer name nothing. That is an answer, not a fault of the store, so it
+    is not noted; a slow store can cut a rare literal's read too, so the run counts it
+    (`literal_read_cut`) and is not memoised."""
     if not literals:
         return []
     try:
@@ -386,6 +389,7 @@ async def _literal_leg(
         if not bound.expired():
             raise
         logger.info("code.search literal lookup stopped at its bound of %g s", seconds)
+        work["literal_read_cut"] = 1
         return []
     return literal_definitions(literals, rows)
 
@@ -480,6 +484,7 @@ async def _definition_leg(
                     model,
                     literals,
                     seconds=_literal_seconds(leg_ms),
+                    work=work,
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
