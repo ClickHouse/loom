@@ -181,9 +181,9 @@ async def test_a_callers_spellings_that_could_not_be_read_refuse_with_a_503(env,
 
 async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monkeypatch) -> None:
     """A subject is one principal in any case. A label posted under a token for
-    `Alice@Example.test` is stamped lower-cased, and a token for `alice@example.test`
+    `Alice@Example.test` is stamped case-folded, and a token for `alice@example.test`
     retracts it: its spellings, the directory's login handle among them, are matched
-    lower-cased."""
+    case-folded."""
     from server.auth import aliases
     from server.memory.app.provenance import label_actor
     from server.tasks.app import run as h
@@ -200,6 +200,31 @@ async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monke
         actors = await h._caller_actors("o")
     assert posted == "human:alice@example.test"
     assert actors == ["human:alice@example.test", "human:alice"]
+
+
+async def test_the_callers_directory_read_takes_the_tokens_own_spelling(monkeypatch) -> None:
+    """The directory matches a subject under ClickHouse's ASCII `lower()`, so a stored
+    `Ömer@x.test` is reached by the token's `Ömer@x.test` and missed by its case-folded
+    `ömer@x.test`. The caller's principals take the login handle the token's own spelling
+    ties to it."""
+    from server.auth import aliases
+    from server.tasks.app import run as h
+    from tests.unit.principals import acting_as, principal
+
+    stored = {"owner_email": "omer", "contact_email": "Ömer@x.test"}
+
+    def ascii_lower(s: str) -> str:
+        return "".join(c.lower() if c.isascii() else c for c in s)
+
+    async def directory(org, subject, ch, *, verified=True):
+        spellings = {ascii_lower(stored["owner_email"]), ascii_lower(stored["contact_email"])}
+        return [stored] if ascii_lower(subject) in spellings else []
+
+    monkeypatch.setattr(aliases, "_rows", directory)
+    person = {"org": "o", "namespaces": ("n",), "service_account": False}
+    with acting_as(principal("writer", subject="Ömer@x.test", **person)):
+        actors = await h._caller_actors("o")
+    assert actors == ["human:ömer@x.test", "human:omer"]
 
 
 @pytest.mark.parametrize(

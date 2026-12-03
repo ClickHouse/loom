@@ -520,6 +520,48 @@ async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) ->
     assert await _totals(kept) == totals
 
 
+async def test_a_user_erasure_reaches_a_label_a_trusted_caller_posted_for_the_user(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trusted caller acting for a person (`X-Loom-On-Behalf-Of`) keeps the bearer's
+    kind, so its label carries `process:<the person's spelling>`. The census counts it
+    under the user, the namespace read finds it, the scrub reaches it, and the census then
+    counts none; a service account's own label stays."""
+    from server.erasure.store import census
+
+    usage = next(s for s in census._CENSUS if s.table == "loom.memory_usage_events")
+    monkeypatch.setattr(census, "_CENSUS", (usage,))
+
+    async def no_copies(*args: Any, **kwargs: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(census, "copy_residue", no_copies)
+    await _labels(
+        kept,
+        (M1, "used", 1, "r7", "process:alice@example.com", "2026-01-05 10:00:00"),
+        (M2, "used", 1, "r8", "process:sa:review-bot", "2026-01-05 10:00:00"),
+    )
+    spellings = ["alice@example.com"]
+
+    async def residue() -> int:
+        counts = await census.table_residue(
+            "o", "user_id", "alice@example.com", ch=kept, spellings=spellings
+        )
+        return counts["loom.memory_usage_events"]
+
+    assert await residue() == 1
+    assert await steps_ledgers.usage_label_namespaces("o", spellings, ch=kept) == ["n"]
+    assert await steps_ledgers.scrub_usage_labels_by_user("o", spellings, ["n"], ch=kept) == 1
+    assert await residue() == 0
+    rows = await kept.query_all(
+        "SELECT run_id, actor FROM loom.memory_usage_events ORDER BY memory_id"
+    )
+    assert [(r["run_id"], r["actor"]) for r in rows] == [
+        ("<erased>", "<erased>"),
+        ("r8", "process:sa:review-bot"),
+    ]
+
+
 async def test_the_user_steps_label_read_is_served_by_the_actor_index(kept: KeptCH) -> None:
     """The user step's reads match a label's principal exactly, so `actor_bloom_idx`
     skips the granules that hold none of the user's labels."""

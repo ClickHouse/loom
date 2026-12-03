@@ -239,7 +239,9 @@ flowchart TD
   agent's label, the run id and the principal that posted it. A namespace erasure deletes
   the namespace's events. A user erasure keeps the counts, which the usage totals already
   summed, and sets the principal and the run id to `<erased>` on the labels the user
-  posted, as a person or as an end user, under any of the user's spellings. Each step
+  posted, as a person (`human:<spelling>`), as an end user (`human:user:<id>`) or through
+  a trusted caller acting for them (`process:<spelling>`), under any of the user's
+  spellings, case-folded: names equal under case folding are one principal. Each step
   first takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
   namespace it rewrites (for a user, each namespace holding one of their labels, read with
   sequential consistency) and renews it until its mutation has settled. A retraction holds

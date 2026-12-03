@@ -137,9 +137,15 @@ last write, so the decay a boost fades by does not restart.
   narrows it.
 - The caller's own labels are those posted under any spelling of its principal: the
   token's subject and each spelling the directory ties to it (the login handle and the
-  verified email), in any case, since a label stamps its principal case-folded. When the
-  server cannot read those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the
-  caller's spellings could not be read; retry", writes nothing, and is safe to resend.
+  verified email), in any case, since a label stamps its principal case-folded. Names
+  equal under Unicode case folding (`straße@x.de` and `strasse@x.de`) are one principal,
+  and their labels are retracted and erased together. The principal keeps the token's
+  kind: a person's own token reaches the labels it posted (`human:<spelling>`), and a
+  trusted caller acting for the person (`X-Loom-On-Behalf-Of`) the ones posted through it
+  (`process:<spelling>`). A user erasure reaches both, and the labels an end user posted
+  (`human:user:<id>`). When the server cannot read those spellings, the call answers
+  `503 BACKEND_UNAVAILABLE` with "the caller's spellings could not be read; retry",
+  writes nothing, and is safe to resend.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.
