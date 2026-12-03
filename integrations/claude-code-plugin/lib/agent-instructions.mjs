@@ -13,7 +13,7 @@
 // when the prompt hook brings one, that results need checking).
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { planeEnabled, pluginMode, promptPointersSetting, realPath } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
@@ -219,13 +219,14 @@ function imports(file, target, spelling) {
  *  checkout. From a file above the checkout it follows an import line under
  *  another letter case the file system ignores, but none through a linked
  *  home folder, external imports approved or not. From the root's
- *  CLAUDE.local.md it follows an import through a symbolic link inside the
- *  checkout, as from the checkout's CLAUDE.md (all checked on Claude Code
- *  2.1.335 on macOS). Setup counts no other import through a link. */
+ *  CLAUDE.local.md it follows an import of a path inside the checkout
+ *  through a symbolic link there or under another letter case (all checked
+ *  on Claude Code 2.1.335 on macOS). Setup counts no other import through a
+ *  link. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const local = join(root, "CLAUDE.local.md");
-  const inside = (p) => (p.startsWith(root + sep) ? realPath(p) : diskCase(p));
+  const localSpelling = (p) => (p.startsWith(root + sep) ? realPath(p) : diskCase(p));
   const files = [local];
   let dir = root;
   while (dir !== dirname(dir)) {
@@ -234,7 +235,7 @@ function agentsUnreadFor(root, agents) {
   }
   const user = clientFile();
   const own = files.filter((file) => hasText(file) && file !== user); // the spelling as written
-  return own.some((file) => imports(file, agents, file === local ? inside : diskCase)) ? undefined : own[0];
+  return own.some((file) => imports(file, agents, file === local ? localSpelling : diskCase)) ? undefined : own[0];
 }
 
 /** The file the block belongs in, the same one on every machine: no file
@@ -287,7 +288,9 @@ function missingImport(root, client) {
   const because = agentsUnreadFor(root, agents);
   if (!because) return undefined;
   const user = clientFile();
-  return { importer: files[0], because, ...(realPath(because) === realPath(user) ? { spelled: user } : {}) };
+  // The same file under another spelling of its folder, not another file that links to it.
+  const own = basename(because) === basename(user) && realPath(dirname(because)) === realPath(dirname(user));
+  return { importer: files[0], because, ...(own ? { spelled: user } : {}) };
 }
 
 /** The install's mode as a script in the agent's shell knows it. Claude Code

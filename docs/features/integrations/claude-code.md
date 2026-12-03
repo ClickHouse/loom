@@ -321,13 +321,14 @@ absolute; not inside a fenced code block), Claude Code reads it and setup adds n
 more. From a file above the checkout, Claude Code also follows an import whose path differs
 only in letter case where the file system ignores it, but none through a linked home
 folder, whether or not you approved imports from outside the checkout. From the root's
-`CLAUDE.local.md` it follows an import through a symbolic link inside the checkout (all
-checked on Claude Code 2.1.335 on macOS only). Setup counts no other import through a
-symbolic link. Where no file of yours imports `AGENTS.md`, setup adds the line `@AGENTS.md`
-to the `CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md`
-that held only the block becomes that one line. Your sessions then read the repository's
-`AGENTS.md`, which they did not before. Every machine reads the two files, with or without
-a file of its own above the checkout, so commit them together.
+`CLAUDE.local.md` it follows an import of a path inside the checkout through a symbolic
+link there or under another letter case (all checked on Claude Code 2.1.335 on macOS only).
+Setup counts no other import through a symbolic link. Where no file of yours imports
+`AGENTS.md`, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates
+the file where there is none, and a `CLAUDE.md` that held only the block becomes that one
+line. Your sessions then read the repository's `AGENTS.md`, which they did not before.
+Every machine reads the two files, with or without a file of its own above the checkout, so
+commit them together.
 
 Where a teammate's setup wrote the block into `AGENTS.md` and your machine has such a file,
 the session-start line and `/loom:loom-status` say that the block is not read and name the

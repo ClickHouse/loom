@@ -949,6 +949,23 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
     elsewhere.stderr,
   );
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
+  // A CLAUDE.md above the checkout that links to the client's own is a file above the checkout under any spelling
+  // of HOME: the line names it alone.
+  fs.rmSync(claude);
+  const linked = path.join(home, "CLAUDE.md");
+  try {
+    fs.symlinkSync(mine, linked);
+  } catch {
+    return; // Windows without the right to make a link to a file
+  }
+  fs.writeFileSync(agents, RULES);
+  const above = setup(root, [], { LOOM_MODE: "code" }, home);
+  assert.equal(
+    above.stdout,
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${linked} holds text; the block is in ${agents}\n`,
+    above.stderr,
+  );
 });
 
 test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by its letter case", () => {
@@ -1237,7 +1254,7 @@ test("the status check warns about a checkout without the current block and pass
 
 test("a root CLAUDE.local.md that imports AGENTS.md through a symbolic link inside the checkout leaves it read", () => {
   // Claude Code 2.1.335 on macOS reads `.claude/AGENTS.md` through `@config/AGENTS.md` there, `config` a link to
-  // `.claude`, and no AGENTS.md beside a CLAUDE.local.md without that line.
+  // `.claude`, and through `@.claude/agents.md`, and no AGENTS.md beside a CLAUDE.local.md without such a line.
   const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const [agents, local] = [path.join(root, ".claude", "AGENTS.md"), path.join(root, "CLAUDE.local.md")];
@@ -1250,6 +1267,10 @@ test("a root CLAUDE.local.md that imports AGENTS.md through a symbolic link insi
   assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "current", client: "claude-code" });
   assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file: agents, action: "unchanged" });
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
+  // Another letter case reads the file only where the file system ignores letter case.
+  fs.writeFileSync(local, "Mine.\n@.claude/agents.md\n");
+  const folds = fs.existsSync(path.join(root, ".claude", "agents.md"));
+  assert.equal(instructionStatus(root, "claude-code").state, folds ? "current" : "unread");
 });
 
 test("the repository's own import picks the block's file by its spelling, on every file system", () => {
