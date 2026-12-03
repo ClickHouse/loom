@@ -12,6 +12,7 @@ from typing import Any
 
 from server.code.app.index.review_brief import (
     EMPTY,
+    FAILED,
     IMPACT_SEED_FILES,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -695,9 +696,9 @@ async def build_for_merge(
         if store and changed_paths and not diff:
             logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
             payload["stored"] = False
-        elif store and degradations.current():
-            # A read it ran fell back: the stored copy would be served later without its
-            # `degraded`.
+        elif store and (degradations.current() or (provenance or {}).get("tracker") == FAILED):
+            # A read it ran, or the caller's tracker read, fell back: the stored copy would
+            # be served later without its `degraded`.
             logger.info("review_brief: PR %s served unstored, a read fell back", pr_number)
             payload["stored"] = False
         elif store:

@@ -62,6 +62,31 @@ async def test_a_read_on_a_host_still_cloning_names_the_entry(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_read_whose_clone_failed_names_it_and_one_still_cloning_does_not(
+    monkeypatch, tmp_path
+) -> None:
+    from server.observability import degradations
+
+    fail = asyncio.Event()
+
+    async def _failed(cfg: Any) -> str:
+        await fail.wait()
+        return "git clone failed (exit 128)"
+
+    monkeypatch.setattr(bootstrap, "clone_and_pin", _failed)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg) == ("", "no_git_mirror: cloning o/code-r")
+        assert degradations.current() == []
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("clone", cfg.git_dir)][0]
+    with degradations.unit():
+        _, gap = await mirrors.history_dir(cfg)
+        assert gap.startswith("no_git_mirror: o/code-r: clone failed (git clone failed")
+        assert degradations.current() == ["git_mirror: clone_failed (git clone failed (exit 128))"]
+
+
+@pytest.mark.asyncio
 async def test_without_the_sandbox_a_read_clones_a_self_registered_mirror_only_with_the_git_waiver(
     monkeypatch, tmp_path
 ) -> None:

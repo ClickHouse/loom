@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.code.app.index.review_brief import FAILED, NOT_BOUND, RESTRICTED, SERVED
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -174,8 +175,9 @@ async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[st
     a fact on the record, never a failed brief."""
     try:
         tracker_status, tracker_row = await tracker_pr_facts(org, ns, int(facts["pr_number"]))
-    except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers
+    except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers, unstored
         logger.info("review_brief: qa facts for PR %s failed: %s", facts.get("pr_number"), e)
+        degradations.partial("code.review_brief", "reviewers_unread", e)
         tracker_status, tracker_row = FAILED, {}
     title_from = "tracker" if tracker_row.get("title") else "mirror"
     if title_from == "tracker":

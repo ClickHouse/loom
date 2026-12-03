@@ -48,6 +48,7 @@ from server.code.store import index as code_store
 from server.core import readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
+from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
@@ -130,6 +131,7 @@ async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, s
         return cfg.git_dir, ""
     state, reason = job_state(cfg.git_dir)
     if state == "failed":
+        degradations.partial("git_mirror", "clone_failed", reason)
         return "", f"no_git_mirror: {cfg.label}: clone failed ({reason}); retried each minute"
     return "", f"no_git_mirror: cloning {cfg.label}"
 

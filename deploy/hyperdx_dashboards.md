@@ -433,7 +433,7 @@ and use a time-series tile if you need rate. For a windowed count prefer the
 `increase` aggregation in a builder tile, which is reset-aware, over hand-rolled
 `max - min`.
 
-Outcome is a five-value enum set in `memory/app/handlers._count_write`:
+Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 
 | Outcome               | Means                                                                                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

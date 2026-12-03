@@ -29,6 +29,7 @@ import re
 from typing import Any
 
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -255,8 +256,9 @@ def render(
 async def _safe(coro: Any, default: Any) -> Any:
     try:
         return await coro
-    except Exception:  # a failed section takes its default; the pack still serves
+    except Exception as e:
         logger.info("task pack section failed", exc_info=True)
+        degradations.partial("code_index", "task_pack_section_dropped", e)
         return default
 
 

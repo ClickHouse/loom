@@ -1008,25 +1008,18 @@ async def _coverage_cached(
         # names it
         degradations.partial("code_index", "coverage_gaps_unread", hit[4])
         return hit[2], hit[3]
-    refresh = getattr(repo, "refresh_coverage", None)
     failure = ""
     if published is not None:
         cov, gap_counts = published
-    elif refresh is not None:
-        cov, gap_counts = await refresh(org, ns, fingerprint=fp)
-    else:  # a repository without the publisher (test fakes): compute
-        cov = await repo.coverage(org, ns)
-        try:
-            gap_counts = await repo.coverage_gaps(org, ns)
-        except Exception as e:  # noqa: BLE001 — coverage must not fail on the gap queries
+    else:
+        cov, gap_counts, failed = await repo.refresh_coverage(org, ns, fingerprint=fp)
+        if failed is not None:
             from server.core.errors import caller_text
 
-            logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, e)
-            gap_counts, failure = None, caller_text(e)
-    if gap_counts is None:
-        # The gap queries failed here, or in `refresh_coverage` (which answers no kind): the
-        # page renders without its gaps row.
-        degradations.partial("code_index", "coverage_gaps_unread", failure)
+            logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, failed)
+            # the page renders without its gaps row
+            failure = caller_text(failed)
+            degradations.partial("code_index", "coverage_gaps_unread", failure)
     if len(_coverage_cache) > 256:
         _coverage_cache.clear()
     _coverage_cache[key] = (fp, now, cov, gap_counts, failure)

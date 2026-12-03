@@ -57,6 +57,12 @@ def test_rank_picks_the_turns_that_share_words_with_the_question() -> None:
     with degradations.unit():
         assert P.rank_pending_turns("cache cap", [{"queue_id": "x", "payload": "{not json"}]) == []
         assert degradations.current() == ["memory.ask: pending_batch_dropped (JSONDecodeError)"]
+    for payload in ('{"messages": "hi"}', "[1]"):
+        with degradations.unit():
+            assert P.rank_pending_turns("cache cap", [{"queue_id": "x", "payload": payload}]) == []
+            assert degradations.current() == [
+                "memory.ask: pending_batch_dropped (messages is not a list)"
+            ]
 
 
 def test_hits_carry_key_source_session_and_label() -> None:

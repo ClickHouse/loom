@@ -92,7 +92,7 @@ class StatusMixin(CodeRepoBase):
 
     async def refresh_coverage(
         self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
-    ) -> tuple[dict[str, Any], dict[str, int] | None]:
+    ) -> tuple[dict[str, Any], dict[str, int] | None, Exception | None]:
         """Compute `coverage` and `coverage_gaps` once
         and publish them as the shared `coverage` state row (value = JSON,
         detail = counts fingerprint), the way `refresh_table_counts` publishes
@@ -101,18 +101,19 @@ class StatusMixin(CodeRepoBase):
         open pays once for every process and colour. A cold computation reads
         about 1.2 GB and takes 4 s on a large repository; the row is a point
         read. A failed gap read publishes nothing, so every process computes
-        again rather than serving no gaps until the counts move, and the gap
-        counts answer None. `must_land`: a failed gap read or write raises, for
-        a caller that writes the counts only once this row has landed."""
+        again rather than serving no gaps until the counts move: the gap counts
+        answer None, with the failure third. `must_land`: a failed gap read or
+        write raises, for a caller that writes the counts only once this row has
+        landed."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         cov = await self.coverage(org, ns)
         try:
             gaps = await self.coverage_gaps(org, ns)
-        except Exception:  # the gap queries are additive; nothing is published
+        except Exception as e:  # the gap queries are additive; nothing is published
             if must_land:
                 raise
-            return cov, None
+            return cov, None, e
         try:
             await self.set_state(
                 org,
@@ -124,7 +125,7 @@ class StatusMixin(CodeRepoBase):
         except Exception:  # the answer stands without the row, unless it must land
             if must_land:
                 raise
-        return cov, gaps
+        return cov, gaps, None
 
     async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
         """Counts of what the index does not know (see CodeCoverageGaps).

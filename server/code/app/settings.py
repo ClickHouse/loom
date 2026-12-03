@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable
 from typing import Any, cast
 
 from server.code.api.models_conventions import CodeSettingFactsOutput
@@ -109,12 +110,6 @@ async def _control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]:
         return False, probe
 
 
-# The reads `handle_code_setting_facts` gathers, in order, and what each answers when it
-# fails.
-_READS = ("control", "declaration", "history", "randomization", "tests")
-_UNREAD: tuple[Any, ...] = ((False, ""), None, [], [], ([], 0))
-
-
 async def handle_code_setting_facts(input: Any) -> Any:
     require_code_intel()
     started = time.monotonic()
@@ -125,17 +120,22 @@ async def handle_code_setting_facts(input: Any) -> Any:
     if not sf.valid_name(name):
         return CodeSettingFactsOutput(name=name, verdict="not_a_setting", causes=["invalid_name"])
     with code_span("setting_facts.reads", seeds=1):
-        gathered = await asyncio.gather(
-            _control(repo, org, ns),
-            _declaration(repo, org, ns, name),
-            history_chunks(repo, org, ns),
-            repo.chunk_contains(org, ns, sf.RANDOMIZER_FILE, f'"{name}":', limit=4),
-            repo.grep_files(org, ns, name, path_prefix="tests/", limit=1),
-            return_exceptions=True,
-        )
+        # each read, and what it answers when it fails
+        reads: list[tuple[str, Awaitable[Any], Any]] = [
+            ("control", _control(repo, org, ns), (False, "")),
+            ("declaration", _declaration(repo, org, ns, name), None),
+            ("history", history_chunks(repo, org, ns), []),
+            (
+                "randomization",
+                repo.chunk_contains(org, ns, sf.RANDOMIZER_FILE, f'"{name}":', limit=4),
+                [],
+            ),
+            ("tests", repo.grep_files(org, ns, name, path_prefix="tests/", limit=1), ([], 0)),
+        ]
+        gathered = await asyncio.gather(*(r[1] for r in reads), return_exceptions=True)
     got: list[Any] = []
     unread: list[str] = []
-    for read, g, default in zip(_READS, gathered, _UNREAD, strict=True):
+    for (read, _, default), g in zip(reads, gathered, strict=True):
         if isinstance(g, BaseException):
             degradations.partial("code_index", f"setting_{read}_unread", g)
             logger.info("setting_facts: %s read failed (open): %s", read, g)

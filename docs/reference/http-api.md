@@ -321,8 +321,9 @@ error's kind only; the full text is in the server log.
   sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
   replay answers the `degraded` its first answer carried, on either transport.
 - An answer served from a fallback is not kept as a whole answer: `code.search` and
-  `code.ask` do not cache it, `code.map` does not keep its map, `memory.ask` stores no
-  precedent, and `code.review_brief` serves the brief unstored (`stored: false`). Each
+  `code.ask` do not cache it, `code.map` does not keep its map, the PR overlay that
+  `code.callers` and `code.impact` read is not kept, `memory.ask` stores no precedent,
+  and `code.review_brief` serves the brief unstored (`stored: false`). Each
   judges the entries its own reads recorded, so one the request recorded before it does
   not stop the cache.
 - Some caches keep a fallback with its entries and name them on each answer served from
@@ -341,6 +342,7 @@ error's kind only; the full text is in the server log.
   - `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S` and
     `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`: the pending-extraction count and
     namespace health;
+  - `LOOM_CODE_FORK_UPSTREAM_MISS_TTL_S`: a fork lookup of `code.repos` that failed;
   - 5 seconds: each of `ops.incidents`' ClickHouse sources.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context

@@ -231,7 +231,11 @@ async def test_preflight_consumes_the_same_execution_budget(trackers: AsyncMock)
     plan = await leg.prepare_tracker_search("retention", org="o")
     assert plan is not None
     expired = replace(plan, deadline=asyncio.get_running_loop().time() - 1)
-    assert await leg.tracker_leg("retention", plan=expired) is None
+    from server.observability import degradations
+
+    with degradations.unit():
+        assert await leg.tracker_leg("retention", plan=expired) is None
+        assert degradations.current() == ["loom_search: tracker_dropped (TimeoutError)"]
     trackers.assert_not_awaited()
 
 

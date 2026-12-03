@@ -1,20 +1,27 @@
 """Every broad `except` in the code and memory apps either names its fallback in
 `degraded` or is listed, with why it need not, in `degraded_unnoted.txt`; and every
-fallback that feeds provider health names a provider whose success clears it."""
+fallback that feeds provider health names a provider whose success clears it.
+
+The scan reads each handler and gather branch on its own, so it does not see a result
+tested in another function, `asyncio.wait`, an `isinstance` filter that keeps the
+successes, an exception test inside a `BoolOp`, or which call of a noting helper runs."""
 
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 from server.core.paths import REPO_ROOT
 
 _DIRS = ("server/code/app", "server/memory/app")
-# The index plane's ingest passes, which serve no response, like the workers and stores
-# outside these dirs.
-_EXCLUDED = ("server/code/app/index/",)
-# The index-plane modules a request runs: a review brief built on a miss.
-_INCLUDED = {"server/code/app/index/review_brief_build.py"}
+_INDEX = "server/code/app/index/"
+_INDEX_PKG = "server.code.app.index"
+# The ingest pass that `code.refresh` and the ingest worker run: it writes the index,
+# and its notes reach no answer, like the workers and stores outside these dirs.
+_INGEST_PASS = {"ingest_pass", "pass_stream", "entry_lock", "erasing"}
+# Read on a request through a scanned module: the review brief's build reads the fit.
+_ALSO_SCANNED = {"risk_fit"}
 _ALLOWLIST = Path(__file__).with_name("degraded_unnoted.txt")
 _CATEGORIES = {
     # a cache, memo or precomputed read that falls back to the live read
@@ -149,44 +156,73 @@ def _gather_fallbacks(fn: ast.AST, helpers: set[str]) -> list[bool]:
     return [noted for _, _, noted in sorted(sites)]
 
 
+@functools.cache
+def _trees() -> dict[str, ast.Module]:
+    return {
+        str(path.relative_to(REPO_ROOT)): ast.parse(path.read_text())
+        for d in _DIRS
+        for path in sorted((REPO_ROOT / d).rglob("*.py"))
+    }
+
+
+def _index_modules_imported(tree: ast.Module) -> set[str]:
+    out: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == _INDEX_PKG:
+            out |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and (n.module or "").startswith(_INDEX_PKG + "."):
+            out.add(str(n.module).split(".")[4])
+        elif isinstance(n, ast.Import):
+            out |= {a.name.split(".")[4] for a in n.names if a.name.startswith(_INDEX_PKG + ".")}
+    return out
+
+
+def _scanned_index_modules() -> set[str]:
+    """The `server/code/app/index/` modules a request runs: those the code and memory
+    apps import from outside the package, except the ingest pass."""
+    imported = set(_ALSO_SCANNED)
+    for rel, tree in _trees().items():
+        if not rel.startswith(_INDEX):
+            imported |= _index_modules_imported(tree)
+    return {f"{_INDEX}{m}.py" for m in imported - _INGEST_PASS}
+
+
 def _unnoted() -> list[str]:
     """`path::enclosing.qualname::ordinal` of each broad handler that notes nothing, the
     ordinal counting the broad handlers of that function in source order; and
     `path::enclosing.qualname::gather::ordinal` of each exception branch over a
     `return_exceptions=True` result that notes nothing, counted the same way."""
     out: list[str] = []
-    for d in _DIRS:
-        for path in sorted((REPO_ROOT / d).rglob("*.py")):
-            rel = str(path.relative_to(REPO_ROOT))
-            if rel.startswith(_EXCLUDED) and rel not in _INCLUDED:
-                continue
-            counts: dict[str, int] = {}
-            tree = ast.parse(path.read_text())
-            helpers = _noting_helpers(tree)
+    scanned_index = _scanned_index_modules()
+    for rel, tree in _trees().items():
+        if rel.startswith(_INDEX) and rel not in scanned_index:
+            continue
+        counts: dict[str, int] = {}
+        helpers = _noting_helpers(tree)
 
-            def visit(
-                node: ast.AST,
-                qual: str,
-                rel: str = rel,
-                counts: dict = counts,
-                helpers: set[str] = helpers,
-            ) -> None:
-                for child in ast.iter_child_nodes(node):
-                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        q = f"{qual}.{child.name}" if qual else child.name
-                        for i, noted in enumerate(_gather_fallbacks(child, helpers), 1):
-                            if not noted:
-                                out.append(f"{rel}::{q}::gather::{i}")
-                        visit(child, q)
-                        continue
-                    if isinstance(child, ast.ExceptHandler) and _broad(child):
-                        q = qual or "<module>"
-                        counts[q] = counts.get(q, 0) + 1
-                        if not _notes(child, helpers):
-                            out.append(f"{rel}::{q}::{counts[q]}")
-                    visit(child, qual)
+        def visit(
+            node: ast.AST,
+            qual: str,
+            rel: str = rel,
+            counts: dict = counts,
+            helpers: set[str] = helpers,
+        ) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    q = f"{qual}.{child.name}" if qual else child.name
+                    for i, noted in enumerate(_gather_fallbacks(child, helpers), 1):
+                        if not noted:
+                            out.append(f"{rel}::{q}::gather::{i}")
+                    visit(child, q)
+                    continue
+                if isinstance(child, ast.ExceptHandler) and _broad(child):
+                    q = qual or "<module>"
+                    counts[q] = counts.get(q, 0) + 1
+                    if not _notes(child, helpers):
+                        out.append(f"{rel}::{q}::{counts[q]}")
+                visit(child, qual)
 
-            visit(tree, "")
+        visit(tree, "")
     return out
 
 

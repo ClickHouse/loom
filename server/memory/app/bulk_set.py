@@ -123,7 +123,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     id, content hash, pin, creation time and the carried columns per key — into `state`.
     Fails closed: without the live rows a batch would overwrite a read-only key, unpin a
     pinned one and announce revisions as new writes, so a failed read refuses the batch
-    before anything is written, retryable."""
+    before anything is written, retryably: a coded store error passes as it is (503
+    `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is
+    a 503 `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
     try:
@@ -140,8 +142,8 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             include_tombstoned=pg.enabled(),
         )
     except LoomServerError:
-        raise  # a coded store failure (a timeout, an unavailable backend) as it is
-    except Exception as e:  # refused as a backend failure, nothing written
+        raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
+    except Exception as e:  # refused as BACKEND_UNAVAILABLE, nothing written
         log.warning("bulk_set: live-row lookup failed: %s", error_summary(e))
         op = "memory.append_batch" if state.strict_append else "memory.bulk_set"
         raise BackendUnavailableError(

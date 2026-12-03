@@ -72,8 +72,9 @@ def rank_pending_turns(
         except Exception as e:  # noqa: BLE001 — a malformed batch is not evidence
             degradations.partial("memory.ask", "pending_batch_dropped", e)
             continue
-        msgs = data.get("messages") or []
+        msgs = (data.get("messages") or []) if isinstance(data, dict) else None
         if not isinstance(msgs, list):
+            degradations.partial("memory.ask", "pending_batch_dropped", "messages is not a list")
             continue
         qid = str(b.get("queue_id") or "")
         sid = str(b.get("session_id") or data.get("session_id") or "")

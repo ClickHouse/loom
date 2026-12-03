@@ -263,6 +263,34 @@ async def test_bisect_merges_the_other_trackers_prs_once_each(wired, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_bisect_names_a_linked_tracker_whose_scan_failed(wired, monkeypatch) -> None:
+    from server.code.app import bisect_scan
+    from server.observability import degradations
+
+    async def _scan(src, org, t, plan, **_):
+        raise TimeoutError
+
+    monkeypatch.setattr(bisect_scan, "_scan", _scan)
+    monkeypatch.setattr(
+        "server.tracker.store.source.TrackerSource", lambda org, t: SimpleNamespace()
+    )
+    with degradations.unit():
+        got = await bisect_scan._linked_scan(
+            ORG,
+            CODE,
+            QA,
+            bisect_scan.ScanPlan(paths=["a.cpp"]),
+            set(),
+            frames=[],
+            patterns=[],
+            weights={},
+            limit=5,
+        )
+        assert degradations.current() == ["tracker: linked_tracker_dropped (TimeoutError)"]
+    assert got == []
+
+
+@pytest.mark.asyncio
 async def test_memory_ask_searches_every_tracker_for_a_component_question(
     wired, monkeypatch
 ) -> None:

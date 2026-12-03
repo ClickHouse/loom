@@ -324,14 +324,19 @@ async def test_unbound_unavailable_and_unresolved(wired) -> None:
         "unknown",
         "named",
     } and out.open_issues_naming == []
+    from server.observability import degradations
+
     wired["qa"], wired["src"] = QA, _Source(down=True)
-    out = await h.handle_code_symbol_history(
-        CodeSymbolHistoryInput(org=ORG, namespace=NS, name="x")
-    )
+    with degradations.unit():
+        out = await h.handle_code_symbol_history(
+            CodeSymbolHistoryInput(org=ORG, namespace=NS, name="x")
+        )
+        assert degradations.current() == ["tracker: symbol_facts_unread (TrackerUnavailable)"]
     assert (
         out.tracker_unavailable
         and out.causes == ["tracker_unavailable"]
         and out.summary["prs_total"] == 4
+        and out.tracker_namespace == QA
     )
     wired["seeds"] = []
     out = await h.handle_code_symbol_history(

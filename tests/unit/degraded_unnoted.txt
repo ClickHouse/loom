@@ -27,8 +27,37 @@ server/code/app/common.py::record_code_outcome::1                               
 server/code/app/common.py::record_code_shunt::1                                        telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/index/bootstrap.py::_pin_ledger_merges::1                              logged_only_nonanswer  # the clone job's pin pass
+server/code/app/index/bootstrap.py::index_slice._one::1                                logged_only_nonanswer
+server/code/app/index/bootstrap.py::mirror_job::1                                      noted_by_caller  # mirrors.history_dir notes git_mirror: clone_failed from job_state
+server/code/app/index/denylist.py::_show_text::1                                       logged_only_nonanswer  # the denylist the ingest and the code-link pass load
+server/code/app/index/history_bound.py::publish::1                                     write
+server/code/app/index/ingest_parse.py::parse_for_ingest::1                             noted_by_caller  # returns the error: the ingest stores it, memory_links raises ParseFailed, the PR overlay counts it in overlay_note
+server/code/app/index/maintainers.py::sync_quietly::1                                  write
+server/code/app/index/maintainers.py::sync_restricted_page_branches::1                 logged_only_nonanswer
+server/code/app/index/mirrors.py::_fetch_round::1                                      logged_only_nonanswer
+server/code/app/index/mirrors.py::_fetch_round::2                                      logged_only_nonanswer
+server/code/app/index/mirrors.py::_merge_page::1                                       logged_only_nonanswer
+server/code/app/index/mirrors.py::_named_paths::1                                      logged_only_nonanswer
+server/code/app/index/mirrors.py::_run::1                                              logged_only_nonanswer
+server/code/app/index/mirrors.py::_run::2                                              logged_only_nonanswer
+server/code/app/index/packs.py::_co_change_gaps::1                                     logged_only_nonanswer  # the ingest's PR pack
+server/code/app/index/packs.py::_envelope_line::1                                      logged_only_nonanswer  # the ingest's PR pack
+server/code/app/index/packs.py::_reviews_for::1                                        logged_only_nonanswer  # the ingest's PR pack
+server/code/app/index/packs.py::_tracker_lines::1                                      logged_only_nonanswer  # the ingest's PR pack
+server/code/app/index/pr_overlay.py::_file_edges::1                                    noted_by_caller  # _parse_post_image counts the file in overlay_note
+server/code/app/index/pr_overlay.py::_index_head::1                                    cache_fallback  # the names are read, nothing kept
+server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # _parse_post_image counts the file in overlay_note
+server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
+server/code/app/index/registry.py::ensure_registered::1                                write
+server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::build_for_merge::4                        write
 server/code/app/index/review_brief_build.py::build_for_open::3                         write
+server/code/app/index/risk_fit.py::refit_namespace::1                                  write  # the weekly refit
+server/code/app/index/scip_delta.py::_declaration_line_test::1                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
+server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
+server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # _lag_between notes git_mirror: lag_unknown
 server/code/app/index_status.py::_publish_status_snapshot::1                           write
 server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer

@@ -161,7 +161,7 @@ async def test_a_failed_gap_read_publishes_nothing_and_is_computed_again(
         _, gaps = await index_status._coverage_cached(repo, "o", "n", state)
         assert gaps is None
         noted.append(degradations.current())
-    assert noted == [["code_index: coverage_gaps_unread"]] * 2
+    assert noted == [["code_index: coverage_gaps_unread (TimeoutError)"]] * 2
     assert repo.computed == 1 and repo.published == []
     repo.down = False
     clock.advance(PROBE_ERROR_TTL_S)

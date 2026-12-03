@@ -279,6 +279,9 @@ class _Repo:
     async def review_comments_for(self, org, ns, paths, *, limit=30, humans_only=True):
         return []
 
+    async def review_comments_on_prs(self, org, ns, numbers, paths, **_kw):
+        return []
+
     async def items_by_number(self, org, ns, numbers):
         return {}
 
