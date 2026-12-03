@@ -503,9 +503,9 @@ in.
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
   It also names a current block in an AGENTS.md that Claude Code leaves
-  unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
-  checkout that does not import it: setup adds the line that imports it to
-  the root's CLAUDE.md.
+  unread on this machine, and names the file that keeps it unread (a
+  CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it):
+  setup adds the line that imports it to the root's CLAUDE.md.
   The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a

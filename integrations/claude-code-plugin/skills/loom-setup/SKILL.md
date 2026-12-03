@@ -30,8 +30,10 @@ It prints one line. Relay it, then tell the user what applies:
   commit it unasked. The block applies from the next session.
 - **A CLAUDE.md deleted or added:** AGENTS.md holds the block. The deleted
   file held only the block and kept AGENTS.md unread. The added one imports
-  AGENTS.md, which the user's own CLAUDE.md above the checkout, or
-  CLAUDE.local.md, kept unread. Both changes are theirs to commit.
+  AGENTS.md, which the file setup's line names kept unread: a CLAUDE.local.md
+  or the user's own CLAUDE.md above the checkout, or Claude Code's own
+  CLAUDE.md where HOME or CLAUDE_CONFIG_DIR reaches it by another spelling.
+  Both changes are theirs to commit.
 - **Nothing written:** the install runs in memory mode, or no index holds
   this checkout. Once the repository is indexed, run it again.
 - **A marker without its pair:** setup left the file alone. The user deletes

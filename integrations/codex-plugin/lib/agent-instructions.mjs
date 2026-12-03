@@ -235,7 +235,7 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  // The repository's own import as written: a file system that folds letter case must not pick another file.
+  // The repository's own import by its letter case as written: a file system that folds case must not pick another file.
   const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
@@ -302,15 +302,15 @@ export function noBlockReason(dir, mode, asked = {}) {
 
 /** Where the repository's block stands for `client` and for prompts that
  *  get the index's pointers or do not (`blockPointers`): {file, state,
- *  client}. The state is the block's
+ *  client}, and `because` for "unread". The state is the block's
  *  (`blockState`), "alone" for a CLAUDE.md that holds only the block beside
  *  the repository's AGENTS.md (`blockOnlyClaude`), or "unread" for a current
  *  block in an AGENTS.md that Claude Code reads on this machine only through
- *  a CLAUDE.md that imports it (`missingImport`), with `because` naming the
- *  file that keeps it unread. With `either`, the block
- *  of the other text is current too: under `auto` the text follows each
- *  checkout's index, and the file is one the repository's checkouts share (a
- *  clone of it and a clone of a fork of it). */
+ *  a CLAUDE.md that imports it (`missingImport`); `because` is the file that
+ *  keeps it unread. With `either`, the block of the other text is current
+ *  too: under `auto` the text follows each checkout's index, and the file is
+ *  one the repository's checkouts share (a clone of it and a clone of a fork
+ *  of it). */
 export function instructionStatus(root, client, pointers = false, either = false) {
   const file = instructionFile(root, client);
   if (blockOnlyClaude(root, client)) return { file, state: "alone", client };
@@ -329,8 +329,8 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  AGENTS.md holds the block and the CLAUDE.md that held only the block
  *  beside it is deleted, so Claude Code reads the repository's instructions
  *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  (`importer`) ends with the line that imports it (`line`, see
- *  `missingImport`, whose `because` it keeps), in a new file or after the comments the file held;
+ *  (`importer`) ends with the line that imports it (`line`, and `because`,
+ *  see `missingImport`), in a new file or after the comments the file held;
  *  `deleted` is the other CLAUDE.md that held only the block, when there
  *  was one. A removal leaves that line: a person may have written it. Throws, with the files untouched, when the block's
  *  file holds a marker outside a whole block (a start marker whose end was

@@ -979,8 +979,10 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
         assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${wrote.stderr}`);
         assert.equal(fs.existsSync(claude), false);
       } else {
-        const added = `loom: ${claude} now holds the line \`@AGENTS.md\`: `;
-        assert.equal(wrote.stdout.startsWith(added), true, `${at}: ${wrote.stdout}${wrote.stderr}`);
+        const added =
+          `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+          `while ${mine} holds text; the block is in ${agents}\n`;
+        assert.equal(wrote.stdout, added, `${at}: ${wrote.stderr}`);
         assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
         fs.rmSync(claude);
       }
