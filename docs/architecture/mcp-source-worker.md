@@ -20,16 +20,23 @@ contract between the two. Running the worker is in its
   resource over MCP within the profile's limits;
   `source_worker/loom_source_worker/_mcp_transport.py` (`resolve_public_address`)
   resolves the endpoint and refuses non-global addresses.
+- `source_worker/loom_source_worker/direct_backend.py` (`DirectBackend`) picks the
+  approved profile by digest and checks that it admits the organization.
+- `source_worker/loom_source_worker/main.py` (`main`) turns logging off and parses the
+  configuration before it serves; `profile_digests` computes the digests that records
+  and grants are bound to.
 
 ## Invariants
 
 - A read needs a current grant from the pinned issuer whose worker, operation,
-  organization, connection, generation, profile digest and resource match the worker
-  and the connection record.
+  requester, organization, connection, generation and profile digest match the worker
+  and the connection record, whose profile admits the organization, and whose
+  resource the returned document names.
 - The connection record's generation equals the secret's current version, so rotating
   or revoking the secret ends every grant made for the old one.
 - The worker checks the connection record before each upstream request and once after
-  a failed read, so a revocation during a read answers as that refusal.
+  a failed read that did not time out, so a revocation during that read answers as
+  that refusal.
 - Loom's own credentials never reach the remote server, and the worker keeps, indexes
   and logs no document content.
 
