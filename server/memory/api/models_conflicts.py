@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from server.operations.base import MCP_HIDDEN
+from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 
 ResolveDecision = Literal["revise", "contract", "allow"]
@@ -47,7 +48,7 @@ class _ConflictRow(ProjectedRow):
     memory_key: str
     memory_type: str
     # The row's value; null for a high row, whose value is read by key (memory.get).
-    value: dict[Any, Any] | list[Any] | str | int | float | bool | None
+    value: Payload[dict[Any, Any] | list[Any] | str | int | float | bool | None]
     version: int
     pinned: bool
     created_at: datetime
@@ -119,7 +120,7 @@ class _ConflictCandidateMemory(BaseModel):
     local_id: int
     memory_id: str
     memory_key: str
-    value: dict[Any, Any] | list[Any] | str | int | float | bool | None
+    value: Payload[dict[Any, Any] | list[Any] | str | int | float | bool | None]
     pinned: bool
     created_at: datetime
 

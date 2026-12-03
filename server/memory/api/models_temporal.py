@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.memory.api.models_common import MemoryType, _Identity
+from server.operations.payloads import Payload
 
 # ============================================================
 # memory.history — list version history for a memory_key
@@ -169,7 +170,7 @@ class _MemoryHistoryRow(BaseModel):
     # above 2^53, which JSON.parse rounds): send this one to memory.redact. Set from
     # `version`.
     version_text: str = ""
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     confidence: float
     source_trace: str = ""
     pinned: bool = False

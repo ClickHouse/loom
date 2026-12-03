@@ -14,6 +14,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.operations.payloads import Payload
+
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
 
@@ -232,7 +234,7 @@ class MemoryRecordRow(BaseModel):
     record_id: str
     memory_key: str = ""
     memory_id: str = ""
-    record: dict[str, Any] = Field(default_factory=dict)
+    record: Payload[dict[str, Any]] = Field(default_factory=dict)
     field_states: dict[str, str] = Field(default_factory=dict)
     # The version's lifecycle state; memory.record.query selects active rows, history also
     # shows superseded versions and the tombstoned one a decision retirement wrote.
@@ -284,8 +286,8 @@ class MemoryRecordConflictRow(BaseModel):
     schema_name: str
     memory_key: str
     field_name: str
-    prior_value: Any = None
-    incoming_value: Any = None
+    prior_value: Payload[Any] = None
+    incoming_value: Payload[Any] = None
     prior_record_id: str
     incoming_record_id: str
     prior_memory_id: str = ""

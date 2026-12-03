@@ -39,7 +39,6 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
-    SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
 )
@@ -1688,14 +1687,14 @@ async def _served_hashes(
         }
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
-        f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
+        """
+        SELECT agent, user_id, session_id, memory_key, version, value
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
-              IN {{keys:Array(Tuple(String, String, String, String))}}
-          AND value_len <= {{max:UInt32}}
-        LIMIT {{cap:UInt32}}
+              IN {keys:Array(Tuple(String, String, String, String))}
+          AND value_len <= {max:UInt32}
+        LIMIT {cap:UInt32}
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )

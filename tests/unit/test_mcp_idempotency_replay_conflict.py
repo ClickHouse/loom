@@ -21,6 +21,7 @@ refactor that loses one (or returns a malformed tuple) makes them fail.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -30,6 +31,7 @@ import server.core.idempotency as idempotency
 import server.transport.mcp_call as mcp_call
 from server.auth.jwt import AuthInfo
 from server.operations.base import Operation, Role
+from server.operations.payloads import Payload
 
 TOOL = "loom_test_idempotency_probe"
 # The module's own read, which the fixture swaps for the in-memory store.
@@ -43,6 +45,7 @@ class _In(BaseModel):
 class _Out(BaseModel):
     echoed: str = ""
     calls: int = 0
+    value: Payload[Any] = None
 
 
 class _Store:
@@ -84,7 +87,11 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> tuple[_Store, list[str]]:
 
     async def _handler(inp: Any) -> _Out:
         ran.append(inp.text)
-        return _Out(echoed=inp.text, calls=len(ran))
+        return _Out(
+            echoed=inp.text,
+            calls=len(ran),
+            value={"recipe": "user content", "empty": {}, "null": None, "integer": 2**60},
+        )
 
     op = Operation(
         name="test.idempotency_probe",
@@ -96,6 +103,11 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> tuple[_Store, list[str]]:
         writes=True,  # a read-only op keeps no replay
     )
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    from server.operations.base import OP_BUDGETS_P99_MS
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 1000)
 
     async def _no_defaults(auth: Any, client_name: str | None = None) -> None:
         return None
@@ -163,6 +175,17 @@ def test_the_legacy_arg_name_replays_too(probe: tuple[_Store, list[str]]) -> Non
     _call({"text": "x", "idempotency_key": "k-legacy"})
     again = _call({"text": "x", "idempotency_key": "k-legacy"})
     assert ran == ["x"] and again["result"]["_meta"] == {"idempotentReplay": True}
+
+
+def test_payload_and_result_channels_match_on_first_call_and_replay(probe) -> None:
+    first = _call({"text": "payload", "_idempotency_key": "payload-replay"})["result"]
+    again = _call({"text": "payload", "_idempotency_key": "payload-replay"})["result"]
+    expected = {"recipe": "user content", "empty": {}, "null": None, "integer": 2**60}
+    for result in (first, again):
+        assert result["structuredContent"]["value"] == expected
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    assert first["structuredContent"] == again["structuredContent"]
+    assert probe[1] == ["payload"]
 
 
 def test_same_key_different_arguments_is_a_conflict(probe: tuple[_Store, list[str]]) -> None:

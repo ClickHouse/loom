@@ -8,8 +8,8 @@ tokens, about 7k tokens of JSON for a one-word answer. `structuredContent` is
 meant for clients that want typed access, but Claude Code hands it to the
 model too.
 
-`lean(payload)` strips the diagnostic keys at every depth and drops empty
-values (None, "", [], {}), leaving hits, their content, counts, paging,
+`lean(payload)` strips diagnostic fields and drops empty values
+(None, "", [], {}), preserving declared caller payloads, hits, counts, paging,
 abstain flags and confidence. `explain=true` on the call keeps everything.
 """
 
@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_origin
 
+from server.operations.payloads import response_field, response_type
 from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
@@ -97,33 +98,44 @@ def _empty(v: Any) -> bool:
     return v is None or v == "" or v == [] or v == {}
 
 
-def lean(payload: Any, *, top: bool = False) -> Any:
-    """The trimmed copy of `payload`: diagnostic keys removed at every depth,
-    empty values dropped (except the KEEP_EMPTY collections), order kept.
+def lean(payload: Any, *, top: bool = False, model: Any = Any) -> Any:
+    """The trimmed copy of `payload`: diagnostics and empty fields removed,
+    declared caller payloads and mapping keys preserved, order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken"."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
+        mapping = get_origin(response_type(model, payload)) is dict
         for k, v in payload.items():
-            if k in DIAGNOSTIC_KEYS:
+            child, opaque = response_field(model, payload, k)
+            if opaque:
+                out[k] = v
                 continue
-            lv = lean(v)
-            if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
+            if not mapping and k in DIAGNOSTIC_KEYS:
+                continue
+            lv = lean(v, model=child)
+            if (
+                not mapping
+                and _empty(lv)
+                and k not in KEEP_EMPTY
+                and not (top and isinstance(v, list))
+            ):
                 continue
             out[k] = lv
         return out
     if isinstance(payload, list):
-        return [lean(x) for x in payload]
+        child, opaque = response_field(model, payload, 0)
+        return [x if opaque else lean(x, model=child) for x in payload]
     return payload
 
 
-def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:
+def lean_result(payload: Any, arguments: dict[str, Any] | None, *, model: Any = Any) -> Any:
     """`payload` trimmed unless the caller asked to explain. A non-dict
     payload passes through unchanged."""
     if not isinstance(payload, dict) or _explained(arguments):
         return payload
-    return lean(payload, top=True)
+    return lean(payload, top=True, model=model)
 
 
 def _explained(arguments: dict[str, Any] | None) -> bool:
@@ -236,7 +248,10 @@ def mcp_op_result(
     the lean shape, a context.pack cut to its bundle, and
     the mentor hint as a key — unless the payload already carries it (a
     pack renders the same line in its `<mentor>` section)."""
-    out = lean_result(result, arguments)
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME.get(op_name)
+    out = lean_result(result, arguments, model=op.output_model if op is not None else Any)
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "namespace.list_mine":

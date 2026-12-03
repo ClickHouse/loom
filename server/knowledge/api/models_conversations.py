@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from server.knowledge.domain.conversations import ConversationRole
+from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 
 
@@ -183,7 +184,7 @@ class _ConversationEntry(BaseModel):
     reasoning: str
     user_id: str
     run_id: str
-    metadata: dict[str, Any]
+    metadata: Payload[dict[str, Any]]
     tokens: int
     ts: datetime
 
@@ -282,7 +283,7 @@ class ConversationGetOutput(BaseModel):
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's
     # `title_refused` mark.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Payload[dict[str, Any]] = Field(default_factory=dict)
     run_id: str = "-"
     user_id: str = "-"
     # The thread's owner (the agent of its thread row); for a thread built by appends

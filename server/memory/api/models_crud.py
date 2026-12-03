@@ -34,6 +34,7 @@ from server.memory.domain.graph_quality import (
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
+from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 
@@ -126,7 +127,7 @@ class MemoryGetOutput(ProjectedRow):
     # without a second lookup.
     memory_id: str = ""
     # The stored value as written (text, object, list or scalar).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     # The row's memory type; None when not found.
     memory_type: MemoryType | None = None
     # The writer's confidence in the fact, 0..1 (a `demote` expiry lowers it).
@@ -872,7 +873,7 @@ class _MemoryListEntry(ProjectedRow):
     user_id: str = ""
     session_id: str = ""
     # Serialized value, for the header search bar's client-side substring filter.
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     # The row's value is longer than the `value`
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
@@ -974,7 +975,7 @@ class MemoryGetByIdOutput(BaseModel):
     # The row's memory type; None when not found.
     memory_type: MemoryType | None = None
     # The stored value as written (text, object, list or scalar).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     # The writer's confidence in the fact, 0..1.
     confidence: float | None = None
     # Nanosecond version of the live row.

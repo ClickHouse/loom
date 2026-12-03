@@ -217,7 +217,7 @@ def test_both_return_sites_go_through_the_trim() -> None:
     body = inspect.getsource(mcp_call).split("async def _call_tool(", 1)[1]
     body += inspect.getsource(mcp_outcome)
     assert "mcp_op_result(" in body, "success return (lean_result inside)"
-    assert "lean_result(" in body, "idempotent replay"
+    assert "mcp_op_result(" in inspect.getsource(mcp_call), "idempotent replay"
     assert re.search(
         r"lean_search_result\(\s*payload,\s*arguments,\s*namespace,\s*why_note,?\s*\)",
         inspect.getsource(mcp_tools),

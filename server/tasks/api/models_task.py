@@ -26,6 +26,7 @@ from server.core.webhook_secrets import (
     webhook_secret_org_prefix,
     webhook_secret_ref_ok,
 )
+from server.operations.payloads import Payload
 from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskStatus
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
@@ -67,7 +68,7 @@ class TaskPayload(BaseModel):
     deadline: datetime | None = None
     defer_count: int = 0
     title: str
-    brief: dict[str, Any] = Field(default_factory=dict)
+    brief: Payload[dict[str, Any]] = Field(default_factory=dict)
     from_agent: str
     from_subject: str = ""
     origin: str = ""
@@ -76,7 +77,7 @@ class TaskPayload(BaseModel):
     attempt: int = 0
     fence: int = 0
     lease_until: datetime | None = None
-    outcome: dict[str, Any] = Field(default_factory=dict)
+    outcome: Payload[dict[str, Any]] = Field(default_factory=dict)
     last_actor: str = ""
     created_at: datetime
     updated_at: datetime

@@ -28,6 +28,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.operations.payloads import response_field
+
 # Fields that carry a caller's own payload verbatim (a memory value, a task
 # brief or outcome, observation input/output). What a caller stored is
 # returned as stored, even a key named `*_at` holding the zero date.
@@ -137,7 +139,7 @@ def scrub(model: Any, data: Any) -> Any:
         return data
     out = dict(data)
     for key, nullable, nested, untyped in _plan(model):
-        if key not in out or key in PAYLOAD_FIELDS:
+        if key not in out or key in PAYLOAD_FIELDS or response_field(model, data, key)[1]:
             continue
         value = out[key]
         if nullable and is_epoch(value):

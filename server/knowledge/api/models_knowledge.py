@@ -23,6 +23,7 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import MCP_HIDDEN
+from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 
 # ============================================================
@@ -514,7 +515,7 @@ class KnowledgeGetOutput(BaseModel):
     # The document's tags.
     tags: list[str] | None = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
-    metadata: dict[str, Any] | None = None
+    metadata: Payload[dict[str, Any] | None] = None
     # When this version of the document was written.
     ingested_at: datetime | None = None
     # True when the returned version is soft-deleted or superseded.

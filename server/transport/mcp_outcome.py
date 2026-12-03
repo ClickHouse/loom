@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
 from server.core.naming import present
+from server.operations.payloads import response_field
 from server.transport._common import ledger_identity
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
@@ -74,17 +75,22 @@ def _record_success_telemetry(call: _AdmittedCall, result: Any, elapsed_ms: int)
 # silently truncate ints > 2^53 in JSON.parse — version IDs (time_ns-based)
 # then mismatch the outputSchema and render as "Tool execution failed".
 # Coerce to strings; only fires inside the MCP transport, so SDK / HTTP
-# clients still get typed ints.
+# clients still get typed ints. Declared caller payloads retain their JSON types.
 _JS_SAFE_INT_MAX = (1 << 53) - 1
 
 
-def _coerce_bigints(o: Any) -> Any:
+def _coerce_bigints(o: Any, model: Any = Any) -> Any:
     if isinstance(o, int) and not isinstance(o, bool) and abs(o) > _JS_SAFE_INT_MAX:
         return str(o)
     if isinstance(o, dict):
-        return {k: _coerce_bigints(v) for k, v in o.items()}
+        out = {}
+        for k, v in o.items():
+            child, opaque = response_field(model, o, k)
+            out[k] = v if opaque else _coerce_bigints(v, child)
+        return out
     if isinstance(o, list):
-        return [_coerce_bigints(v) for v in o]
+        child, opaque = response_field(model, o, 0)
+        return [v if opaque else _coerce_bigints(v, child) for v in o]
     return o
 
 
@@ -119,7 +125,7 @@ async def _success_response(
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
     result_dict = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
-    result_dict = _coerce_bigints(result_dict)
+    result_dict = _coerce_bigints(result_dict, op.output_model)
     if isinstance(result_dict, dict):
         result_dict = request_work.flag_response(result_dict)
 

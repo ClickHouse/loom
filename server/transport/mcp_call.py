@@ -51,7 +51,7 @@ from server.transport._common import (
 from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
-from server.transport.lean_results import lean_result
+from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
@@ -726,7 +726,7 @@ async def _idempotency_gate(
             replay.body_hash,
         )
     if replay.hit is not None:
-        cached = lean_result(replay.hit.body, arguments)
+        cached = mcp_op_result(op.name, replay.hit.body, arguments, None)
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_mcp_event(
