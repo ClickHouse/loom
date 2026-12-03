@@ -688,7 +688,7 @@ class EdgesMixin(CodeRepoBase):
             )
             GROUP BY path
             ORDER BY callees DESC, path
-            LIMIT {limit:UInt32}
+            LIMIT {limit:UInt64}
             """,
             {
                 "org": org,

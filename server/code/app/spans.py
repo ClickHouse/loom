@@ -60,6 +60,7 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
         "lead_unread",  # the lead block's legs that did not answer, `leg:why`
+        "at_dropped",  # test files a read at an older commit left out
     }
 )
 _MAX_STR = 64

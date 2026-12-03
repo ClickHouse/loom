@@ -512,6 +512,7 @@ class CodeClient:
         diff: str = "",
         depth: int = 2,
         limit: int = 30,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Pre-PR obligations for a change: `tests` to run in evidence order
         (each with `why`, and `run` or `run_unknown`), `untested` touched
@@ -519,12 +520,16 @@ class CodeClient:
         index links no test to, and `obligations` — true while `tests` or
         `untested` is non-empty. Pass the unified diff against the indexed
         revision to touch only the definitions its changed lines sit in;
-        files alone means every function in them."""
+        files alone means every function in them. `at_commit` (a commit the indexed
+        head contains) answers as of that commit: the test files it does not
+        hold are left out."""
         body: dict[str, Any] = {"depth": depth, "limit": limit}
         if files:
             body["files"] = files
         if diff:
             body["diff"] = diff
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.test_gate", body)
 
     async def trace(
