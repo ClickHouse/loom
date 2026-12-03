@@ -503,11 +503,13 @@ in.
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
   It also names a current block in an AGENTS.md that Claude Code leaves
-  unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
-  checkout that does not import it: setup adds the line that imports it to
-  the root's CLAUDE.md.
-  The block names a code tool, so the line is printed only
-  when this session's own repository lookup found the checkout in an index:
+  unread on this machine, with the file that keeps it unread: a
+  CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
+  Where that file, or the path its links resolve to, is Claude Code's own
+  CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
+  says so. Setup adds the line that imports AGENTS.md to the root's
+  CLAUDE.md. The block names a code tool, so the line is printed only when
+  this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
   answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
@@ -870,7 +872,11 @@ in.
   part of it the search matched, so a long class the prompt names is sent as
   that method; with none inside it, it is sent as its first line, the
   definition's signature, with its length
-  (`path:643 Permutation (372 lines)`). For a
+  (`path:643 Permutation (372 lines)`).
+  **The first result's file leads.** The highest-ranked place in the file of
+  the answer's first result is listed first, also when that result is no place
+  itself or is sent as a definition ranked below another file's. The other
+  places keep the index's order, as all do when that file has no place. For a
   picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
   first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where

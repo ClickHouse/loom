@@ -1,8 +1,8 @@
 """The scope values of erasure requests as `loom.erasure_requests` holds them.
 
-Pure and I/O-free: the erasure plane validates and runs its sagas by them, and the
-knowledge plane's move of originals to the bucket, its document restore and move, and a
-source's add read the ledger by them.
+Pure and I/O-free: the erasure plane validates and runs its sagas by them, and a plane
+that waits for an erasure's scope judges by `may_cover` whether an unfinished erasure may
+reach the namespace its work touches.
 """
 
 from __future__ import annotations
