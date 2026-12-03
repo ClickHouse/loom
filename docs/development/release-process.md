@@ -338,6 +338,12 @@ move the version's tags onto other bytes.
 Never move a published `X.Y.Z` tag: `published_images.sh` fails when a published image was built
 from another commit than the run's, and a fix needs a new version.
 
+A tag run that fails before `docker-tag` (a scan, a build) publishes nothing, and its `vX.Y.Z` tag
+stays, since the repository's tag rules refuse moving or deleting one. Release the fix as the next
+patch from the line's `release/X.Y` branch, cut from that tag, and add the tag to `UNRELEASED` in
+`scripts/release/prepare.py`, so that no release's notes start from it and no upgrade rehearsal
+installs it.
+
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or
 signature](#a-failed-tag-or-signature) recovers.

@@ -469,7 +469,7 @@ def test_copies_of_two_values_that_overlap_are_masked_whole() -> None:
 def test_spans_are_the_runs_of_bytes_any_copy_covers() -> None:
     """Copies that overlap or touch, of one value or of several, are one span: checked
     against the bytes each copy covers, on short outputs of two letters, and on a run
-    of overlapping copies of one value."""
+    of overlapping copies of two values."""
 
     def covered(output: bytes, secrets: list[bytes]) -> list[tuple[int, int]]:
         hit = [False] * len(output)

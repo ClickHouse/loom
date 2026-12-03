@@ -152,7 +152,7 @@ jobs:
     name: SDKs from PyPI and npm
     if: inputs.sdks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # the npm listing wait below can take ten minutes
     outputs:
       python_extras: ${{ steps.sdk-metadata.outputs.python_extras }}
       has_python_extras: ${{ steps.sdk-metadata.outputs.has_python_extras }}
