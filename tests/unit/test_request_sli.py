@@ -898,7 +898,7 @@ def test_a_batch_of_refused_entries_writes_one_row_per_refusal(monkeypatch) -> N
     batch = [{"id": i, "method": "tools/call", "params": hidden} for i in range(1000)]
     batch += [{"id": i, "method": "tools/call", "params": foreign} for i in range(1000)]
     batch += [{"id": i, "method": "tools/call", "params": {"name": "x"}} for i in range(1000)]
-    asyncio.run(mcp._dispatch_batch(batch, _entry))
+    asyncio.run(mcp._dispatch_batch(batch, _entry, auth=None))
     rows = sorted((e.operation, e.error_code, e.status_class) for e in emitted)
     assert sorted(set(rows)) == [
         ("blacklist.remove", "OP_NOT_ON_MCP", "client"),
