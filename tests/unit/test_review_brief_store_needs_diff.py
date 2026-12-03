@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import gitrepo
+from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build as rbb
 
 
@@ -83,20 +84,27 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
     assert len(_build(monkeypatch, git_ok=False, changed=[]).inserted) == 1
 
 
+_LIMITS = "1 changed file(s) whose parse ran past its limits"
+_UNREACHED = "2 changed file(s) not reached: the request's parse time was spent"
+
+
 @pytest.mark.parametrize(
     ("git_ok", "note", "stored"),
     [
         (False, "", False),  # no diff
         (True, "no_merge_base", False),  # the overlay was off: the base's functions alone
         (True, "no_git_mirror: the mirror is still cloning", False),
-        (True, "error", False),  # the overlay raised as it loaded
-        (True, "2 changed file(s) not reached: the request's parse time was spent", False),
-        (True, "1 changed file(s) whose parse ran past its limits", False),
+        (True, "error", False),  # the overlay raised as it loaded (a git call that failed)
+        (True, _UNREACHED, False),  # the parse window ran out
         (True, "head moved: bbbbbbbbbbbb", False),  # the overlay parsed a later push
+        # a parse that ran past its limits or raised does so again: stored, `overlay:partial`
+        (True, _LIMITS, True),
+        (True, "1 changed file(s) whose parse failed", True),
+        (True, f"{_LIMITS}; {_UNREACHED}", False),
         (True, "", True),
     ],
 )
-def test_an_open_brief_that_is_partial_is_served_unstored(
+def test_an_open_brief_is_stored_unless_a_later_read_may_change_it(
     monkeypatch: pytest.MonkeyPatch, git_ok: bool, note: str, stored: bool
 ) -> None:
     async def run(git_dir: str, *args: str) -> str:
@@ -131,6 +139,12 @@ def test_an_open_brief_that_is_partial_is_served_unstored(
         )
     )
     assert (len(repo.inserted), payload.get("stored", True)) == (int(stored), stored)
+    if note:
+        # stored or not, the brief names the note and is not settled
+        verdict, causes = rb.brief_verdict(
+            payload["sections"], overlay_note=payload["overlay_note"]
+        )
+        assert verdict == "unsettled" and causes[-1].startswith("overlay:")
 
 
 def test_a_brief_one_of_whose_reads_raised_is_served_unstored(

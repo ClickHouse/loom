@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import HEAD_MOVED
+from server.code.app.index.pr_overlay import HEAD_MOVED, note_may_change
 from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
@@ -1341,8 +1341,9 @@ async def build_for_open(
     # instead of the one a later request completes
     failed = failed_reads(payload.get("sections") or {})
     diff_unread = bool(changed_paths) and not diff
-    # an overlay that was off or left a changed file out
-    overlay_partial = bool(payload.get("overlay_note"))
+    # an overlay that was off, left a changed file unreached or parsed another head; a
+    # parse that failed or ran past its limits does so again, so its brief is stored
+    overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
     if store and (failed or diff_unread or overlay_partial):
         logger.info(
             "review_brief: open PR %s served unstored (diff unread %s, overlay off or partial %s,"

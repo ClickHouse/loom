@@ -74,6 +74,13 @@ def overlay_off(note: str) -> bool:
     return note in off or note.startswith(NO_GIT_MIRROR)
 
 
+def note_may_change(note: str) -> bool:
+    """Whether an `overlay_note` names what a later read may change: the overlay was off,
+    a changed file was not reached, or another head was parsed. A file whose parse raised
+    or ran past its limits parses the same way again, so a note of that alone is not."""
+    return overlay_off(note) or NOT_REACHED in note or note.startswith(HEAD_MOVED)
+
+
 @dataclass(frozen=True)
 class OverlaySymbol:
     symbol_id: str
@@ -773,7 +780,7 @@ async def _parse_post_image(
     files: dict[str, tuple[bytes, str, Any, tuple[Any, ...], frozenset[str]]] = {}
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
-    timed_out = 0
+    timed_out = failed = 0
     for p in paths:
         source = await read(p)
         if source is None or len(source) > MAX_FILE_BYTES:
@@ -785,6 +792,7 @@ async def _parse_post_image(
             continue
         pf, (symbols, file_names, file_timed_out, degraded) = got
         timed_out += file_timed_out
+        failed += degraded and not file_timed_out
         if not degraded:
             ov.parsed.append(p)
         if not symbols:
@@ -792,7 +800,7 @@ async def _parse_post_image(
         files[p] = (source, digest, pf, symbols, file_names)
         names |= file_names
     if not files:
-        _note_left_out(ov, timed_out)
+        _note_left_out(ov, timed_out, failed)
         return
     # one name-keyed read serves both questions: which post-image functions
     # the index already defines (classification) and what the files' call
@@ -828,13 +836,15 @@ async def _parse_post_image(
                 continue
         timed_out += edges.timed_out
         ov.edges.extend(edges.edges)
-    _note_left_out(ov, timed_out)
+    _note_left_out(ov, timed_out, failed)
 
 
-def _note_left_out(ov: PrOverlay, timed_out: int) -> None:
+def _note_left_out(ov: PrOverlay, timed_out: int, failed: int) -> None:
     parts = []
     if timed_out:
         parts.append(f"{timed_out} changed file(s) whose parse ran past its limits")
+    if failed:
+        parts.append(f"{failed} changed file(s) whose parse failed")
     if ov.unreached:
         parts.append(
             f"{ov.unreached} changed file(s) {NOT_REACHED}: the request's parse time was spent"

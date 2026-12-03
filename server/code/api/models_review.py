@@ -160,8 +160,9 @@ class CodeReviewBriefOutput(BaseModel):
     overlay_added: int = 0
     # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`);
     # when one was served, '', why its overlay was off (the same reasons), or how many
-    # changed files its overlay did not fully read (a brief whose overlay was off or left
-    # files unreached is not stored).
+    # changed files its overlay did not fully read (a brief whose overlay was off, left
+    # files unreached or parsed another head is not stored; one whose parse of a file
+    # raised or ran past its limits, which every build repeats, is).
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"

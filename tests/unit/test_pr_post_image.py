@@ -451,9 +451,45 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     assert ov.note == "1 changed file(s) whose parse ran past its limits" and ov.unreached == 0
 
 
-def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
+def test_a_file_whose_parse_raised_is_named_in_the_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A parse that raised leaves the file out of `parsed`, as one past its limits does,
+    and the note says so: the answer names the file it did not parse, and the note is
+    one a later read does not change."""
+    from server.code.app.index import ingest_parse
+    from server.code.app.index.ingest_stats import error_text
+
+    sources = {PATH: POST.encode(), "src/bad.sh": b"echo 1\n"}
+    real = ingest_parse.parse_for_ingest
+
+    def parse(path: str, src: bytes) -> Any:
+        if path == "src/bad.sh":
+            return None, error_text("parse", ValueError("grammar error"))
+        return real(path, src)
+
+    monkeypatch.setattr(ingest_parse, "parse_for_ingest", parse)
+    ov = po.PrOverlay(
+        pr_number=7, changed_paths=list(sources), hunks={p: [(1, 1)] for p in sources}
+    )
+
+    async def read(path: str) -> bytes:
+        return sources[path]
+
+    asyncio.run(
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+        )
+    )
+    assert ov.parsed == [PATH] and ov.unreached == 0
+    assert ov.note == "1 changed file(s) whose parse failed"
+    assert not po.note_may_change(ov.note)
+
+
+def test_an_open_brief_is_unstored_only_while_its_overlay_may_read_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A file the parse window did not reach is read by a later request, so that brief is
+    not stored; a file whose parse ran past its limits parses the same way again, so that
+    brief is stored as it is, with the note that says so."""
     from server.code.app.index import review_brief_build as rbb
 
     note = f"1 changed file(s) {po.NOT_REACHED}: the request's parse time was spent"
@@ -505,13 +541,10 @@ def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
             )
         )
 
-    # a file whose parse ran past its limits holds no symbols of its head
     note = "1 changed file(s) whose parse ran past its limits"
     payload = again()
-    assert repo.inserted == [] and payload["stored"] is False
-    note = ""  # every changed file read
-    payload = again()
     assert repo.inserted == ["code_review_briefs"] and "stored" not in payload
+    assert payload["overlay_note"] == note
 
 
 def test_the_event_loop_runs_while_an_overlay_parses(monkeypatch: pytest.MonkeyPatch) -> None:
