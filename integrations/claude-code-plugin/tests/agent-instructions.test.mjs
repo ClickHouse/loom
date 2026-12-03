@@ -34,6 +34,15 @@ const { clientStatus } = await import("../bin/loom-client-status.mjs");
 // Spelled as setup names a checkout (`realPath`, through `gitToplevel`), which expands a
 // Windows 8.3 name such as RUNNER~1 that the temporary folder can carry.
 const scratch = () => realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-instructions-")));
+/** Makes `at` a symbolic link to the file `target`; false where the system refuses one (Windows without the right). */
+function linkFile(target, at) {
+  try {
+    fs.symlinkSync(target, at);
+    return true;
+  } catch {
+    return false;
+  }
+}
 // Setup reads the folders above a checkout for a CLAUDE.md of the person's
 // own, and the scratch checkouts are under the temporary folder: a file with
 // text outside comments above it would change the layouts below, so it is
@@ -954,11 +963,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   // AGENTS.md read.
   fs.rmSync(claude);
   const linked = path.join(home, "CLAUDE.md");
-  try {
-    fs.symlinkSync(mine, linked);
-  } catch {
-    return; // Windows without the right to make a link to a file
-  }
+  if (!linkFile(mine, linked)) return;
   const expectRead = (label) => {
     fs.writeFileSync(agents, RULES);
     const run = setup(root, [], { LOOM_MODE: "code" }, home);
@@ -972,6 +977,17 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   fs.renameSync(mine, dotfile);
   fs.symlinkSync(dotfile, mine);
   expectRead("the client's own CLAUDE.md a link to a dotfiles checkout");
+  // With the client's own a dotfiles link, a CLAUDE.md above the checkout that links to it is one above the
+  // checkout (Claude Code 2.1.335 on macOS); HOME as written, the line adds nothing on its spelling.
+  fs.symlinkSync(mine, linked);
+  fs.writeFileSync(agents, RULES);
+  const above = setup(root, [], { LOOM_MODE: "code" }, home);
+  assert.equal(
+    above.stdout,
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${linked} holds text; the block is in ${agents}\n`,
+    above.stderr,
+  );
 });
 
 test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by its letter case", () => {
@@ -1049,6 +1065,14 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
         `machine, where ${mine} holds text${note}; ` +
         "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.";
       assert.equal(notice, unread, at);
+    }
+    // Under another spelling a CLAUDE.md above the checkout that links to the client's own is not the client's
+    // own either: the line names it, with the spelling the client knows.
+    const linked = path.join(home, "CLAUDE.md");
+    if (!own && linkFile(mine, linked)) {
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), false, linked, note, `${at} linked`);
+      fs.rmSync(linked);
     }
     // The checkout entered under that spelling: only HOME's spelling counts, as for the client, which read
     // AGENTS.md from a checkout entered in other letter case or through the link and none with HOME through it.

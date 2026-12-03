@@ -180,7 +180,8 @@ function diskCase(p) {
 }
 
 /** The CLAUDE.md of Claude Code's own configuration folder, spelled as the
- *  client knows it: HOME (USERPROFILE on Windows) or CLAUDE_CONFIG_DIR as written. */
+ *  client knows it: HOME (USERPROFILE on Windows) or CLAUDE_CONFIG_DIR as
+ *  written. */
 function clientFile() {
   return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md");
 }
@@ -208,23 +209,23 @@ function imports(file, target, spelling) {
 /** The file outside the repository's CLAUDE.md that makes Claude Code leave
  *  the repository's `agents` file unread, undefined where there is none: a
  *  CLAUDE.local.md at the root, or a CLAUDE.md (also under `.claude/`) or a
- *  CLAUDE.local.md in a folder above the root, with text in it. Where one
- *  of them imports `agents`, the client reads it through that line and
- *  there is none. The CLAUDE.md of the client's own configuration folder
- *  (`~/.claude`, or the one CLAUDE_CONFIG_DIR names) is not one, also above
- *  the checkout: the client reads it in every checkout, and AGENTS.md
- *  beside it (Claude Code 2.1.333, whose listing of loaded files shows the
- *  rule). The client knows that file only as `clientFile` spells it: a file
- *  above the checkout is that one where its path, or the path its links
- *  resolve to, is that spelling (a dotfiles link counts, and so does another
- *  file that links to it); under another letter case or through a linked
- *  folder, it is one above the checkout. From a file above the checkout it follows an import line under
+ *  CLAUDE.local.md in a folder above the root, with text in it. Where one of
+ *  them imports `agents`, the client reads it through that line and there is
+ *  none. The CLAUDE.md of the client's own configuration folder (`~/.claude`,
+ *  or the one CLAUDE_CONFIG_DIR names) is not one, also above the checkout:
+ *  the client reads it in every checkout, and AGENTS.md beside it (Claude
+ *  Code 2.1.333, whose listing of loaded files shows the rule). The client
+ *  knows that file only as `clientFile` spells it: a file above the checkout
+ *  is that one where its path, or the path its links resolve to, is that
+ *  spelling. So a dotfiles link in its place counts, and so does another file
+ *  that links to a plain one; a file that reaches a dotfiles file, and a file
+ *  under another letter case or through a linked folder, are ones above the
+ *  checkout. From a file above the checkout it follows an import line under
  *  another letter case the file system ignores, but none through a linked
  *  home folder, external imports approved or not. From the root's
- *  CLAUDE.local.md it follows an import of a path inside the checkout
- *  through a symbolic link there or under another letter case (all checked
- *  on Claude Code 2.1.335 on macOS). Setup counts no other import through a
- *  link. */
+ *  CLAUDE.local.md it follows an import of a path inside the checkout through
+ *  a symbolic link there or under another letter case (all checked on Claude
+ *  Code 2.1.335 on macOS). Setup counts no other import through a link. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const local = join(root, "CLAUDE.local.md");
@@ -280,8 +281,9 @@ function blockOnlyClaude(root, client) {
  *  root's, where no CLAUDE.md holds text and a file of the person's own
  *  (`because`, `agentsUnreadFor`) keeps AGENTS.md unread; undefined where the
  *  client reads that file already or the repository has none. `spelled`, set
- *  where `because` is, or links to, the client's own CLAUDE.md under another
- *  spelling, is the one it knows. With the import every machine reads both files, so the
+ *  where `because` is, or links to, the client's own CLAUDE.md and the client
+ *  spells that file's folder other than as the file system names it, is the
+ *  spelling it knows. With the import every machine reads both files, so the
  *  layout is one to commit. */
 function missingImport(root, client) {
   const files = claudeFiles(root);
@@ -290,7 +292,8 @@ function missingImport(root, client) {
   const because = agentsUnreadFor(root, agents);
   if (!because) return undefined;
   const user = clientFile();
-  return { importer: files[0], because, ...(realPath(because) === realPath(user) ? { spelled: user } : {}) };
+  const respelled = realPath(dirname(user)) !== dirname(user) && realPath(because) === realPath(user);
+  return { importer: files[0], because, ...(respelled ? { spelled: user } : {}) };
 }
 
 /** The install's mode as a script in the agent's shell knows it. Claude Code
@@ -359,9 +362,10 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  AGENTS.md holds the block and the CLAUDE.md that held only the block
  *  beside it is deleted, so Claude Code reads the repository's instructions
  *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  (`importer`) ends with the line that imports it (`line`, and `because` and
- *  `spelled`, see `missingImport`), in a new file or after the comments the file held;
- *  `deleted` is the other CLAUDE.md that held only the block, when there
+ *  (`importer`) ends with the line that imports it (`line`, and `because`
+ *  and `spelled`, see `missingImport`), in a new file or after the comments
+ *  the file held; `deleted` is the other CLAUDE.md that held only the
+ *  block, when there
  *  was one. A removal leaves that line: a person may have written it. Throws, with the files untouched, when the block's
  *  file holds a marker outside a whole block (a start marker whose end was
  *  lost, or the reverse) or more than one block: where the block ends, and
