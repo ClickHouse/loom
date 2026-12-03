@@ -1027,6 +1027,59 @@ async def test_what_the_impact_read_left_out_of_the_pr_keeps_the_verdict_open() 
     assert rb.brief_verdict(secs) == ("unsettled", ["paths:diff_cut", "paths:not_read:1"])
 
 
+class _ClassedCalls(_Calls):
+    """Impact as it answers a PR whose paths it reads by their prefix: `src` or `test`."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op != "code.impact":
+            return await super().__call__(op, body)
+        assert len(body["diff"]) == rb.MAX_DIFF_CHARS
+        return {
+            "touched_symbols": [],
+            "verdict": "no_indexed_paths",
+            "epistemic": "exact",
+            "causes": [],
+            "paths_seen": [
+                {"path": p, "class": "src" if p.startswith("src/") else "test"}
+                for p in body["files"]
+            ],
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_cut_that_leaves_no_source_hunk_unread_names_no_cut() -> None:
+    """A test and its expected output, which runs past the diff impact reads: every path is
+    a test, so the cut leaves nothing the verdict reads, and the brief is
+    `no_source_change`. A source change ahead of that output is read whole, and the cut
+    is named only once the source change lies past it."""
+    test = "tests/queries/0_stateless/03999_rows.sql"
+    ref = test.removesuffix(".sql") + ".reference"
+    rows = "".join(f"+row {i:08}\n" for i in range(30_000))
+
+    def added(path: str, body: str) -> str:
+        n = body.count("\n")
+        return (
+            f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{n} @@\n{body}"
+        )
+
+    source = DIFF.split("diff --git a/src/Core/SettingsChangesHistory.cpp")[0]
+    tests = added(test, "+SELECT number FROM numbers(30000);\n") + added(ref, rows)
+    briefs = []
+    for diff, paths, verdict, causes in (
+        (tests, [test, ref], "test_only", []),
+        (source + tests, [*PATHS[:1], test, ref], "src", []),
+        (tests + source, [test, ref, *PATHS[:1]], "src", ["diff_cut"]),
+    ):
+        inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=paths)
+        payload = await review_brief_build.build_brief(
+            inp, call=_ClassedCalls(), repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+        )
+        secs = payload["sections"]
+        assert (secs["paths"]["verdict"], secs["paths"]["causes"]) == (verdict, causes)
+        briefs.append(secs)
+    assert rb.brief_verdict(briefs[0]) == ("no_source_change", [])
+
+
 _MACRO, _SETTING = "src/Functions/getMacro.cpp", "src/Functions/getSetting.cpp"
 _STORAGE, _SCIP_ONLY = "src/Storages/StorageFoo.cpp", "src/Functions/getSettingOrDefault.cpp"
 _FACTORY = "src/Functions/FunctionFactory.cpp"

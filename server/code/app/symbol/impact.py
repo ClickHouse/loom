@@ -279,9 +279,10 @@ async def _parsed_at(
     parses it, on the overlay's parse pool in the namespace's turn
     (`pr_overlay.parse_symbols`), and none starts once `code_pr_overlay_parse_window_s`
     have passed. A file the mirror lacks at `sha`, or past the ingest's size cap, is left
-    out, as every build leaves it. A git call that failed, a mirror not ready, a parse
-    that raised and one past the window are left out and failed: a later read may read
-    them."""
+    out, as every build leaves it, and so is one whose parse raised or ran past its
+    limits, as the overlay leaves it out of `PrOverlay.parsed`: the same blob parses the
+    same way. A git call that failed, a mirror not ready and a parse the window did not
+    run are left out and failed: a later read may read them."""
     from server.code.app.index import gitrepo
     from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.repos import repo_for_namespace
@@ -310,8 +311,10 @@ async def _parsed_at(
         if source is None:
             continue
         parsed = await parse_symbols(org, ns, p, source, deadline)
-        if parsed is None or parsed[1]:
+        if parsed is None:
             failed = True
+            continue
+        if parsed[1]:
             continue
         out[p] = [
             (int(s.start_line), int(s.end_line), str(s.qualified_name), "")

@@ -598,8 +598,9 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # inside the PR count as hop-1 callers, and the lines the diff adds are placed on the
     # head's functions. `overlay: true` on the answer; 0 = the index only.
     pr_number: int = Field(default=0, ge=0)
-    # The mirror commit the diff's new side is at, where a line the diff adds sits in a
-    # function only when one the index also holds spans it there ('' = in none).
+    # The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open
+    # PR's overlay is its new side), so a line the diff adds sits in the function of the
+    # index that spans it there; '' with no `pr_number` places no added line.
     new_side_sha: str = Field(default="", max_length=64, json_schema_extra=MCP_HIDDEN)
 
 

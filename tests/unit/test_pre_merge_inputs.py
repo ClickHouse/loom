@@ -560,6 +560,70 @@ async def test_impact_places_a_decorator_the_pr_adds_on_the_function_below_it(in
     assert "unmapped_changes" not in out.causes
 
 
+async def test_impact_places_a_decorator_a_merged_pr_adds_on_the_function_below_it(intel) -> None:
+    """The same PR merged, as its brief reads it: the diff reversed, its old side the merge
+    commit, where the index holds `f` from its `def`. The decorator is a line the reversed
+    diff removes directly above that `def`, and `f`'s line all the same: `f` is touched
+    and no line is in no function, as the open PR's brief reads it."""
+    from server.code.api.models_symbol import CodeImpactInput
+
+    repo = _Repo()
+    repo.functions = [_sym("src.m::f", "sF", path="src/m.py", start=5, end=6)]
+    diff = (
+        "diff --git a/src/m.py b/src/m.py\n--- a/src/m.py\n+++ b/src/m.py\n"
+        "@@ -4 +3,0 @@\n-@functools.cache\n"
+    )
+    with patch.object(intel, "CodeRepo", return_value=repo):
+        out = await intel.handle_code_impact(
+            CodeImpactInput(org=ORG, namespace=NS, diff=diff, new_side_sha=BASE)
+        )
+    assert [(t["qualified_name"], t["via"]) for t in out.touched_symbols] == [("src.m::f", "hunk")]
+    assert "unmapped_changes" not in out.causes
+
+
+async def test_impacted_tests_keep_the_class_a_member_the_pr_adds_sits_in(intel) -> None:
+    """An open PR adds a data member to class `C`. At its head the line is in no function,
+    and the class `inserted_in` names on the old side holds it, as code.test_gate reads it:
+    `C` is a touched definition of the gate's rows, so `impacted_tests` names the test that
+    calls `C`, as code.test_gate does. The line stays a change in no function."""
+    from server.code.api.models_symbol import CodeImpactInput
+    from server.code.app.symbol.diff import _parse_unified_diff_full, _touched_rows_for_diff
+
+    repo = _Repo()
+    cls = {**_sym("src.m::C", "sC", path="src/m.py", start=1, end=5), "kind": "class"}
+    repo.functions = [cls, _sym("src.m::C::m", "sM", path="src/m.py", start=4, end=5)]
+    repo.callers = {
+        "sC": [
+            _edge("sT", "sC", "tests.test_m::test_c", "src.m::C", path="tests/test_m.py", line=3)
+        ]
+    }
+    diff = (
+        "diff --git a/src/m.py b/src/m.py\n--- a/src/m.py\n+++ b/src/m.py\n"
+        "@@ -2,0 +3 @@\n+    y: int = 0\n"
+    )
+    ov = po.PrOverlay(
+        pr_number=77,
+        head_sha=HEAD,
+        base_sha=BASE,
+        changed_paths=["src/m.py"],
+        diff=diff,
+        hunks={"src/m.py": [(3, 3)]},
+        symbols=[
+            po.OverlaySymbol(
+                "sM", "src.m::C::m", "m", "function", "(self)", "src/m.py", 5, 6, "unchanged"
+            )
+        ],
+        parsed=["src/m.py"],
+    )
+    # code.test_gate's mapping, which reads no new side, touches the class
+    gate_rows, _, _ = _touched_rows_for_diff(repo.functions, _parse_unified_diff_full(diff)[2])
+    assert [r["qualified_name"] for r in gate_rows] == ["src.m::C"]
+    with patch.object(intel, "CodeRepo", return_value=repo), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert out.touched_symbols == [] and "unmapped_changes" in out.causes
+    assert [t["test_path"] for t in out.impacted_tests] == ["tests/test_m.py"]
+
+
 async def test_impact_without_pr_number_is_byte_for_byte_what_it_was(intel) -> None:
     from server.code.api.models_symbol import CodeImpactInput
 

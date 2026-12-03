@@ -32,8 +32,9 @@ class CodeSettingFactsOutput(BaseModel):
     name: str
     # known | not_a_setting | unknown
     verdict: str = "unknown"
-    # control_failed | no_declaration | invalid_name | declaration_unread (verdict unknown) |
-    # history_unread | randomizer_unread: a read that raised, whose part of the answer is unread
+    # control_failed | no_declaration | invalid_name | control_unread and declaration_unread
+    # (verdict unknown) | history_unread | randomizer_unread: a read that raised, whose part
+    # of the answer is unread
     causes: list[str] = Field(default_factory=list)
     # {file, line, type, default, description, tier, alias}
     declaration: dict[str, Any] = Field(default_factory=dict)

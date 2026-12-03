@@ -667,7 +667,9 @@ async def _file_facts(
     """(parsed file or None when cached, facts) of one post-image file; None when it is
     not cached and `deadline` passes before its parse can start, or its parse has not
     ended one parse deadline after it. A parse that raised or ran past its limits is not
-    kept, so the next read parses the file again."""
+    kept, so a later read parses the file again: the next `parse_symbols`, and an overlay
+    once the overlay that holds the file has expired (`_CACHE`,
+    `code_pr_overlay_cache_ttl_s`)."""
     key = (path, digest)
     hit = _FILE_FACTS.get(key)
     if hit is not None:
@@ -692,9 +694,10 @@ async def parse_symbols(
     org: str, ns: str, path: str, source: bytes, deadline: float
 ) -> tuple[tuple[Any, ...], bool] | None:
     """(the symbols of one file as the ingest parses it, whether that parse raised or ran
-    past its limits), on the overlay's parse pool in the namespace's turn and through its
-    per-file cache (`_file_facts`); None when `deadline` passes before the parse starts,
-    or one parse deadline after it."""
+    past its limits, which the same source does again), on the overlay's parse pool in the
+    namespace's turn and through its per-file cache (`_file_facts`); None when `deadline`
+    passes before the parse starts, or one parse deadline after it, which a later read may
+    not."""
     got = await _file_facts((org, ns), path, source, _digest(source), deadline)
     return None if got is None else (got[1].symbols, got[1].degraded)
 

@@ -64,11 +64,12 @@ CAUSE_TRUNCATED = "truncated"
 CAUSE_UNMAPPED = "unmapped_changes"
 # code.impact's diff shape. The new side of a changed source file was asked for (an open
 # PR's overlay, `new_side_sha`) and not read: the lines the diff adds there are placed on
-# no function, so `unmapped_changes` may be only that.
+# no function, so `unmapped_changes` may be only that. A parse that raised or ran past its
+# limits is this cause alone on either side: the same file parses the same way.
 CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
-# code.impact's diff shape, with `new_side_sha`. A read of the new side failed (a git call
-# that raised, a mirror not ready, a parse that raised or did not start in its window), so
-# a later call may read it; `new_side_unread` is also named.
+# code.impact's diff shape, with `new_side_sha`. A read of the new side failed that a
+# later call may read (a git call that raised, a mirror not ready, a parse the window did
+# not run); `new_side_unread` is also named.
 CAUSE_NEW_SIDE_FAILED = "new_side_failed"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.

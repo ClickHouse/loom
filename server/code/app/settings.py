@@ -96,15 +96,11 @@ async def _declaration(repo: CodeRepo, org: str, ns: str, name: str) -> sf.Decla
     return None
 
 
-async def _control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]:
-    probe = str(settings.code_setting_control)
-    if not probe:  # no control configured: the absence of a name proves nothing
-        return False, ""
-    try:
-        return (await _declaration(repo, org, ns, probe)) is not None, probe
-    except Exception as e:  # noqa: BLE001 — a failed control is a failed control
-        logger.info("setting_facts control failed: %s", e)
-        return False, probe
+async def _control(repo: CodeRepo, org: str, ns: str, probe: str) -> bool:
+    """Whether the index holds the declaration of the control setting `probe`; False with
+    no control configured, where the absence of a name proves nothing. A read that raises
+    raises: the handler names it `control_unread`."""
+    return bool(probe) and (await _declaration(repo, org, ns, probe)) is not None
 
 
 async def handle_code_setting_facts(input: Any) -> Any:
@@ -116,20 +112,17 @@ async def handle_code_setting_facts(input: Any) -> Any:
     facts = sf.Facts(name=name)
     if not sf.valid_name(name):
         return CodeSettingFactsOutput(name=name, verdict="not_a_setting", causes=["invalid_name"])
+    probe = str(settings.code_setting_control)
     with code_span("setting_facts.reads", seeds=1):
         gathered = await asyncio.gather(
-            _control(repo, org, ns),
+            _control(repo, org, ns, probe),
             _declaration(repo, org, ns, name),
             history_chunks(repo, org, ns),
             repo.chunk_contains(org, ns, sf.RANDOMIZER_FILE, f'"{name}":', limit=4),
             repo.grep_files(org, ns, name, path_prefix="tests/", limit=1),
             return_exceptions=True,
         )
-    control_ok, probe = (
-        cast(tuple[bool, str], gathered[0])
-        if not isinstance(gathered[0], BaseException)
-        else (False, "")
-    )
+    control_ok = gathered[0] is True
     decl = gathered[1] if not isinstance(gathered[1], BaseException) else None
     hist_rows = gathered[2] if not isinstance(gathered[2], BaseException) else []
     rand_rows = gathered[3] if not isinstance(gathered[3], BaseException) else []
@@ -142,6 +135,9 @@ async def handle_code_setting_facts(input: Any) -> Any:
     facts.randomization = sf.parse_randomization(cast(list[dict[str, Any]], rand_rows), name)
     facts.tests_total = int(cast(tuple[Any, int], grep_res)[1] or 0)
     verdict, causes = sf.verdict_of(facts, control_ok=control_ok)
+    if isinstance(gathered[0], BaseException):
+        # a control read that raised is no control that found nothing: a later read may run it
+        causes = [c for c in causes if c != "control_failed"] + ["control_unread"]
     if isinstance(gathered[1], BaseException):
         # an unread declaration is no absent one: the name may be a setting
         verdict = "unknown" if verdict == "not_a_setting" else verdict

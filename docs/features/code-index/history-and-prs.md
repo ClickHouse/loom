@@ -209,9 +209,9 @@ values are tried in this order:
   `symbol_with_regressions` (a fix PR or revert names a touched function),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
-  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (the diff past the 200,000
-    characters impact reads), `paths:not_read:<n>` (source paths past the 50 files
-    impact reads);
+  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
+    past the 200,000 characters of the diff impact reads), `paths:not_read:<n>` (source
+    paths past the 50 files impact reads);
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
@@ -219,7 +219,8 @@ values are tried in this order:
   - `symbols:unmapped_changes` for a changed source line in no function that is not
     blank, and `symbols:new_side_unread` for a changed source file whose new side impact
     did not read to place the lines the diff adds (below), with
-    `symbols:code.impact:new_side_failed` when that read failed;
+    `symbols:code.impact:new_side_failed` when that read failed and a later read may
+    succeed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -244,9 +245,9 @@ values are tried in this order:
   `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`,
   `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read
   (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
-  (`settings:declaration_unread:<n>`, `settings:history_unread:<n>`,
-  `settings:randomizer_unread:<n>`), `rationale:unknown`, `rationale:unread`, or a
-  section verdict such as `tests:partly_covered`.
+  (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+  `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
+  `rationale:unread`, or a section verdict such as `tests:partly_covered`.
 - `nothing_to_check`: the PR's source changes are blank lines in no function
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
@@ -306,10 +307,11 @@ deleted), or one the index does not hold in the file (code a merged PR deleted),
 none of its functions, and their lines are in no function. A Python function starts at
 its `def`, and the decorators the diff adds directly above it are its lines too. A
 changed source file whose new side impact did not read is `new_side_unread`: the
-overlay did not parse it, or the file is absent at the parent or past the ingest's size
-cap, as every build leaves it. A read that failed (a git call or a parse that raised, a
-mirror not ready, a parse that did not run in the window) is `new_side_failed` too, a
-failed read, so the brief is served and not stored. Every line the diff adds there is in
+overlay did not parse it, the file is absent at the parent or past the ingest's size
+cap, or its parse raised or ran past its limits, as every build of it leaves it. A read
+that failed and a later read may make (a git call that raised, a mirror not ready, a
+parse that did not run in the window) is `new_side_failed` too, a failed read, so the
+brief is served and not stored. Every line the diff adds there is in
 no function, and so is each line of a hunk sent with its header alone that replaces
 lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
 changed line is a line in no function, and so is every line of a source file an open PR

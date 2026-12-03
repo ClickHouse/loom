@@ -237,6 +237,28 @@ async def test_a_line_above_a_changed_signature_that_names_its_function_is_in_no
     assert await _open("src/k.cpp", K_BASE, K_HEAD, diff) == ([(1, 1, "added")], ["k"])
 
 
+PY_PLAIN = "import functools\n\n\ndef f():\n    return 1\n\n\nclass C:\n    x: int = 0\n"
+# `f` and `C` gain a decorator each
+PY_DECORATED = PY_PLAIN.replace("def f", "@functools.cache\ndef f").replace(
+    "class C", "@dataclass\nclass C"
+)
+
+
+async def test_a_decorator_is_a_line_of_the_definition_below_it_on_either_side(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The PR decorates `f` and `C`. Open, each decorator is a line the diff adds above
+    the head's `def` or `class`; merged and read from the merge commit, a line it removes
+    above the index's. Either way `f` holds its decorator, and `C` holds its own: the class
+    is touched, and a line of a class body is in no function."""
+    git_dir, base, merge, diff = _commits(tmp_path, "src/m.py", PY_PLAIN, PY_DECORATED)
+    assert "+@functools.cache\n def f():" in diff and "+@dataclass\n class C:" in diff
+    touched = ["src.m::f", "src.m::C"]
+    assert await _open("src/m.py", PY_PLAIN, PY_DECORATED, diff) == ([(9, 9, "added")], touched)
+    merged = await _merged(monkeypatch, git_dir, base, "src/m.py", PY_DECORATED, diff)
+    assert merged == ([(9, 9, "removed")], touched)
+
+
 async def test_a_new_side_not_read_places_no_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -309,12 +331,32 @@ async def test_a_parse_past_its_window_is_a_failed_read(
     assert got == ({}, ["src/m.py", other], True)
 
 
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_a_parse_at_the_parent_that_failed_is_unread_not_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timed_out: bool
+) -> None:
+    """A parse of the parent's file that raised or ran past its limits fails the same way
+    for the same file, so it is unread, as the overlay leaves such a file out of
+    `PrOverlay.parsed`, and no failed read a later call may make."""
+    git_dir, parent, _, diff = _commits(tmp_path, "src/m.py", PY_LONG, PY_SHORT)
+    _mirror(monkeypatch, git_dir)
+    po.reset_cache_for_tests()
+    monkeypatch.setattr(
+        po,
+        "_parsed_facts",
+        lambda path, source: (None, po._Facts((), frozenset(), timed_out, True)),
+    )
+    rows = _rows("src/m.py", PY_SHORT)
+    _, _, changes = _parse_unified_diff_full(reversed_diff(diff))
+    got = await impact._new_side(_Repo(rows), ORG, NS, changes, rows, None, parent)
+    assert got == ({}, ["src/m.py"], False)
+
+
 async def test_a_parse_that_failed_is_parsed_again_by_the_next_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A parse that raised or ran past its limits is not kept in the per-file cache: the
-    next read parses the file again, so a failed new side is read again, and a parse that
-    succeeds is kept."""
+    next read parses the file again, and a parse that succeeds is kept."""
     import time
 
     po.reset_cache_for_tests()

@@ -165,13 +165,12 @@ _TEST_SET_MORE_RE = re.compile(r",\s*([a-z][a-z0-9_]{2,80})\s*=")
 
 @dataclass
 class DiffFacts:
-    """What the brief reads off the unified diff: the paths (new side; old side for a
-    file it deletes), the
-    OLD-side ranges of deleted lines per path (for blame at the parent), the
-    NEW-side runs of lines added where the diff deletes none (`_Insertions`: a
-    definition inside one is one the PR adds, not one it changes),
-    the setting names the diff declares / changes / uses (with the class of the
-    evidence), and the bare source stems for the test-home fingerprint."""
+    """What the brief reads off the unified diff: the paths (the new side's, the old
+    side's for a file the diff deletes), the old-side ranges of the lines it deletes per
+    path (blame reads them at the parent), the new-side runs of lines it adds where it
+    deletes none (`_Insertions`: a definition inside one is one the PR adds, not one it
+    changes), and the setting names it declares, changes or uses, with the class of the
+    evidence."""
 
     paths: list[str] = field(default_factory=list)
     deleted: dict[str, list[tuple[int, int]]] = field(default_factory=dict)

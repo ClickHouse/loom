@@ -129,7 +129,8 @@ def test_verdict_needs_the_control_before_a_negative() -> None:
 class _Repo:
     def __init__(self, *, history_fails: bool = False, fails: frozenset[str] = frozenset()) -> None:
         self.history_fails = history_fails
-        self.fails = fails  # `declaration` (the subject's, not the control's), `randomizer`
+        # `declaration` (the subject's), `control` (the control's), `randomizer`
+        self.fails = fails
         self.calls: list[tuple[str, Any]] = []
 
     async def grep_chunks(
@@ -137,6 +138,8 @@ class _Repo:
     ):
         self.calls.append(("grep_chunks", pattern))
         if "declaration" in self.fails and "use_skip_indexes_if_final" in pattern:
+            raise TimeoutError("grep down")
+        if "control" in self.fails and "max_threads" in pattern:
             raise TimeoutError("grep down")
         if "max_threads" in pattern or "use_skip_indexes_if_final" in pattern:
             if pattern.startswith("MAKE_OBSOLETE"):
@@ -269,6 +272,19 @@ async def test_a_failed_declaration_or_randomizer_read_is_named(wired) -> None:
     out = await h.handle_code_setting_facts(CodeSettingFactsInput(org=ORG, namespace=NS, name=name))
     assert (out.verdict, out.causes) == ("known", ["randomizer_unread"])
     assert not out.randomized_in_ci["randomized"]
+
+
+@pytest.mark.asyncio
+async def test_a_control_read_that_raised_is_unread_not_failed(wired) -> None:
+    """A control whose read raised says nothing of the index, where one that found no
+    declaration does: it is `control_unread`, the read a later call may make, and the
+    answer stays `unknown` with the control named."""
+    wired(_Repo(fails=frozenset({"control"})))
+    out = await h.handle_code_setting_facts(
+        CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
+    )
+    assert (out.verdict, out.causes) == ("unknown", ["control_unread"])
+    assert out.control == {"setting": "max_threads", "ok": False}
 
 
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:

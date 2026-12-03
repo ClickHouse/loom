@@ -339,23 +339,37 @@ def paired_extents(
     return out
 
 
+def _decorated_start(start: int, changed: dict[int, str]) -> int:
+    """The first line of a Python definition whose `def` or `class` is line `start` on
+    one side of a diff: the parser's extent starts there, and the decorators the diff
+    changes directly above it (`changed`, that side's changed lines by number) are its
+    lines too."""
+    while start - 1 in changed and _DECORATOR_RE.match(changed[start - 1]):
+        start -= 1
+    return start
+
+
+def _widest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` as `_innermost` reads them: the innermost is written last."""
+    return sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
+
+
 class _Placed:
     """One file's function extents on a diff's new side (`NewSide`), read for the
-    definition row a line the diff adds is placed on. A Python function starts at its
-    `def`, so the decorators the diff adds directly above it are its lines too, as
-    `_FileSpans.inserted_in` reads them on the old side."""
+    definition row a line the diff adds is placed on. A Python function holds the
+    decorators the diff adds above it (`_decorated_start`), as `_FileSpans` holds the
+    ones it removes."""
 
     def __init__(
         self, extents: list[tuple[int, int, str]], hunks: list[Hunk], *, python: bool
     ) -> None:
         added = dict(_added_lines(hunks)) if python else {}
-        rows: list[dict[str, Any]] = []
-        for a, b, seed in extents:
-            while a - 1 in added and _DECORATOR_RE.match(added[a - 1]):
-                a -= 1
-            rows.append({"start_line": a, "end_line": b, "seed": seed})
-        # Widest span first, as `_innermost` reads them
-        self.rows = sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
+        self.rows = _widest_first(
+            [
+                {"start_line": _decorated_start(a, added), "end_line": b, "seed": s}
+                for a, b, s in extents
+            ]
+        )
 
     def seeds(self, points: list[int]) -> dict[int, str]:
         """The seed of the innermost function that holds each of `points` (sorted): a
@@ -369,13 +383,31 @@ def _added_lines(hunks: list[Hunk]) -> list[tuple[int, str]]:
     return [(b.new + k, t) for h in hunks for b in h.blocks for k, t in enumerate(b.added)]
 
 
+def _removed_lines(hunks: list[Hunk]) -> dict[int, str]:
+    """The text of every old line the hunks remove, by line."""
+    return {b.after + 1 + k: t for h in hunks for b in h.blocks for k, t in enumerate(b.removed)}
+
+
 class _FileSpans:
-    """The definition rows of one file, read for where a changed line sits."""
+    """The definition rows of one file, read for where a changed line sits. A line holds
+    the extents of the old side: a Python definition's holds the decorators the diff
+    removes above it (`_decorated_start`), as `_Placed` holds the ones it adds."""
 
     def __init__(self, rows: list[dict[str, Any]], hunks: list[Hunk], *, indented: bool) -> None:
-        # Widest span first: the innermost definition is the last one written.
-        self.rows = sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
-        self.covered = cr.merge_ranges(_span(r) for r in self.rows)
+        self.rows = _widest_first(rows)
+        removed = _removed_lines(hunks) if indented else {}
+        # Each row's extent on the old side, with the row: `owners` reads them
+        self.extents = _widest_first(
+            [
+                {
+                    "start_line": _decorated_start(_span(r)[0], removed),
+                    "end_line": _span(r)[1],
+                    "row": r,
+                }
+                for r in rows
+            ]
+        )
+        self.covered = cr.merge_ranges(_span(e) for e in self.extents)
         self.indented = indented
         self.starts = {_span(r)[0]: r for r in self.rows}
         self.ends = {_span(r)[1]: r for r in self.rows}
@@ -388,6 +420,10 @@ class _FileSpans:
             starts, same = self.named.setdefault(_bare(str(r["qualified_name"])), ([], []))
             starts.append(_span(r)[0])
             same.append(r)
+
+    def owners(self, lines: list[int]) -> dict[int, dict[str, Any]]:
+        """The innermost row whose old-side extent holds each of `lines` (sorted)."""
+        return {n: e["row"] for n, e in _innermost(self.extents, lines).items()}
 
     def inserted_in(self, ins: Insertion) -> dict[str, Any] | None:
         """The definition an insertion edits. It sits between two old lines and is inside
@@ -436,11 +472,13 @@ class _FileSpans:
         hunk adds edits the definition row the function that holds it there pairs with,
         and a line of a function the index holds none of edits nothing; else, and for a
         hunk sent without its lines, a run it adds edits the definition `inserted_in`
-        reads off the old side."""
+        reads off the old side. A run with a line the new side places on no row (a
+        member, a decorator or a method added in a class body) still edits the class
+        `inserted_in` names (`_classes_of`), as code.test_gate reads it."""
         removed = cr.merge_ranges(r for h in hunks for r in h.removed)
         inside = _clip(removed, self.covered)
         lines = [n for a, b in inside for n in range(a, b + 1)]
-        out = {str(r["symbol_id"]): r for r in _innermost(self.rows, lines).values()}
+        out = {str(r["symbol_id"]): r for r in self.owners(lines).values()}
         unmapped = cr.lines_in(removed) - len(lines)
         guessed = [h for h in hunks if placed is None or not h.blocks]
         for ins in dict.fromkeys(ins for h in guessed for ins in h.inserted):
@@ -453,13 +491,32 @@ class _FileSpans:
             added = [n for n, _ in _added_lines(hunks)]
             seeds = placed.seeds(added)
             by_id = {str(r["symbol_id"]): r for r in self.rows}
+            unplaced: set[int] = set()
             for n in added:
                 row = by_id.get(seeds.get(n, ""))
-                if row is not None:
+                if row is None:
+                    unplaced.add(n)
+                    # a function an open PR adds is its own seed, not a change in no definition
+                    unmapped += not seeds.get(n)
+                else:
                     out[str(row["symbol_id"])] = row
-                # a function an open PR adds is its own seed, not a change in no definition
-                unmapped += row is None and not seeds.get(n)
+            out.update((str(r["symbol_id"]), r) for r in self._classes_of(hunks, unplaced))
         return list(out.values()), unmapped
+
+    def _classes_of(self, hunks: list[Hunk], unplaced: set[int]) -> list[dict[str, Any]]:
+        """The class rows `inserted_in` names for the runs the hunks insert that hold a
+        line of `unplaced` (new lines no definition row of the new side holds)."""
+        out: list[dict[str, Any]] = []
+        for h in hunks:
+            runs = {b.after: b for b in h.blocks if not b.removed}
+            for ins in h.inserted:
+                b = runs.get(ins.after)
+                if b is None or unplaced.isdisjoint(range(b.new, b.new + len(b.added))):
+                    continue
+                row = self.inserted_in(ins)
+                if row is not None and str(row.get("kind")) == "class":
+                    out.append(row)
+        return out
 
 
 def _touched_rows_for_diff(
@@ -536,13 +593,14 @@ def unmapped_lines(
     "inserted")`), which no line places. Outside every definition, in a class body, in a
     file with no definition row, or added where the new side holds no function, where
     its innermost function pairs with no definition row, or where the new side was not
-    read, a line is in none. A line a hunk removes counts too when the hunk's header
-    credits it to a definition the index holds no body extent for: no line number says
-    the definition holds it. A hunk sent without its lines that replaces lines adds the
-    lines of its header's new range, which nothing places. A line the diff carries no
-    text of is never blank. Any of these makes code.impact's `unmapped_changes`, and its
-    touched functions a floor; code.test_gate counts its own from
-    `_touched_rows_for_diff`, where a line of a class body touches the class. A test
+    read, a line is in none; a Python definition holds the decorators the diff removes
+    or adds directly above it (`_decorated_start`). A line a hunk removes counts too when
+    the hunk's header credits it to a definition the index holds no body extent for: no
+    line number says the definition holds it. A hunk sent without its lines that replaces
+    lines adds the lines of its header's new range, which nothing places. A line the diff
+    carries no text of is never blank. Any of these makes code.impact's
+    `unmapped_changes`, and its touched functions a floor; code.test_gate counts its own
+    from `_touched_rows_for_diff`, where a line of a class body touches the class. A test
     file's lines are not counted: its functions are leaves of the graph. Lines outside
     every definition are walked as ranges, the definitions that hold the rest are found
     once per file and the lines the diff adds by bisection, so the cost follows the
@@ -562,10 +620,7 @@ def unmapped_lines(
             if new_side is not None and p in new_side
             else None
         )
-        # the old line each block removes, with its text
-        text = {
-            b.after + 1 + k: t for h in hunks for b in h.blocks for k, t in enumerate(b.removed)
-        }
+        text = _removed_lines(hunks)
         keys = sorted(text)
         missed: list[tuple[int, int, Side]] = []
         by_lines: list[Hunk] = []
@@ -580,7 +635,7 @@ def unmapped_lines(
         inside = _clip(removed, spans.covered)
         missed += _changed(_outside(removed, inside), text, keys)
         lines = [n for a, b in inside for n in range(a, b + 1)]
-        owners = _innermost(spans.rows, lines)
+        owners = spans.owners(lines)
         missed += [
             (n, n, "removed")
             for n in lines

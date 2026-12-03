@@ -882,7 +882,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `per_hop_limit` | `int` | `200` | At most this many `impacted_symbols` rows from each hop (1–500). |
 | `offset` | `int` | `0` | Rows to skip within each hop before `per_hop_limit` applies; pages a hub's radius. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds. |
-| `new_side_sha` | `str` | `''` | The mirror commit the diff's new side is at, where a line the diff adds sits in a function only when one the index also holds spans it there ('' = in none). |
+| `new_side_sha` | `str` | `''` | The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open PR's overlay is its new side), so a line the diff adds sits in the function of the index that spans it there; '' with no `pr_number` places no added line. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1625,7 +1625,7 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 | --- | --- | --- |
 | `name` | `str` | The setting asked about, trimmed. |
 | `verdict` | `str` | known \| not_a_setting \| unknown |
-| `causes` | `list[str]` | control_failed \| no_declaration \| invalid_name \| declaration_unread (verdict unknown) \| history_unread \| randomizer_unread: a read that raised, whose part of the answer is unread |
+| `causes` | `list[str]` | control_failed \| no_declaration \| invalid_name \| control_unread and declaration_unread (verdict unknown) \| history_unread \| randomizer_unread: a read that raised, whose part of the answer is unread |
 | `declaration` | `dict[str, Any]` | {file, line, type, default, description, tier, alias} |
 | `tier` | `str` | The declaration's tier (production \| important \| beta \| experimental \| obsolete); '' without a declaration. |
 | `history` | `list[dict[str, Any]]` | [{version, old, new, reason, line}], newest release first |

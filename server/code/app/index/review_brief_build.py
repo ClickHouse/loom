@@ -59,7 +59,7 @@ from server.code.app.index.review_brief import (
     whole_files,
     wiring_kind,
 )
-from server.code.app.symbol.diff import is_blank
+from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
 from server.code.domain.index.test_gate import is_test_path
 
@@ -286,10 +286,10 @@ def _paths_section(
 ) -> dict[str, Any]:
     """Every changed path with its class (impact's where it read the path, which knows the
     paths the index does not hold, else `verdicts.paths_seen`'s), and as causes what of the
-    PR impact did not read: the diff (`diff_unread`), the tail of the `diff` it was sent
-    past `MAX_DIFF_CHARS` (`diff_cut`), the source paths past its file list
-    (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the verdict
-    and the causes count every one."""
+    PR impact did not read: the diff (`diff_unread`), a source path with hunks past the
+    `MAX_DIFF_CHARS` of `diff` it was sent (`diff_cut`), the source paths past its file
+    list (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the
+    verdict and the causes count every one."""
     from server.code.domain.index.verdicts import PATH_CLASS_CONFIG, PATH_CLASS_SRC, paths_seen
 
     read = {
@@ -306,7 +306,8 @@ def _paths_section(
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
     causes = ["diff_unread"] if inp.changed_paths and not inp.diff else []
-    if len(diff) > MAX_DIFF_CHARS:
+    cut = _cut_paths(diff)
+    if any(r["class"] == PATH_CLASS_SRC and r["path"] in cut for r in rows):
         causes.append("diff_cut")
     unread = sum(1 for r in rows if r["class"] == PATH_CLASS_SRC and r["path"] not in read)
     if impact is not None and unread:
@@ -323,6 +324,17 @@ def _paths_section(
     )
     out["rows_total"] = len(rows)
     return out
+
+
+def _cut_paths(diff: str) -> set[str]:
+    """The paths whose hunks the first `MAX_DIFF_CHARS` of `diff`, the part impact is
+    sent, do not hold in full. A source file an open PR deletes, which impact's parse
+    leaves out, is counted by `_unmapped` over the whole diff."""
+    if len(diff) <= MAX_DIFF_CHARS:
+        return set()
+    whole = _parse_unified_diff_full(diff)[2]
+    sent = _parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2]
+    return {p for p, hunks in whole.items() if sent.get(p) != hunks}
 
 
 _CLASS_KINDS = ("class", "struct")
@@ -445,7 +457,6 @@ def _unmapped(diff: str, inp: BriefInputs, kinds: dict[str, str]) -> bool:
     change to one the diff carries no text of, and a line that is not blank of a source
     file an open PR deletes, which impact's parse of its diff leaves out. Impact maps
     every other source line (`diff.unmapped_lines`)."""
-    from server.code.app.symbol.diff import _parse_unified_diff_full
     from server.code.domain.index.verdicts import is_graphed_path
 
     # ponytail: a blank line inside a multi-line string or a heredoc in no function reads
