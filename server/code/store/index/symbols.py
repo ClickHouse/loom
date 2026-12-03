@@ -10,7 +10,7 @@ from typing import Any
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.domain.index.compiler_tiers import TIERS
-from server.code.domain.index.state import SCIP_STALE_PREFIX
+from server.code.domain.index.state import SCIP_APPLIED_PREFIX, SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _hex, like_contains
@@ -38,10 +38,12 @@ def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
     `keys`. Only a build that writes marks empties one: its apply of the file, once every
     round of it has landed (`_mark_stale`), or, for an entry whose tier its worker runs, that
-    worker's pass once a later apply of the file is published (`retire_published_marks`); a
-    namespace fed by uploads alone has no such pass. A round writes its symbols and its edges
-    in separate inserts, so the rows of a build that predates the marks cannot show alone that
-    its apply of the file completed: a read leaves the mark counting."""
+    worker's pass once the apply's own record of the file names the watermark's commit
+    (`retire_published_marks`, `scip_marks_retirable`); a namespace fed by uploads alone has
+    no such pass. A build that predates the marks writes no record, and its rows of the file
+    cannot stand in for one — an apply of it that rewrote no row of a file leaves what a
+    failed insert leaves — so its apply leaves the mark counting, and the mark ends when this
+    build applies the file."""
     return f"""
         -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
         SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
@@ -645,10 +647,29 @@ class SymbolsMixin(CodeRepoBase):
         )
         return {str(r["path"]) for r in rows}
 
-    async def scip_marks_rewritten(self, org: str, ns: str, tier: str) -> dict[str, str]:
-        """`tier`'s marks in force whose file holds a compiler-tier symbol or edge row
-        written after the mark, each path with the commit its mark holds: the marked files
-        an apply has written since, by either build (`retire_published_marks`)."""
+    async def scip_marks_retirable(
+        self, org: str, ns: str, tier: str, *, commit: str
+    ) -> dict[str, str]:
+        """`tier`'s marks in force whose file an apply of this build published at `commit`,
+        each path with the commit its mark holds (`retire_published_marks`).
+
+        The evidence is the apply's own record, `scip_applied:<tier>:<path>`
+        (`SCIP_APPLIED_PREFIX`): `apply_delta` writes it after both of its inserts of the
+        file, so the row exists only for an apply that raised neither. A count of the
+        file's rows cannot stand in for it — an apply that rewrites a symbol row and
+        leaves the edge set unchanged writes no edge row at all (`_apply_round` skips an
+        empty edge insert, `_diff_edges` restamps no row it keeps), which is the same
+        shape a failed edge insert leaves — and neither can the watermark alone.
+
+        The record must also be newer than the mark, `applied_at > marked`: a file an
+        earlier apply of the same commit published, then a delta skipped, holds a record
+        of the commit that says nothing about the skip. Both reads are `FINAL` and skip
+        emptied rows, so a superseded version of either row cannot answer.
+
+        A file the previous build applied holds no record — that build writes none — so
+        its mark ends when this build applies the file (`_mark_stale`), not on the
+        previous build's rows (`_marks_in_force`).
+        """
         rows = await self._ch.query_all(
             """
             WITH marks AS (
@@ -659,26 +680,53 @@ class SymbolsMixin(CodeRepoBase):
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND startsWith(state_key, {mark:String}) AND state_value != ''
             ),
-            written AS (
-                SELECT path, max(version) AS rewritten
-                FROM (
-                    SELECT path, version FROM loom.code_symbols
-                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
-                      AND path IN (SELECT path FROM marks)
-                    UNION ALL
-                    SELECT path, version FROM loom.code_edges
-                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
-                      AND path IN (SELECT path FROM marks)
-                )
-                GROUP BY path
+            applied AS (
+                -- `scip_applied:<tier>:<path>`: the apply's record that both of its
+                -- inserts of the file landed, at the commit it names
+                SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
+                       state_value AS applied_commit, version AS applied_at
+                FROM loom.code_index_state FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND startsWith(state_key, {applied:String}) AND state_value != ''
             )
             SELECT marks.path AS path, marks.mark_commit AS mark_commit
-            FROM marks INNER JOIN written ON written.path = marks.path
-            WHERE written.rewritten > marks.marked
+            FROM marks
+            INNER JOIN applied ON applied.path = marks.path
+            WHERE applied.applied_commit = {commit:String}
+              AND applied.applied_at > marks.marked
             """,
-            {"org": org, "ns": ns, "mark": f"{SCIP_STALE_PREFIX}{tier}:"},
+            {
+                "org": org,
+                "ns": ns,
+                "mark": f"{SCIP_STALE_PREFIX}{tier}:",
+                "applied": f"{SCIP_APPLIED_PREFIX}{tier}:",
+                "commit": commit,
+            },
         )
         return {str(r["path"]): str(r["mark_commit"]) for r in rows}
+
+    async def record_scip_applied(
+        self, org: str, ns: str, tier: str, commit: str, paths: list[str]
+    ) -> None:
+        """One insert: `scip_applied:<tier>:<path>` = `commit` for every path of a round
+        whose two inserts an apply has finished (`apply_delta` writes it last), so the
+        row's presence is that apply's record that neither raised. One narrow row per
+        marked file the round carried — a file with no mark is not written for, since no
+        reader asks about it — and one version for the batch, past every key's newest
+        row (`set_states_batch`)."""
+        await self.set_states_batch(
+            org,
+            ns,
+            {f"{SCIP_APPLIED_PREFIX}{tier}:{p}": commit for p in paths},
+        )
+
+    async def clear_scip_marks(self, org: str, ns: str, tier: str, paths: list[str]) -> None:
+        """Empty the mark of each path of `tier`, and its applied record with it: a mark
+        and the record that answers it live and end together, so no later read joins a
+        record to a mark it was not written for. One insert for both families."""
+        values = {f"{SCIP_STALE_PREFIX}{tier}:{p}": "" for p in paths}
+        values.update({f"{SCIP_APPLIED_PREFIX}{tier}:{p}": "" for p in paths})
+        await self.set_states_batch(org, ns, values)
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row:

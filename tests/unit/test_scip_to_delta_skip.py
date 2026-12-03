@@ -122,24 +122,48 @@ def test_the_server_logs_the_converters_warning_line() -> None:
     assert _converter().SKIPPED_WARNING == SKIPPED_WARNING
 
 
-def test_a_run_over_every_document_fails_on_one_whose_path_cannot_be_read(
+def test_a_full_run_names_a_document_whose_path_is_not_utf8_by_its_replace_key(
     tmp_path: Path,
 ) -> None:
-    """The server reads a file a full run's delta does not name as gone: a failed document
-    whose path cannot be recovered (here not UTF-8) fails the run, and no delta is written.
-    A window, which names its own files, counts it and converts."""
+    """A path that is not UTF-8 still has a key: `replace` decoding, the one the store
+    holds. A failed document is listed under it, so the server marks that one file; ""
+    would have collapsed every such path onto one shared key, unnameable even to the
+    skip list."""
     index = _bad_utf8_index(tmp_path)
     raw = index.read_bytes()
     assert raw.count(b"src/bad.cpp") == 1
     index.write_bytes(raw.replace(b"src/bad.cpp", b"src/\xffad.cpp"))
     out = tmp_path / "delta.json"
     proc = _run(index, out)
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
+    assert delta["skipped_files"] == ["src/\ufffdad.cpp"]
+    assert delta["stats"]["skipped_failed"] == 1
+    assert "warning: skipped document 'src/\ufffdad.cpp'" in proc.stderr, proc.stderr
+    window = _converter().convert(str(index), {"src/a.cpp"}, [], "h" * 40, "b" * 40, source_root="")
+    assert [f["path"] for f in window["files"]] == ["src/a.cpp"]
+    assert window["skipped_files"] == [] and window["stats"]["skipped_failed"] == 1
+
+
+def test_a_full_run_fails_on_a_failed_document_with_no_path_at_all(tmp_path: Path) -> None:
+    """The server reads a file a full run's delta does not name as gone. A document that
+    fails and carries no path cannot be named, so the run fails rather than retire rows
+    it cannot name."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///nonexistent-checkout"
+    _add_doc(index, "src/a.cpp", [(_fn("f", "aa"), 0)], [])
+    _add_doc(index, "", [(_fn(_MARK.decode(), "bb"), 0)], [])
+    raw = index.SerializeToString()
+    assert raw.count(_MARK) == 1
+    path = tmp_path / "nopath.scip"
+    path.write_bytes(raw.replace(_MARK, b"\xff\xfe" + _MARK[2:]))
+    out = tmp_path / "delta.json"
+    proc = _run(path, out)
     assert proc.returncode != 0
     assert "document 1 failed and its path cannot be read" in proc.stderr, proc.stderr
     assert not out.exists()
-    delta = _converter().convert(str(index), {"src/a.cpp"}, [], "h" * 40, "b" * 40, source_root="")
-    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
-    assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
 
 
 def test_a_document_that_fails_to_convert_is_skipped_and_listed(
@@ -197,9 +221,10 @@ def test_failed_files_are_listed_as_skipped(tmp_path: Path) -> None:
     assert window["skipped_files"] == ["pkg/b.ts"]
 
 
-def test_a_failed_file_whose_name_is_not_utf8_does_not_stop_the_run(tmp_path: Path) -> None:
-    """The merge writes git's raw bytes for such a name. No document or stored row carries
-    it and the delta is strict JSON, so it is dropped; the other failed files are listed."""
+def test_a_failed_file_whose_name_is_not_utf8_keeps_its_replace_key(tmp_path: Path) -> None:
+    """The merge writes git's raw bytes for such a name. It decodes with `replace`, the
+    key the store holds, so the one file is marked under the name the store knows; the
+    other failed files are listed too."""
     index = _index_with(tmp_path, "g")
     failed = tmp_path / "failed.txt"
     failed.write_bytes(b"pkg/b.ts\npkg/caf\xe9.ts\n")
@@ -207,15 +232,15 @@ def test_a_failed_file_whose_name_is_not_utf8_does_not_stop_the_run(tmp_path: Pa
     proc = _run(index, out, "--failed-files", str(failed))
     assert proc.returncode == 0, proc.stderr
     delta = json.loads(out.read_text())
-    assert delta["skipped_files"] == ["pkg/b.ts"]
+    assert delta["skipped_files"] == ["pkg/b.ts", "pkg/caf\ufffd.ts"]
 
 
-def test_a_changed_or_deleted_name_that_is_not_utf8_does_not_stop_the_run(
+def test_a_changed_or_deleted_name_that_is_not_utf8_keeps_its_replace_key(
     tmp_path: Path,
 ) -> None:
     """The harness writes git's raw bytes into `--changed-files` and `--deleted-files`
-    too. Such a name is dropped, as in the failed list: no document or stored row carries
-    it and the delta is strict JSON. The other names are kept."""
+    too. A name decodes with `replace`, the key the store holds, so a deleted one names
+    the row to drop instead of being dropped as a name. The other names are kept."""
     index = _index_with(tmp_path, "g")
     changed = tmp_path / "changed.txt"
     changed.write_bytes(b"src/a.cpp\nsrc/caf\xe9.cpp\n")
@@ -233,7 +258,7 @@ def test_a_changed_or_deleted_name_that_is_not_utf8_does_not_stop_the_run(
     assert proc.returncode == 0, proc.stderr
     delta = json.loads(out.read_text())
     assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
-    assert delta["deleted_files"] == ["src/gone.cpp"]
+    assert delta["deleted_files"] == ["src/gone.cpp", "src/old\ufffd.cpp"]
 
 
 def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:

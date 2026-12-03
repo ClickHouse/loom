@@ -344,7 +344,8 @@ def test_a_failed_members_non_utf8_file_in_the_window_does_not_stop_the_delta(
     """Incremental pass, real converter: packages/lib fails, and the window holds one of
     its files whose name is not UTF-8. git prints the name as raw bytes into the changed
     and failed lists; the real window filter and the real converter both read it, the
-    healthy member's delta still converts, and the name is dropped."""
+    healthy member's delta still converts, and the name is kept under its `replace` key,
+    the one the store holds."""
     repo = _repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     bad = Path(os.fsdecode(b"packages/lib/src/caf\xe9.ts"))
@@ -361,7 +362,10 @@ def test_a_failed_members_non_utf8_file_in_the_window_does_not_stop_the_delta(
     proc, _ = _run_status(tmp_path, repo, base, head, env)
     assert proc.returncode == 0, proc.stderr
     delta = json.loads((tmp_path / "delta.json").read_text())
-    assert delta["skipped_files"] == ["packages/lib/src/b.ts"]
+    assert delta["skipped_files"] == [
+        "packages/lib/src/b.ts",
+        "packages/lib/src/caf\ufffd.ts",
+    ]
 
 
 @pytest.mark.parametrize("rc", [134, 137])

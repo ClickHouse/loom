@@ -7,13 +7,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
+from server.code.domain.index.state import (
+    SCIP_APPLIED_PREFIX,
+    SCIP_STALE_PREFIX,
+    IndexState,
+    StateEntry,
+)
 from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
     _mirror_row,
     namespace_blocks,
-    version_now,
 )
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
@@ -134,9 +138,10 @@ class CodeRepoBase:
             FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND NOT startsWith(state_key, {stale:String})
+              AND NOT startsWith(state_key, {applied:String})
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX, "applied": SCIP_APPLIED_PREFIX},
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -159,9 +164,14 @@ class CodeRepoBase:
             FROM loom.code_index_state FINAL
             WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
               AND NOT startsWith(state_key, {stale:String})
+              AND NOT startsWith(state_key, {applied:String})
             ORDER BY org, namespace, state_key
             """,
-            {"pairs": [(str(o), str(n)) for o, n in pairs], "stale": SCIP_STALE_PREFIX},
+            {
+                "pairs": [(str(o), str(n)) for o, n in pairs],
+                "stale": SCIP_STALE_PREFIX,
+                "applied": SCIP_APPLIED_PREFIX,
+            },
         )
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:
@@ -171,15 +181,23 @@ class CodeRepoBase:
         return out
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        """Write the `key` row at a version past that key's newest row, on ClickHouse's
-        clock (`next_version`). Workers on several hosts write one namespace's state, and
-        a row written on a clock behind its key's newest would neither move
-        `state_generation` nor, under FINAL, replace that row. The floor is the key's
-        alone: a previous build still writes on its own clock, and another key's row
-        ahead of it must not put this build's rows past that build's next write."""
-        version = await next_version(
-            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
-        )
+        await self.set_states(org, ns, {key: value}, detail)
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str], detail: str = "") -> None:
+        """Several state rows of one namespace in one insert, each at a version past that
+        key's newest row, on ClickHouse's clock (`next_version`). Workers on several hosts
+        write one namespace's state, and a row written on a clock behind its key's newest
+        would neither move `state_generation` nor, under FINAL, replace that row. The floor
+        is the key's alone: a previous build still writes on its own clock, and another
+        key's row ahead of it must not put this build's rows past that build's next write.
+        """
+        now = _now()
+        versions = {
+            key: await next_version(
+                self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+            )
+            for key in values
+        }
         await self._ch.insert(
             "loom.code_index_state",
             [
@@ -189,18 +207,35 @@ class CodeRepoBase:
                     "state_key": key,
                     "state_value": value,
                     "detail": detail,
-                    "updated_at": _now(),
-                    "version": version,
+                    "updated_at": now,
+                    "version": versions[key],
                 }
+                for key, value in values.items()
             ],
         )
 
-    async def set_states(self, org: str, ns: str, values: dict[str, str], detail: str = "") -> None:
-        """Several state rows of one namespace in one insert, at one version from this
-        host's clock. For rows one writer owns, a tier's stale paths: a version floor per
-        key (`set_state`'s `next_version` read) would cost one query a row, and no other
-        build writes them."""
-        now, version = _now(), version_now()
+    async def set_states_batch(
+        self, org: str, ns: str, values: dict[str, str], detail: str = ""
+    ) -> None:
+        """Several state rows of one namespace in one insert at one version, past every one
+        of their keys' newest rows: one read for the batch instead of one a key
+        (`set_states`). The floor is the batch's highest key, so it passes each key's own
+        newest row — the only thing a write needs — and a round of per-file records costs
+        one read rather than one a file. Empty values writes nothing.
+        """
+        if not values:
+            return
+        row = await self._ch.query_one(
+            """
+            SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(9))), max(version) + 1) AS v
+            FROM loom.code_index_state
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"org": org, "ns": ns, "keys": sorted(values)},
+        )
+        version = int(row["v"]) if row else 1
+        now = _now()
         await self._ch.insert(
             "loom.code_index_state",
             [

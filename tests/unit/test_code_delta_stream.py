@@ -365,7 +365,7 @@ async def test_a_failed_apply_releases_the_file(
     _write(path, 30)
     delta = open_delta(path)
 
-    async def failing(*a: Any) -> None:
+    async def failing(*a: Any, **_: Any) -> None:
         raise RuntimeError("clickhouse down")
 
     monkeypatch.setattr(scip_delta, "_apply_files", failing)

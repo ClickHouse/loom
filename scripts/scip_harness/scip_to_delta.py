@@ -971,12 +971,13 @@ def _document_path_bytes(payload: bytes) -> bytes:
 
 
 def _document_path(payload) -> str:
-    """A serialized Document's relative_path, read without parsing its occurrences;
-    "" when it cannot be read, a path that is not UTF-8 among them."""
-    try:
-        return _document_path_bytes(payload).decode("utf-8")
-    except (IndexError, ValueError):  # UnicodeDecodeError is a ValueError
-        return ""
+    """The relative_path as text; a malformed byte reads as U+FFFD.
+
+    This string is the key a document is ordered and paired by and the name a skip is
+    reported under, so it must stay distinct per path: an undecodable path decodes with
+    `replace` (the one decode policy of the harness, and the key the store holds), where
+    "" would collapse every such path onto one shared key."""
+    return _document_path_bytes(payload).decode("utf-8", "replace")
 
 
 class _Skips:
@@ -984,8 +985,8 @@ class _Skips:
     is not UTF-8, say) or one that fails to convert. Each is named once on stderr, the
     delta lists the named ones (`skipped_files`: the server keeps their rows and marks
     them stale) and counts all of them. With `stop` the failure fails the run instead.
-    So does one whose path cannot be read in a run over every document (`whole`): the
-    server reads a file such a delta does not name as gone and retires its rows."""
+    So does one with no path at all in a run over every document (`whole`): the server
+    reads a file such a delta does not name as gone and retires its rows."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
@@ -1653,15 +1654,19 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
-    """A newline list of paths as the harness writes it (`--changed-files`,
-    `--deleted-files`) or the merge does (`--failed-files`): git's raw bytes for a name
-    that is not UTF-8. Such a name is dropped: no document or stored row carries it, and
-    the delta is strict JSON, so listing it would fail the whole delta."""
+    """A `git_paths` list: NUL-separated names, each decoded as UTF-8 with `replace` —
+    the policy `_document_path` keys a document by, so a deleted path names the row the
+    store holds even when its bytes are not UTF-8. A name may hold a newline, so a list
+    that holds a NUL is split on NUL only and nothing is stripped off its ends; a list
+    with no NUL is a newline list (`git diff --name-only` without `-z`), which cannot
+    name such a file, and is split on its lines."""
     if not path:
         return []
-    text = Path(path).read_text(encoding="utf-8", errors="surrogateescape")
-    names = (ln.strip() for ln in text.splitlines())
-    return [n for n in names if n and not any("\udc80" <= ch <= "\udcff" for ch in n)]
+    raw = Path(path).read_bytes()
+    if b"\0" in raw:
+        return [name.decode("utf-8", "replace") for name in raw.split(b"\0") if name]
+    text = raw.decode("utf-8", "replace")
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def _summary(counts: dict) -> str:

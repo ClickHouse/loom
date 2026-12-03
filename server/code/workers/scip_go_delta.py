@@ -79,6 +79,7 @@ from server.code.app.index.gitrepo import (
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
+from server.code.domain.index.state import SCIP_UNAVAILABLE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
@@ -98,6 +99,11 @@ PRODUCER = "go"
 WATERMARK = "scip_commit_go"
 # module dir -> the base of the window it failed in ("" for a full run), as JSON
 RETRY = f"{WATERMARK}_retry"
+# The modules the last pass could not fetch (`scip_unavailable:go`): a JSON list of their
+# dirs. The worker passes such a module without a retry and without a delta, so no apply
+# covered its files; `retire_published_marks` gates those modules' files and no others,
+# where a note in the health record (`tier_health:go`, masked lines) cannot say which.
+GATE = f"{SCIP_UNAVAILABLE_PREFIX}{PRODUCER}"
 _MODULE_FILES = ("go.mod", "go.sum")
 
 
@@ -283,6 +289,34 @@ async def _known_retry(
     return kept
 
 
+@dataclass(frozen=True)
+class _Gate:
+    """The modules a pass left unbuilt at the watermark it wrote: `dirs` are the modules it
+    passed without an apply (a dependency this host could not fetch), `attempted` every
+    module it ran. A module keeps its gate until a pass attempts it again."""
+
+    dirs: frozenset[str] = frozenset()
+    attempted: frozenset[str] = frozenset()
+
+
+async def _gate_dirs(repo: CodeRepo, cfg: RepoConfig) -> set[str]:
+    """The modules the last pass could not fetch, from the gate key (none when it holds
+    no list: a pass that built everything writes an empty one)."""
+    raw = await repo.get_state(cfg.org, cfg.namespace, GATE)
+    try:
+        listed = json.loads(raw) if raw else []
+    except ValueError:
+        return set()
+    return {str(d) for d in listed if isinstance(d, str)} if isinstance(listed, list) else set()
+
+
+async def _write_gate(repo: CodeRepo, cfg: RepoConfig, built: _Gate) -> None:
+    """Write the gate before the watermark: a module a pass could not fetch keeps its gate
+    until a pass attempts it, and one it built loses it whatever an earlier pass wrote."""
+    keep = await _gate_dirs(repo, cfg) - built.attempted
+    await repo.set_state(cfg.org, cfg.namespace, GATE, json.dumps(sorted(keep | built.dirs)))
+
+
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
     module failure or an `unavailable` note stands, it just noted one, or a held run's
@@ -337,7 +371,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return not await _kept_when_nothing_built(repo, cfg)
 
-    broken, unreachable, held, still_failing, applied = await _build(
+    broken, unreachable, held, still_failing, applied, gate = await _build(
         repo, cfg, checkout, runs, target, shape, result
     )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
@@ -345,6 +379,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
+    await _write_gate(repo, cfg, gate)
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
     result.deltas_applied += 1
     logger.info(
@@ -410,12 +445,13 @@ async def _build(
     target: str,
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
-) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
+) -> tuple[list[str], list[str], list[str], dict[str, str], int, _Gate]:
     """Run the harness once per base in `runs` and apply each module's delta. Returns
     the module failure lines (masked) that fail the tier, those whose dependency cannot
     be fetched here, a line per module of a held run (`refusal_held`), the modules to
-    run again with the base each ran from (their dirs as printed), and the number of
-    deltas applied."""
+    run again with the base each ran from (their dirs as printed), the number of deltas
+    applied, and which modules this pass left unbuilt (`_Gate`) — the unmasked split the
+    harness output gives, which is what the retirement gate is written from."""
     from server.code.app.index.scip_delta import apply_delta
 
     failed: list[str] = []
@@ -423,6 +459,7 @@ async def _build(
     held: list[str] = []
     still_failing: dict[str, str] = {}
     unfetched: dict[str, str] = {}
+    attempted: set[str] = set()
     applied = 0
     for base, modules in sorted(runs.items()):
         if modules and await refusal_held(repo, cfg, WATERMARK, base, target, result, shape):
@@ -448,6 +485,7 @@ async def _build(
             # The retry map keys the next pass's builds: only a module this run selected
             # enters it, whatever the output names.
             selected = {d or "." for d in expected}
+            attempted |= selected
             broken_dirs, unreachable_dirs = log.module_dirs()
             still_failing.update((m, base) for m in broken_dirs if m in selected)
             unfetched.update((m, base) for m in unreachable_dirs if m in selected)
@@ -475,7 +513,14 @@ async def _build(
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
         still_failing.update(unfetched)
-    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
+    return (
+        sorted(failed),
+        sorted(unreachable_lines),
+        held,
+        still_failing,
+        applied,
+        _Gate(frozenset(unfetched), frozenset(attempted)),
+    )
 
 
 def _bin_dirs() -> list[str]:

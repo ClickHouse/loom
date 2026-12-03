@@ -45,8 +45,10 @@ async def test_a_harness_run_logs_the_first_skipped_documents_and_the_count(
     out = "\n".join([lines[0], "other line", *lines, "delta: 3 files, ..."]) + "\n"
     monkeypatch.setattr(compiler_tier, "run_job", _job([], out))
     with caplog.at_level(logging.WARNING, logger=compiler_tier.logger.name):
-        code, text, _printed = await _harness(tmp_path)
-    assert (code, text) == (0, out)
+        rc, text, printed = await _harness(tmp_path)
+    # the masked text is what the caller logs; the printed form is opaque by design
+    assert (rc, text) == (0, out)
+    assert isinstance(printed, Unmasked)
     assert [r.getMessage() for r in caplog.records] == [
         *(f"run_python_delta.sh: {line}" for line in lines[:5]),
         "run_python_delta.sh: 7 documents skipped in all",
@@ -70,8 +72,9 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each skipped file the entry keeps is marked under the applying tier, whatever its
-    suffix, and the mark of each file this delta applies or deletes is emptied. An
-    out-of-scope or refused path is never marked: no delta would clear it."""
+    suffix, and the mark of each file this delta applies or deletes is emptied, with the
+    applied record that answered it — one insert for both, so no record outlives its
+    mark. An out-of-scope or refused path is never marked: no delta would clear it."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     monkeypatch.setattr(scip_delta, "_indexable_prefixes", lambda *a: ("src/",))
     monkeypatch.setattr(
@@ -96,6 +99,8 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            "scip_applied:clang:src/a.cpp": "",
+            "scip_applied:clang:src/gone.cpp": "",
         },
     )
 
@@ -129,6 +134,8 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
             "scip_stale:clang:src/lost.cpp": "c" * 40,
             "scip_stale:clang:src/b.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            "scip_applied:clang:src/b.cpp": "",
+            "scip_applied:clang:src/gone.cpp": "",
         },
     )
 

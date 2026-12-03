@@ -199,12 +199,7 @@ class _Repo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
-    async def set_states(self, org: str, ns: str, states: dict[str, str]) -> None:
-        return None
-
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
-        """`apply_delta` reads the tier's marks before it writes any; this delta has
-        no skipped files, so none are marked."""
         return set()
 
 
@@ -213,7 +208,7 @@ def _applied(delta: dict[str, Any], kinds: dict[str, str]) -> tuple[_Repo, sd.Sc
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
         stats = asyncio.run(
             sd.apply_delta(  # type: ignore[arg-type]
-                repo, "o", "n", sd.ScipDelta.model_validate(delta), tier="scip-typescript"
+                repo, "o", "n", sd.ScipDelta.model_validate(delta), tier="typescript"
             )
         )
     return repo, stats
