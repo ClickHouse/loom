@@ -3095,7 +3095,7 @@ settings:
   # knowledge_live_search_max_ancestors: 3
 
   # Seconds for each bounded step of local connected-account cleanup; provider
-  # revocation has its own timeout below. [restart]
+  # revocation has its own bound (knowledge_connected_revoke_timeout_s). [restart]
   # knowledge_connected_stop_timeout_s: 20.0
 
   # Seconds for best-effort provider revocation after every local stop has committed.

@@ -3426,7 +3426,7 @@
           "default": 20.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own timeout below."
+          "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,
