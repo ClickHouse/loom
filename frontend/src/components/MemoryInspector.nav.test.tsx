@@ -415,6 +415,38 @@ describe("the drawer's provenance and source conversation", () => {
   });
 });
 
+describe("a source conversation of a memory from another namespace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    sessionStorage.clear();
+    vi.mocked(getMemory).mockResolvedValue(DETAIL);
+    history.replaceState(null, "", "/memories?namespace=ns");
+    useStore.setState({ authed: true, whoami: writer, myNamespaces: mine, identity, view: "memories" });
+  });
+  afterEach(() => cleanup());
+
+  it("links and navigates under the drawer's namespace, not the page's", async () => {
+    render(
+      <MemoryInspector
+        identity={{ ...identity, namespace: "other" }}
+        memoryKey="api/rate-limit"
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText("the public API allows 100 requests a minute");
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "View source conversation" }));
+    const replay = await screen.findByRole("dialog", { name: "Rate limits chat" });
+    const link = within(replay).getByRole("link", { name: "Open in Conversations" });
+    expect(link).toHaveAttribute("href", "/conversations?namespace=other&thread=t-42");
+    await userEvent.click(link);
+    expect(location.pathname + location.search).toBe("/conversations?namespace=other&thread=t-42");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-42", namespace: "other" });
+  });
+});
+
 describe("the drawer footer: one row, two on a narrow drawer", () => {
   beforeEach(() => {
     vi.clearAllMocks();

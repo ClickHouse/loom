@@ -317,7 +317,7 @@ export function Conversations() {
   // Deep-link from a memory's "View source conversation" → open that thread.
   useEffect(() => {
     if (!pendingConversationThread) return;
-    void openThreadDialog(pendingConversationThread.threadId);
+    void openThreadDialog(pendingConversationThread.threadId, { namespace: pendingConversationThread.namespace });
     clearPendingConversationThread();
   }, [pendingConversationThread, openThreadDialog, clearPendingConversationThread]);
 

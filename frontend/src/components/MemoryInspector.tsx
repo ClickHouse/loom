@@ -1641,14 +1641,14 @@ export function MemoryInspector({
             actions={
               sourceThread && (
                 <Link
-                  href={navigationHref("sessions", { thread: sourceThread.thread_id })}
+                  href={navigationHref("sessions", { thread: sourceThread.thread_id }, sourceThread.namespace)}
                   size="sm"
                   onClick={(e: React.MouseEvent) => {
                     if (isModifiedClick(e)) return;
                     e.preventDefault();
-                    const { thread_id } = sourceThread;
+                    const { thread_id, namespace } = sourceThread;
                     setSourceThread(null);
-                    openConversationThread(thread_id);
+                    openConversationThread(thread_id, namespace);
                   }}
                 >
                   Open in Conversations

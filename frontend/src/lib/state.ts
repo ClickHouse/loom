@@ -184,6 +184,8 @@ export interface NavOptions {
   back?: string;
   focusKey?: string;
   note?: string;
+  /** The namespace the address names when it is not the page's (a drawer memory from another). */
+  namespace?: string;
   /** The element the arrival focuses, by its `data-focus-key`, in place of the page's h1
    *  (`arriveAt`); `focusKey` stays the one Back focuses. */
   arriveFocus?: string;
@@ -191,7 +193,7 @@ export interface NavOptions {
 
 /** The URL for `v`: the page's namespace, then with `query` exactly those keys, else only
  *  the current query keys `v` owns. */
-export function navigationHref(v: View, query?: Record<string, string>): string {
+export function navigationHref(v: View, query?: Record<string, string>, namespace?: string): string {
   const want = viewHref(v);
   if (typeof window === "undefined") return want;
   const kept = new URLSearchParams(query);
@@ -204,7 +206,7 @@ export function navigationHref(v: View, query?: Record<string, string>): string 
   }
   if (v === "setup" && kept.get("tab") === DEFAULT_SETTINGS_TAB) kept.delete("tab");
   if (v === "help" && kept.get("page") === HELP_HOME_PAGE) kept.delete("page");
-  const qs = withNamespace(kept);
+  const qs = withNamespace(kept, namespace);
   return qs ? `${want}?${qs}` : want;
 }
 
@@ -212,7 +214,7 @@ export function navigationHref(v: View, query?: Record<string, string>): string 
  *  focus, the open memory) so Back can restore it; skipped for a no-op. */
 function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   if (typeof window === "undefined") return;
-  const want = navigationHref(v, opts.query);
+  const want = navigationHref(v, opts.query, opts.namespace);
   if (window.location.pathname + window.location.search === want) return;
   // Boot (`remember` off) only rewrites the address it arrived at, and the entry keeps
   // its state.
@@ -403,7 +405,7 @@ export interface AppState {
   // Header-search document target; Documents.tsx opens its preview dialog.
   pendingDocSourceUri: string | null;
   /** A thread to open on Conversations. */
-  pendingConversationThread: { threadId: string } | null;
+  pendingConversationThread: { threadId: string; namespace?: string } | null;
   sessionHandoff: SessionHandoffRef | "invalid" | null;
   // Header-search profile-section target; App.tsx opens ProfileSectionDialog.
   inspectedProfileLabel: string | null;
@@ -460,7 +462,7 @@ export interface AppState {
    *  New › Document, which adds to the header's namespace, steps aside then. */
   libraryElsewhere: boolean;
   setLibraryElsewhere: (elsewhere: boolean) => void;
-  openConversationThread: (threadId: string) => void;
+  openConversationThread: (threadId: string, namespace?: string) => void;
   clearPendingConversationThread: () => void;
   inspectProfile: (label: string | null) => void;
   requestEditProfile: (label: string | null) => void;
@@ -639,9 +641,9 @@ export const useStore = create<AppState>((set, get) => ({
     if (here === before && hash !== window.location.hash) history.pushState(history.state, "", here + hash);
     else history.replaceState(history.state, "", here + hash);
   },
-  openConversationThread: (threadId) => {
-    get().navigate("sessions", { query: { thread: threadId } });
-    set({ pendingConversationThread: { threadId } });
+  openConversationThread: (threadId, namespace) => {
+    get().navigate("sessions", { query: { thread: threadId }, namespace });
+    set({ pendingConversationThread: { threadId, namespace } });
   },
   clearPendingConversationThread: () => set({ pendingConversationThread: null }),
   inspectProfile: (inspectedProfileLabel) => set({ inspectedProfileLabel }),
