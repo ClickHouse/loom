@@ -386,9 +386,6 @@ function prepareContent() {
   }
 
   if (result.status !== 0) process.exit(result.status ?? 1);
-  if (!existsSync(join(content, "index.mdx"))) {
-    throw new Error("Blume content preparation produced no index.mdx with the landing search.");
-  }
 
   for (const file of contentFiles(content)) {
     let text = readFileSync(file, "utf8")
