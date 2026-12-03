@@ -124,7 +124,6 @@ server/code/app/index/pr_overlay.py::MAX_FILE_BYTES
 server/code/app/index/pr_overlay.py::MAX_NAMES
 server/code/app/index/pr_overlay.py::_CACHE_MAX
 server/code/app/index/pr_reviews.py::MAX_PER_PR
-server/code/app/index/pr_reviews.py::MAX_ROWS
 server/code/app/index/repo_registry.py::_NS_MAX
 server/code/app/index/review_brief.py::MAX_BLAME_RANGES
 server/code/app/index/review_brief.py::MAX_BLAME_RANGE_LINES

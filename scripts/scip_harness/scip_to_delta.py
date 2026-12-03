@@ -804,44 +804,106 @@ def _factory_type_ref_span(
 
 def _top_level_records(data: bytes):
     """Yield (field, payload) for every length-delimited top-level record of
-    an Index message (1 = metadata, 2 = documents, 3 = external_symbols)."""
-    pos, end = 0, len(data)
+    an Index message (1 = metadata, 2 = documents, 3 = external_symbols).
 
-    def varint(p: int) -> tuple[int, int]:
+    Every other field is skipped the way the protobuf parser skips it, and
+    anything the parser refuses is refused here with a ValueError: a record,
+    fixed-width value, varint or tag that runs past the end, a value varint
+    longer than ten bytes, a tag or length varint longer than five bytes or
+    beyond 32 bits, a field number outside 1..2**29 - 1, an unbalanced group,
+    and wire types 6 and 7. Field numbers in the reserved range 19000..19999
+    and redundant trailing zero bytes inside the five-byte limit are accepted,
+    as the parser accepts them.
+    """
+    end, max_depth = len(data), 100  # the parser's own group nesting limit
+    max_field = (1 << 29) - 1
+
+    def varint(p: int, max_bytes: int = 10) -> tuple[int, int]:
         shift = result = 0
+        start = p
         while True:
+            if p >= end:
+                raise ValueError(f"record at {start} runs past the end inside a varint")
             b = data[p]
             result |= (b & 0x7F) << shift
             p += 1
             if not b & 0x80:
                 return result, p
             shift += 7
+            if shift >= 7 * max_bytes:
+                raise ValueError(f"varint at {start} is longer than {max_bytes} bytes")
 
+    def word32(p: int) -> tuple[int, int]:
+        """A tag or a length: the parser reads it as a 32-bit varint."""
+        value, after = varint(p, 5)
+        if value >> 32:
+            raise ValueError(f"varint at {p} does not fit in 32 bits")
+        return value, after
+
+    def tag_at(p: int) -> tuple[int, int, int]:
+        tag, after = word32(p)
+        field = tag >> 3
+        if not 1 <= field <= max_field:
+            raise ValueError(f"field number {field} at {p} is outside 1..{max_field}")
+        return field, tag & 7, after
+
+    def span(p: int, size: int) -> int:
+        if p + size > end:
+            raise ValueError(f"record at {p} runs {p + size - end} bytes past the end")
+        return p + size
+
+    def skip(p: int, wire: int, field: int, depth: int) -> int:
+        """The position after one value of an unknown field."""
+        if wire == 0:
+            return varint(p)[1]
+        if wire == 1:
+            return span(p, 8)
+        if wire == 5:
+            return span(p, 4)
+        if wire == 2:
+            length, p = word32(p)
+            return span(p, length)
+        if wire == 3:
+            if depth >= max_depth:
+                raise ValueError(f"group at {p} nests deeper than {max_depth}")
+            while True:
+                if p >= end:
+                    raise ValueError(f"group {field} at {p} is not closed before the end")
+                inner, inner_wire, p = tag_at(p)
+                if inner_wire == 4:
+                    if inner != field:
+                        raise ValueError(f"group {field} is closed by group {inner} at {p}")
+                    return p
+                p = skip(p, inner_wire, inner, depth + 1)
+        raise ValueError(f"unexpected wire type {wire} at {p}")
+
+    pos = 0
     while pos < end:
-        tag, pos = varint(pos)
-        field, wire = tag >> 3, tag & 7
+        field, wire, pos = tag_at(pos)
         if wire == 2:  # length-delimited
-            length, pos = varint(pos)
-            payload = data[pos : pos + length]
-            pos += length
+            length, pos = word32(pos)
+            stop = span(pos, length)
+            payload = data[pos:stop]
+            pos = stop
             yield field, payload
-        elif wire == 0:
-            _, pos = varint(pos)
-        elif wire == 5:
-            pos += 4
-        elif wire == 1:
-            pos += 8
         else:
-            raise ValueError(f"unexpected wire type {wire} at {pos}")
+            pos = skip(pos, wire, field, 0)
+
+
+def _document_path_bytes(payload: bytes) -> bytes:
+    """A serialized Document's relative_path (field 1) as the raw bytes, read
+    without parsing its occurrences. A singular field written more than once
+    takes its last value, as the protobuf parser takes it."""
+    path = b""
+    for field, value in _top_level_records(payload):
+        if field == 1:
+            path = bytes(value)
+    return path
 
 
 def _document_path(payload) -> str:
-    """A serialized Document's relative_path (field 1), read without parsing
-    its occurrences."""
-    for field, value in _top_level_records(payload):
-        if field == 1:
-            return bytes(value).decode("utf-8", "replace")
-    return ""
+    """The relative_path as text; a malformed byte reads as U+FFFD."""
+    return _document_path_bytes(payload).decode("utf-8", "replace")
 
 
 def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered: bool = False):
@@ -884,18 +946,19 @@ def _index_scheme(data: bytes, scip_pb2) -> str:
 
 def _project_root(data: bytes, scip_pb2) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
-    a file:// URI), or None when the metadata record is absent."""
+    a file:// URI), or None when the metadata record is absent. Metadata
+    records before the first document merge into one message, as the protobuf
+    parser merges a repeated singular message."""
+    md = scip_pb2.Metadata()
     for field, payload in _top_level_records(data):
         if field == 1:
-            md = scip_pb2.Metadata()
-            md.ParseFromString(payload)
-            root = str(md.project_root or "")
-            if root.startswith("file://"):
-                root = root[len("file://") :]
-            return Path(root) if root else None
-        if field == 2:
+            md.MergeFromString(payload)
+        elif field == 2:
             break  # metadata precedes documents; do not scan the whole index
-    return None
+    root = str(md.project_root or "")
+    if root.startswith("file://"):
+        root = root[len("file://") :]
+    return Path(root) if root else None
 
 
 # The parser tier's generated-file rule, harness-side: Go's generated-file header

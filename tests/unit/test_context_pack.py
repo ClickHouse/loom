@@ -514,3 +514,82 @@ def test_context_pack_marks_a_conflicted_memory_on_the_query_path(
     lines = [ln for ln in out.rendered.splitlines() if "] fact a" in ln or "] fact b" in ln]
     assert any("] fact a" in ln and "conflict=true" in ln for ln in lines), lines
     assert not any("] fact b" in ln and "conflict=true" in ln for ln in lines), lines
+
+
+def test_a_recalled_fact_carries_only_what_its_reader_acts_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reader's own fact about code that is as it was written against is its citation
+    and its text: no source, writer, link state or second copy of the key. Another
+    person's fact whose code changed carries its writer and its state in full."""
+    import asyncio
+    import json
+
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.provenance import writer_actor
+    from server.memory.domain.excerpt import build_excerpt
+    from tests.unit.principals import acting_as, principal
+
+    async def _dead(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("not in this test")
+
+    for target in (
+        "server.memory.app.working_memory.handle_working_memory_render",
+        "server.memory.app.stack.handle_memory_stack",
+        "server.memory.app.profile.handle_profile_render",
+        "server.memory.app.procedure.handle_procedure_match",
+        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.knowledge_search.handle_knowledge_search",
+    ):
+        install_pack_target(monkeypatch, target, _dead)
+
+    ns, mine, theirs = "linked-records-notes", "relation_alias_storage_and_lookup_in_query", "k2"
+    odd = "notes on a=b"  # a key the label escapes
+    text = json.dumps("r" * 628)  # a record of 630 characters as stored
+    link = {"code_rev": "ba5e" * 10, "created_at": "2026-04-01T08:00:00"}
+
+    def _hit(key: str, **over: Any) -> Any:
+        fields = {"distance": 0.1, "similarity": 0.9, "namespace": ns, **link, **over}
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=build_excerpt(text, memory_key=key),
+            **fields,
+        )
+
+    hits = [
+        _hit(mine, code_state="fresh", rank_score=0.9),
+        _hit(theirs, code_state="changed", code_changed_since="c0ffee" * 4, rank_score=0.8),
+        _hit(odd, rank_score=0.7),
+    ]
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        return MemorySearchOutput.model_construct(results=hits)
+
+    me = principal("writer", namespaces=(ns,), subject="alice@example.com", service_account=False)
+    with acting_as(me):
+        writers = {mine: writer_actor(), theirs: "human:bob@example.com", odd: writer_actor()}
+
+        async def _actors(org: str, keys: Any, **kw: Any) -> Any:
+            row = {"agent": "a", "user_id": "-", "session_id": "-"}
+            return {(ns, key): [row | {"actor": actor}] for key, actor in writers.items()}
+
+        monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+        monkeypatch.setattr("server.memory.store.actors_by_key", _actors)
+        pack = ContextPackInput(
+            org="o", namespace=ns, agent="a", query="q", token_budget=4000, top_k=3
+        )
+        lines = asyncio.run(handle_context_pack(pack)).sections["memories"].splitlines()
+
+    assert lines == [
+        "code_state and rev describe the repository as indexed, not your checkout.",
+        f"- [memory:{ns}/{mine}] {text}",
+        f"- [memory:{ns}/{theirs} by=human:bob@example.com code_state=changed@c0ffeec0ffee"
+        f" rev=ba5eba5eba5e written=2026-04-01] {text}",
+        # the label escapes this key, so the text keeps the copy a reader can use
+        f"- [memory:{ns}/notes%20on%20a%3Db] {text} (#{odd})",
+    ]
+    # 75 characters of label around the reader's own 630-character record
+    assert len(lines[1]) == 75 + 630
