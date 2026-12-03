@@ -42,6 +42,7 @@ from server.code.app.index.compiler_tier import (
     resolve_checkout,
     run_harness,
     run_tier,
+    update_submodules,
 )
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -128,18 +129,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # repository's .gitmodules names, so it goes through the egress proxy.
     await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
     await git(checkout, "checkout", "--force", target)
-    await git(
-        checkout,
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--quiet",
-        network=True,
-        token=cfg.github_token,
-        remote=cfg.git_remote,
-        proxy_identity=cfg.git_proxy_identity,
-    )
+    await update_submodules(checkout, cfg)
 
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
