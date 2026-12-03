@@ -548,15 +548,17 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                 body = await request.aread()
                 if len(body) > 32_768:
                     raise MCPSourceError("limit")
+                timeout = dict(request.extensions.get("timeout", {}))
+                if request.method == "GET":
+                    # Only the server-to-client stream may stay quiet between requests;
+                    # the session deadline ends it.
+                    timeout["read"] = self.limits.timeout_seconds
                 outgoing = httpx.Request(
                     request.method,
                     pinned,
                     headers=headers,
                     content=body,
-                    extensions={
-                        "timeout": request.extensions.get("timeout", {}),
-                        "sni_hostname": sni,
-                    },
+                    extensions={"timeout": timeout, "sni_hostname": sni},
                 )
                 await self._authorize()
                 self._check_tool_dispatch(request.method, body)
@@ -871,12 +873,7 @@ class MCPSourceClient:
                 transport=transport,
                 trust_env=False,
                 follow_redirects=False,
-                # A server-to-client stream may stay quiet between requests, so reads
-                # wait out the session; ClientSession bounds each request's answer.
-                timeout=httpx.Timeout(
-                    self._config.limits.request_seconds,
-                    read=self._config.limits.timeout_seconds,
-                ),
+                timeout=httpx.Timeout(self._config.limits.request_seconds),
             )
         )
         get_session_id: Callable[[], str | None] | None = None

@@ -1511,3 +1511,13 @@ def test_search_mapping_requires_items_selector() -> None:
     search = replace(mapping("find", search=True), items_path=())
     with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
         client(replace(config(tools=True), search=search))
+
+
+@pytest.mark.parametrize(
+    ("value", "code"), [("Q3\nplan", "schema"), ("a\x7fb", "schema"), ("x" * 2049, "limit")]
+)
+def test_a_returned_string_refuses_control_characters_as_schema_and_size_as_limit(
+    value: str, code: str
+) -> None:
+    with pytest.raises(source.MCPSourceError, match=f"^MCP source {code}$"):
+        source._string(value)
