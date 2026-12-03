@@ -430,12 +430,11 @@ async def _repair_failed_connections(row: dict[str, Any], *, erase_owner: bool) 
     from server.auth.account_lifecycle import stop_connections
 
     async def repair() -> None:
-        # Directory discovery and every local cleanup write share the same finite bound.
         async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
             subjects = sorted(set(row["subjects"]) | set(await _subjects(row["email"])))
-            await stop_connections(
-                subjects, revoke=False, erase_owner=erase_owner, respect_cutoff=True
-            )
+        # The stop and the owner erasure after it each have their own bound there, so an
+        # outer one here could spend the erasure's time on the stop.
+        await stop_connections(subjects, revoke=False, erase_owner=erase_owner, respect_cutoff=True)
 
     try:
         await shielded.to_its_end(repair(), name="SCIM connection cleanup")

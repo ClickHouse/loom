@@ -3252,3 +3252,27 @@ async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
     with pytest.raises(RuntimeError, match="source_worker_owner_bound"):
         await scim._revoke_tokens({"subjects": ["person"], "deleted": 1})
     assert revoked == [["person"]]
+
+
+@pytest.mark.asyncio
+async def test_a_repair_leaves_the_stop_and_owner_erasure_their_own_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Stopping and then erasing may together outlast one stop window; the repair bounds
+    # only its directory lookup, so the erasure is not cut off and swallowed.
+    from server.auth import account_lifecycle
+
+    finished: list[list[str]] = []
+
+    async def subjects(email: str) -> dict[str, set[str]]:
+        return {"alias": set()}
+
+    async def stop(subjects: list[str], **kwargs: Any) -> None:
+        await asyncio.sleep(0.25)
+        finished.append(subjects)
+
+    monkeypatch.setattr(scim.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(scim, "_subjects", subjects)
+    monkeypatch.setattr(account_lifecycle, "stop_connections", stop)
+    await scim._repair_failed_connections({"subjects": ["owner"], "email": "e"}, erase_owner=True)
+    assert finished == [["alias", "owner"]]
