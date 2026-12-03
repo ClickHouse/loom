@@ -144,8 +144,9 @@ final's run reads it there.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
-   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>   # after a scan fix: tag its headSha
-   git tag vX.Y.Z <merge commit>
+   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>   # another title, or after a scan fix
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --branch <target> -L 1 --json conclusion,headSha   # success: tag its headSha
+   git tag vX.Y.Z <commit>
    git push origin vX.Y.Z
    ```
 
@@ -165,10 +166,10 @@ candidate on that commit with a published bundle; its images are built again fro
 commit, uncached, so an OS package may be newer than in the soaked image. A run of a
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
-tag stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails the
-final's later dispatches and pushes. "Re-run failed jobs" on the final's own run does not repeat
+tag stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a
+later dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's own run does not repeat
 that check and still finishes it; once that run can no longer be re-run (30 days after it, or
-after "Re-run all jobs"), what the final did not publish ships as the next patch. The chart's
+after a "Re-run all jobs"), what the final did not publish ships as the next patch. The chart's
 `appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
 `extractor.image.tag` to `X.Y.Z-rc.N`.
 
