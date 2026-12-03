@@ -20,12 +20,18 @@ content; they do not recognize arbitrary semantic paraphrases. Verification work
 bounded and an incomplete check refuses the write.
 
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
-records refusal under the exact head's write fence. Erasure blocks new intake while it
-captures fingerprints and drains admitted sends before deleting content. Postgres stores
-policy beside canonical memory. Every publisher takes an organization admission stripe;
-erasure drains every stripe before capture. Native writers take the organization policy
-lock before namespace, user, generation and head locks. Erasure takes that organization
-lock exclusively, including when it spans several namespaces.
+records refusal under the exact head's write fence. An unfinished erasure blocks the new
+intake it may reach while it captures fingerprints, and drains admitted sends before
+deleting content. A namespace erasure blocks writes to its own namespaces. A user erasure
+blocks every namespace of the organization: its refusals also bind the writers of derived
+copies, which its capture finds only as it runs. A scope the policy read cannot parse
+blocks the organization too. Postgres stores policy beside canonical memory. Every
+publisher takes one admission stripe of its organization, namespace and user; erasure
+drains every stripe of its scope before capture, and a user erasure every organization
+stripe as well. Native writers share the organization policy lock before namespace, user,
+generation and head locks. Erasure takes its scope's lock exclusively; a user erasure
+also takes the organization lock exclusively, and a namespace erasure shares it, including
+when it spans several namespaces.
 A failed policy read refuses intake. Raw evidence, deferred extraction, canonical writes,
 embeddings and shared promotion use the same policy. A delayed projection rechecks its
 source under admission before publishing.
