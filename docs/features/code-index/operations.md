@@ -650,6 +650,75 @@ says that the read of the coverage rows was cut. A change of test files only tou
 source definition: it is `lower_bound` with no cause, because the gate lists the changed
 tests and does not look for the tests that use a changed test helper.
 
+`at_commit` takes a commit, such as the merge commit of a reviewed PR, and answers as of
+it: a replay or a backfill sees the tests a reviewer had at the merge, not the regression
+test a later fix added. The index keeps only the indexed head's rows, so the gate keeps
+the head's links and checks every test file they name against the namespace's mirror. One
+`git cat-file --batch-check` at the commit and at the head reads those files and the
+change's source files:
+
+- A test file the index rows name that the commit does not hold is left out, and
+  `at_commit.dropped` counts these files.
+- A test file the commit holds with other content than the head's stays, and a row the
+  index derives from it carries `changed_since_at: true`; a `changed_test` row is the
+  caller's own and carries none. A test or a call added to it after the commit still
+  links. So does a call added after the commit to any other file on the chain: only the
+  test file's own change is flagged.
+- A test the commit held that the head no longer links is not listed: the answer is the
+  head's links filtered to the commit, so a test file deleted or renamed after it, a call
+  removed after it, or a test file a later one of the same name displaced, is missing.
+- The change in `files` and `diff` is the caller's own and is read as sent: its test files
+  are never left out or counted. Its hunks land on the head's definitions, and a file in
+  `files` alone touches every function the head holds in it. So when a changed source file
+  differs between the commit and the head, its rows in `touched_symbols` and `unlinked`
+  carry `changed_since_at: true`.
+- A coverage run counts only at a commit that `at_commit` contains. A kept coverage link's
+  `confidence` is still the highest across all of that test file's coverage rows, so it
+  can come from a run `at_commit` leaves out. The test map's rows a coverage run wrote are
+  left out, as they do not say which run wrote them. `untested` is empty: only a run at
+  the indexed head counts a definition unexecuted, and the commit does not contain the
+  head.
+
+An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
+when the change has a source file (a change of test files only reads nothing of the head),
+and `by_hop_counts` counts the nodes kept. At such a commit the test map's read (200 rows)
+and the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`, 200 by default) each take one
+row past their cap. When that row comes back and `at_commit` leaves some of the rows
+within the cap out, the rows past the cap were never checked: `tests_capped` is true and
+`truncated` is in `causes`. `at_commit` set to the head answers as the gate does without
+it.
+
+`code.tests_for` takes the same `at_commit`. It reads up to 500 of the head's matching
+tests (with `closest`, its candidates: 400, or `limit` when larger) and every CMake list
+whose source globs cover an asked `builds` path, leaves out the files the commit does not
+hold and flags the changed ones before it applies `limit`. Its `at_commit.dropped` counts
+the files left out of what it read. When it leaves out every test it read while more
+match, the empty page is `truncated` with no `verdict`: it says nothing about the tests it
+did not read. With `closest` it reads one candidate more than the head's read to tell
+whether more share a facet, and scores the same candidates as the head; when more do, the
+answer is `truncated`. As for the gate, the answer is the head's matches filtered to the
+commit: a test the commit held that the head no longer matches (deleted, renamed, or the
+statement removed after it) is not listed. So when nothing matches at an older commit,
+`verdict` is empty, not `no_match`; `not_covered` still names a kind the namespace's lanes
+never wrote.
+
+The commit must be one the indexed head contains
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
+namespace's mirror; `at_commit` equal to the indexed head's full sha reads no mirror. A
+namespace with no indexed head, a commit the mirror places outside the indexed head, an
+abbreviation that matches more than one object on the mirror and no single commit, or
+hex that git reads as a branch or tag name whose commit's sha does not start with it, is
+refused with a validation error that names why: the last one asks for the full sha, which
+git always reads as the commit. An entry's mirror that is still cloning, retrying a
+failed clone or has not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE`
+with a retry hint when this host clones or fetches it (the entry names a remote this host
+may reach): the read starts that clone or fetch. Otherwise what the mirror lacks is
+refused. A git call that fails or times out answers 503 too. A namespace no entry indexes
+reads the scalar entry's mirror when it is in the scalar entry's org (`LOOM_CODE_ORG`),
+and is refused otherwise. Nothing fetches into its mirror for such a read, so a host that
+keeps no mirrors or holds none of it, or a mirror that does not hold the indexed head, is
+refused too. No refusal falls back to an answer at the head.
+
 ## History, PRs and releases
 
 These read the PR plane that the `code_pr_history` worker fills from GitHub

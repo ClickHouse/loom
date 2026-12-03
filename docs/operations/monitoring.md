@@ -93,9 +93,9 @@ Other body fields: `providers` (per-provider call state), `fake_embedding`, `fak
 gates derived from the embedder, with `calibration_hash` — equal on every replica serving
 the same gates — and `source`: `shared` or this replica's own `probe`), `ratelimit.backend` (`shared` or
 `per-process`), and `mode` (`ch`, plus `langfuse` and `clickstack` when
-configured). `?include=` accepts `workers`, `langfuse`, `otel`, `embedding_cache` and
-`llm_cache`; each subsystem is reported on its own and only ClickHouse decides the HTTP
-status.
+configured). `?include=` accepts the subsystems [the HTTP
+reference](../reference/http-api.md) lists (`capacity` answers only an unscoped platform
+admin); each subsystem is reported on its own and only ClickHouse decides the HTTP status.
 
 ### loom doctor
 

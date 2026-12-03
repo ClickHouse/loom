@@ -106,6 +106,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     code_only_listing,
     lists_follow_code_scope,
+    plugin_listing,
     tools_follow_loading_header,
 )
 
@@ -210,12 +211,15 @@ def _capabilities(
 ) -> dict[str, Any]:
     """The server's capabilities in an `initialize` or `server/discover` answer: the
     three primitives, and the skills extension for a client that declares it. A
-    plugin connection in code mode lists no prompt and no resource whatever the
-    request (`_list_result`), so it declares tools alone: Claude Code adds its
-    resource tools to a session when a connected server declares resources."""
-    by_url = not lists_follow_code_scope(toolset, schema_profile)
-    code_mode = by_url and code_only_listing(toolset, schema_profile)
-    lists: dict[str, Any] = {} if code_mode else {"prompts": {}, "resources": {}}
+    plugin connection lists no resource whatever the request (`_list_result`), so it
+    declares none: Claude Code adds its resource tools to a session when a connected
+    server declares resources, and the primer resource holds the rules and the
+    profile, where the connection's `initialize` instructions carry the profile and
+    one paragraph in place of the rules. In code mode it lists no prompt either, so
+    it declares tools alone."""
+    lists: dict[str, Any] = {"prompts": {}, "resources": {}}
+    if plugin_listing(toolset, schema_profile):
+        lists = {} if code_only_listing(toolset, schema_profile) else {"prompts": {}}
     return {"tools": {}, **lists, **mcp_skills.declared(params, toolset, schema_profile)}
 
 
@@ -346,9 +350,9 @@ async def _list_result(
     not. Bound, it lists the code tools alone, and no prompt and no resource:
     both offer memory routing, through tools that listing leaves out. So does a
     plugin connection in code mode, whose prompts and resources follow its URL
-    alone. A plugin connection's `tools/list` follows its `X-Loom-Tool-Loading`
-    header and, under it, the request's repository header (`on_demand_upfront`), so
-    only the client keeps that list."""
+    alone. A plugin connection lists no resource in any mode (`_capabilities`).
+    Its `tools/list` follows its `X-Loom-Tool-Loading`
+    header, so only the client keeps that list."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
@@ -357,7 +361,9 @@ async def _list_result(
         listed: dict[str, Any] = {
             "tools": await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
         }
-    elif code_only_listing(toolset, schema_profile):
+    elif code_only_listing(toolset, schema_profile) or (
+        method == "resources/list" and plugin_listing(toolset, schema_profile)
+    ):
         listed = {method.removesuffix("/list"): []}
     elif method == "prompts/list":
         listed = {"prompts": _prompts_descriptor(toolset)}

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.workers import crossref, scip_full
 from tests.unit.code_fixtures import repo_config
@@ -265,7 +266,9 @@ async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monke
 
     state: dict[tuple[str, str], str] = {}
     monkeypatch.setattr(app, "move_checkout", AsyncMock())
-    monkeypatch.setattr(app, "run_full_harness", AsyncMock(return_value=(124, "timed out")))
+    monkeypatch.setattr(
+        app, "run_full_harness", AsyncMock(return_value=(124, "timed out", Unmasked(b"timed out")))
+    )
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_scip_work_dir", "")
