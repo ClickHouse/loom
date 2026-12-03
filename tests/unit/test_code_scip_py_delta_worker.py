@@ -99,7 +99,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
 
     harness_calls: list[tuple[str, str]] = []
 
-    async def fake_harness(co, base, head, delta_path):
+    async def fake_harness(co, base, head, delta_path, **_):
         harness_calls.append((base, head))
         delta_path.write_text(
             json.dumps(
@@ -153,7 +153,7 @@ async def test_no_python_change_in_window_advances_the_watermark(monkeypatch, tm
     async def fake_git(cwd, *args, **kw):
         return None
 
-    async def fake_harness(co, base, head, delta_path):
+    async def fake_harness(co, base, head, delta_path, **_):
         assert base == "a" * 40  # a seeded watermark: the window, not a full index
 
     monkeypatch.setattr(w, "git", fake_git)
@@ -184,7 +184,7 @@ async def test_a_refused_delta_holds_the_tier_until_the_cap_is_raised(monkeypatc
 
     runs: list[str] = []
 
-    async def fake_harness(co, base, head, delta_path):
+    async def fake_harness(co, base, head, delta_path, **_):
         runs.append(head)
         files = [{"path": "pkg/a.py", "symbols": [], "edges": []}]
         delta_path.write_text(json.dumps({"delta_version": 1, "commit": head, "files": files}))
@@ -238,7 +238,7 @@ def _held_tier(monkeypatch, tmp_path: Path, state: dict[str, str]) -> tuple[Asyn
     async def fake_git(cwd, *args, **kw):
         return None
 
-    async def fake_harness(co, base, head, delta_path):
+    async def fake_harness(co, base, head, delta_path, **_):
         runs.append(head)
         n = 5 if head == "b" * 40 else 0
         files = [{"path": f"pkg/m{i}.py", "symbols": [], "edges": []} for i in range(n)]
@@ -302,7 +302,7 @@ async def test_a_branch_pushed_back_to_a_refused_commit_is_not_held(monkeypatch,
 
 def test_harness_env_and_registry(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(w.settings, "code_scip_python_path", str(tmp_path / "bin" / "scip-python"))
-    env = w._harness_env(tmp_path / "delta.json")
+    env = w._harness_env(tmp_path / "delta.json", _Cfg())
     assert env["SCIP_PYTHON"].endswith("/bin/scip-python") and env["PATH"].startswith(
         str(tmp_path / "bin")
     )
@@ -313,3 +313,13 @@ def test_harness_env_and_registry(monkeypatch, tmp_path: Path):
     assert watermark_key_for("scip-python") == w.WATERMARK, (
         "the apply worker and this one share the key"
     )
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(w.settings, "code_scip_python_path", str(tmp_path / "scip-python"))
+    monkeypatch.setenv("PIP_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "PIP_TOKEN")
+    env = w._harness_env(tmp_path / "delta.json", _Cfg())
+    assert env["PIP_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env
+    assert "PIP_TOKEN" not in w._harness_env(tmp_path / "delta.json", _Cfg(source="registry"))

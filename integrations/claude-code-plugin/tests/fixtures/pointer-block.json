@@ -90,6 +90,92 @@
         "kind": "function",
         "symbol": "cache::Cache::evict"
       }
+    ],
+    "paths": [
+      {
+        "path": "lib/codec/external/zlib/inflate.h",
+        "start_line": 20,
+        "end_line": 40,
+        "kind": "function",
+        "symbol": "inflate_init"
+      },
+      {
+        "path": "external/zlib/inflate.c",
+        "start_line": 100,
+        "end_line": 180,
+        "kind": "function",
+        "symbol": "inflate"
+      },
+      {
+        "path": "pyproject.toml",
+        "start_line": 1,
+        "end_line": 20,
+        "kind": "other",
+        "symbol": ""
+      },
+      {
+        "path": "test-data/unit/check-timeout.test",
+        "start_line": 1,
+        "end_line": 40,
+        "kind": "other",
+        "symbol": ""
+      },
+      {
+        "path": "test-data/unit/fixtures/builtins.pyi",
+        "start_line": 30,
+        "end_line": 60,
+        "kind": "class_skeleton",
+        "symbol": "dict"
+      },
+      {
+        "path": "pkg/test_data/timeout_case.py",
+        "start_line": 4,
+        "end_line": 12,
+        "kind": "function",
+        "symbol": "timeout_case"
+      },
+      {
+        "path": "internal/store/testdata/timeout_golden.go",
+        "start_line": 8,
+        "end_line": 20,
+        "kind": "function",
+        "symbol": "store.goldenTimeout"
+      },
+      {
+        "path": "src/external/billing/client.go",
+        "start_line": 12,
+        "end_line": 40,
+        "kind": "function",
+        "symbol": "billing.Connect"
+      },
+      {
+        "path": "services/vendor/views.py",
+        "start_line": 10,
+        "end_line": 48,
+        "kind": "class_skeleton",
+        "symbol": "views::InvoiceView"
+      },
+      {
+        "path": "src/pkg/external.py",
+        "start_line": 14,
+        "end_line": 30,
+        "kind": "function",
+        "symbol": "external::connect_external"
+      },
+      {
+        "path": "packages/core/pyproject.toml",
+        "start_line": 1,
+        "end_line": 20,
+        "kind": "other",
+        "symbol": ""
+      },
+      {
+        "path": "src/testdata.py",
+        "start_line": 5,
+        "end_line": 19,
+        "kind": "function",
+        "symbol": "testdata::load_rows"
+      }
     ]
   },
   "cases": [
@@ -886,6 +972,32 @@
         ]
       },
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- app/migrations/0002_add_index.py:1-20 Migration\n- app/migrations/state.py:30-60 state::apply"
+    },
+    {
+      "name": "test data, a C or C++ file of a library under an external directory and the top-level pyproject.toml are not places, and other code under an external or vendor directory is",
+      "prompt": "load_rows reads the upload timeout from the wrong place",
+      "top_k": 5,
+      "query": "load_rows reads the upload timeout from the wrong place",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "paths"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/external/billing/client.go:12-40 billing.Connect\n- services/vendor/views.py:10-48 views::InvoiceView\n- src/pkg/external.py:14-30 external::connect_external\n- packages/core/pyproject.toml:1-20\n- src/testdata.py:5-19 testdata::load_rows"
+    },
+    {
+      "name": "a prompt that asks for tests keeps test data, and no C or C++ library file under an external directory that is not a test, nor the top-level pyproject.toml",
+      "prompt": "Add a regression test for load_rows reading the upload timeout",
+      "top_k": 5,
+      "query": "Add a regression test for load_rows reading the upload timeout",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "paths"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- test-data/unit/check-timeout.test:1-40\n- test-data/unit/fixtures/builtins.pyi:30-60 dict\n- pkg/test_data/timeout_case.py:4-12 timeout_case\n- internal/store/testdata/timeout_golden.go:8-20 store.goldenTimeout\n- src/external/billing/client.go:12-40 billing.Connect"
     },
     {
       "name": "a file the index reads as text is a place whatever its kind, and source is held to definitions",

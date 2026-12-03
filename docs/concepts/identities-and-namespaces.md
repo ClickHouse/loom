@@ -205,7 +205,8 @@ in their other namespaces (under any spelling of their principal; every row for 
 with no token where auth is off), so a lesson of theirs that a prompt is served is also
 served for the file it is about. A row a background worker or another principal wrote there is not the caller's by
 this rule, and is not read. Those rows take the places `top_k` and the token budget leave after the others,
-each on one capped line that names its namespace. Another person's row in a shared
+each on one capped line that names its namespace; when they are the only rows and the budget has room for none,
+`rendered` is empty. Another person's row in a shared
 namespace is not read this way: a team's rows come from the namespaces the call names.
 Memory search lists the
 namespaces in scope in `namespaces_searched` (a tiered search can stop before the last of

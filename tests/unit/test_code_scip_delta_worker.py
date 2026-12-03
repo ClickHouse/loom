@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index.output_mask import Unmasked
 from server.code.workers.scip_delta import run_pass
 from tests.unit.code_fixtures import repo_config
 
@@ -160,7 +161,7 @@ async def test_a_hold_records_the_translation_unit_cap_its_harness_ran_under(mon
         runs.append(env["MAX_TUS"])
         write(Path(env["DELTA_OUT"]), args[1])
         settings.code_scip_delta_max_tus = 100  # changed while the harness runs
-        return 0, ""
+        return 0, "", Unmasked(b"")
 
     monkeypatch.setattr(w, "run_harness", harness)
     state = {"git_head": "a" * 40, "scip_commit": "b" * 40}

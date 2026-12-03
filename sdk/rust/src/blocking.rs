@@ -35,7 +35,7 @@ impl Drop for Worker {
 pub struct Client {
     worker: Arc<Worker>,
     retry: Option<RetryPolicy>,
-    claims: Option<Arc<TokenClaims>>,
+    auth: Arc<crate::auth::Auth>,
 }
 
 /// Endpoint, identity and retry settings for a synchronous client.
@@ -141,8 +141,8 @@ impl Client {
     }
 
     /// The unverified bearer token payload; see [`crate::Client::token_claims`].
-    pub fn token_claims(&self) -> Option<&TokenClaims> {
-        self.claims.as_deref()
+    pub fn token_claims(&self) -> Option<TokenClaims> {
+        self.auth.snapshot().1
     }
 
     /// How to use Loom, as Markdown; see [`crate::Client::guide`].
@@ -327,6 +327,18 @@ macro_rules! setting {
 impl ClientBuilder {
     setting!(base_url, impl Into<String>);
     setting!(api_key, impl Into<String>);
+    setting!(profile, impl Into<String>);
+    /// Use an application credential source instead of local credential discovery.
+    ///
+    /// The provider must be unwind-safe so the builder can cross a `catch_unwind` boundary.
+    /// These bounds apply to the provider, not to the futures it returns.
+    pub fn credential_provider(
+        mut self,
+        provider: impl crate::CredentialProvider + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+    ) -> Self {
+        self.inner = self.inner.credential_provider(provider);
+        self
+    }
     setting!(user_id, impl Into<String>);
     setting!(session_id, impl Into<String>);
     setting!(run_id, impl Into<String>);
@@ -362,7 +374,7 @@ impl ClientBuilder {
                             return;
                         }
                     };
-                    if ready.send(Ok(client.token_claims().cloned())).is_err() {
+                    if ready.send(Ok(client.auth.clone())).is_err() {
                         return;
                     }
                     while let Some(job) = receiver.recv().await {
@@ -374,13 +386,13 @@ impl ClientBuilder {
                 Error::Configuration(format!("cannot start blocking worker: {error}"))
             })?;
         match startup.recv() {
-            Ok(Ok(claims)) => Ok(Client {
+            Ok(Ok(auth)) => Ok(Client {
                 worker: Arc::new(Worker {
                     sender: Some(sender),
                     thread: Some(worker),
                 }),
                 retry: None,
-                claims: claims.map(Arc::new),
+                auth,
             }),
             result => {
                 drop(sender);

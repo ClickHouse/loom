@@ -744,6 +744,7 @@ _VALIDATION_ARG_KEYS = (
     "files",
     "summary_only",
     "path_prefix",
+    "at_commit",
 )
 
 
