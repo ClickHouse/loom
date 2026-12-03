@@ -158,7 +158,8 @@ class RunCompleteInput(BaseModel):
     memories_used: list[str] = Field(default_factory=list, max_length=500)
     # The memory_keys the client put in front of the model (after any prompt cap); when
     # set, only memories_used keys in it earn credit, the rest are counted in
-    # `undelivered`. Unset (null) bounds nothing; [] credits nothing.
+    # `undelivered`. Unset (null) bounds nothing; [] credits nothing. At most 500 keys: a
+    # client that showed more sends only the used keys among them.
     memories_delivered: list[str] | None = Field(default=None, max_length=500)
     # The memory keys the session's Loom tools SERVED (the
     # plugin's PostToolUse hook stashes them from loom_search / memory.get

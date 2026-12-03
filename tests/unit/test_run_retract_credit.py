@@ -749,8 +749,8 @@ async def test_the_sdk_retracts_a_run_or_a_window(agent) -> None:
 
 async def test_a_server_without_delivered_credits_what_the_scope_delivered(agent) -> None:
     """A server that predates `memories_delivered` (build N-1) credits every
-    `memories_used` key: the scope sends only the used keys it delivered, keeps sending
-    `memories_delivered`, and counts the rest itself."""
+    `memories_used` key: the scope sends only the used keys it delivered, as
+    `memories_used` alone, and counts the rest itself."""
     a, sent = agent
     async with a.run.scope(goal="g") as bounded:
         bounded.used("shown", "capped")
@@ -758,10 +758,10 @@ async def test_a_server_without_delivered_credits_what_the_scope_delivered(agent
     async with a.run.scope(goal="g") as run:
         run.used("shown")
     completes = [p for path, p in sent if path == "/v1/run.complete"]
-    assert completes[0]["memories_used"] == completes[0]["memories_delivered"] == ["shown"]
+    assert completes[0]["memories_used"] == ["shown"]
     assert bounded.completed is not None and bounded.completed["undelivered"] == 1
     assert completes[1]["memories_used"] == ["shown"]
-    assert "memories_delivered" not in completes[1]
+    assert all("memories_delivered" not in c for c in completes)
 
 
 async def test_the_keys_an_answer_cited_count_as_delivered(agent) -> None:
@@ -780,13 +780,12 @@ async def test_the_keys_an_answer_cited_count_as_delivered(agent) -> None:
     async with a.run.scope(goal="g"):
         credit_answer(cited)
     completes = [p for path, p in sent if path == "/v1/run.complete"]
-    assert [c.get("memories_delivered") for c in completes] == [["cited"], ["cited"], None]
     assert all(c["memories_used"] == ["cited"] for c in completes)
 
 
 async def test_a_scope_that_delivered_more_than_complete_takes_still_closes(agent) -> None:
     """run.complete takes at most 500 keys in each list; the scope sends only the used
-    keys among those it delivered, in both."""
+    keys among those it delivered."""
     from server.tasks.api.models_run import RunCompleteInput
 
     a, sent = agent
@@ -794,7 +793,8 @@ async def test_a_scope_that_delivered_more_than_complete_takes_still_closes(agen
         run.delivered(*(f"k{i}" for i in range(600)))
         run.used("k7", "never-shown", "k599")
     (complete,) = [p for path, p in sent if path == "/v1/run.complete"]
-    assert complete["memories_used"] == complete["memories_delivered"] == ["k7", "k599"]
+    assert complete["memories_used"] == ["k7", "k599"]
+    assert "memories_delivered" not in complete
     RunCompleteInput.model_validate(complete)
 
 

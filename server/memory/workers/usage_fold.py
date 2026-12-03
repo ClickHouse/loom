@@ -529,24 +529,10 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 
 
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
-# and write-time base. The totals view (memory_usage_totals_mv) maps only `used` into
-# used_count, so memory.ask's `used_cited` credit is summed here from the events table,
-# beside run.retract_credit's compensations (its negative labels): their count, so a
-# memory whose every credit a retraction cancelled is refolded with every total at 0, and
-# the newest time of a credit that still counts, which stands for the totals'
-# `bumped_at` (a compensation's own time) as the memory's last activity. A label a
-# compensation names (its keys, which the compensation copies, are among the batch's
-# negative events') is netted on its own first, so a cancelled label adds no time; every
-# other event is never cancelled and is summed once per memory and kind with its newest
-# time. A memory cited or labelled in thousands of runs then takes a few groups plus one
-# per label a retraction cancelled, not one per label. A credit's time is its
-# `credited_at`. The match leaves out the org and namespace: another scope's events of a
-# shared memory id are at most netted on their own too, which is always right.
-# `written_at` is the memory's own write, the clock of a retracted memory nothing else
-# counts for. Recalls, most of a namespace's events, are dropped in PREWHERE before the
-# scope test and the aggregation: none is a credit or a compensation, and their newest
-# time is the totals' `last_recalled`, which the last activity already takes beside this
-# one.
+# and write-time base. The totals view maps only `used` into used_count, so memory.ask's
+# `used_cited` credit is summed here, beside run.retract_credit's compensations: their
+# count, and the newest `credited_at` of a credit that still counts, which stands for the
+# totals' `bumped_at` (a compensation's own time) as the memory's last activity.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -554,6 +540,7 @@ IDENTITY_STATEMENT = f"""
                coalesce(c.used_cited_total, 0) AS used_cited_total,
                coalesce(c.retractions, 0) AS retractions,
                coalesce(c.last_credited, toDateTime(0)) AS last_credited,
+               -- the memory's own write: the clock of a retracted memory nothing else counts for
                m.last_reinforced_at AS written_at
         FROM (
             SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count,
@@ -571,8 +558,15 @@ IDENTITY_STATEMENT = f"""
                        max(credited_at) AS newest,
                        sum(event_count) AS net, countIf(event_count < 0) AS cancels
                 FROM loom.memory_usage_events
+                -- Recalls, most of the events, are neither a credit nor a compensation, and
+                -- their newest time is the totals' last_recalled, which the clock already takes.
                 PREWHERE event_type != 'recall'
                 WHERE {_FOLD_SCOPE}
+                -- A label a compensation names (its copied keys are among the batch's
+                -- negative events') nets on its own, so a cancelled label adds no time; any
+                -- other event is never cancelled and sums once per memory and kind. The match
+                -- leaves out org and namespace: another scope's event of a shared id is at
+                -- most netted on its own too, which gives the same answer.
                 GROUP BY org, namespace, memory_id, event_type,
                          if((memory_id, event_type, credited_at, run_id, actor, agent, consumer)
                                 IN (SELECT memory_id, event_type, credited_at, run_id, actor,

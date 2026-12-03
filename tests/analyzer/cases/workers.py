@@ -24,7 +24,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
-    from server.memory.workers.usage_fold import ACTED_STATEMENT
+    from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
     from server.observability import grep_replay_probe as gp
 
     scoped = c["scoped"]
@@ -69,6 +69,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
+        IDENTITY_STATEMENT,
         gp.LEDGER_SQL,
         gp.RECOUNT_SQL,
     ):

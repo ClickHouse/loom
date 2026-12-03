@@ -6,6 +6,8 @@ usage labels again."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Iterable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -23,6 +25,7 @@ from server.memory.app import write as write_mod
 from server.memory.app.provenance import label_actor
 from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
+from server.observability.budgets import request_time_left_s
 
 
 async def record_usage(
@@ -88,19 +91,22 @@ async def retract_credit(
     the claim until it can no longer commit, so the next retraction reads what it
     wrote. OverloadedError (503) when another keeps the claim past the wait; the lease
     store's refusal, an unanswered insert and a label of this process's buffer that did
-    not land are 503s too."""
+    not land (or not within the op's budget) are 503s too."""
     # This process's buffered labels land first, within a request's flush bound, so a
     # retraction right after a run.complete on the same process cancels them too. One
     # that cannot land would be left counting after the retraction: refuse instead.
-    if not await usage_store.drain(background=False):
+    if not await usage_store.drain(
+        background=False, wait_s=request_time_left_s("run.retract_credit")
+    ):
         raise BackendUnavailableError("this process's usage labels have not landed; retry")
-    async with leases.holding(
-        f"run.retract_credit/{org}/{namespace}",
-        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-        wait_s=10,
-        ch=ch,
-        settle_writes=True,
-    ) as held:
+
+    # A dry run writes nothing, so it waits for no other retraction.
+    claim = (
+        nullcontext(True)
+        if dry_run
+        else _claim(org, namespace, wait_s=10, ch=ch, settle_writes=True)
+    )
+    async with claim as held:
         if not held:
             raise OverloadedError("another credit retraction is running in this namespace")
         groups = await usage_credit.net_credit(
@@ -132,6 +138,33 @@ async def retract_credit(
         events_written=0 if dry_run else len(rows),
         more=more,
     )
+
+
+def _claim(
+    org: str, namespace: str, *, wait_s: float, ch: Any = None, settle_writes: bool = False
+) -> AbstractAsyncContextManager[bool]:
+    return leases.holding(
+        f"run.retract_credit/{org}/{namespace}",
+        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
+        wait_s=wait_s,
+        ch=ch,
+        settle_writes=settle_writes,
+    )
+
+
+@asynccontextmanager
+async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator[None]:
+    """Each namespace's retraction claim, for an erasure step that rewrites its usage
+    events. A retraction holds it from its read until its compensation can no longer
+    land, so none lands after the step. BackendUnavailableError when a claim stays taken
+    past the wait: the step fails and the saga runs it again."""
+    async with AsyncExitStack() as stack:
+        for ns in sorted(set(namespaces)):
+            if not await stack.enter_async_context(_claim(org, ns, wait_s=30)):
+                raise BackendUnavailableError(
+                    f"a credit retraction is running in {ns}; retry the erasure"
+                )
+        yield
 
 
 async def run_has_labels(org: str, namespace: str, run_id: str, *, ch: Any = None) -> bool:

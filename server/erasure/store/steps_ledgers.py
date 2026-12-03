@@ -231,6 +231,18 @@ async def delete_usage_events_by_namespace(
 USAGE_LABEL_SCRUB = f"UPDATE actor = '{ERASED}', run_id = if(run_id = '', '', '{ERASED}')"
 
 
+async def usage_label_namespaces(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces holding a label the user posted under any of their spellings."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT namespace FROM loom.memory_usage_events "
+        f"WHERE org = {{org:String}} AND {LABEL_ACTOR}",
+        params={"org": org, "spellings": list(spellings)},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 async def scrub_usage_labels_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

@@ -81,7 +81,9 @@ Two lists travel on `run.complete`:
 - **`memories_delivered`** — optional: the keys the client put in front of the model.
   When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
   the response counts those keys. A client that trims recalled memories to fit a prompt
-  sends the keys it kept; `[]` credits nothing.
+  sends the keys it kept; `[]` credits nothing. It holds at most 500 keys, as
+  `memories_used` does, so a client whose prompt showed more sends only the used keys
+  among the delivered ones, as the Python SDK's `RunScope` does.
 - **`recalled_keys`** — the keys Loom's tools served during the run (the Claude Code
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
@@ -128,10 +130,11 @@ the decay a boost fades by does not restart.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.
-- A namespace's retractions run one at a time on every server process, so two over
+- A namespace's retractions run one at a time across all server processes, so two over
   overlapping labels never both cancel them. A call that waits more than 10 seconds for
   another answers `503 OVERLOADED`, writes nothing, and is safe to resend.
-- `dry_run=true` reports the counts and writes nothing. One call cancels at most 5,000
+- `dry_run=true` reports the counts and writes nothing, without waiting for another
+  retraction in the namespace. One call cancels at most 5,000
   labels; `more=true` says some are left, and the next call continues.
 
 ```python
@@ -157,8 +160,12 @@ reach. It leaves:
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second. The
   process that serves the retraction lands its own buffer first; when one of its labels
-  cannot land, the call answers `503 BACKEND_UNAVAILABLE` before it reads or writes, and
-  is safe to resend.
+  cannot land, or has not landed within the op's latency budget, the call answers
+  `503 BACKEND_UNAVAILABLE` before it reads or writes, and is safe to resend;
+- the labels posted with a token narrowed to one user, such as an end user's token: such a
+  token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,
+  and a token of the same principal that is not narrowed cancels them in either form. A
+  user erasure takes an end user's principal and run off the labels their token posted.
 
 The 24-hour agent-label gauge sums the net, so it drops by what a retraction cancels, and
 reads below zero when the cancelled labels were posted before its window.

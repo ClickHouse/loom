@@ -459,3 +459,65 @@ async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) ->
         ("used", 1, "r8", "process:sa-bot"),
     ]
     assert await _totals(kept) == totals
+
+
+@pytest.mark.parametrize("scope", ["namespace", "user"])
+async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """A retraction holds the namespace's claim from its read until its compensation has
+    landed. The erasure step takes that claim first, so it runs only then, and deletes
+    (a namespace) or scrubs (a user) the compensation with the label it cancels."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations
+
+    monkeypatch.setattr(mutations, "_default_client", lambda: kept)
+    monkeypatch.setattr(steps_ledgers, "_default_client", lambda: kept)
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return ["u42"]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    claimed: list[str] = []
+    one_at_a_time = leases.holding
+
+    @asynccontextmanager
+    async def holding(name: str, **kw: Any) -> AsyncIterator[bool]:
+        claimed.append(name)
+        async with one_at_a_time(name, **kw) as held:
+            yield held
+
+    monkeypatch.setattr(leases, "holding", holding)
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    sending, answer = asyncio.Event(), asyncio.Event()
+    insert = kept.insert
+
+    async def held_insert(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        sending.set()
+        await answer.wait()
+        await insert(table, rows, **kw)
+
+    monkeypatch.setattr(kept, "insert", held_insert)
+    retraction = asyncio.create_task(_retract(kept, run_id="r7", ts_from=STARTED))
+    await sending.wait()
+    step = asyncio.create_task(
+        saga_steps._step_delete_usage_events_by_ns("o", "n")
+        if scope == "namespace"
+        else saga_steps._step_scrub_usage_labels_by_user("o", "U42")
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert claimed == ["run.retract_credit/o/n"] * 2 and not step.done()
+    answer.set()
+    assert (await retraction).events_written == 1
+    await step
+    left = await kept.query_all(
+        "SELECT event_count, run_id, actor FROM loom.memory_usage_events ORDER BY event_count"
+    )
+    if scope == "namespace":
+        assert left == []
+    else:
+        assert [(r["event_count"], r["run_id"], r["actor"]) for r in left] == [
+            (-1, "<erased>", "<erased>"),
+            (1, "<erased>", "<erased>"),
+        ]

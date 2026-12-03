@@ -239,14 +239,12 @@ flowchart TD
   agent's label, the run id and the principal that posted it. A namespace erasure deletes
   the namespace's events. A user erasure keeps the counts, which the usage totals already
   summed, and sets the principal and the run id to `<erased>` on the labels the user posted,
-  as a person or as an end user, under any of the user's spellings. A
-  [credit retraction](../runs.md#taking-back-a-runs-credit) that overlaps the erasure can
-  write its compensating event after that step ran, still naming the user's principal and
-  run (or in the erased namespace), so the residue census fails the saga. The
-  `erasure_recovery` worker resumes it about five minutes after its last checkpoint, the
-  census re-opens the step, which rewrites or deletes that event, and the census passes.
-  Until then the cancelled label and its compensation carry different keys, so the usage
-  fold may take the cancelled label's credit time as that memory's last activity.
+  as a person or as an end user, under any of the user's spellings. Each step first
+  takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
+  namespace it rewrites (for a user, each namespace holding one of their labels). A
+  retraction holds that claim from its read until its compensating event can no longer
+  land, so none lands after the step. A claim still held after 30 seconds fails the step
+  with `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule

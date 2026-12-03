@@ -246,3 +246,132 @@ async def test_a_drain_refuses_when_a_later_flush_holds_the_labels_an_earlier_on
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lands", [True, False])
+async def test_a_cancelled_requests_flush_still_lands_or_requeues_its_labels(
+    monkeypatch: pytest.MonkeyPatch, lands: bool
+) -> None:
+    """The request whose event filled the buffer is cancelled while its flush's insert is
+    in flight. The insert goes on and the cancel waits for it: a drain waiting on that
+    flush answers True once the label landed, False once it was requeued, and no flush is
+    left in flight."""
+    sent, answer = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            sent.set()
+            await answer.wait()
+            if not lands:
+                raise RuntimeError("ClickHouse did not answer")
+            await super().insert(table, rows, settings)
+
+    ch = _Slow()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
+        )
+        request = asyncio.create_task(usage._flush_usage_buffer_now(ch, background=False))
+        await sent.wait()
+        drain = asyncio.create_task(usage.drain(background=False))
+        await asyncio.sleep(0)
+        request.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not request.done() and not drain.done()
+        answer.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert await drain is lands
+        assert usage._IN_FLIGHT == set()
+        assert [len(rows) for _, rows in ch.inserted] == ([1] if lands else [])
+        assert len(usage._LABEL_RETRY) == (0 if lands else 1)
+    finally:
+        usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", ["request", "flush"])
+async def test_a_flush_cancelled_twice_in_its_cleanup_leaves_no_drain_waiting(
+    monkeypatch: pytest.MonkeyPatch, cancelled: str
+) -> None:
+    """The flush's insert has answered and its cleanup waits for the buffer's lock when
+    the request, or the flush's own task (a shutdown), is cancelled twice. The flush left
+    the in-flight set before that wait, so a later drain answers at once."""
+    from server.core import shielded
+
+    sent, answer = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            sent.set()
+            await answer.wait()
+            await super().insert(table, rows, settings)
+
+    ch = _Slow()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
+        )
+        request = asyncio.create_task(usage._flush_usage_buffer_now(ch, background=False))
+        await sent.wait()
+        target = request
+        if cancelled == "flush":
+            (target,) = [t for t in shielded._running if t.get_name() == "memory_usage.flush"]
+        lock = usage._buffer_lock()
+        await lock.acquire()
+        answer.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        for _ in range(2):
+            target.cancel()
+            await asyncio.sleep(0)
+        lock.release()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert usage._IN_FLIGHT == set()
+        assert await asyncio.wait_for(usage.drain(background=False), timeout=1) is True
+        assert [len(rows) for _, rows in ch.inserted] == [1]
+    finally:
+        usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_drain_answers_false_once_its_wait_runs_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flush in flight at the drain's swap has not answered within `wait_s` (what is
+    left of the retraction's budget): the drain answers False, the retraction's 503,
+    rather than wait on."""
+    sent, answer = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            sent.set()
+            await answer.wait()
+            await super().insert(table, rows, settings)
+
+    ch = _Slow()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
+        )
+        loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        await sent.wait()
+        drain = usage.drain(background=False, wait_s=0.05)
+        assert await asyncio.wait_for(drain, timeout=1) is False
+        answer.set()
+        assert await loop_flush is True
+        assert usage._IN_FLIGHT == set()
+    finally:
+        usage._reset_for_tests()

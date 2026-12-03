@@ -561,8 +561,8 @@ class RunScope:
         used, delivered = list(self.used_keys), None
         if self.delivered_keys is not None:
             # Only the used keys among the delivered ones earn credit. Sending just those
-            # as memories_used keeps the list within run.complete's bound, and a server
-            # that does not know memories_delivered credits the same keys.
+            # as memories_used keeps the list within run.complete's bound and needs no
+            # memories_delivered, which a server that predates it would ignore.
             shown = {k.strip() for k in (*self.delivered_keys, *self.cited_keys)}
             delivered = [k for k in used if k.strip() in shown]
         try:
@@ -572,7 +572,6 @@ class RunScope:
                 final_response=self.final_response,
                 confidence=self.confidence,
                 memories_used=used if delivered is None else delivered,
-                memories_delivered=delivered,
                 outcome=outcome,
                 duration_ms=int((time.perf_counter() - self._t0) * 1000),
                 metadata=self.metadata or None,

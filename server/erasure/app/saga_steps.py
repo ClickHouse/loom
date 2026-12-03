@@ -33,6 +33,7 @@ from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.sources import retire_sources_of
+from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
@@ -166,9 +167,20 @@ async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
     return await memory_steps.tombstone_documents_by_namespace(org, namespace)
 
 
+async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's usage events, under its credit-retraction claim, which a
+    retraction holds until its compensation can no longer land: none lands after this."""
+    async with run_feedback.retractions_held(org, namespaces_of(namespace)):
+        return await ledger_steps.delete_usage_events_by_namespace(org, namespace)
+
+
 async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
-    """The usage labels the user posted, under every spelling of their principal."""
-    return await ledger_steps.scrub_usage_labels_by_user(org, await folded_spellings(org, user_id))
+    """The usage labels the user posted, under every spelling of their principal, under
+    the credit-retraction claim of each namespace that holds one, as for a namespace."""
+    spellings = await folded_spellings(org, user_id)
+    namespaces = await ledger_steps.usage_label_namespaces(org, spellings)
+    async with run_feedback.retractions_held(org, namespaces):
+        return await ledger_steps.scrub_usage_labels_by_user(org, spellings)
 
 
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
@@ -290,7 +302,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
-    ("memory_usage_events.delete", ledger_steps.delete_usage_events_by_namespace),
+    ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),

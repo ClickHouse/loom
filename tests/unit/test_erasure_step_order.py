@@ -49,6 +49,15 @@ _CODE_LINKS = (
 _SOURCES_RETIRE = ("knowledge_sources.retire", (("OTHER", "INSERT"), (D, "loom._migration_lock")))
 
 
+def _usage_events(
+    step: str, write: tuple[str, str], namespaces: int = 1
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Under each namespace's credit-retraction claim, every one taken first and released
+    last; a user step's namespaces are the stub's one row."""
+    takes = (("OTHER", "INSERT"),) * namespaces
+    return (step, (*takes, write, *((D, "loom._migration_lock"),) * namespaces))
+
+
 def _push_delete(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     return (
         "knowledge_source_push.delete",
@@ -70,7 +79,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("shared_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((U, "loom.shared"),)),
     ("agent_events.scrub", ((U, "loom.agent_events"), (U, "loom.agent_events_private"))),
-    ("memory_usage_events.scrub", ((U, "loom.memory_usage_events"),)),
+    _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     ("raw_evidence.delete", ((D, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
@@ -256,7 +265,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("context_blobs.tombstone", ((U, "loom.context_blobs"),)),
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
-    ("memory_usage_events.delete", ((D, "loom.memory_usage_events"),)),
+    _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
@@ -382,7 +391,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("context_blobs.tombstone", ((D, "loom.context_blobs"),)),
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
-    ("memory_usage_events.delete", ((D, "loom.memory_usage_events"),)),
+    _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
@@ -444,7 +453,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("shared_embeddings.tombstone", ((L, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((D, "loom.shared"),)),
     ("agent_events.scrub", ((U, "loom.agent_events"), (U, "loom.agent_events_private"))),
-    ("memory_usage_events.scrub", ((U, "loom.memory_usage_events"),)),
+    _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -610,6 +619,15 @@ def _with_tail(
     return trace + [(b, _SILENT) for b in backends] + [("verify.residue", _SILENT)]
 
 
+def _claims(
+    trace: list[tuple[str, tuple[tuple[str, str], ...]]], namespaces: int
+) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
+    """`trace` with the usage events' delete under one claim per erased namespace."""
+    step = "memory_usage_events.delete"
+    usage = _usage_events(step, (D, "loom.memory_usage_events"), namespaces)
+    return [usage if name == step else (name, w) for name, w in trace]
+
+
 async def test_user_saga_trace(run: Any) -> None:
     assert await run("user_id", "alice") == _with_tail(USER_TRACE, USER_BACKENDS)
 
@@ -642,7 +660,7 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(NS_TRACE, backends),
+        *_with_tail(_claims(NS_TRACE, 1 if scope_type == "namespace" else 2), backends),
     ]
     assert await run(scope_type, scope_value) == want
 
@@ -664,7 +682,7 @@ async def test_namespace_purge_saga_trace(run: Any, external: bool) -> None:
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(NS_PURGE_TRACE, NS_BACKENDS if external else []),
+        *_with_tail(_claims(NS_PURGE_TRACE, 2), NS_BACKENDS if external else []),
     ]
 
 

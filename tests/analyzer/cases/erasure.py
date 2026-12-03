@@ -102,7 +102,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_graph
+    from server.erasure.store import steps_graph, steps_ledgers
 
     scope_value: Any = (
         ["n", "n2"]
@@ -123,6 +123,8 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     cut = datetime(2026, 1, 1)
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
+    if by_user:  # the namespaces whose retraction claims the user's label scrub takes
+        await steps_ledgers.usage_label_namespaces(ORG, ["alice"], ch=ch)
     await erasure_ledger.list_failed_requests(org=ORG, ch=ch)
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
