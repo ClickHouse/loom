@@ -1157,8 +1157,8 @@ async def _step_bulk_write(
 
 async def _any_deleted(ch: Any, scope: dict[str, Any], values: list[Any]) -> bool:
     """Whether the write fence would refuse one of `values` because its writer deleted
-    it, or text it contains. A value too large to verify and an erasure in progress
-    still raise."""
+    it, or text it contains. A value too large to verify and an unfinished erasure that
+    may reach the write still raise."""
     from server.memory.store.refusals import check_intake
 
     try:
