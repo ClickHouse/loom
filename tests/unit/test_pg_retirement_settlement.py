@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import time
 import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,6 +17,7 @@ from server.insights.app import provider_barrier as barrier
 from server.insights.app import provider_command as command
 from server.insights.store import provider_participants as store
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = pytest.mark.asyncio
 DEPLOYMENT = "00000000-0000-0000-0000-000000000019"
@@ -112,7 +112,7 @@ class World:
 
 
 @pytest.fixture
-def world(monkeypatch):
+async def world(monkeypatch):
     import asyncpg
 
     from server.core import ch, rmt_carry
@@ -146,7 +146,15 @@ def world(monkeypatch):
     for module in (barrier, command):
         monkeypatch.setattr(module, "drain_task_sets", AsyncMock(return_value=True))
         monkeypatch.setattr(module, "flush_registered_buffers", AsyncMock(return_value=True))
-    return world
+
+    # The fake authority spends its deadline waiting for work, independent of runner pauses.
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    monkeypatch.setattr(barrier, "monotonic", clock.monotonic)
+    monkeypatch.setattr(cell_control, "time", clock)
+    monkeypatch.setattr(pg, "time", clock)
+    with idle_time(loop, clock):
+        yield world
 
 
 async def owned_command(world):
@@ -284,7 +292,7 @@ async def test_later_positive_backend_absence_can_resolve_an_unknown_close(world
     assert found.value is first
     assert not world.rows, "the first unknown attempt must remain uncertified"
     world.sessions.clear()  # The authority now positively reports backend absence.
-    assert await barrier._retire_until(world, time.monotonic() + 0.2)
+    assert await barrier._retire_until(world, asyncio.get_running_loop().time() + 0.2)
     assert_certificate(world)
 
 
@@ -306,12 +314,12 @@ async def test_owner_application_child_stays_owned_after_bounded_cancellation(wo
     task = owner._start(work)
     try:
         await entered.wait()
-        owner.close_end = time.monotonic()
+        owner.close_end = asyncio.get_running_loop().time()
         await owner._stop({task})
         assert not task.done()
         gate.stopped()
         with pytest.raises(TimeoutError):
-            await barrier._retire_until(world, time.monotonic() + 0.02)
+            await barrier._retire_until(world, asyncio.get_running_loop().time() + 0.02)
         assert not world.rows, "a pending application child can still issue work"
     finally:
         finish.set()
@@ -340,7 +348,7 @@ async def test_retirement_requires_fresh_valid_authority_and_backend_evidence(wo
     gate.stopped()
     result = False
     try:
-        result = await barrier._retire_until(world, time.monotonic() + 0.02)
+        result = await barrier._retire_until(world, asyncio.get_running_loop().time() + 0.02)
     except (TimeoutError, pg.AuthorityMismatch, OSError, pg.PostgresUnavailableError):
         pass
     assert not world.rows, "unknown or contradictory authority evidence cannot certify"
