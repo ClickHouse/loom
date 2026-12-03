@@ -30,9 +30,9 @@ class _Ledger:
         self.erasures = erasures
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "loom.erasure_ledger" in sql and "LIMIT $5" in sql
+        assert "loom.erasure_ledger" in sql and "LIMIT $6" in sql
         assert "(scope_type <> 'namespace' OR scope_value = $2)" in sql
-        assert args[:3] == ("o", "n", "u") and args[4] == refusals._ERASURE_ROWS
+        assert args[:3] == ("o", "n", "u") and args[5] == refusals._ERASURE_ROWS
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
     async def fetchval(self, sql: str, *args: Any) -> None:
