@@ -7511,3 +7511,13 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 
     assert await peers("bob") == []
     assert await peers("-") == ["hers"]
+
+
+def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:
+    """An erasure waits out its publishers twice (`pg.wait_out`): with the server's
+    default settings both fit in the client timeout of the ops that wait."""
+    from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
+    from server.settings import settings
+
+    lease = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
+    assert 2 * (lease + pg.insert_bound_s()) < PUBLISHER_WAIT_TIMEOUT_S

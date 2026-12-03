@@ -430,6 +430,9 @@ the worker `server/erasure/workers/recovery.py`.
   primitives; whether they meet an obligation is your call.
 - **An erasure is slow.** Each step waits for a mutation; budget minutes on a large scope.
   The SDK waits up to 120 seconds for the first answer; poll `erasure.status` after that.
+- **Writes the erasure may reach wait for it.** Until it completes or is abandoned, a
+  memory write to an erased namespace answers a retryable 503; during a user erasure, so
+  does every memory write in the org ([memory consent](../../architecture/memory-consent.md)).
 - **There is no `org` scope.** Erase an org's namespaces with `namespace_list`.
 - **Table TTLs cannot be restored from.** Use writer-set expiry with `on_expire` when an
   end of life should be reversible.

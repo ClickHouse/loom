@@ -74,6 +74,38 @@ function isDatabaseVersion(entry) {
   );
 }
 
+function decodeInstallations(rows, count) {
+  if (!Array.isArray(rows) || rows.length !== count || rows.length === 0) return null;
+  const installations = [];
+  for (const row of rows) {
+    if (!row) return null;
+    const { successful_requests, active_accounts, loom_version, clickhouse, postgres, first_seen, last_seen } = row;
+    if (
+      !isCount(successful_requests) ||
+      successful_requests === 0 ||
+      (active_accounts !== null && !isCount(active_accounts)) ||
+      !isVersion(loom_version) ||
+      !isDatabaseVersion(clickhouse) ||
+      (!isDatabaseVersion(postgres) &&
+        !(Array.isArray(postgres) && postgres.length === 2 && postgres.every((part) => part === ""))) ||
+      !isDay(first_seen) ||
+      !isDay(last_seen) ||
+      first_seen > last_seen
+    )
+      return null;
+    installations.push({
+      successful_requests,
+      active_accounts,
+      loom_version,
+      clickhouse,
+      postgres,
+      first_seen,
+      last_seen,
+    });
+  }
+  return installations;
+}
+
 function decodeDomainAccounts(encoded, directories) {
   if (!directories) return null;
   const rows = decodeRows(encoded, (row) => {
@@ -106,7 +138,9 @@ function decodeDomainAccounts(encoded, directories) {
       return null;
     if (first_seen !== null && (!isDay(first_seen) || (day !== null && first_seen > day))) return null;
     if (last_seen !== null && (!isDay(last_seen) || !first_seen || last_seen < first_seen)) return null;
+    const installations = domain === "-" ? null : decodeInstallations(row.installations, active_installations);
     return {
+      ...(installations && { installations }),
       range_days,
       domain,
       day,
