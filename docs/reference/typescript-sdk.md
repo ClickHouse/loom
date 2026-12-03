@@ -111,7 +111,10 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 
 ### Options
 
-`LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs`, `retry`,
+`LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs` (each attempt's wait,
+60 s by default; left unset, `memory.redact`, `erasure.request` and
+`collection.delete` get 120 s, since they first wait out the publishers of what
+they remove), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable

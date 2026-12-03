@@ -316,6 +316,23 @@ describe("Transport", () => {
     expect(err.retryAfterS).toBe(30);
   });
 
+  it("gives an op that waits out publishers 120 s under the default timeout, and a set timeout wins", async () => {
+    // The timeout each attempt runs under, from the transport's debug request line.
+    const timeoutOf = async (op: string, timeoutMs?: number, callMs?: number): Promise<number> => {
+      const lines: string[] = [];
+      const logger = { debug: (m: string) => lines.push(m), info() {}, warn() {}, error() {} };
+      const { t } = transport([{ status: 200, body: {} }], { logger, logLevel: "debug", timeoutMs });
+      await t.post(op, {}, { timeoutMs: callMs });
+      return Number(/ waits \d+ of (\d+) ms /.exec(lines.join("\n"))?.[1]);
+    };
+    for (const op of ["memory.redact", "erasure.request", "collection.delete"]) {
+      expect(await timeoutOf(op)).toBe(120_000);
+      expect(await timeoutOf(op, undefined, 5_000)).toBe(5_000);
+      expect(await timeoutOf(op, 60_000)).toBe(60_000);
+    }
+    expect(await timeoutOf("memory.get")).toBe(60_000);
+  });
+
   it("retries a connection failure but not a timeout on a non-idempotent op", async () => {
     const { t, calls } = transport([
       { status: 0, throw: new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }) },

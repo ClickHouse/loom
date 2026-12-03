@@ -82,6 +82,14 @@ import { trimTrailingSlashes } from "./slashes.js";
 import { decodeTokenClaims, type TokenClaims } from "./token.js";
 import { SDK_IDENT } from "./version.js";
 
+/**
+ * Ops that wait out the publishers of what they remove before they answer: up to a
+ * delivery's lease and the insert bound after it, 110 s with the server's default
+ * settings. Under the default `timeoutMs` each attempt of one gets 120 s.
+ */
+const PUBLISHER_WAIT_OPS: ReadonlySet<string> = new Set(["collection.delete", "erasure.request", "memory.redact"]);
+const PUBLISHER_WAIT_TIMEOUT_MS = 120_000;
+
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface TransportOptions {
@@ -91,7 +99,11 @@ export interface TransportOptions {
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
-  /** Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request. Default 60 s. */
+  /**
+   * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
+   * Default 60 s, and 120 s for `memory.redact`, `erasure.request` and `collection.delete`, which first wait out
+   * the publishers of what they remove.
+   */
   timeoutMs?: number;
   /** The retry policy; every field optional, validated by name. */
   retry?: RetryOverride;
@@ -193,6 +205,8 @@ export class Transport {
   private readonly headers: Record<string, string>;
   /** Configured attempt timeout, also bounding durable Session state barriers. */
   readonly timeoutMs: number;
+  /** `timeoutMs` was left at its default, so the publisher-wait ops get theirs. */
+  readonly #defaultTimeout: boolean;
   /** The resolved retry policy. */
   readonly retry: RetryPolicy;
   readonly log: Logger;
@@ -233,6 +247,7 @@ export class Transport {
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
     this.timeoutMs = opts.timeoutMs ?? 60_000;
+    this.#defaultTimeout = opts.timeoutMs === undefined;
     this.retry = resolveRetryPolicy(DEFAULT_RETRY_POLICY, opts.retry);
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
@@ -596,7 +611,8 @@ export class Transport {
 
   private async postWithRetries<T>(ctx: AttemptContext): Promise<CallResult<T>> {
     const { op, method, url, payload, headers, opts, policy } = ctx;
-    const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
+    const waitsOut = this.#defaultTimeout && method === "POST" && PUBLISHER_WAIT_OPS.has(op);
+    const timeoutMs = opts.timeoutMs ?? (waitsOut ? PUBLISHER_WAIT_TIMEOUT_MS : this.timeoutMs);
     const requestId = headers["X-Request-Id"] ?? "";
     let sleptMs = 0;
     const budgetLeft = () => policy.totalBackoffBudgetMs - sleptMs;
