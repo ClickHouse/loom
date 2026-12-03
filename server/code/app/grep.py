@@ -374,6 +374,7 @@ async def _cover_batch_chunks(
     except TimeoutError:
         return chunks, "batch pattern scan timed out"
     except Exception as error:  # noqa: BLE001 — preserve exact hits on optional read failure
+        degradations.partial("code_index", "pattern_scan_dropped", error)
         logger.debug("batch pattern scan failed: %s", type(error).__name__)
         return chunks, "batch pattern scan failed"
     return sorted(chunks + witnesses, key=lambda row: (row["path"], row["start_line"])), ""

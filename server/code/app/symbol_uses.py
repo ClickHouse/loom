@@ -301,6 +301,7 @@ async def uses_brief(
         try:
             lines, truncated, skipped = await mention_leg(repo, org, ns, rows)
         except Exception as e:  # noqa: BLE001 — additive, never fatal
+            degradations.partial("code_index", "mention_leg_dropped", e)
             logger.debug("code.symbol uses mention leg failed: %s", e)
             lines, truncated, skipped = None, False, "read_failed"
         if lines is None:
@@ -313,6 +314,7 @@ async def uses_brief(
             repo.live_call_misses_for_names(org, ns, names, limit=READ_CAP) if names else _none(),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.partial("code_index", "uses_leg_dropped", e)
         logger.debug("code.symbol uses leg failed: %s", e)
         return unread_block(), stats
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:

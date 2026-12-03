@@ -307,6 +307,9 @@ leaves the key out when nothing degraded: an answer without `degraded` was serve
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
 error's kind only; the full text is in the server log.
 
+- `degraded` is the one field to check. A fallback the op also reports in its own
+  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, a
+  section's `failed`, an `unknown` verdict) is listed there too.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
   follow. An entry is listed once, and a request records at most 8.
@@ -318,8 +321,9 @@ error's kind only; the full text is in the server log.
   replay answers the `degraded` its first answer carried, on either transport.
 - An answer served from a fallback is not kept for a later call: `code.search` and
   `code.ask` do not cache it, `code.map` does not keep its map, and `code.review_brief`
-  serves the brief unstored (`stored: false`). A later page of a `code.search` names the
-  entries its first page named.
+  serves the brief unstored (`stored: false`). Each judges the entries its own reads
+  recorded, so one the request recorded before it does not stop the cache. A later page
+  of a `code.search` names the entries its first page named.
 - Whether Loom is degraded now, rather than one answer, is
   [`ops.incidents`](./operations/ops.md#opsincidents)
   ([incidents](../operations/monitoring.md#opsincidents)).

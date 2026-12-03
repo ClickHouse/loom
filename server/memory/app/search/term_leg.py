@@ -36,6 +36,7 @@ from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, is_computed_row
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -134,6 +135,7 @@ async def outcome(task: asyncio.Task[TermLeg] | None, wait_s: float) -> TermLeg:
     except TimeoutError:
         return TermLeg("timed_out")
     except Exception as e:  # noqa: BLE001 — a failed read withholds the definitions only
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         log.warning("term leg failed, its definitions withheld: %s", error_summary(e))
         return TermLeg("failed")
 

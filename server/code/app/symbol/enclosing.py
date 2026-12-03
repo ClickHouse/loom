@@ -387,7 +387,8 @@ async def _attach_enclosing_bodies(
                 if expected := body_revisions.get(r["path"]):
                     return await symbol_body(repo, org, ns, r, expected_commit=expected)
                 return ""
-            except Exception:  # noqa: BLE001 — fail-soft: the name still ships
+            except Exception as e:  # noqa: BLE001 — fail-soft: the name still ships
+                degradations.partial("code_index", "body_unread", e)
                 logger.warning("code.enclosing body fetch failed for %s", r.get("symbol_id"))
                 return ""
 

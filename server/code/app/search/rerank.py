@@ -15,6 +15,7 @@ from server.code.domain.units import CodeUnit
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -316,6 +317,7 @@ async def _pick_units(
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps the ranking
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick failed (%s); ranking kept", e)
         return units, 0, ""
     picked = [candidates[i] for i in picks]

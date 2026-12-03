@@ -96,6 +96,7 @@ async def _card_leg_rows(
                     )
                 )
         except Exception as e:  # noqa: BLE001 — a vote, never a gate
+            degradations.partial("code_index", "card_leg_dropped", e)
             logger.warning("code.search card leg failed: %s", e)
             work["card_leg_failed"] = 1
             rows = []
@@ -180,6 +181,7 @@ async def _concept_leg_rows(
                         scope=scope,
                     )
         except Exception as e:  # noqa: BLE001 — a vote, never a gate
+            degradations.partial("code_index", "concept_leg_dropped", e)
             logger.warning("code.search concept leg failed: %s", e)
             work["concept_leg_failed"] = 1
             rows = []
@@ -246,6 +248,7 @@ async def _card_and_concept_rows(
                 try:
                     names = await repo.symbol_names_for_paths(org, ns, paths)
                 except Exception as e:  # noqa: BLE001 — a vote, never a gate: no terms
+                    degradations.partial("code_index", "concept_leg_dropped", e)
                     logger.warning("code.search concept term read failed: %s", e)
                     work["concept_leg_failed"] = 1
                     names = []

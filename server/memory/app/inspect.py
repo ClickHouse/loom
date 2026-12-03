@@ -49,6 +49,7 @@ from server.memory.app.exposure_ledger import record_exposure
 from server.memory.app.finding_evidence import IDENTITY, revisions_for
 from server.memory.app.search import pg_validation
 from server.memory.store import inspect as store
+from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.settings import settings
 
@@ -130,6 +131,9 @@ class _Inspect:
             return await read()
         except Exception as exc:  # noqa: BLE001 — a read-only report; one section must not sink the rest
             log.warning("memory.inspect %s skipped: %s", section, exc)
+            degradations.partial(
+                "memory.inspect", "section_skipped", f"{section}: {type(exc).__name__}"
+            )
             self.skipped.append(f"{section}: {type(exc).__name__}")
             return default
 

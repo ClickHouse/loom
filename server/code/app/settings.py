@@ -28,6 +28,7 @@ from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index import setting_facts as sf
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,7 @@ async def _control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]:
     try:
         return (await _declaration(repo, org, ns, probe)) is not None, probe
     except Exception as e:  # noqa: BLE001 — a failed control is a failed control
+        degradations.partial("code_index", "setting_control_unread", e)
         logger.info("setting_facts control failed: %s", e)
         return False, probe
 

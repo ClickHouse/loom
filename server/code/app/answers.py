@@ -105,6 +105,7 @@ async def ask(
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without embeddings
+        degradations.partial("embedder", "question_vector_dropped", exc)
         logger.warning("code.ask question embedding unavailable: %s", error_kind(exc))
         qvec = []
     ctx = _AskCtx(
@@ -246,6 +247,7 @@ async def _grounded_answer(
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — return cited evidence when synthesis is unavailable
+        degradations.partial("llm", "synthesis_skipped", exc)
         logger.warning("code.ask synthesis unavailable: %s", error_kind(exc))
         result = AskResult(
             source="abstained",

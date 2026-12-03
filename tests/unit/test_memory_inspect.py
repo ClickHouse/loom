@@ -260,6 +260,26 @@ async def test_an_unread_retention_claims_no_gap(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+async def test_a_section_skipped_is_in_degraded_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`degraded` is the one field a client checks: the section `skipped` already names
+    is listed there as well."""
+    from server.observability import degradations
+    from server.settings import settings
+
+    fake = _ch(retention=_boom)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    monkeypatch.setattr(settings, "retention_agent_events_days", 3)
+    degradations.begin()
+    out = await mi.handle_memory_inspect(_inp(window_seconds=7 * 86400))
+    assert "activity.retention: RuntimeError" in out.skipped
+    assert (
+        "memory.inspect: section_skipped (activity.retention: RuntimeError)"
+        in degradations.current()
+    )
+
+
+@pytest.mark.asyncio
 async def test_the_extraction_policy_is_read_only_for_an_org_admin(
     ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

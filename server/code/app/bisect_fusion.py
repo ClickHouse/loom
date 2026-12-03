@@ -339,6 +339,7 @@ async def rerank_stage(
     except customer.HOLDS:
         raise
     except Exception as e:  # noqa: BLE001 — the fused order stands
+        degradations.partial("llm", "bisect_rerank_skipped", e)
         logger.info("bisect rerank failed: %s", e)
         trigger = "weak" if weak else "asked"
         return [*pool, *(extras or [])], {"status": "failed", "trigger": trigger}

@@ -49,6 +49,7 @@ from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import IdentityKey
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -539,6 +540,7 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         return _held(failure)
     except Exception as e:  # noqa: BLE001 — reported on the result; the row stays open
         # `ops.projection_failures.retry` returns the error: its kind; the text is logged.
+        degradations.partial("ops.projection_failures", "retry_failed", e)
         log.warning(
             "projection failure %s: the retry failed: %s: %s",
             failure.failure_id,

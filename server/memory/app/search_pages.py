@@ -35,6 +35,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.memory.domain.code_change import UNLINKED
 from server.memory.domain.search_types import RowKey, hit_row_key
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -235,7 +236,8 @@ async def load_page(ch: Any, *, org: str, namespace: str, blob_key: str) -> dict
         return None
     try:
         payload = json.loads(str(row.get("content") or ""))
-    except Exception:  # noqa: BLE001 — an unreadable page blob is a miss
+    except Exception as e:  # noqa: BLE001 — an unreadable page blob is a miss
+        degradations.partial("memory.search", "page_unread", e)
         return None
     if not isinstance(payload, dict) or int(payload.get("v") or 0) != PAGE_VERSION:
         return None

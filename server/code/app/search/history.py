@@ -155,6 +155,7 @@ async def _history_route_units(
                     paths,
                 )
         except Exception as e:  # noqa: BLE001 — the section is additive, never a gate
+            degradations.partial("code_index", "history_route_dropped", e)
             logger.warning("code.search history route failed: %s", e)
             st.history_section = history_section = {
                 "intent": intent.kind,

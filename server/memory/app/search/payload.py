@@ -245,6 +245,7 @@ async def _fill_hit_tags(
         try:
             by_key = await _read_row_tags(input.org, nss, [str(h.memory_key) for h in gaps])
         except Exception as e:  # noqa: BLE001 — tags are additive, never a failure
+            degradations.partial("memory.search", "tags_unread", e)
             log.warning("memory.search: include_tags read failed: %s", e)
             by_key = {}
         if work is not None:
@@ -323,6 +324,7 @@ async def _expand_unit_bodies(
                 exclude_high_sensitivity=True,
             )
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
+            degradations.partial("memory.search", "unit_bodies_unread", e)
             log.debug("unit bodies read failed for %s/%s: %s", ns, sid, e)
             return []
 

@@ -362,6 +362,7 @@ async def _fix_blame_stage(
         summary["skipped"] = "deadline" if _expired("fix_blame") else "timeout"
         return pool, summary
     except Exception as e:  # noqa: BLE001 — a lever beside the scan, never the answer
+        degradations.partial("git_mirror", "fix_blame_skipped", e)
         logger.info("bisect: fix blame of #%s unavailable (%s)", fix_pr, e)
         summary["skipped"] = "unavailable"
         return pool, summary

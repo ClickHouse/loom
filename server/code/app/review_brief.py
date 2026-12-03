@@ -332,6 +332,7 @@ async def _rationale_section(
         if any(rb.row_names(d) for d in found):
             diff, cut = await _pr_diff(org, ns, payload, pr_number=pr_number, is_open=is_open)
     except Exception as e:  # noqa: BLE001 — the stored sections serve without this one
+        degradations.partial("memory", "rationale_unread", e)
         logger.warning("code.review_brief: rationale read failed: %s", e)
         return rb.failed_section("decisions_for_paths", e)
     return rb.rationale_section(
@@ -380,6 +381,7 @@ async def _pr_diff(
             git_dir, "diff", "--no-renames", base, head, max_bytes=rb.MAX_DIFF_CHARS, check=True
         )
     except Exception as e:  # noqa: BLE001 — a diff that cannot be read leaves the check unknown
+        degradations.partial("git_mirror", "diff_unread", e)
         logger.info("code.review_brief: diff for the rationale check of PR %s: %s", pr_number, e)
         return None, False
 

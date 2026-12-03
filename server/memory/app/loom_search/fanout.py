@@ -35,6 +35,7 @@ from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisi
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -489,7 +490,8 @@ def _leg_error(leg: str, e: Exception) -> str:
     """A failed leg's error as the payload shows it: a Loom error leads with
     its code (`EMBED_TIMEOUT: ...`), so an agent can tell what to do. Any other
     error names its kind: its text can carry a statement or a server address,
-    so it goes to the server log."""
+    so it goes to the server log. The leg is noted in `degraded` too."""
+    degradations.partial("loom_search", f"{leg}_leg_dropped", e)
     if not isinstance(e, LoomServerError):
         log.warning("loom_search: the %s leg failed: %s: %s", leg, type(e).__name__, e)
     return caller_text(e)

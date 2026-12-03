@@ -23,6 +23,7 @@ from server.core.errors import error_kind
 from server.core.llm_free import refuse_synthesis
 from server.embedding.embedder import served_model_label
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without a provider
+        degradations.partial("embedder", "question_vector_dropped", exc)
         logger.warning("code.ask embedding provider unavailable: %s", error_kind(exc))
         embedder = None
 

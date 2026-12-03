@@ -187,6 +187,7 @@ async def caller_candidates(
     try:
         rows = await repo.live_call_misses_for_names(org, ns, names, limit=CANDIDATE_READ_CAP)
     except Exception as e:  # noqa: BLE001 — a disclosure never fails the answer
+        degradations.partial("code_index", "candidate_sites_unread", e)
         logger.debug("candidate-site read skipped: %s", e)
         return _block(
             [],
@@ -264,7 +265,8 @@ async def callee_candidates(
     for path in paths:
         try:
             rows = await repo.live_call_misses_for_path(org, ns, path)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — a disclosure never fails the answer
+            degradations.partial("code_index", "candidate_sites_unread", e)
             logger.debug("candidate-site read skipped: %s", e)
             failed = True
             continue

@@ -245,3 +245,23 @@ async def test_a_dropped_fan_in_read_is_noted() -> None:
     assert await fan_in.annotate_units(_FailingRepo(), "o", "n", units) == 0  # type: ignore[arg-type]
     assert degradations.current() == ["code_index: fan_in_dropped (ConnectionError)"]
     assert provider_health.status()["providers"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_the_ops_own_field_reports_is_in_degraded_too() -> None:
+    """`degraded` is the one field a client checks: a failed candidate-site read already
+    says so in the block's note, and is listed there as well."""
+    from server.code.app import candidates
+
+    block = await candidates.caller_candidates(
+        _FailingRepo(),  # type: ignore[arg-type]
+        "o",
+        "n",
+        [{"symbol": "pkg.mod::send", "path": "a.py"}],
+        [],
+        max_nodes=5,
+        virtual=False,
+    )
+    assert block.note == "candidate read failed; none listed"
+    assert degradations.current() == ["code_index: candidate_sites_unread (ConnectionError)"]
+    assert provider_health.status()["providers"] == {}

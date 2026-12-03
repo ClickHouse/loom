@@ -229,7 +229,8 @@ async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> in
         return hit
     try:
         n = int(await gitrepo.commit_count_between(git_dir, since, until))
-    except Exception:  # noqa: BLE001 — non-ancestor / unknown sha
+    except Exception as e:  # noqa: BLE001 — non-ancestor / unknown sha
+        degradations.partial("git_mirror", "lag_unknown", e)
         return -1
     if len(_lag_cache) >= _LAG_CACHE_MAX:
         _lag_cache.clear()
@@ -446,6 +447,7 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     try:
         calibration = await get_namespace_calibration(org, namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
+        degradations.partial("code_index", "calibration_unread", e)
         logger.debug("code status: calibration lookup unavailable: %s", e)
         return ["Code retrieval calibration could not be checked."]
     if calibration is not None:
