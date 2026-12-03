@@ -612,8 +612,8 @@ def doctor_checks() -> list[tuple[str, str, str]]:
 
 
 __all__ = [
-    "NO_GIT_HISTORY",
     "NO_ENTRY_MIRROR",
+    "NO_GIT_HISTORY",
     "doctor_checks",
     "history_dir",
     "host_round",
