@@ -653,8 +653,8 @@ apart either: an answer that holds only other places is sent.
 The pointers are candidates, and
 the text does not tell the model to stop searching. The prompt waits for the lookup
 no longer than `LOOM_PROMPT_PACK_TIMEOUT_MS` (2.5 s), which the repository lookup and
-the answer share: pointers that have not arrived by then are skipped. A prompt that
-reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead, whatever
+the answer share: pointers that have not arrived by then are skipped. A searched prompt
+that reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead, whatever
 the first variable says, and a repository lookup that is not cached can end up to
 1.5 s past either bound on a slow server
 ([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
@@ -1271,7 +1271,9 @@ other prompt is searched with no pick.
   makes no pick and says no word, and a bug report gets the pointers any other prompt
   would, in the search's own time. The plugin has no option for the pick.
 - **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
-  every server, where other prompts have 2.5 s. With a pick model the prompt waits two
+  every server, where other prompts have 2.5 s. A bug report here is a prompt the hook
+  searches for: a named question asks for no pick and keeps
+  `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as. With a pick model the prompt waits two
   to three seconds more for the model call, and the server pays for about 7,000 input
   tokens. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that
   set it lower to keep prompts quick, or higher for a slow link, sets this variable
@@ -1334,9 +1336,9 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                       |
 | `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option) |
 | `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                          |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that is no bug report: the repository lookup and the answer of its code pointers                                                                                       |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                       |
 | `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label                                                                                                    |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits            |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits   |
 | `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                 |
 | `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                |
 | `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate |
