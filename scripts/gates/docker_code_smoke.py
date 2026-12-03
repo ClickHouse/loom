@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -101,6 +102,11 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             )
         if name in commands:
             run(source, *commands[name], env=env)
+        if name == "yarn-modern":
+            # An earlier Yarn 4 wrote this lockfile: the tier must install it anyway.
+            lock = source / "yarn.lock"
+            text = re.sub(r"(?m)^  version: \d+$", "  version: 9", lock.read_text(), count=1)
+            lock.write_text(text)
         assert not (source / "lifecycle-ran").exists(), f"{name} executed lifecycle scripts"
     run(source, "git", "init", "-q", "-b", "main")
     tracked = [p.name for p in source.iterdir() if p.is_file() and not p.name.startswith(".")]

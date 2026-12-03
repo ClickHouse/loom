@@ -669,7 +669,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   pnpm, Yarn classic and Bun enforce an existing lockfile. Modern Yarn keeps each locked
   resolution its manifest still matches and resolves the rest, and may rewrite the
   lockfile's format version and builtin patch hashes, so a lockfile from another Yarn 4
-  release installs. Plain scripts without a package manifest need no install.
+  release installs. A Yarn 2 or 3 lockfile has another cache key, so Yarn recomputes its
+  checksums instead of checking them. Plain scripts without a package manifest need no
+  install.
   Dependency manifest/lockfile changes trigger a refresh before the next index; a failed
   or interrupted install is retried without advancing the compiler watermark.
   Downloads need network access to the repository's package registry. A private package
