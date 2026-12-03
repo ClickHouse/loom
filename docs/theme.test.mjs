@@ -9,3 +9,7 @@ test("applies dark documentation tokens until light mode is explicit", () => {
   assert.ok(theme.includes(`${defaultDark} {\n  --blume-background:`));
   assert.ok(theme.includes(`${defaultDark} .loom-logo-background,`));
 });
+
+test("gives article text the article column's width, as code and tables have", () => {
+  assert.doesNotMatch(theme, /\.prose\s*>[^{}]*\bp\b[^{}]*\{[^}]*max-(inline-size|width)/);
+});
