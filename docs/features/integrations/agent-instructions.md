@@ -116,8 +116,9 @@ files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, pu
 in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
 repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`, or
 in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a `CLAUDE.md`
-of your own in a folder above the repository (not `~/.claude/CLAUDE.md` where `HOME` or
-`CLAUDE_CONFIG_DIR` names it as the file system does, checked on macOS; see [the instruction
+of your own in a folder above the repository (not the `CLAUDE.md` of Claude Code's
+configuration folder, the one `CLAUDE_CONFIG_DIR` names or else `~/.claude`, where that
+variable or `HOME` spells it as the file system does, checked on macOS; see [the instruction
 block](claude-code.md#the-instruction-block)) or a `CLAUDE.local.md` holds text and does not
 import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. Claude Code has
 the rule from 2.1.277 (2.1.281 on every model provider), as the default of its **Project

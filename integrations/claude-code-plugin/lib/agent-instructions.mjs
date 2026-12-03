@@ -215,10 +215,10 @@ function imports(file, target, spelling) {
  *  beside it (Claude Code 2.1.333, whose listing of loaded files shows the
  *  rule). The client knows that file only as `clientFile` spells it: in
  *  another letter case or through a symbolic link, it is one above the
- *  checkout. It follows an import line under another letter case the file
- *  system ignores from a file above the checkout, but not through a linked
- *  home folder, with external imports approved or not; setup counts no import
- *  through a symbolic link. Both checked on Claude Code 2.1.335 on macOS. */
+ *  checkout. From a file above the checkout it follows an import line under
+ *  another letter case the file system ignores, but none through a linked
+ *  home folder, external imports approved or not (both checked on Claude
+ *  Code 2.1.335 on macOS). Setup counts no import through a symbolic link. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const files = [join(root, "CLAUDE.local.md")];

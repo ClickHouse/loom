@@ -973,8 +973,8 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   // import of AGENTS.md from a file above the checkout (through `~/` or by a whole path) under another letter
   // case but not through the link.
   const reads = (at) => ({ own: at === home, imported: at !== link });
-  // Setup puts the block in AGENTS.md where Claude Code reads it; elsewhere it adds the import line, which names
-  // the file that keeps AGENTS.md unread. The check then deletes the CLAUDE.md setup wrote, for the next case.
+  // Setup puts the block in AGENTS.md where Claude Code reads it; elsewhere it adds the import line, and its output
+  // names the file that keeps AGENTS.md unread. The check then deletes the CLAUDE.md setup wrote, for the next case.
   const expectSetup = (run, read, because, note, label) => {
     if (read) {
       assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);
