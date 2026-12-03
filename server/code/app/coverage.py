@@ -1036,7 +1036,7 @@ def _facet_pairs(raw: list[dict[str, str]]) -> list[tuple[str, str]]:
 
 
 # Rows read for an answer at an older commit before the files it does not hold are left
-# out, never fewer than `limit`: 500 is the op's largest `limit`.
+# out: the op's largest `limit`.
 # not a setting: the field comments and the operations page state this cap
 _AT_ROWS = 500
 
@@ -1058,7 +1058,7 @@ async def _facet_tests(
     glob rows count, as at the head. With `closest` an older commit reads one candidate
     more than the head, to tell whether more share a facet, and scores the head's."""
     past = at is not None and at.past
-    read = max(_AT_ROWS, limit) if past else limit
+    read = _AT_ROWS if past else limit
     rows: list[dict[str, Any]] = []
     tests: list[dict[str, Any]] = []
     total = 0
