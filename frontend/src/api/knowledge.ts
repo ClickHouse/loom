@@ -1,7 +1,7 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { getResponse, post, postFile } from "../api";
+import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
@@ -115,12 +115,17 @@ export type KnowledgeRestoreResult = {
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
- *  erasure reached. */
+ *  erasure reached. Taking back a restore that a purging erasure overlapped waits out its
+ *  publishers inside the call, so it gets the long-call bound. */
 export async function restoreKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
 ): Promise<KnowledgeRestoreResult> {
-  return post("/v1/knowledge.restore", { org: id.org, namespace: id.namespace, source_uri: sourceUri });
+  return post(
+    "/v1/knowledge.restore",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
 
 /** Why a document did not move (`knowledge.move`'s `reason`). */
@@ -160,12 +165,12 @@ export async function moveKnowledge(
   for (let i = 0; i < sourceUris.length && !signal?.aborted; i += MOVE_MAX) {
     let r: KnowledgeMoved;
     try {
-      r = await post<KnowledgeMoved>("/v1/knowledge.move", {
-        org: id.org,
-        namespace: id.namespace,
-        to_namespace: to,
-        source_uris: sourceUris.slice(i, i + MOVE_MAX),
-      });
+      // Taking back a copy a write or an erasure overtook, or a failed one, waits out its publishers in the call.
+      r = await post<KnowledgeMoved>(
+        "/v1/knowledge.move",
+        { org: id.org, namespace: id.namespace, to_namespace: to, source_uris: sourceUris.slice(i, i + MOVE_MAX) },
+        AbortSignal.timeout(LONG_CALL_MS),
+      );
     } catch (error) {
       onCall?.([]);
       return { found: true, results, error };
