@@ -3,9 +3,23 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+# Injected client wrapper blocks that may precede or wrap user prompts.
+_INJECTED_TAG_RE = re.compile(
+    r"<(?:system-reminder|environment_context|command-name|command-message|"
+    r"command-args|local-command-stdout|user_instructions|turn_aborted)\b[^>]*>"
+    r"[\s\S]*?</(?:system-reminder|environment_context|command-name|command-message|"
+    r"command-args|local-command-stdout|user_instructions|turn_aborted)>",
+    re.IGNORECASE,
+)
+
+
+def _strip_injected_tags(text: str) -> str:
+    return _INJECTED_TAG_RE.sub("", text).strip()
 
 
 @dataclass(frozen=True)
@@ -125,8 +139,8 @@ def parse_claude_jsonl(path: Path) -> SessionInfo | None:
         if rec_type == "user":
             if _has_tool_result(content):
                 continue
-            text = _extract_claude_text(content)
-            if not text or text.startswith("<"):
+            text = _strip_injected_tags(_extract_claude_text(content))
+            if not text:
                 continue
             turns.append(SessionTurn(role="user", content=text, timestamp=ts))
             first_ts, last_ts = _update_ts_bounds(first_ts, last_ts, ts)
@@ -181,7 +195,9 @@ def parse_codex_jsonl(path: Path) -> SessionInfo | None:
             if role not in {"user", "assistant"}:
                 continue
             text = _extract_codex_text(payload.get("content"))
-            if not text or text.startswith("<"):
+            if role == "user":
+                text = _strip_injected_tags(text)
+            if not text:
                 continue
             turns.append(SessionTurn(role=role, content=text, timestamp=ts))
             first_ts, last_ts = _update_ts_bounds(first_ts, last_ts, ts)
