@@ -115,7 +115,7 @@
  ],
  "loom code lint-instructions": [
   "usage: loom code lint-instructions [-h] [--org ORG] [--namespace NAMESPACE] [--file FILE] [--glob GLOB] [--symbols] [--all] [--json] [--fail-on-stale]",
-  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --file FILE lint only these repo-relative files (repeatable) --glob GLOB also lint tree paths matching this fnmatch pattern, e.g. 'docs/*.md' (repeatable) --symbols also resolve `Qualified::names` against loom.code_symbols --all list clean files too (default: stale only) --json --fail-on-stale exit 1 when any reference is stale (for CI)"
+  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --file FILE lint only these repo-relative files (repeatable) --glob GLOB also lint tree paths matching this fnmatch pattern, e.g. 'docs/*.md' (repeatable) --symbols also resolve `Qualified::names` against loom.code_symbols --all list clean files too (default: stale only) --json print the report as JSON instead of text --fail-on-stale exit 1 when any reference is stale (for CI)"
  ],
  "loom decisions": [
   "usage: loom decisions [-h] {extract} ...",
@@ -223,7 +223,7 @@
  "loom settings history": [
   "usage: loom settings history [-h] [--limit LIMIT] [--json] [name]",
   "positional arguments: name One setting; all when omitted",
-  "options: -h, --help show this help message and exit --limit LIMIT --json One JSON array"
+  "options: -h, --help show this help message and exit --limit LIMIT Most changes to print, newest first (default: 50) --json One JSON array"
  ],
  "loom secrets": [
   "usage: loom secrets [-h] {reseal} ...",
@@ -288,7 +288,7 @@
  ],
  "loom reembed": [
   "usage: loom reembed [-h] [--org ORG] [--namespace NAMESPACE] [--batch-size BATCH_SIZE] [--in-database NAMED_COLLECTION] [--dry-run] [--delete-old] [--key-only] [--resume RESUME]",
-  "options: -h, --help show this help message and exit --org ORG Limit to one org --namespace NAMESPACE Limit to one namespace --batch-size BATCH_SIZE --in-database NAMED_COLLECTION Re-embed inside ClickHouse with aiEmbed (ClickHouse 26.7+): the named collection holding provider/endpoint/api_key. One INSERT … SELECT per table instead of a Python loop; refuses when an embed-text switch is on, and with a customer or identity header set or the inference gateway required (ClickHouse's calls name no one and skip the gateway check). --dry-run Count off-model rows without writing --delete-old Delete off-model rows after re-embedding, except in the orgs the run left for later --key-only Rebuild only the key-axis vectors in scope, from the current key-axis text; value vectors are kept --resume RESUME Continue after the row a previous run's `resume:` line names (the tables before it are done; it carries the orgs --delete-old keeps)"
+  "options: -h, --help show this help message and exit --org ORG Limit to one org --namespace NAMESPACE Limit to one namespace --batch-size BATCH_SIZE Rows read per page (default: 200) --in-database NAMED_COLLECTION Re-embed inside ClickHouse with aiEmbed (ClickHouse 26.7+): the named collection holding provider/endpoint/api_key. One INSERT … SELECT per table instead of a Python loop; refuses when an embed-text switch is on, and with a customer or identity header set or the inference gateway required (ClickHouse's calls name no one and skip the gateway check). --dry-run Count off-model rows without writing --delete-old Delete off-model rows after re-embedding, except in the orgs the run left for later --key-only Rebuild only the key-axis vectors in scope, from the current key-axis text; value vectors are kept --resume RESUME Continue after the row a previous run's `resume:` line names (the tables before it are done; it carries the orgs --delete-old keeps)"
  ],
  "loom reextract": [
   "usage: loom reextract [-h] --org ORG --namespace NAMESPACE --into INTO [--base-url BASE_URL] [--token TOKEN] [--dates {auto,none}] [--concurrency CONCURRENCY] [--limit-sessions LIMIT_SESSIONS] [--dry-run]",
@@ -418,7 +418,7 @@
  ],
  "loom reconcile": [
   "usage: loom reconcile [-h] --restored {clickhouse,postgres,both} --point POINT [--allow-live] [--apply | --dry-run]",
-  "options: -h, --help show this help message and exit --restored {clickhouse,postgres,both} --point POINT the restored backup's time (ISO 8601, UTC when no offset), from the backup's own metadata --allow-live run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default) --apply run the erasures and redactions again and publish (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
+  "options: -h, --help show this help message and exit --restored {clickhouse,postgres,both} the store restored from a backup; the other store's records are run again in it --point POINT the restored backup's time (ISO 8601, UTC when no offset), from the backup's own metadata --allow-live run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default) --apply run the erasures and redactions again and publish (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom router": [
   "usage: loom router [-h] {serve,migrate} ...",
