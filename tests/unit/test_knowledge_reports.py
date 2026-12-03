@@ -470,6 +470,23 @@ def test_a_report_links_only_reports_its_caller_can_read(
     assert store.rows[carols]["related"] == [alices]
 
 
+def test_a_report_serves_only_the_related_reports_its_caller_can_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    alices = _submit().report_id
+    _as(monkeypatch, "carol")
+    carols = _submit(problem="Also the currency.").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=carols, related=[alices])
+    assert _get(carols).report.related == [alices]
+    # Carol reads her report but not alice's, so its link does not say alice's exists.
+    _as(monkeypatch, "carol")
+    assert _get(carols).report.related == []
+    assert store.rows[carols]["related"] == [alices]
+
+
 def test_only_the_reporter_and_maintainers_read_a_report(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -517,14 +534,18 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     assert _get(rid).report.target_changed is False
     _target(monkeypatch, (4, "b" * 64))
     assert _get(rid).report.target_changed is True
-    # A maintainer who cannot read the target now sees the report without its words.
+    _update(report_id=rid, action="request_evidence", reason="Section 3 still says $10.")
+    assert _get(rid).report.reason == "Section 3 still says $10."
+    # A maintainer who cannot read the target now sees the report without its words, a
+    # maintainer's reason included: it may quote the target as the problem may.
     _target(monkeypatch, None)
     hidden = _get(rid).report
     assert hidden.target_changed and not hidden.target_readable
-    assert hidden.problem == "" and hidden.suggested_correction == ""
-    # The reporter keeps reading their own words.
+    assert hidden.problem == "" and hidden.suggested_correction == "" and hidden.reason == ""
+    # The reporter keeps reading their own words, and only those.
     _as(monkeypatch, "alice")
-    assert _get(rid).report.problem != ""
+    own = _get(rid).report
+    assert own.problem != "" and own.reason == ""
 
 
 def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

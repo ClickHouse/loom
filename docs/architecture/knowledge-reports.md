@@ -75,10 +75,11 @@ in the row of the body's own tuple, since no read then says which row it was.
 
 `knowledge.reports.get` serves a report to its reporter and to the namespace's admins;
 anyone else is answered not found. Every read checks the target again: `target_changed`
-is true when its version or hash differs from what the report holds, or it is gone. An
-admin who cannot read the target now sees the report with `target_readable` false and
-without the problem and the correction, since a reporter may quote the target in them;
-the reporter always sees their own words.
+is true when its version or hash differs from what the report holds, or it is gone. A
+caller who cannot read the target now sees the report with `target_readable` false and
+without the words written about it, which may quote it: the problem, the correction and
+a maintainer's reason. The reporter still reads their own problem and correction.
+Evidence and related reports are served only while the caller reads what they point at.
 
 `knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
 kind, target, assignee or reporter. Its rows carry no one's words: the problem, the

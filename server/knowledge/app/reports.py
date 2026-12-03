@@ -236,22 +236,33 @@ def _report_id(row: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
+async def _readable_reports(
+    org: str, namespace: str, ids: list[str], person: str | None, *, admin: bool | None = None
+) -> set[str]:
+    """The ids in `ids` of reports the caller reads as `get` decides it: their own, or any
+    that exists for a maintainer. `person` None matches no reporter; `admin` None asks."""
+    rows = await reports_store.latest_many(org, namespace, ids)
+    found = {r["report_id"] for r in rows if person is not None and _is_reporter(r, person)}
+    # The admin check reads grants: it is asked only where the answer depends on it.
+    if len(found) < len(rows) and (
+        admin if admin is not None else await _maintainer(org, namespace)
+    ):
+        found = {r["report_id"] for r in rows}
+    return found
+
+
 async def _linked(
     org: str, namespace: str, own: str, linked: list[str], adding: list[str], person: str
 ) -> list[str]:
-    """`linked` followed by the ids in `adding` it lacks, each a report the caller reads as
-    `get` decides it (their own, or any for a maintainer); a missing and an unreadable one
-    get the same refusal. A link already held stays even if its report was erased."""
+    """`linked` followed by the ids in `adding` it lacks, each a report the caller reads
+    (`_readable_reports`); a missing and an unreadable one get the same refusal. A link
+    already held stays even if its report was erased."""
     new = [i for i in dict.fromkeys(adding) if i and i not in linked]
     if own in new:
         raise ValidationError("a report cannot be related to itself")
     if len(linked) + len(new) > rules.MAX_RELATED:
         raise ValidationError(f"at most {rules.MAX_RELATED} related reports")
-    rows = await reports_store.latest_many(org, namespace, new)
-    found = {r["report_id"] for r in rows if _is_reporter(r, person)}
-    # The admin check reads grants: it is asked only where the answer depends on it.
-    if len(found) < len(rows) and await _maintainer(org, namespace):
-        found = {r["report_id"] for r in rows}
+    found = await _readable_reports(org, namespace, new, person)
     missing = [i for i in new if i not in found]
     if missing:
         raise ValidationError(f"related report {missing[0][:64]!r} was not found")
@@ -397,27 +408,32 @@ async def handle_knowledge_reports_get(
         return KnowledgeReportsGetOutput(found=False)
     mine = person is not None and _is_reporter(row, person)
     # The admin check reads grants: it is asked only where the answer depends on it.
-    admin = False
+    admin: bool | None = None
     if not mine or _cites_gaps(row["evidence"]):
         admin = await _maintainer(input.org, input.namespace)
     if not mine and not admin:
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row)
-    readable = mine or target is not None
-    # Each reference is served only while this caller can read what it points at.
+    readable = target is not None
+    # Each reference and related report is served only while this caller reads it.
     cited = set(
-        await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=admin)
+        await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=bool(admin))
     )
+    related = await _readable_reports(
+        input.org, input.namespace, list(row["related"]), person, admin=admin
+    )
+    # Words about the target may quote it: the reporter reads their own, and anyone reads
+    # the rest only while they read the target.
     detail = KnowledgeReportDetail(
         **_summary(row, changed=_changed(row, target)).model_dump(),
-        problem=row["problem"] if readable else "",
-        suggested_correction=row["suggested_correction"] if readable else "",
+        problem=row["problem"] if mine or readable else "",
+        suggested_correction=row["suggested_correction"] if mine or readable else "",
         run_id=row["run_id"] if f"run:{row['run_id']}" in cited else "",
         evidence=[ref for ref in row["evidence"] if ref in cited],
-        related=list(row["related"]),
-        reason=row["reason"],
+        related=[i for i in row["related"] if i in related],
+        reason=row["reason"] if readable else "",
         resolution_revision=row["resolution_revision"],
-        target_readable=target is not None,
+        target_readable=readable,
     )
     return KnowledgeReportsGetOutput(found=True, report=detail)
 
