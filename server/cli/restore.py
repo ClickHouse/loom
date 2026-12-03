@@ -27,7 +27,13 @@ def _add_reconcile_parser(sub: Any) -> None:
         "a ClickHouse restore) publish again every revision committed after it. Stop every "
         "server and worker first. Dry run by default.",
     )
-    p.add_argument("--restored", choices=["clickhouse", "postgres", "both"], required=True)
+    p.add_argument(
+        "--restored",
+        choices=["clickhouse", "postgres", "both"],
+        required=True,
+        help="which store was restored from a backup (clickhouse, postgres, or both; "
+        "both is refused)",
+    )
     p.add_argument(
         "--point",
         required=True,

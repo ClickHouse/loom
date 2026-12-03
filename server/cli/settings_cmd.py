@@ -121,6 +121,11 @@ def register_settings_cli(sub: Any) -> None:
         "history", help="Recorded changes, newest first: who, the value before and after."
     )
     hs.add_argument("name", nargs="?", default="", help="One setting; all when omitted")
-    hs.add_argument("--limit", type=int, default=50)
+    hs.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="Most recent changes to print, newest first (default: 50)",
+    )
     hs.add_argument("--json", action="store_true", help="One JSON array")
     hs.set_defaults(func=_cmd_history)

@@ -318,7 +318,12 @@ def _add_reembed_parser(sub: Any) -> None:
     )
     p_reembed.add_argument("--org", default="", help="Limit to one org")
     p_reembed.add_argument("--namespace", default="", help="Limit to one namespace")
-    p_reembed.add_argument("--batch-size", type=int, default=200)
+    p_reembed.add_argument(
+        "--batch-size",
+        type=int,
+        default=200,
+        help="Rows read per page while re-embedding (default: 200)",
+    )
     p_reembed.add_argument(
         "--in-database",
         default="",
