@@ -610,6 +610,15 @@ class _Repo:
         self.coverage_rows: list[dict[str, Any]] = []
         self.coverage_limit = 2000
         self.kinds: tuple[str, ...] = ()
+        # `code_test_map` rows by method; the store's read returns them without it
+        self.map_rows: list[dict[str, Any]] = [
+            {
+                "test_path": "tests/queries/0_stateless/01234_a.sql",
+                "src_path": "src/A.cpp",
+                "confidence": 0.8,
+                "method": "include_graph",
+            }
+        ]
 
     async def functions_for_paths(self, org, ns, paths, *, kinds=(), with_revision=False, **_kw):
         """As the store answers: the two tiers' rows of a definition folded into one, and
@@ -641,14 +650,12 @@ class _Repo:
         self.named_stems = list(stems)
         return self.named_paths
 
-    async def test_map_for(self, org, ns, paths, *, limit=30):
+    async def test_map_for(self, org, ns, paths, *, limit=30, coverage=True):
         return [
-            {
-                "test_path": "tests/queries/0_stateless/01234_a.sql",
-                "src_path": "src/A.cpp",
-                "confidence": 0.8,
-            }
-        ]
+            {k: v for k, v in r.items() if k != "method"}
+            for r in self.map_rows
+            if coverage or r["method"] != "coverage"
+        ][:limit]
 
     async def coverage_files_for(self, org, ns, paths):
         return {p: f for p, f in self.coverage_files.items() if p in paths}
@@ -717,7 +724,7 @@ async def test_handler_files_shape_lists_unlinked_functions(intel) -> None:
     repo.symbols.append(_sym("cA", "DB::A", "src/A.cpp", 5, 70, kind="class"))
     repo.callers = {}  # no graph at all
 
-    async def no_tests(org, ns, paths, *, limit=30):
+    async def no_tests(org, ns, paths, *, limit=30, coverage=True):
         return []
 
     repo.test_map_for = no_tests  # type: ignore[method-assign]
@@ -745,7 +752,7 @@ async def test_a_test_only_the_parser_saw_credits_the_collapsed_definition(intel
     repo.symbols = [{**_sym("sA", "DB::A::f", "src/A.cpp", 10, 20), "tier_ids": ["sA", "pA"]}]
     repo.callers = {"pA": [_edge("tT", "pA", "TEST_F(Parts, f)", "src/tests/gtest_parts.cpp")]}
 
-    async def no_tests(org, ns, paths, *, limit=30):
+    async def no_tests(org, ns, paths, *, limit=30, coverage=True):
         return []
 
     repo.test_map_for = no_tests  # type: ignore[method-assign]
@@ -767,7 +774,7 @@ def _py_repo() -> _Repo:
         "fH": [_edge("t2", "fH", "tests.test_w::test_helper", "tests/test_w.py")],
     }
 
-    async def no_tests(org, ns, paths, *, limit=30):
+    async def no_tests(org, ns, paths, *, limit=30, coverage=True):
         return []
 
     repo.test_map_for = no_tests  # type: ignore[method-assign]

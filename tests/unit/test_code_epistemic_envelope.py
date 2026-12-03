@@ -176,7 +176,7 @@ class _Repo:
     async def functions_for_paths(self, org, ns, paths, *, limit=400, **_kw):
         return [self.seed] if self.seed["path"] in paths else []
 
-    async def test_map_for(self, org, ns, paths, *, limit=30):
+    async def test_map_for(self, org, ns, paths, *, limit=30, coverage=True):
         return []
 
     async def test_files_calling(self, org, ns, definitions, *, limit):

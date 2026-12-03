@@ -347,7 +347,7 @@ class FacetsMixin(CodeRepoBase):
         return [str(r["src_path"]) for r in rows]
 
     async def test_map_for(
-        self, org: str, ns: str, paths: list[str], *, limit: int = 30
+        self, org: str, ns: str, paths: list[str], *, limit: int = 30, coverage: bool = True
     ) -> list[dict[str, Any]]:
         """The strongest `limit` (src_path, test_path) rows for the first 50
         `paths`, each with the sorted `methods` that mined it. Strongest is by
@@ -360,7 +360,9 @@ class FacetsMixin(CodeRepoBase):
         follows the server's whim — two processes could serve different
         `impacted_tests` pages for one shape. `src_path, test_path` closes
         the tie; the caller decides which 50 paths arrive (and in what
-        order), so it must hand them over in a fixed order too."""
+        order), so it must hand them over in a fixed order too. `coverage=False`
+        leaves out the rows a coverage run wrote, for a reader that checks the
+        runs apart."""
         if not paths:
             return []
         return await self._ch.query_all(
@@ -370,13 +372,14 @@ class FacetsMixin(CodeRepoBase):
             FROM loom.code_test_map FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND src_path IN {paths:Array(String)} AND tombstoned_at IS NULL
+              AND ({coverage:Bool} OR method != 'coverage')
             GROUP BY src_path, test_path
             ORDER BY countIf(method = 'pr_cooccurrence') > 0 DESC,
                      countIf(method != 'coverage') > 0 DESC,
                      confidence DESC, src_path, test_path
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "paths": paths[:50], "limit": limit},
+            {"org": org, "ns": ns, "paths": paths[:50], "limit": limit, "coverage": coverage},
         )
 
     async def test_map_detail(
