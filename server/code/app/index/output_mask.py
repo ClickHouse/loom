@@ -69,7 +69,7 @@ def spans(output: bytes, secrets: Sequence[bytes]) -> list[tuple[int, int]]:
     for secret in {s for s in secrets if s}:
         at = output.find(secret)
         while at >= 0:
-            # A run of copies is one span as found, not one per byte: sorting millions of
+            # A run of copies is one span as found, not one per copy: sorting millions of
             # spans is one call that holds the GIL, so the event loop stalls (`run_job`).
             begin, stop = at, at + len(secret)
             at = output.find(secret, at + 1)
