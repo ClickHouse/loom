@@ -132,8 +132,8 @@ def test_a_bump_to_a_longer_version_keeps_every_later_pin_whole(tmp_path: Path) 
     a span still to be rewritten."""
     root = _copy(tmp_path)
     current = prepare.read(prepare.SERVER)
-    major, minor, _ = prepare.parse(current)
-    target = f"{major}.{minor + 100}.0"
+    major, minor, patch = prepare.parse(current)
+    target = f"{major}.{minor}.1{patch}"  # above the current version, and one digit longer
     chart = prepare.read(prepare.CHART)
     prepare.bump(target, prepare.planned_chart(target, current, chart, root), root)
     counts = []

@@ -321,6 +321,13 @@ def test_docker_smoke_reads_the_gate_for_its_cache_timeout_and_scans() -> None:
     jobs = yaml.safe_load((root / ".github/workflows/docker-smoke.yml").read_text())["jobs"]
     (gate,) = [s for s in jobs["clickhouse"]["steps"] if s.get("id") == "gate"]
     assert gate["run"] == 'sh scripts/gates/docker_smoke_gate.sh >> "$GITHUB_OUTPUT"'
+    # The release pull request and its merge commit gate by their title alone.
+    assert gate["env"] == {
+        "EVENT": "${{ github.event_name }}",
+        "REF": "${{ github.ref }}",
+        "BASE": "${{ github.base_ref }}",
+        "TITLE": "${{ github.event.pull_request.title || github.event.head_commit.message }}",
+    }
     assert jobs["clickhouse"]["outputs"]["release"] == "${{ steps.gate.outputs.release }}"
     quickstart = jobs["quickstart"]
     gated = "needs.clickhouse.outputs.release == 'true'"
