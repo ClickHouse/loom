@@ -1000,6 +1000,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     step leaves them until ClickHouse holds the head; an N-1 policy step that reads the
     old head in that window drops them, and the linker then makes them `fresh`.
     `renamed` is one more number in the pass outcome. No gate holds the rollout.
+
 68. **Code store names are reserved** (migration `118_store_names_reserved.sql`): N's
     gate refuses every request that names a namespace of the form `crs-` and 24 hex digits
     (only a platform admin's `erasure.request` may name one), with auth on or off, as
@@ -1034,16 +1035,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mirrored sources' [procedure](document-sources.md#rolling-upgrades) says.
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
     gate does not check this rule.
-70. **Knowledge reports** (`loom.knowledge_reports`, migration
-    `120_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
-    any live replica, in every deployment sharing the database, has a schema version
-    below 120, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
-    `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
-    `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
-    again after the first N-1 replica serves
-    ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
-    `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
-    does not.
 
 70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
     `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
@@ -1056,6 +1047,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     until N applies the file again. A held edge is never an `edges` entry, so N-1 cannot
     write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
     the delta N-1 reads, and the mixed-version gate does not check this rule.
+
+71. **Knowledge reports** (`loom.knowledge_reports`, migration
+    `120_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+    any live replica, in every deployment sharing the database, has a schema version
+    below 120, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+    `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
+    `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
+    again after the first N-1 replica serves
+    ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+    `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
+    does not.
 
 ## What checks them
 
