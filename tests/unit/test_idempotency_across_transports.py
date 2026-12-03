@@ -12,6 +12,7 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -52,6 +53,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     ran: list[str] = []
     rows: dict[str, tuple[str, Any]] = {}
+    store = idempotency.store
 
     async def _handler(inp: Any) -> _Out:
         ran.append(inp.text)
@@ -129,6 +131,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "running": running,
         "checked": checked,
         "rows": rows,
+        "store": store,
     }
 
 
@@ -141,6 +144,49 @@ class _BigOut(BaseModel):
     value: Payload[Any]
     recipe: str = "server diagnostics"
     updated_at: datetime | None = datetime(1970, 1, 1)
+
+
+@pytest.mark.parametrize("version", [2**53 - 1, 2**53, 2**60 + 1, -(2**60 + 1)])
+def test_mcp_cache_keeps_version_precision_with_a_reader_without_bigint_encoding(
+    env, monkeypatch, version
+):
+    from server.transport.lean_results import mcp_op_result
+
+    payload = {"integer": 2**60 + 1, "string": str(2**60 + 1)}
+
+    async def handler(inp):
+        env["ran"].append(inp.text)
+        return _BigOut(calls=1, version=version, value=payload)
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=_BigOut, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+
+    async def insert(table, rows):
+        assert table == "loom.idempotency"
+        for row in rows:
+            env["rows"][row["idempotency_key"]] = (
+                row["body_hash"],
+                json.loads(row["response_body"]),
+            )
+
+    monkeypatch.setattr(idempotency, "get_client", lambda: SimpleNamespace(insert=insert))
+    monkeypatch.setattr(idempotency.pg, "enabled", lambda: False)
+    monkeypatch.setattr(idempotency, "store", env["store"])
+    first = _mcp(env, BODY, "mixed")
+
+    # The preceding build passes the cached body straight to mcp_op_result.
+    def preceding_reader(call, result, hint=None, *, toolset=None):
+        return mcp_op_result(call.op.name, result, call.arguments, hint)
+
+    monkeypatch.setattr(mcp_outcome, "_result_body", preceding_reader)
+    replay = _mcp(env, BODY, "mixed")
+    expected = str(version) if abs(version) > 2**53 - 1 else version
+    assert replay["_meta"]["idempotentReplay"] is True
+    assert first["structuredContent"]["version"] == expected
+    assert replay["structuredContent"]["version"] == expected
+    assert json.loads(replay["content"][0]["text"]) == replay["structuredContent"]
+    assert replay["structuredContent"]["value"] == payload
+    assert env["ran"] == [BODY["text"]]
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -219,7 +265,7 @@ def test_replay_uses_the_receiving_transports_encoding(
     first, _ = call(first_transport, "cross")
     cached_key = idempotency.scoped_key("cross", org="o", subject="alice", operation=op.name)
     cached = env["rows"][cached_key][1]
-    assert cached["version"] == 2**60
+    assert cached["version"] == (str(2**60) if first_transport == "mcp" else 2**60)
     assert cached["updated_at"] == "1970-01-01T00:00:00"
     assert cached["recipe"] == "server diagnostics"
     assert cached["value"] == payload

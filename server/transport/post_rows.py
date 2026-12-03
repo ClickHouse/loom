@@ -82,7 +82,8 @@ async def post_handler_rows(
     `namespace` are the tenant the gate authorized (the request's, else the
     plane default a code.* / tracker.* op was admitted under); the audit and
     budget rows name it. Audit hooks read `response_body`; `cache_body`
-    keeps the full result before transport encoding for the receiving transport."""
+    keeps the full result without lean or sentinel cleanup. MCP caches keep
+    large integers as strings for readers that replay without bigint encoding."""
     from server.observability.budgets import effective_budget_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
 

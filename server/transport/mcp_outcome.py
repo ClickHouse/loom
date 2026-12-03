@@ -130,6 +130,8 @@ async def _success_response(
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
     result_dict = full_response_body(op, arguments, result)
+    # An older MCP replica replays this body without bigint encoding.
+    recorded_body = _coerce_bigints(result_dict, op.output_model)
 
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
@@ -148,8 +150,8 @@ async def _success_response(
         actor=(auth.subject if auth is not None else ANONYMOUS_ACTOR),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
-        response_body=_coerce_bigints(result_dict, op.output_model),
-        cache_body=result_dict,
+        response_body=recorded_body,
+        cache_body=recorded_body,
         idem=idem,
         replay_headers={"X-Loom-Transport": "mcp"},
     )
