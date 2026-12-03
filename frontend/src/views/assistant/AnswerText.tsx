@@ -208,7 +208,7 @@ export function numberedCitations(
             e.preventDefault();
             const row = document.getElementById(`${prefix}-${n}`);
             row?.scrollIntoView?.({ block: "nearest" });
-            row?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
+            row?.querySelector<HTMLElement>("a[href], button, [tabindex]")?.focus();
           }}
         >
           {n}

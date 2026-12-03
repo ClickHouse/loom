@@ -580,6 +580,9 @@ describe("AssistantChat", () => {
     expect(docsLink).toHaveAttribute("href", "https://loom.clickhouse.com/docs/guides/tokens-and-grants#revoke-and-rotate");
     expect(docsLink).toHaveAttribute("target", "_blank");
     expect(docsLink).toHaveAttribute("rel", "noreferrer");
+    // Its number takes the keyboard to the row's link.
+    await userEvent.setup().click(within(lastAnswer()).getByRole("link", { name: "Source 1" }));
+    expect(docsLink).toHaveFocus();
   });
 
   it("names the op an answer may have invented in its label", async () => {

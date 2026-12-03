@@ -10453,6 +10453,7 @@ class HelpGetOutput(TypedDict, total=False):
 class HelpOutlineEntry(TypedDict, total=False):
     section: Required[str]
     anchor: Required[str]
+    heading: NotRequired[str]
 
 
 class HelpSearchInput(TypedDict, total=False):

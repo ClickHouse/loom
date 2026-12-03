@@ -5,6 +5,7 @@ may read the agent guide."""
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 import threading
 from pathlib import Path
@@ -78,7 +79,7 @@ def test_site_frontmatter_stays_out_of_the_title_outline_and_search(metadata: st
 def test_a_leading_rule_is_kept_when_it_does_not_open_yaml_metadata() -> None:
     text = "---\n\n# Sharing\n\nRead this first.\n\n---\n\n## Collections"
     sections = docs_index.split_page("features/sharing.md", text)
-    assert [s.section for s in sections] == ["", "Sharing", "Sharing > Collections"]
+    assert [s.heading for s in sections] == ["", "Sharing", "Collections"]
     assert sections[0].text == "---"
 
 
@@ -397,32 +398,64 @@ def test_every_shipped_section_longer_than_one_read_is_read_to_its_end() -> None
     docs.reset()
 
 
+def test_a_page_read_names_each_heading_as_the_page_writes_it(shipped_docs) -> None:
+    (shipped_docs / "features" / "links.md").write_text(
+        "# Links\n\nIntro.\n\n## See [the roles](roles.md)\n\nText.\n\nSetext\n------\n\nMore.\n"
+    )
+    docs.reset()
+    page = asyncio.run(docs.handle_help_get(HelpGetInput(path="features/links.md")))
+    assert [(e.heading, e.anchor) for e in page.sections] == [
+        ("Links", "links"),
+        ("See [the roles](roles.md)", "see-the-rolesrolesmd"),
+        ("Setext", "setext"),
+    ]
+
+
+def _rendered(heading: str) -> str:
+    """A heading's text as the site renders it: code spans verbatim, a link by its label,
+    no emphasis markers, inline HTML or entities."""
+    out = []
+    for part in re.split(r"(`[^`]*`)", heading):
+        if len(part) > 1 and part[0] == part[-1] == "`":
+            out.append(part[1:-1])
+            continue
+        part = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", part)
+        part = re.sub(r"<[^>]+>", "", part)
+        part = re.sub(r"\*\*(.+?)\*\*|\*(.+?)\*", lambda m: m[1] or m[2], part)
+        part = re.sub(r"(?<!\w)__?(?=\S)(.+?)(?<=\S)__?(?!\w)", r"\1", part)
+        out.append(html.unescape(part))
+    return "".join(out).strip()
+
+
 def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
     # A help citation links its section on the docs site by this index's anchor. The site
-    # renders a page's first run of numbered `## N.` headings as steps and ids each from
+    # renders a page's first run of numbered level-two headings as steps and ids each from
     # its Markdown (`procedureMdx` and `procedureHeadingId` in
-    # docs/scripts/prepare-content.mjs, ported here). It ids any other heading from its
-    # rendered text, which outside code spans differs from the Markdown the index slugs
-    # only for a link or underscore emphasis.
+    # docs/scripts/prepare-content.mjs). It ids any other heading with github-slugger over
+    # its rendered text, numbering a repeat. Both are ported here.
     mismatched = []
     for path, text in docs.pages(DOCS_DIR):
         steps = "before"
+        seen: dict[str, int] = {}
         for section in docs_index.split_page(path, text):
             if not section.breadcrumb:
                 continue
-            first = section.text.split("\n", 1)[0]
+            first, _, rest = section.text.partition("\n")
+            level_two = first.startswith("## ") or bool(re.match(r"-+\s*(\n|$)", rest))
             step = re.fullmatch(r"## (\d+)\. (.+)", first)
-            if first.startswith("## "):
+            if level_two:
                 if steps == "before" and step:
                     steps = "in"
                 elif steps == "in" and not step:
                     steps = "after"
             if step and steps == "in":
                 site = re.sub(r"[^\w\s-]|_", "", f"{step[1]}-{step[2]}".lower()).strip()
-                wrong = section.anchor != re.sub(r"\s+", "-", site)
+                site = re.sub(r"\s+", "-", site)
             else:
-                outside_code = re.sub(r"`[^`]*`", "", first)
-                wrong = bool(re.search(r"\]\(|(?<!\w)_(?=\S).*?\S_(?!\w)", outside_code))
-            if wrong:
-                mismatched.append(f"{path}: {first}")
+                base = re.sub(r"[^\w\- ]", "", _rendered(section.heading).lower()).replace(" ", "-")
+                n = seen.get(base, 0)
+                seen[base] = n + 1
+                site = base if n == 0 else f"{base}-{n}"
+            if section.anchor != site:
+                mismatched.append(f"{path}: {section.heading} -> {section.anchor}, site {site}")
     assert mismatched == []

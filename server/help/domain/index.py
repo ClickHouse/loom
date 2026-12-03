@@ -56,6 +56,16 @@ class Section:
         return " > ".join(self.breadcrumb)
 
     @property
+    def heading(self) -> str:
+        """The section's heading as the page writes it (its first line, an ATX heading's
+        `#`s left off); empty for text before the page's first heading."""
+        if not self.breadcrumb:
+            return ""
+        first = self.text.split("\n", 1)[0]
+        m = _HEADING.match(first)
+        return m[2] if m else first.strip()
+
+    @property
     def audience(self) -> Literal["user", "operator"]:
         return "operator" if self.path.startswith(_OPERATOR_DIRS) else "user"
 
