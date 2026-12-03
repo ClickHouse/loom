@@ -320,8 +320,10 @@ class _Repo:
     async def symbols_by_ids(self, org, ns, ids):
         return [s for s in self.symbols.values() if s["symbol_id"] in ids]
 
-    async def functions_for_paths(self, org, ns, paths, *, limit=400, **kw):
-        return [r for r in self.functions if r["path"] in paths]
+    async def functions_for_paths(self, org, ns, paths, *, limit=400, source_only=False, **kw):
+        rows = [r for r in self.functions if r["path"] in paths]
+        # the parser tier names each function as the compiler does, under the same id
+        return [{**r, "tier": "treesitter"} for r in rows] if source_only else rows
 
     async def edges_for_symbols(
         self,
@@ -529,6 +531,33 @@ async def test_impact_places_a_run_the_pr_inserts_on_the_functions_its_overlay_p
             )
         assert [t.get("via") for t in out.touched_symbols] == ["added"]
         assert [c for c in out.causes if c in ("new_side_unread", "unmapped_changes")] == causes
+
+
+async def test_impact_places_a_decorator_the_pr_adds_on_the_function_below_it(intel) -> None:
+    """The PR decorates `f`. At its head `f` starts at its `def`, the line below the
+    decorator, and the decorator is `f`'s line all the same, as code.test_gate reads it:
+    `f` is touched and no line is in no function."""
+    from server.code.api.models_symbol import CodeImpactInput
+
+    repo = _Repo()
+    repo.functions = [_sym("src.m::f", "sF", path="src/m.py", start=4, end=5)]
+    ov = po.PrOverlay(
+        pr_number=77,
+        head_sha=HEAD,
+        base_sha=BASE,
+        changed_paths=["src/m.py"],
+        diff="diff --git a/src/m.py b/src/m.py\n--- a/src/m.py\n+++ b/src/m.py\n"
+        "@@ -3,0 +4 @@\n+@functools.cache\n",
+        hunks={"src/m.py": [(4, 4)]},
+        symbols=[
+            po.OverlaySymbol("sF", "src.m::f", "f", "function", "()", "src/m.py", 5, 6, "modified")
+        ],
+        parsed=["src/m.py"],
+    )
+    with patch.object(intel, "CodeRepo", return_value=repo), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert [(t["qualified_name"], t["via"]) for t in out.touched_symbols] == [("src.m::f", "hunk")]
+    assert "unmapped_changes" not in out.causes
 
 
 async def test_impact_without_pr_number_is_byte_for_byte_what_it_was(intel) -> None:

@@ -218,7 +218,8 @@ values are tried in this order:
     `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`);
   - `symbols:unmapped_changes` for a changed source line in no function that is not
     blank, and `symbols:new_side_unread` for a changed source file whose new side impact
-    could not read to place the lines the diff adds (below);
+    did not read to place the lines the diff adds (below), with
+    `symbols:code.impact:new_side_failed` when that read failed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -229,8 +230,9 @@ values are tried in this order:
   - `symbols:not_read:<n>` for touched functions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
     `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
-    `overlay:partial` for one that did not read every changed file or whose parse ran
-    past its limits;
+    `overlay:partial` for one that did not read every changed file, whose parse ran
+    past its limits, or that parsed another head than the one the brief's diff is read
+    at (a push between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version.
 - `no_source_change`: every changed path is a test, a document, configuration, a file
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
@@ -294,13 +296,24 @@ in the innermost function of the index rows at the old side that spans it. A lin
 adds is in a function only where the diff's new side holds one that spans it: an open
 PR's head, from its overlay's parse, where a function the PR adds holds its own lines;
 or the parent of a merged PR, whose reversed diff adds the lines the PR removed, parsed
-from the mirror as the ingest parses it. There a function the merge commit's rows do not
-hold is code the PR deleted, and it holds none of them. A changed source file whose new
-side impact could not read (the overlay did not parse it, the mirror lacks it, it is
-past the ingest's size cap or its parse degraded) is `new_side_unread`, and every line
-the diff adds there is in no function. In a language the call graph is not built for
-(TypeScript, Go, CMake), every changed line is a line in no function, and so is every
-line of a source file an open PR deletes.
+from the mirror as the ingest parses it, one file at a time on the overlay's parse pool
+and none started after `LOOM_CODE_PR_OVERLAY_PARSE_WINDOW_S`. A function of the new side
+is matched to the index's parser-tier rows of the file by the name the same parser gives
+it, so a function the compiler tier names otherwise (a C++ function in an anonymous
+namespace) is found under either name. A name the file holds as often on both sides
+pairs in line order. A name held a different number of times (an overload added or
+deleted), or one the index does not hold in the file (code a merged PR deleted), pairs
+none of its functions, and their lines are in no function. A Python function starts at
+its `def`, and the decorators the diff adds directly above it are its lines too. A
+changed source file whose new side impact did not read is `new_side_unread`: the
+overlay did not parse it, or the file is absent at the parent or past the ingest's size
+cap, as every build leaves it. A read that failed (a git call or a parse that raised, a
+mirror not ready, a parse that did not run in the window) is `new_side_failed` too, a
+failed read, so the brief is served and not stored. Every line the diff adds there is in
+no function, and so is each line of a hunk sent with its header alone that replaces
+lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
+changed line is a line in no function, and so is every line of a source file an open PR
+deletes.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A

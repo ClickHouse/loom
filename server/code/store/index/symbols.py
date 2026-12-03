@@ -421,14 +421,17 @@ class SymbolsMixin(CodeRepoBase):
         with_extent_only: bool = False,
         per_statement: int = 20,
         with_revision: bool = False,
+        source_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Live function/method symbols defined in the given paths, both
-        tiers (scip preferred). Powers code.ask mechanism expansion: match
-        question terms against the symbol table of the retrieved files to
-        find the implementing function whose chunk retrieval ranked below
-        the context cutoff. `per_statement` paths share one statement (the
-        read is a skip-index scan that costs the same whatever the IN list
-        holds; the weekly builder passes a whole round).
+        tiers (scip preferred), or the parser tier's rows alone, uncollapsed
+        (`source_only`, named as a parse of the file names them). Powers
+        code.ask mechanism expansion: match question terms against the
+        symbol table of the retrieved files to find the implementing
+        function whose chunk retrieval ranked below the context cutoff.
+        `per_statement` paths share one statement (the read is a skip-index
+        scan that costs the same whatever the IN list holds; the weekly
+        builder passes a whole round).
         The ORDER BY closes with (path, start_line, symbol_id): two
         single-line compiler rows tie on (tier, extent), and the row order
         decides which symbol's callees fill a chunk's risk hop first, so
@@ -456,6 +459,7 @@ class SymbolsMixin(CodeRepoBase):
                   AND tombstoned_at IS NULL
                 """
                     + ("  AND end_line > start_line\n" if with_extent_only else "")
+                    + ("  AND tier = 'treesitter'\n" if source_only else "")
                     + """
                 ORDER BY tier DESC, end_line - start_line DESC, path, start_line, symbol_id
                 LIMIT {limit:UInt32}
@@ -469,7 +473,7 @@ class SymbolsMixin(CodeRepoBase):
                     },
                 )
             )
-        return _prefer_scip(rows)
+        return rows if source_only else _prefer_scip(rows)
 
     async def outline_for_path(
         self,

@@ -59,13 +59,17 @@ CAUSE_TRUNCATED = "truncated"
 # definition the index holds (module-level code, text added above a definition, a file
 # with no definition or one the index does not hold), so no definition answers for it.
 # Each op counts its own: code.impact places a line the diff adds on the diff's new side
-# and counts a line of a class body outside its methods too
-# (`symbol.diff.unmapped_changes`), where code.test_gate's line touches the class.
+# and counts a line of a class body outside its methods too (`symbol.diff.unmapped_lines`),
+# where code.test_gate's line touches the class.
 CAUSE_UNMAPPED = "unmapped_changes"
 # code.impact's diff shape. The new side of a changed source file was asked for (an open
 # PR's overlay, `new_side_sha`) and not read: the lines the diff adds there are placed on
 # no function, so `unmapped_changes` may be only that.
 CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
+# code.impact's diff shape, with `new_side_sha`. A read of the new side failed (a git call
+# that raised, a mirror not ready, a parse that raised or did not start in its window), so
+# a later call may read it; `new_side_unread` is also named.
+CAUSE_NEW_SIDE_FAILED = "new_side_failed"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
 CAUSE_NO_COVERAGE = "no_coverage"

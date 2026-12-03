@@ -672,8 +672,10 @@ class CodeImpactOutput(_LessonsOut):
     # calls through factories), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
     # no function, such as module-level code, a class body, a file with no
-    # definition, or a line the diff adds with no new side read), new_side_unread
-    # (diff shape: the new side of a changed source file was asked for and not read)}.
+    # definition, or a line the diff adds with no new side read or in a function the
+    # index holds no row of), new_side_unread (diff shape: the new side of a changed
+    # source file was asked for and not read), new_side_failed (with new_side_sha: a read
+    # of it failed, and a later call may read it)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

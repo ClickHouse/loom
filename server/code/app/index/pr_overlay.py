@@ -63,6 +63,8 @@ NO_GIT_MIRROR = "no_git_mirror"
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
+# In an open brief's `overlay_note`: the overlay parsed another head than the brief's diff.
+HEAD_MOVED = "head moved"
 
 
 def overlay_off(note: str) -> bool:
@@ -680,6 +682,17 @@ async def _file_facts(
     )
 
 
+async def parse_symbols(
+    org: str, ns: str, path: str, source: bytes, deadline: float
+) -> tuple[tuple[Any, ...], bool] | None:
+    """(the symbols of one file as the ingest parses it, whether that parse raised or ran
+    past its limits), on the overlay's parse pool in the namespace's turn and through its
+    per-file cache (`_file_facts`); None when `deadline` passes before the parse starts,
+    or one parse deadline after it."""
+    got = await _file_facts((org, ns), path, source, _digest(source), deadline)
+    return None if got is None else (got[1].symbols, got[1].degraded)
+
+
 def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts]:
     from server.code.app.index.ingest_parse import parse_for_ingest, parse_timed_out
     from server.code.domain.extract.edges_treesitter import collect_call_names
@@ -915,6 +928,7 @@ async def overlay_for_namespace(repo: Any, org: str, ns: str, pr_number: int) ->
 
 
 __all__ = [
+    "HEAD_MOVED",
     "HEAD_NOT_IN_MIRROR",
     "LOAD_FAILED",
     "NO_GIT_MIRROR",
@@ -938,6 +952,7 @@ __all__ = [
     "overlay_for_namespace",
     "overlay_off",
     "parsable_paths",
+    "parse_symbols",
     "post_image_of",
     "posted",
     "reads_post_image",

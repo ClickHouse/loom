@@ -19,6 +19,7 @@ from server.code.app.symbol.diff import (
     _touched_rows_for_diff,
     unmapped_lines,
 )
+from server.code.store.index.symbol_rank import _prefer_scip
 
 ORG, NS = "o", "n"
 
@@ -70,14 +71,15 @@ def _commits(tmp: Path, path: str, before: str, after: str) -> tuple[str, str, s
 
 
 def _rows(path: str, source: str) -> list[dict[str, Any]]:
-    """The definition rows the index holds of `source` at `path`."""
+    """The parser-tier rows the index holds of `source` at `path`."""
     pf, error = parse_for_ingest(path, source.encode())
     assert pf is not None and not error
     return [
         {
-            "symbol_id": f"s-{s.qualified_name}",
+            "symbol_id": f"s-{s.qualified_name}@{s.start_line}",
             "path": path,
             "qualified_name": s.qualified_name,
+            "name": s.name,
             "start_line": s.start_line,
             "end_line": s.end_line,
             "kind": s.kind,
@@ -88,25 +90,61 @@ def _rows(path: str, source: str) -> list[dict[str, Any]]:
     ]
 
 
-async def _open(path: str, base: str, head: str, diff: str) -> tuple[Any, list[str]]:
-    """An open PR: its diff mapped on the index rows of its base, the lines it adds on the
-    functions its overlay parsed at its head, those it adds among them. (the lines it
-    places in no function, the touched rows' names)"""
-    rows = _rows(path, base)
+class _Repo:
+    """The index's rows, `index`: `functions_for_paths` reads its parser tier alone."""
+
+    def __init__(self, index: list[dict[str, Any]]) -> None:
+        self.index = index
+
+    async def functions_for_paths(
+        self, org: str, ns: str, paths: list[str], *, kinds: Any, source_only: bool, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert source_only
+        return [
+            dict(r)
+            for r in self.index
+            if r["path"] in paths and r["kind"] in kinds and r["tier"] == "treesitter"
+        ]
+
+
+async def _placed(
+    path: str, index: list[dict[str, Any]], diff: str, overlay: Any, sha: str, key: str
+) -> tuple[Any, list[str]]:
+    """(the lines `diff` places in no function, the touched rows' `key`), its new side
+    read from `overlay` or at `sha`, on the definitions the index serves of `index`."""
+    definitions = _prefer_scip([dict(r) for r in index])
     _, _, changes = _parse_unified_diff_full(diff)
+    new_side, unread, failed = await impact._new_side(
+        _Repo(index), ORG, NS, changes, definitions, overlay, sha
+    )
+    assert (unread, failed) == ([], False)
+    touched, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
+    missed = unmapped_lines(definitions, changes, new_side=new_side)
+    return missed.get(path, []), [t[key] for t in touched]
+
+
+async def _open(
+    path: str,
+    base: str,
+    head: str,
+    diff: str,
+    index: list[dict[str, Any]] | None = None,
+    *,
+    key: str = "qualified_name",
+) -> tuple[Any, list[str]]:
+    """An open PR: its diff mapped on the index rows of its base (`index`, the parser's
+    rows of `base` by default), the lines it adds on the functions its overlay parsed at
+    its head, those it adds among them."""
+    index = index or _rows(path, base)
     pf, _ = parse_for_ingest(path, head.encode())
-    indexed = {r["qualified_name"] for r in rows}
+    indexed = {r["qualified_name"] for r in index}
     overlay = po.PrOverlay(
         pr_number=7,
         head_sha="h" * 40,
         symbols=po.classify_symbols(list(pf.symbols), indexed, []),
         parsed=[path],
     )
-    new_side, unread = await impact._new_side(ORG, NS, changes, rows, overlay, "")
-    assert unread == []
-    touched, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
-    missed = unmapped_lines(rows, changes, new_side=new_side)
-    return missed.get(path, []), [t["qualified_name"] for t in touched]
+    return await _placed(path, index, diff, overlay, "", key)
 
 
 def _mirror(monkeypatch: pytest.MonkeyPatch, git_dir: str) -> None:
@@ -122,18 +160,20 @@ def _mirror(monkeypatch: pytest.MonkeyPatch, git_dir: str) -> None:
 
 
 async def _merged(
-    monkeypatch: pytest.MonkeyPatch, git_dir: str, parent: str, path: str, merge: str, diff: str
+    monkeypatch: pytest.MonkeyPatch,
+    git_dir: str,
+    parent: str,
+    path: str,
+    merge: str,
+    diff: str,
+    index: list[dict[str, Any]] | None = None,
 ) -> tuple[Any, list[str]]:
-    """A merged PR: its diff reversed, mapped on the index rows of the merge commit, the
-    lines it adds on the functions `code.impact` parses at its parent in the mirror."""
+    """A merged PR: its diff reversed, mapped on the index rows of the merge commit
+    (`index`, the parser's rows of `merge` by default), the lines it adds on the functions
+    `code.impact` parses at its parent in the mirror."""
     _mirror(monkeypatch, git_dir)
-    rows = _rows(path, merge)
-    _, _, changes = _parse_unified_diff_full(reversed_diff(diff))
-    new_side, unread = await impact._new_side(ORG, NS, changes, rows, None, parent)
-    assert unread == []
-    touched, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
-    missed = unmapped_lines(rows, changes, new_side=new_side)
-    return missed.get(path, []), [t["qualified_name"] for t in touched]
+    index = index or _rows(path, merge)
+    return await _placed(path, index, reversed_diff(diff), None, parent, "qualified_name")
 
 
 async def test_an_open_prs_module_line_below_its_tail_append_is_in_no_function(
@@ -200,22 +240,146 @@ async def test_a_line_above_a_changed_signature_that_names_its_function_is_in_no
 async def test_a_new_side_not_read_places_no_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A changed source file the overlay did not parse, or one `code.impact` cannot read
-    at the new side's commit (past the ingest's size cap, absent from the mirror), is
-    named unread, and every line the diff adds there is in no function."""
+    """A changed source file the overlay did not parse, or one `code.impact` leaves out at
+    the new side's commit as every build does (past the ingest's size cap, absent from the
+    mirror), is named unread, and every line the diff adds there is in no function. A git
+    call that raised is a failed read too, which a later call may read."""
+    from server.code.app.index import gitrepo
     from server.settings import settings
 
     git_dir, parent, _, diff = _commits(tmp_path, "src/m.py", PY_LONG, PY_SHORT)
     rows = _rows("src/m.py", PY_SHORT)
+    repo = _Repo(rows)
     _, _, changes = _parse_unified_diff_full(reversed_diff(diff))
     overlay = po.PrOverlay(pr_number=7, head_sha="h" * 40)
-    assert await impact._new_side(ORG, NS, changes, rows, overlay, "") == ({}, ["src/m.py"])
+    unread = ({}, ["src/m.py"], False)
+    assert await impact._new_side(repo, ORG, NS, changes, rows, overlay, "") == unread
     _mirror(monkeypatch, git_dir)
-    assert await impact._new_side(ORG, NS, changes, rows, None, "0" * 40) == ({}, ["src/m.py"])
-    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 8)
-    assert await impact._new_side(ORG, NS, changes, rows, None, parent) == ({}, ["src/m.py"])
+    assert await impact._new_side(repo, ORG, NS, changes, rows, None, "0" * 40) == unread
+    with monkeypatch.context() as m:
+        m.setattr(settings, "code_ingest_max_file_bytes", 8)
+        assert await impact._new_side(repo, ORG, NS, changes, rows, None, parent) == unread
+
+    async def raises(*a: Any, **k: Any) -> bytes:
+        raise gitrepo.GitError("git cat-file src/m.py timed out")
+
+    monkeypatch.setattr(gitrepo, "show_file", raises)
+    failed = ({}, ["src/m.py"], True)
+    assert await impact._new_side(repo, ORG, NS, changes, rows, None, parent) == failed
     missed = unmapped_lines(rows, changes, new_side={})
     assert missed["src/m.py"] == [(6, 6, "added"), (9, 9, "added")]
+
+
+async def test_a_parse_past_its_window_is_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The parent's files are parsed one at a time on the overlay's parse pool: a parse
+    still running a parse deadline after the window, and every file whose parse cannot
+    start in it, are unread and failed."""
+    import threading
+
+    from server.settings import settings
+
+    other = "src/n.py"
+    git_dir, parent, _, diff = _commits(tmp_path, "src/m.py", PY_LONG, PY_SHORT)
+    _git(tmp_path, "checkout", "-q", parent)
+    (tmp_path / other).write_text(PY_LONG)
+    _git(tmp_path, "add", other)
+    _git(tmp_path, "commit", "-qm", "other")
+    parent = _git(tmp_path, "rev-parse", "HEAD").strip()
+    diff += diff.replace("src/m.py", other)
+    _mirror(monkeypatch, git_dir)
+    po.reset_cache_for_tests()
+    monkeypatch.setattr(settings, "code_pr_overlay_parse_window_s", 0.2)
+    monkeypatch.setattr(settings, "code_parse_timeout_s", 0.1)
+    release = threading.Event()
+    real = po._parsed_facts
+
+    def slow(path: str, source: bytes) -> Any:
+        release.wait(5)
+        return real(path, source)
+
+    monkeypatch.setattr(po, "_parsed_facts", slow)
+    rows = _rows("src/m.py", PY_SHORT) + _rows(other, PY_SHORT)
+    _, _, changes = _parse_unified_diff_full(reversed_diff(diff))
+    try:
+        got = await impact._new_side(_Repo(rows), ORG, NS, changes, rows, None, parent)
+    finally:
+        release.set()
+    assert got == ({}, ["src/m.py", other], True)
+
+
+ANON = "namespace DB\n{\nnamespace\n{\nint check(int a)\n{\n    return a;\n}\n}\n}\n"
+# `check` gains a statement
+ANON_LONG = ANON.replace("    return a;", "    a += 1;\n    return a;")
+ANON_QN = "DB::$anonymous_namespace_src/a.cpp::check"
+
+
+def _both_tiers(path: str, source: str) -> list[dict[str, Any]]:
+    """The index of `source` with the compiler tier too, which names `check` under its
+    file's anonymous namespace where the parser names it `DB::check`."""
+    rows = _rows(path, source)
+    compiled = [
+        {**r, "symbol_id": "c-check", "qualified_name": ANON_QN, "end_line": r["start_line"]}
+        | {"tier": "scip"}
+        for r in rows
+    ]
+    return rows + compiled
+
+
+async def test_an_open_prs_line_in_a_compiler_named_function_is_that_functions(
+    tmp_path: Path,
+) -> None:
+    """The index serves `check` by its compiler name and the overlay parses `DB::check`:
+    the PR's line pairs through the parser tier's row, which the served row carries."""
+    _, _, _, diff = _commits(tmp_path, "src/a.cpp", ANON, ANON_LONG)
+    index = _both_tiers("src/a.cpp", ANON)
+    assert await _open("src/a.cpp", ANON, ANON_LONG, diff, index) == ([], [ANON_QN])
+
+
+async def test_a_merged_prs_line_in_a_compiler_named_function_is_that_functions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The merged PR removes that statement: the parent's parse names `check` as the
+    parser tier of the merge commit does."""
+    git_dir, parent, _, diff = _commits(tmp_path, "src/a.cpp", ANON_LONG, ANON)
+    index = _both_tiers("src/a.cpp", ANON)
+    got = await _merged(monkeypatch, git_dir, parent, "src/a.cpp", ANON, diff, index)
+    assert got == ([], [ANON_QN])
+
+
+OVERLOADS = "int f(int a)\n{\n    return a;\n}\n\nint f(double a)\n{\n    return 2;\n}\n"
+
+
+async def test_a_merged_prs_deleted_overload_explains_none_of_its_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The merged PR deletes `f(double)` and keeps `f(int)`: at the parent `f` is named
+    twice and in the merge commit once, so neither pairs, and the lines the reversed diff
+    adds are in no function."""
+    one = OVERLOADS.split("\n\n")[0] + "\n"
+    git_dir, parent, _, diff = _commits(tmp_path, "src/o.cpp", OVERLOADS, one)
+    got = await _merged(monkeypatch, git_dir, parent, "src/o.cpp", one, diff)
+    assert got == ([(6, 6, "added"), (7, 7, "added"), (8, 8, "added"), (9, 9, "added")], [])
+
+
+async def test_an_open_prs_line_in_an_overload_is_that_overloads(tmp_path: Path) -> None:
+    """Both sides name `f` twice: they pair in line order, so the statement the PR adds
+    to the second is the second's."""
+    head = OVERLOADS.replace("    return 2;", "    a += 1;\n    return 2;")
+    _, _, _, diff = _commits(tmp_path, "src/o.cpp", OVERLOADS, head)
+    got = await _open("src/o.cpp", OVERLOADS, head, diff, key="symbol_id")
+    assert got == ([], ["s-f@6"])
+
+
+def test_a_replacing_hunk_sent_without_its_lines_adds_its_new_range() -> None:
+    """A hunk with its header alone that replaces lines of a function adds the lines of
+    its new range, which nothing places, with or without a new side."""
+    diff = "--- a/src/a.cpp\n+++ b/src/a.cpp\n@@ -3,2 +3,4 @@\n"
+    _, _, changes = _parse_unified_diff_full(diff)
+    rows = _rows("src/a.cpp", CPP_LONG)
+    for new_side in (None, {"src/a.cpp": [(1, 5, "s-f@1")]}):
+        assert unmapped_lines(rows, changes, new_side=new_side) == {"src/a.cpp": [(3, 6, "added")]}
 
 
 def test_placing_a_run_of_alternating_lines_costs_time_linear_in_it() -> None:

@@ -364,6 +364,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.symbols_by_name(ORG, NS, "f")
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], with_extent_only=tests_flag)
+    # code.impact pairs a diff's new side on the parser tier's rows alone
+    await repo.functions_for_paths(ORG, NS, ["src/a.py"], source_only=True)
     revisions = {"src/a.py": "a" * 40}
     await repo.functions_for_paths(
         ORG, NS, ["src/a.py"], with_extent_only=tests_flag, with_revision=True

@@ -92,6 +92,7 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
         (True, "error", False),  # the overlay raised as it loaded
         (True, "2 changed file(s) not reached: the request's parse time was spent", False),
         (True, "1 changed file(s) whose parse ran past its limits", False),
+        (True, "head moved: bbbbbbbbbbbb", False),  # the overlay parsed a later push
         (True, "", True),
     ],
 )

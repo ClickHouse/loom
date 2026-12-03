@@ -361,10 +361,10 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
     """A changed line outside every function, or in a class body, is `unmapped_changes` and
     the answer a floor; a change inside the touched function on both of the diff's sides
     names none. With no new side to read, a line the diff adds is in no function."""
-    from server.code.app.symbol.diff import _parse_unified_diff_full, unmapped_changes
+    from server.code.app.symbol.diff import _parse_unified_diff_full, unmapped_lines
 
-    async def parsed_at(org: str, ns: str, sha: str, paths: list[str], definitions: Any) -> Any:
-        return {p: [(10, 20, "DB::A::insert")] for p in paths}
+    async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
+        return {p: [(10, 20, "DB::A::insert", "")] for p in paths}, False
 
     monkeypatch.setattr(impact, "_parsed_at", parsed_at)
     inside = "diff --git a/src/A.cpp b/src/A.cpp\n--- a/src/A.cpp\n+++ b/src/A.cpp\n"
@@ -381,7 +381,7 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
     seed = _Repo().seed
     cls = {**_sym("DB::A", "cA", "src/A.cpp"), "kind": "class", "start_line": 1, "end_line": 60}
     _, _, changes = _parse_unified_diff_full(inside.replace("-12,1 +12,1", "-40,1 +40,1"))
-    assert unmapped_changes([cls, seed], changes)
+    assert unmapped_lines([cls, seed], changes)
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:
@@ -401,7 +401,7 @@ def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function
     _, _, changes = _parse_unified_diff_full(diff)
     touched, _, _ = _touched_rows_for_diff([f], changes)
     assert [(t["qualified_name"], t["via"]) for t in touched] == [("DB::f", "header")]
-    side = {"src/R.cpp": [(10, 30, "DB::f")]}
+    side = {"src/R.cpp": [(10, 30, "sf")]}
     assert unmapped_lines([f], changes, new_side=side) == {"src/R.cpp": [(20, 20, "removed")]}
     assert unmapped_lines([f], changes, new_side={}) == {
         "src/R.cpp": [(20, 20, "removed"), (20, 20, "added")]

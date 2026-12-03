@@ -1669,7 +1669,7 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds after a PR overlay begins past which it starts no parse; the files it did not reach are counted in `overlay_note` and read by a later request."
+          "description": "Seconds after a PR overlay begins, or code.impact's parse of a diff's new side at `new_side_sha`, past which it starts no parse; the files it did not reach are counted in `overlay_note` (`new_side_failed` on the new side) and read by a later request."
         },
         "code_pr_reviews_enabled": {
           "default": true,

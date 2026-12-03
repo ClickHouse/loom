@@ -77,7 +77,9 @@ def test_a_hunk_shorter_than_its_counts_does_not_swallow_the_next_file() -> None
     diff = one.format(p="src/A.cpp", n=12) + one.format(p="tests/t.sql", n=1) + "+++ b/src/B.cpp\n"
     ranges, _, changes = _parse_unified_diff_full(diff)
     assert list(ranges) == ["src/A.cpp", "tests/t.sql", "src/B.cpp"]
-    assert changes["src/A.cpp"] == [Hunk("f", (), (Insertion(11),), (Block(11, 12, (), ("x",)),))]
+    assert changes["src/A.cpp"] == [
+        Hunk("f", (), (Insertion(11),), (Block(11, 12, (), ("x",)),), (12, 3))
+    ]
     assert changes["src/B.cpp"] == []
 
 
@@ -126,17 +128,21 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
             Block(11, 12, ("    a = 1", "    b = 2"), ("    a = 2",)),
             Block(14, 14, (), ("", "NEW = 1")),
         ),
+        (8, 10),
     )
     header, replacement = (
         "-- a removed line that reads like a file header",
         "++ and its replacement",
     )
-    assert second == Hunk("other", ((41, 41),), (), (Block(40, 42, (header,), (replacement,)),))
+    assert second == Hunk(
+        "other", ((41, 41),), (), (Block(40, 42, (header,), (replacement,)),), (41, 3)
+    )
 
 
 def test_a_hunk_sent_without_its_lines_changes_what_its_header_says() -> None:
-    """The hooks send headers only, from a zero-context diff: `-12,3` replaces lines 12 to
-    14 and `-20,0` inserts after line 20, which is what the same hunks say with lines."""
+    """The hooks send headers only, from a zero-context diff: `-12,3 +12` replaces lines 12
+    to 14 with line 12 and `-20,0` inserts after line 20, which is what the same hunks say
+    with lines."""
     headers = (
         "+++ b/a.py\n@@ -12,3 +12 @@ f(\n@@ -20,0 +19,2 @@\n--- a/b.py\n+++ b/b.py\n@@ -7 +7 @@\n"
     )
@@ -146,8 +152,11 @@ def test_a_hunk_sent_without_its_lines_changes_what_its_header_says() -> None:
     )
     _, _, sent = _parse_unified_diff_full(headers)
     assert sent == {
-        "a.py": [Hunk("f", ((12, 14),), ()), Hunk("", (), (Insertion(20),))],
-        "b.py": [Hunk("", ((7, 7),), ())],
+        "a.py": [
+            Hunk("f", ((12, 14),), (), (), (12, 1)),
+            Hunk("", (), (Insertion(20),), (), (19, 2)),
+        ],
+        "b.py": [Hunk("", ((7, 7),), (), (), (7, 1))],
     }
     # the same changes; only the hunks sent with their lines carry their text
     got = _parse_unified_diff_full(whole)[2]

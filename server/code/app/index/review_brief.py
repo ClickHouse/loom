@@ -65,7 +65,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
-from server.code.app.symbol.diff import class_member
 from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
@@ -791,6 +790,15 @@ def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
     return out
 
 
+def class_member(qualified_name: str) -> tuple[str, str]:
+    """(class, member) of a qualified name: its last two `::` parts, a parameter list
+    dropped; the class is '' for a name with one part. The compiler tier scopes a
+    file-local class under `$anonymous_namespace_<path>`, the parser does not, and both
+    agree on these two."""
+    parts = qualified_name.split("(", 1)[0].strip().split("::")
+    return (parts[-2] if len(parts) > 1 else "", parts[-1])
+
+
 def paths_verdict(rows: list[dict[str, Any]]) -> str:
     classes = {str(r.get("class") or "") for r in rows}
     if not classes:
@@ -1058,6 +1066,7 @@ class BriefInputs:
     author: str = ""  # The PR author's login, for the revert prior
     # An open PR: its diff is the head's, which the index does not hold
     open: bool = False
+    head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
     # commit the diff's old side is and the one the index rows are at, and the read of
     # them that raised (`failure_cause`)

@@ -19,7 +19,7 @@ from server.code.app.common import (
     schedule_code_trace,
     tier_of,
 )
-from server.code.app.index.pr_overlay import reads_post_image
+from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
@@ -34,8 +34,8 @@ from server.code.app.symbol.diff import (
     NewSide,
     _parse_unified_diff_full,
     _touched_rows_for_diff,
-    class_member,
-    unmapped_changes,
+    paired_extents,
+    unmapped_lines,
 )
 from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
@@ -55,7 +55,11 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
-from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
+from server.code.domain.index.epistemic import (
+    CAUSE_NEW_SIDE_FAILED,
+    CAUSE_NEW_SIDE_UNREAD,
+    CAUSE_UNMAPPED,
+)
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import (
@@ -164,12 +168,12 @@ async def _diff_seeds(
     """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
-    file; the causes that say a changed line was not placed, `new_side_unread` and
-    `unmapped_changes`). The changed lines narrow whole files to the functions actually
-    edited, which is what makes this sharper than a flat file-level reaching set; the
-    functions an open PR adds are seeds the index lacks, appended as tier `overlay`. A
-    line the diff adds is placed on its new side (`_new_side`), read from an open PR's
-    overlay or at `new_side_sha`."""
+    file; the causes that say a changed line was not placed, `new_side_unread`,
+    `new_side_failed` and `unmapped_changes`). The changed lines narrow whole files to the
+    functions actually edited, which is what makes this sharper than a flat file-level
+    reaching set; the functions an open PR adds are seeds the index lacks, appended as
+    tier `overlay`. A line the diff adds is placed on its new side (`_new_side`), read
+    from an open PR's overlay or at `new_side_sha`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
@@ -184,13 +188,18 @@ async def _diff_seeds(
     # Only the files the index reads: a path outside its prefixes holds no function
     prefixes = _indexed_prefixes(org, ns)
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
-    new_side, unread = await _new_side(org, ns, changes, definitions, overlay, new_side_sha)
+    new_side, unread, failed = await _new_side(
+        repo, org, ns, changes, definitions, overlay, new_side_sha
+    )
     # Classes are read so that a line of a class body is not taken for the method below it;
     # the radius is seeded by functions only.
     touched_rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
     added_rows = _overlay_added_rows(overlay)
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
-    if unmapped_changes(definitions, changes, new_side=new_side):
+    if failed:
+        causes.append(CAUSE_NEW_SIDE_FAILED)
+    # a changed line in no function: the touched functions are then a floor
+    if unmapped_lines(definitions, changes, new_side=new_side):
         causes.append(CAUSE_UNMAPPED)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
@@ -209,22 +218,23 @@ async def _diff_seeds(
 
 
 async def _new_side(
+    repo: CodeRepo,
     org: str,
     ns: str,
     changes: dict[str, list[Any]],
     definitions: list[dict[str, Any]],
     overlay: Any,
     sha: str,
-) -> tuple[NewSide | None, list[str]]:
+) -> tuple[NewSide | None, list[str], bool]:
     """(the diff's new side, the changed source files whose new side was asked for and
-    not read). An open PR's overlay parsed its head: every function there places a line,
-    the ones the PR adds among them. At `sha` (a merged review brief's reversed diff,
-    whose new side is the merge's parent) each changed source file the diff adds lines to
-    is parsed as the ingest parses it, and a function there places a line only when the
-    index holds it in that file: one only that side holds is deleted code, which the index
-    answers nothing for. Neither: None, and no line the diff adds is placed."""
+    not read, whether a read of it failed). Its functions are an open PR's head, as its
+    overlay parsed it, or at `sha` (a merged review brief's reversed diff, whose new side
+    is the merge's parent) each changed source file the diff adds lines to, parsed as the
+    ingest parses it (`_parsed_at`). Each pairs with the index's parser-tier row of its
+    name in the file (`paired_extents`), and a function the overlay marks `added` places
+    its lines on itself. Neither: None, and no line the diff adds is placed."""
     if overlay is None and not sha:
-        return None, []
+        return None, [], False
     wanted = [
         p
         for p, hunks in changes.items()
@@ -232,59 +242,83 @@ async def _new_side(
         and not is_test_path(p)
         and any(b.added for h in hunks for b in h.blocks)
     ][:50]
-    out: NewSide = {}
+    functions: dict[str, list[tuple[int, int, str, str]]] = {}
+    failed = False
     if overlay is not None:
         if overlay.ok:
+            functions = {p: [] for p in wanted if p in overlay.parsed}
             for s in overlay.symbols:
-                if s.path in overlay.parsed:
-                    out.setdefault(s.path, []).append((s.start_line, s.end_line, s.qualified_name))
-            out.update((p, []) for p in overlay.parsed if p not in out)
+                if s.path in functions:
+                    own = s.symbol_id if s.status == "added" else ""
+                    functions[s.path].append((s.start_line, s.end_line, s.qualified_name, own))
     else:
-        out = await _parsed_at(org, ns, sha, wanted, definitions)
-    return out, [p for p in wanted if p not in out]
+        functions, failed = await _parsed_at(org, ns, sha, wanted)
+    read = list(functions)
+    named = (
+        await repo.functions_for_paths(
+            org, ns, read, limit=2000, kinds=("function", "method"), source_only=True
+        )
+        if read
+        else []
+    )
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for r in named:
+        rows.setdefault(str(r["path"]), []).append(r)
+    defs: dict[str, list[dict[str, Any]]] = {}
+    for r in definitions:
+        defs.setdefault(str(r["path"]), []).append(r)
+    side = {p: paired_extents(functions[p], rows.get(p, []), defs.get(p, [])) for p in read}
+    return side, [p for p in wanted if p not in functions], failed
 
 
 async def _parsed_at(
-    org: str, ns: str, sha: str, paths: list[str], definitions: list[dict[str, Any]]
-) -> NewSide:
-    """The functions of each of `paths` at commit `sha` of the namespace's mirror that the
-    index holds in that file (`class_member`, which both tiers agree on), by the ingest's
-    parse (`parse_for_ingest`, in a thread). A file the mirror lacks at `sha`, past the
-    ingest's size cap, or whose parse degraded or ran past its limits is left out."""
+    org: str, ns: str, sha: str, paths: list[str]
+) -> tuple[dict[str, list[tuple[int, int, str, str]]], bool]:
+    """(the functions of each of `paths` at commit `sha` of the namespace's mirror, as
+    `paired_extents` reads them; whether a read failed). Each file is parsed as the ingest
+    parses it, on the overlay's parse pool in the namespace's turn
+    (`pr_overlay.parse_symbols`), and none starts once `code_pr_overlay_parse_window_s`
+    have passed. A file the mirror lacks at `sha`, or past the ingest's size cap, is left
+    out, as every build leaves it. A git call that failed, a mirror not ready, a parse
+    that raised and one past the window are left out and failed: a later read may read
+    them."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.ingest_parse import parse_for_ingest
     from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None or not paths:
-        return {}
+        return {}, False
     git_dir, gap = await history_dir(cfg)
     if gap:
-        return {}
-    held = {(str(r["path"]), class_member(str(r["qualified_name"]))) for r in definitions}
-    out: NewSide = {}
+        logger.info("impact: no mirror to read %s at: %s", sha[:12], gap)
+        return {}, True
+    deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
+    out: dict[str, list[tuple[int, int, str, str]]] = {}
+    failed = False
     for p in paths:
         try:
             source = await gitrepo.show_file(
                 git_dir, sha, p, max_bytes=settings.code_ingest_max_file_bytes
             )
-        except (gitrepo.BlobTooLarge, gitrepo.GitError) as e:
+        except gitrepo.BlobTooLarge:
+            continue
+        except gitrepo.GitError as e:
             logger.info("impact: %s at %s not read: %s", p, sha[:12], e)
+            failed = True
             continue
         if source is None:
             continue
-        pf, error = await asyncio.to_thread(parse_for_ingest, p, source)
-        if pf is None or error:
+        parsed = await parse_symbols(org, ns, p, source, deadline)
+        if parsed is None or parsed[1]:
+            failed = True
             continue
         out[p] = [
-            (int(s.start_line), int(s.end_line), str(s.qualified_name))
-            for s in pf.symbols
-            if s.kind in ("function", "method")
-            and getattr(s, "has_body", True)
-            and (p, class_member(str(s.qualified_name))) in held
+            (int(s.start_line), int(s.end_line), str(s.qualified_name), "")
+            for s in parsed[0]
+            if s.kind in ("function", "method") and getattr(s, "has_body", True)
         ]
-    return out
+    return out, failed
 
 
 async def _test_links(

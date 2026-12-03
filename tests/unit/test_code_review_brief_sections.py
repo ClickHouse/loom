@@ -627,6 +627,69 @@ def _fixed_now() -> datetime:
     return datetime(2026, 9, 15, 20, 0, 0, tzinfo=UTC)
 
 
+class _ImpactCalls(_Calls):
+    """`_Calls` whose impact answer carries `extra` too."""
+
+    def __init__(self, **extra: Any) -> None:
+        super().__init__()
+        self.extra = extra
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        return {**out, **self.extra} if op == "code.impact" else out
+
+
+@pytest.mark.parametrize(
+    ("causes", "failed"),
+    [
+        # left out as every build leaves it (past the size cap, absent at the commit)
+        (["new_side_unread"], []),
+        (["new_side_unread", "new_side_failed"], ["symbols:code.impact:new_side_failed"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_new_side_impact_failed_to_read_is_a_failed_read(
+    causes: list[str], failed: list[str]
+) -> None:
+    """A changed file whose new side impact did not read leaves the brief unsettled; one
+    whose read failed is a read that raised, so the brief is served and not stored, and
+    the next read builds it again."""
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_ImpactCalls(causes=causes),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = payload["sections"]
+    assert rb.failed_reads(secs) == failed
+    # the brief's gaps aside, which settle it first
+    verdict, why = rb.brief_verdict({n: secs[n] for n in ("paths", "symbols")})
+    assert verdict == "unsettled" and "symbols:new_side_unread" in why
+    assert ("symbols:code.impact:new_side_failed" in why) is bool(failed)
+
+
+@pytest.mark.parametrize(
+    ("overlay_head", "note"),
+    [("a" * 40, ""), ("b" * 40, "head moved: bbbbbbbbbbbb")],
+)
+@pytest.mark.asyncio
+async def test_an_overlay_of_another_head_than_the_open_briefs_diff_is_partial(
+    overlay_head: str, note: str
+) -> None:
+    """The open brief reads its diff at its head and impact's overlay reads the PR's head
+    again: a push between the two is a partial overlay, which is not stored."""
+    inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
+    calls = _ImpactCalls(overlay=True, overlay_head_sha=overlay_head, overlay_note="")
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    assert payload.get("overlay_note", "") == note
+    secs = {n: payload["sections"][n] for n in ("paths", "symbols")}  # its gaps aside
+    _, why = rb.brief_verdict(secs, overlay_note=note)
+    assert ("overlay:partial" in why) is bool(note)
+
+
 @pytest.mark.asyncio
 async def test_build_assembles_every_section_with_verdicts_and_decisions() -> None:
     calls = _Calls()
@@ -1148,10 +1211,11 @@ _NEW_FILES = (_MACRO, _SETTING, _STORAGE, _SCIP_ONLY)
 class _WiringCalls(_Calls):
     """Impact as it answers a diff: its touched functions and `unmapped_changes` from the
     mapping code.impact runs (`symbol.diff`) over `repo`'s rows, every file read, the
-    lines the diff adds placed on `new_side`, by default the repo's parent for a merged
-    PR's diff and its head for an open PR's. `covered` claims every subject covered;
-    `overlay` answers as for an open PR, whose overlay seeds the functions of the files
-    it adds, or the functions `added` at its head."""
+    lines the diff adds placed on `new_side` (each file's functions, `(start_line,
+    end_line, qualified_name)`), by default the repo's parent for a merged PR's diff and
+    its head for an open PR's. `covered` claims every subject covered; `overlay` answers
+    as for an open PR, whose overlay seeds the functions of the files it adds, or the
+    functions `added` at its head."""
 
     def __init__(
         self,
@@ -1171,7 +1235,7 @@ class _WiringCalls(_Calls):
         from server.code.app.symbol.diff import (
             _parse_unified_diff_full,
             _touched_rows_for_diff,
-            unmapped_changes,
+            unmapped_lines,
         )
         from server.code.domain.index.verdicts import paths_seen
 
@@ -1188,6 +1252,7 @@ class _WiringCalls(_Calls):
         side = self.new_side
         if side is None:
             side = self.repo.parent_side if "new_side_sha" in body else self.repo.head_side
+        side = self._paired(side, fns)
         touched, _, _ = _touched_rows_for_diff(fns, changes, new_side=side)
         keys = ("qualified_name", "path", "start_line", "tier")
         rows = [{k: t[k] for k in keys} for t in touched if t["kind"] != "class"]
@@ -1202,9 +1267,36 @@ class _WiringCalls(_Calls):
             "by_hop_counts": {1: 7},
             "verdict": "" if rows else "no_seeds_in_hunks",
             "epistemic": "lower_bound",
-            "causes": ["unmapped_changes"] if unmapped_changes(fns, changes, new_side=side) else [],
+            "causes": ["unmapped_changes"] if unmapped_lines(fns, changes, new_side=side) else [],
             "paths_seen": paths_seen(body["files"], limit=len(body["files"])),
             **({"overlay": True} if self.overlay else {}),
+        }
+
+    def _paired(
+        self, side: dict[str, list[tuple[int, int, str]]], fns: list[dict[str, Any]]
+    ) -> dict[str, list[tuple[int, int, str]]]:
+        """`side` paired as code.impact pairs a new side (`paired_extents`): on the parser
+        tier's row of each function row, under the parser's name and id (the last of its
+        `tier_ids`), and a function `added` at the head on itself."""
+        from server.code.app.symbol.diff import paired_extents
+
+        own = {str(f["qualified_name"]): str(f["symbol_id"]) for f in self.added or []}
+        parser = [
+            {
+                **f,
+                "symbol_id": (f.get("tier_ids") or [f["symbol_id"]])[-1],
+                "qualified_name": str(f["qualified_name"]).replace(_ANON, "DB::"),
+            }
+            for f in fns
+            if f["kind"] != "class"
+        ]
+        return {
+            p: paired_extents(
+                [(a, b, q, own.get(q, "")) for a, b, q in extents],
+                [r for r in parser if r["path"] == p],
+                [f for f in fns if f["path"] == p],
+            )
+            for p, extents in side.items()
         }
 
 
@@ -2274,7 +2366,7 @@ def test_mapping_many_hunks_onto_many_functions_costs_time_linear_in_both() -> N
         hunks = "".join(f"@@ -{4 * i + 2} +{4 * i + 2} @@\n-a\n+b\n" for i in range(n))
         _, _, changes = _parse_unified_diff_full(_file_diff(_SHIFT, hunks))
         rows = [_fn(f"s{i}", _SHIFT, f"DB::f{i}", 4 * i + 1, 4 * i + 3) for i in range(n)]
-        side = {_SHIFT: [(r["start_line"], r["end_line"], r["qualified_name"]) for r in rows]}
+        side = {_SHIFT: [(r["start_line"], r["end_line"], r["symbol_id"]) for r in rows]}
         assert unmapped_lines(rows, changes, new_side=side) == {}
 
     grows_linearly(run, 1_000, 4_000)

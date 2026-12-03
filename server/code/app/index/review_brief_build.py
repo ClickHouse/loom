@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from server.code.app.index.pr_overlay import HEAD_MOVED
 from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
@@ -59,7 +60,7 @@ from server.code.app.index.review_brief import (
     wiring_kind,
 )
 from server.code.app.symbol.diff import is_blank
-from server.code.domain.index.epistemic import CAUSE_UNMAPPED
+from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
 from server.code.domain.index.test_gate import is_test_path
 
 logger = logging.getLogger(__name__)
@@ -166,17 +167,8 @@ async def build_brief(
     )
     ordered = {n: sections[n] for n in SECTION_ORDER}
     built_at = (now or (lambda: datetime.now(UTC)))().replace(microsecond=0)
-    # The count of functions the open PR adds rides from the impact read (the symbols
-    # section is capped at 30 rows), and why its overlay was off or what it left out; the
-    # keys are absent on a merged brief
-    extra: dict[str, Any] = {}
-    if inp.open and impact is not None:
-        if impact.get("overlay"):
-            extra["overlay_added"] = int(impact.get("overlay_added") or 0)
-        if impact.get("overlay_note"):
-            extra["overlay_note"] = str(impact["overlay_note"])
     return {
-        **extra,
+        **_overlay_keys(inp, impact),
         "v": PAYLOAD_VERSION,
         "pr_number": int(inp.pr_number),
         "merge_sha": inp.merge_sha,
@@ -187,6 +179,25 @@ async def build_brief(
         "decisions": decisions_of(ordered),
         "sections": ordered,
     }
+
+
+def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, Any]:
+    """An open brief's keys from its impact read: the count of functions the PR adds (the
+    symbols section is capped at 30 rows), and why its overlay was off or what it left
+    out; none on a merged brief."""
+    out: dict[str, Any] = {}
+    if not inp.open or impact is None:
+        return out
+    note = str(impact.get("overlay_note") or "")
+    head = str(impact.get("overlay_head_sha") or "")
+    if impact.get("overlay"):
+        out["overlay_added"] = int(impact.get("overlay_added") or 0)
+        # a push between the diff's read and the overlay's: it parsed another head
+        if not note and inp.head_sha and head != inp.head_sha:
+            note = f"{HEAD_MOVED}: {head[:12]}"
+    if note:
+        out["overlay_note"] = note
+    return out
 
 
 def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
@@ -376,6 +387,10 @@ async def _symbols_section(
         else await _collapse(rows, fn_rows, ids, facts.added, inp, repo, shown_failed)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
+    # a read of the new side that failed is a read that raised: a later build may read it
+    if CAUSE_NEW_SIDE_FAILED in causes:
+        causes.remove(CAUSE_NEW_SIDE_FAILED)
+        failed.append(f"code.impact:{CAUSE_NEW_SIDE_FAILED}")
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")
@@ -429,7 +444,7 @@ def _unmapped(diff: str, inp: BriefInputs, kinds: dict[str, str]) -> bool:
     is not blank (`diff.is_blank`) of a source file the call graph is not built for, any
     change to one the diff carries no text of, and a line that is not blank of a source
     file an open PR deletes, which impact's parse of its diff leaves out. Impact maps
-    every other source line (`unmapped_changes`)."""
+    every other source line (`diff.unmapped_lines`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full
     from server.code.domain.index.verdicts import is_graphed_path
 
@@ -1303,6 +1318,7 @@ async def build_for_open(
         path_prefixes=path_prefixes,
         author=author,
         open=True,
+        head_sha=head_sha,
         drifted=drifted,
         drift_failed=drift_failed,
     )
