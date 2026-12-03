@@ -131,8 +131,18 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
     assert "token" not in git_kwargs[git_calls.index(fetches[0])]
     # the fetch of a large checkout gets the configured budget, not the helper default
     assert git_kwargs[git_calls.index(fetches[0])]["timeout_s"] == 7777.0
+    # each submodule's URL is synced from the target's .gitmodules, locally, before the
+    # update fetches its pins: one moved to another remote is fetched from the new one
+    subs = [(c, git_kwargs[i]) for i, c in enumerate(git_calls) if c[0] == "submodule"]
+    assert [c[1:3] for c, _ in subs] == [
+        ("sync", "--quiet"),
+        ("update", "--init"),
+        ("sync", "--recursive"),
+        ("update", "--init"),
+    ]
+    assert not any(kw.get("network") or kw.get("token") for c, kw in subs if c[1] == "sync")
     # the submodule pins come with the entry's token, so a private submodule is fetched
-    sub = git_kwargs[next(i for i, c in enumerate(git_calls) if c[0] == "submodule")]
+    sub = subs[-1][1]
     assert sub["token"] == "ghs_test" and sub["remote"] == "https://github.com/o/private"
     assert sub["proxy_identity"] == "acme.widgets-indexer"
     # the forced checkout and the submodule update get the fetch budget too

@@ -281,6 +281,26 @@ test("reads selected-window domain counts and excludes smoke versions and privat
       ["oss", "17.5"],
     ],
   };
+  const installations = [
+    {
+      successful_requests: 8,
+      active_accounts: 0,
+      loom_version: "1.2.3",
+      clickhouse: ["cloud", "26.1"],
+      postgres: ["oss", "17.5"],
+      first_seen: "2026-10-01",
+      last_seen: "2026-11-07",
+    },
+    {
+      successful_requests: 5,
+      active_accounts: 0,
+      loom_version: "1.1.0",
+      clickhouse: ["oss", "25.12"],
+      postgres: ["", ""],
+      first_seen: "2026-10-02",
+      last_seen: "2026-11-06",
+    },
+  ];
   const namesOnly = {
     ...measurements,
     day: null,
@@ -316,6 +336,7 @@ test("reads selected-window domain counts and excludes smoke versions and privat
         domain: "measured.example",
         ...measurements,
         ...databaseVersions,
+        installations: installations.map((row) => ({ ...row, installation_id: "private", serving_processes: 7 })),
         serving_processes: 7,
         installation_id: "private",
       },
@@ -347,7 +368,10 @@ test("reads selected-window domain counts and excludes smoke versions and privat
   assert.deepEqual(selfHosted.versions, [versions]);
   assert.deepEqual(selfHosted.activity, [activity]);
   assert.deepEqual(selfHosted.domainAccounts, {
-    30: { "measured.example": { ...measurements, ...databaseVersions }, "names-only.example": namesOnly },
+    30: {
+      "measured.example": { ...measurements, ...databaseVersions, installations },
+      "names-only.example": namesOnly,
+    },
     90: { "earlier.example": { ...measurements, clickhouse_versions: [], postgres_versions: [] } },
     365: {
       "measured.example": { ...measurements, active_accounts: 7, clickhouse_versions: [], postgres_versions: [] },
@@ -356,6 +380,12 @@ test("reads selected-window domain counts and excludes smoke versions and privat
   assert.deepEqual(selfHosted.firstObservation, firstObservation);
   assert.deepEqual(selfHosted.companyTrends, [companyTrend]);
   assert.deepEqual(selfHosted.activeDomainTrends, { 30: [activeDomainTrend], 90: null, 365: null });
+
+  rows.domain_accounts[0].installations[0].loom_version = "0.0.0-smoke";
+  assert.deepEqual((await read()).selfHosted.domainAccounts[30]["measured.example"], {
+    ...measurements,
+    ...databaseVersions,
+  });
 
   delete rows.domain_accounts[0].account_reporting_installations;
   assert.equal((await read()).selfHosted.domainAccounts[30]["measured.example"].active_accounts, null);

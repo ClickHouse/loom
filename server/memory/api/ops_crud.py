@@ -62,7 +62,7 @@ from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
 from server.memory.app.verify import handle_memory_verify
 from server.memory.app.write import handle_memory_set
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 # ============================================================
 # Operation declarations
@@ -254,6 +254,7 @@ memory_redact = Operation(
     required_role=Role.ADMIN,
     audit=True,
     row_scoped=True,  # The handler authorizes the row's namespace
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
 )
 
 
