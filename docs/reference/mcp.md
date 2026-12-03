@@ -348,8 +348,9 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   the dashboard-only fields (`_HIDDEN_OP_PROPS` in
   `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
   `namespace` stays as an optional property. Hidden fields stay accepted by
-  name. `loom_memory_get` lists `agent`, `user_id` and `session_id` on every
-  toolset: a search hit's `next` names them to read that exact row.
+  name. `loom_memory_get` lists `agent`, `user_id` and `session_id`, each with
+  its description, on every toolset and profile: a search hit's `next` names
+  them to read that exact row.
 - **Annotations.** `readOnlyHint`, `destructiveHint` and `idempotentHint` are
   derived from the registry (role, idempotency, audit, destructive verbs in the
   name). `readOnlyHint` is true only for an idempotent viewer op that is

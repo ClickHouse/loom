@@ -160,10 +160,11 @@ from the tags the search legs already read with each hit:
   `next`. The call names the row's `namespace`, `memory_key` and `agent`, and its `user_id`
   and `session_id` where they are not `-`, so it reads that row: one key holds a row per
   writer and session, and a client that follows the call fills a missing namespace with its
-  own default. A shared row's call names its namespace and key only. Every MCP toolset lists
-  `agent`, `user_id` and `session_id` on `loom_memory_get`, so a model passes what the call
-  names. Every other row keeps `bodies`, a decision or constraint is served as stored, and
-  `unit` and `source` serve whole values as asked. The stored row is not changed.
+  own default. A shared row's call names its namespace and key only. Every MCP toolset and
+  profile lists `agent`, `user_id` and `session_id` on `loom_memory_get`, each with its
+  description, so a model passes what the call names. Every other row keeps `bodies`, a
+  decision or constraint is served as stored, and `unit` and `source` serve whole values as
+  asked. The stored row is not changed.
   `loom_search` and `context.pack` (the coding plugins' per-prompt recall) turn it on;
   `memory.search` and `memory.ask` leave it off, so a reader that answers from whole bodies
   keeps them.

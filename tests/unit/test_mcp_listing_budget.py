@@ -562,8 +562,8 @@ def test_listing_budget_chars_over_four():
     """The ceilings sit a little above the current listings; a new tool or a
     long description pays for itself here."""
     assert _tok({"tools": _listing("core", True)}) <= 9_475
-    assert _tok({"tools": _listing("core", False)}) <= 5_950
-    assert _tok({"tools": _listing("coding", False)}) <= 9_150
+    assert _tok({"tools": _listing("core", False)}) <= 6_000
+    assert _tok({"tools": _listing("coding", False)}) <= 9_200
     assert _tok({"tools": _listing("atomic", False)}) <= 4_500
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed
@@ -637,6 +637,21 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     listed = set(compact["loom_code_grep"]["inputSchema"]["properties"])
     assert set(grep) == listed - {"namespaces", "path_prefix", "langs"}
     assert "namespace" in grep and "path_globs" in grep
+
+
+@pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin"])
+@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
+def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
+    toolset: str, profile: str
+):
+    """A search hit's `next` names the row's agent, user_id and session_id, and the key
+    alone reads the newest row of the key. The compact shapes keep a structured
+    description's WHAT and WHEN lines and one sentence of each field description, so each
+    field says where its value comes from on every profile."""
+    tool = next(t for t in _listing(toolset, False, profile) if t["name"] == "loom_memory_get")
+    props = tool["inputSchema"]["properties"]
+    for arg in ("agent", "user_id", "session_id"):
+        assert "search hit" in props[arg].get("description", ""), (toolset, profile, arg)
 
 
 def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():
