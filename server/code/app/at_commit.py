@@ -17,7 +17,7 @@ at the head carries the flag too.
 The commit must be one the indexed head contains, on the mirror of the namespace's
 repository entry; the indexed head's full sha needs no mirror. A namespace with no indexed
 head is refused before any mirror read, and one no entry indexes is refused with
-`mirrors.NO_REPO_ENTRY`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
+`mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
 commit the mirror lacks or places outside the head, an abbreviation that matches more than
 one object on it and no single commit, or hex git reads as a ref to a commit whose sha does
 not start with it, is refused with a validation error. An entry's mirror still cloning,
@@ -122,7 +122,7 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             return AtCommit(sha=head, head=head, git_dir="")
         cfg = repo_for_namespace(org, ns)
         if cfg is None:
-            raise _refused(op, mirrors.NO_REPO_ENTRY)
+            raise _refused(op, mirrors.NO_ENTRY_MIRROR)
         # A gap `history_dir` closes on this host (a clone, a fetch of the head) is a retry.
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:

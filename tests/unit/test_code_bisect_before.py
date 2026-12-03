@@ -118,7 +118,7 @@ async def test_a_bad_sha_in_a_namespace_no_entry_indexes_reads_no_mirror(
         await h.handle_code_bisect_candidates(_inp(bad_sha="abc1234"))
     detail = ei.value.to_detail()
     assert detail["code"] == "BAD_SHA" and src.pr_calls == []
-    assert detail["message"] == f"{mirrors.NO_REPO_ENTRY}; pass `before` as a time instead"
+    assert detail["message"] == f"{mirrors.NO_ENTRY_MIRROR}; pass `before` as a time instead"
 
 
 @pytest.mark.asyncio

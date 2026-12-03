@@ -129,9 +129,10 @@ def test_only_repos_reads_the_default_code_namespace_setting() -> None:
 
 
 def _reads_raw_configuration(tree: ast.Module) -> bool:
-    """The operator's repositories or the scalar entry, read raw: a name of one of their
-    settings or of `_scalar_repo`, an attribute read of `code_repo` (which also names
-    local variables), or a getattr of any of them by a literal name."""
+    """The settings that locate the operator's repositories and the scalar entry's mirror,
+    branch and repository, read raw: one of those names or `_scalar_repo`, an attribute
+    read of `code_repo` (which also names local variables), or a getattr of any of them
+    by a literal name."""
     raw = {"code_repos_json", "code_git_dir", "code_git_branch", "code_git_remote", "_scalar_repo"}
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and n.attr == "code_repo":

@@ -417,7 +417,7 @@ async def test_the_history_stage_of_a_namespace_no_entry_indexes_names_the_missi
         ["    return x + fixed(x);", "int keep_me(int x, bool fixed)"],
     )
     out = await h._history_stage("o", "code-b", ["code-a-rel"], groups, wall_ms=10_000)
-    assert out["code-a-rel"].reason == mirrors.NO_REPO_ENTRY
+    assert out["code-a-rel"].reason == mirrors.NO_ENTRY_MIRROR
     out = await h._history_stage("o", "code-a", ["code-a-rel"], groups, wall_ms=10_000)
     assert (out["code-a-rel"].reason, out["code-a-rel"].verdict) == ("", "gap")
 

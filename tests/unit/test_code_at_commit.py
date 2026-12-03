@@ -457,7 +457,7 @@ async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
     monkeypatch.setattr(settings, "code_namespace", "code-a")
     monkeypatch.setattr(mirrors, "history_dir", history_dir)
     monkeypatch.setattr(gitrepo, "commit_ids", ids)
-    with pytest.raises(ValidationError, match=mirrors.NO_REPO_ENTRY):
+    with pytest.raises(ValidationError, match=mirrors.NO_ENTRY_MIRROR):
         await at_commit.resolve(
             _State(mirror["head"]), org, "n", mirror["old"], op="code.test_gate"
         )
