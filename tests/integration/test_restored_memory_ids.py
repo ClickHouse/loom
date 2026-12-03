@@ -13,9 +13,20 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
+from server.settings import settings
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
+
+
+def _timeout_s(op: str) -> float:
+    """60 s for a call. A redaction first waits out the publishers of the version's
+    deliveries (`pg.wait_out`): up to a whole lease and the insert bound after it."""
+    if op != "memory.redact":
+        return 60.0
+    lease_s = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
+    return 60.0 + lease_s + pg.insert_bound_s()
 
 
 @pytest.fixture
@@ -24,7 +35,7 @@ def call(control_plane_url: str, mint_test_token: Any) -> Any:
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
 
     async def _call(op: str, body: dict[str, Any]) -> httpx.Response:
-        async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=_timeout_s(op)) as c:
             return await c.post(
                 f"/v1/{op}",
                 json={"org": org, **body},
