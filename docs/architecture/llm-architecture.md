@@ -192,9 +192,13 @@ distractor), or from a fixed corpus for a namespace with fewer than 20 of them:
 | conflict      | paraphrase p50                             |
 | duplicate     | paraphrase p75                             |
 
-`code.calibrate` then caps abstain at its question-to-answer p10 and keeps the noise floor
-0.05 under it, so a namespace abstains on at most one in ten of its own documented
-functions.
+`code.calibrate` then caps abstain at the 10th percentile of the query-to-function
+cosines it measured on its sampled probe pairs — up to `LOOM_CODE_CALIBRATE_PROBES`
+(200 by default) documented functions, or the fixed corpus for a namespace with fewer
+than 20 of them — and keeps the noise floor 0.05 under it. That percentile describes
+the sampled pairs, not the namespace: it places no bound on how often search abstains
+for a function the sample did not draw, or for a query whose correct hit never enters
+the candidate set.
 
 Each search resolves thresholds in three tiers:
 

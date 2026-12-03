@@ -1,0 +1,1 @@
+{"noise_floor":0.41,"abstain_threshold":0.46,"rerank_skip_above":0.72,"embedder_model":"bge-m3","positives":120,"distractors":120}

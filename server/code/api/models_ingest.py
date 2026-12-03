@@ -6,7 +6,7 @@ code.calibrate.
 from __future__ import annotations
 
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -147,6 +147,11 @@ class CodeCalibrateInput(_CodeIdentity):
     pass
 
 
+# An omitted response key is a distinct wire state from an explicit null: a build before
+# the field says nothing, while a build that has it can still answer null (unknown).
+WIRE_PRESENCE_ABSENT: dict[str, Any] = {"x-loom-presence": "absent"}
+
+
 class CodeCalibrateOutput(BaseModel):
     # Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or
     # 0.05 under the abstain threshold when that is capped, whichever is lower.
@@ -164,9 +169,11 @@ class CodeCalibrateOutput(BaseModel):
     # Query/distractor pairs the thresholds were derived from.
     distractors: int
     # Where the probes came from: `namespace` (its own documented functions) or `fixture`
-    # (the fixed corpus); None on a reply from a build without this field means unknown,
-    # not `fixture`.
-    probe_source: Literal["namespace", "fixture"] | None = None
+    # (the fixed corpus); a reply from a build before the field leaves it absent, not
+    # `fixture`.
+    probe_source: Literal["namespace", "fixture"] | None = Field(
+        default=None, json_schema_extra=WIRE_PRESENCE_ABSENT
+    )
     # Language-and-directory strata the namespace probes were drawn from; 0 for the
-    # fixture; None on a reply from a build without this field means unknown, not the fixture.
-    strata: int | None = None
+    # fixture; a reply from a build before the field leaves it absent, not the fixture.
+    strata: int | None = Field(default=None, json_schema_extra=WIRE_PRESENCE_ABSENT)

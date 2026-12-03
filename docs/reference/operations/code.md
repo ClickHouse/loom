@@ -260,8 +260,8 @@ Derive this namespace's calibration and persist it: the code-specific abstention
 | `embedder_model` | `str` | The embedding model the probes ran against; the calibration applies to it. |
 | `positives` | `int` | Query/positive pairs the thresholds were derived from. |
 | `distractors` | `int` | Query/distractor pairs the thresholds were derived from. |
-| `probe_source` | `Literal['namespace', 'fixture'] \| None` | Where the probes came from: `namespace` (its own documented functions) or `fixture` (the fixed corpus); None on a reply from a build without this field means unknown, not `fixture`. |
-| `strata` | `int \| None` | Language-and-directory strata the namespace probes were drawn from; 0 for the fixture; None on a reply from a build without this field means unknown, not the fixture. |
+| `probe_source` | `Literal['namespace', 'fixture'] \| None` | Where the probes came from: `namespace` (its own documented functions) or `fixture` (the fixed corpus); a reply from a build before the field leaves it absent, not `fixture`. |
+| `strata` | `int \| None` | Language-and-directory strata the namespace probes were drawn from; 0 for the fixture; a reply from a build before the field leaves it absent, not the fixture. |
 
 ## `code.callees`
 

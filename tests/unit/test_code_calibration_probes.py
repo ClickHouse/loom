@@ -329,9 +329,10 @@ def test_code_calibrate_probes_is_bounded() -> None:
     assert CodeSettings(code_calibrate_probes=1000).code_calibrate_probes == 1000
 
 
-def test_an_older_builds_reply_reads_as_unknown_not_as_the_fixture() -> None:
-    """A replica on the build before this one answers code.calibrate without the fields
-    this build added. The reply must read as unknown, not as the fixture's 0 strata."""
+def test_an_older_builds_reply_leaves_the_new_fields_absent() -> None:
+    # A replica on the build before this one answers without the fields this build
+    # added. They stay absent - not the fixture's `fixture`/0, and not an explicit
+    # unknown the old build never said.
     from server.code.api.models_ingest import CodeCalibrateOutput
 
     reply = {
@@ -343,5 +344,13 @@ def test_an_older_builds_reply_reads_as_unknown_not_as_the_fixture() -> None:
         "distractors": 120,
     }
     output = CodeCalibrateOutput.model_validate(reply)
-    assert output.probe_source is None
-    assert output.strata is None
+    assert "probe_source" not in output.model_fields_set
+    assert "strata" not in output.model_fields_set
+    assert "probe_source" not in output.model_dump(exclude_unset=True)
+    assert "strata" not in output.model_dump(exclude_unset=True)
+
+    # A build that has the fields can still answer null; that is unknown, not absence.
+    answered = CodeCalibrateOutput.model_validate({**reply, "probe_source": None, "strata": None})
+    assert {"probe_source", "strata"} <= answered.model_fields_set
+    assert answered.probe_source is None
+    assert answered.strata is None

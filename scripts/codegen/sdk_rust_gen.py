@@ -411,9 +411,16 @@ class Emitter:
         # JSON value uses Value::Null directly, without an extra Option.
         raw = override or self.wire_type(base, model + pascal(wire))
         nullable = nullable and raw != "Value"
+        # A response field marked presence-absent keeps a missing key distinct from an
+        # explicit null: the outer Option is absence, the inner one is the JSON null.
+        presence = (
+            not request and not required and nullable and prop.get("x-loom-presence") == "absent"
+        )
         optional = request and not required
         ty = f"Option<{raw}>" if nullable else raw
-        if optional or (not request and not required and "default" not in prop and not nullable):
+        if presence:
+            ty = f"Option<Option<{raw}>>"
+        elif optional or (not request and not required and "default" not in prop and not nullable):
             ty = f"Option<{ty}>"
         attrs = [f"rename = {rust_string(wire)}"] if field != wire else []
         if optional:
@@ -421,6 +428,12 @@ class Emitter:
                 "default",
                 'skip_serializing_if = "Option::is_none"',
                 f'deserialize_with = "{"present_nullable" if nullable else "present_value"}"',
+            ]
+        elif presence:
+            attrs += [
+                self.default_attr(prop, ty),
+                'skip_serializing_if = "Option::is_none"',
+                'deserialize_with = "present_nullable"',
             ]
         elif not required:
             attrs += [self.default_attr(prop, ty)]
@@ -878,6 +891,12 @@ def build_contract_tests(selected: tuple[str, ...] | None = None) -> str:
             if not request and not schema.get("_rust_projected"):
                 for key, prop in schema["properties"].items():
                     if key not in schema.get("required", []) and "default" in prop:
+                        if prop.get("x-loom-presence") == "absent":
+                            lines.append(
+                                f"assert!(encoded.get({rust_string(key)}).is_none(), "
+                                f"{rust_string(op.name + ':' + key + ' absent')});"
+                            )
+                            continue
                         value = prop["default"]
                         # JSON Schema may describe a float default with an integer token.
                         if split_nullable(prop)[0].get("type") == "number" and value is not None:

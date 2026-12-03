@@ -7517,10 +7517,18 @@ pub struct CodeCalibrateOutput {
     pub embedder_model: String,
     pub positives: Integer,
     pub distractors: Integer,
-    #[serde(default = "default_317")]
-    pub probe_source: Option<CodeCalibrateOutputProbeSource>,
-    #[serde(default = "default_318")]
-    pub strata: Option<Integer>,
+    #[serde(
+        default = "default_317",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub probe_source: Option<Option<CodeCalibrateOutputProbeSource>>,
+    #[serde(
+        default = "default_318",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub strata: Option<Option<Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61742,10 +61750,10 @@ fn default_315() -> bool {
 fn default_316() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_317() -> Option<CodeCalibrateOutputProbeSource> {
+fn default_317() -> Option<Option<CodeCalibrateOutputProbeSource>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_318() -> Option<Integer> {
+fn default_318() -> Option<Option<Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_319() -> Vec<std::collections::HashMap<String, Value>> {
