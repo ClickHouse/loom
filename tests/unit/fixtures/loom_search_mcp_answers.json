@@ -1005,6 +1005,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
+        "body_truncated": true,
         "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\")"
        },
        {
@@ -1015,6 +1016,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
+        "body_truncated": true,
         "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\")"
        },
        {
@@ -1110,6 +1112,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
+        "body_truncated": true,
         "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\")"
        },
        {
@@ -1120,6 +1123,7 @@
         "valid_at": "2026-03-02T00:00:00",
         "agent": "pr-bot",
         "source": "fact",
+        "body_truncated": true,
         "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\")"
        },
        {
