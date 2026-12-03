@@ -82,8 +82,13 @@ def _parked(hit: Any) -> dict[str, Any]:
         out["row_chunk"] = list(hit._row_chunk)
     if getattr(hit, "_row_version", 0):
         out["row_version"] = int(hit._row_version)
-    if hit._guidance_content_sha256:
-        out["guidance_content_sha256"] = hit._guidance_content_sha256
+    # The head read may have timed out, so the digest the search row served stands in: a
+    # continuation tells a body replaced at the same revision from the one served.
+    served = hit._guidance_content_sha256
+    if not served and hit._row_chunk is None and not hit._chunk_typed:
+        served = hit._row_content_sha256
+    if served:
+        out["guidance_content_sha256"] = served
     if getattr(hit, "_chunk_typed", False):
         out["chunk_typed"] = True
     return out

@@ -279,6 +279,26 @@ async def test_parked_hit_rejects_replacement_with_same_version(monkeypatch):
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == []
 
 
+async def test_a_tail_hit_keeps_its_served_digest_when_the_first_read_timed_out(monkeypatch):
+    head = _head()
+
+    async def slow(keys):
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "guidance_heads", slow)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    parked = search_pages.unparked(search_pages._parked(hit))
+    assert parked is not None and parked._guidance_content_sha256 == "a" * 64
+
+    async def heads(keys):
+        return {_KEY: head}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    head.update(content_sha256="b" * 64, verified_sha256="b" * 64)
+    assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == []
+
+
 @pytest.mark.parametrize(
     "change",
     [{"content_sha256": "b" * 64}, {"tombstoned_at": "2000-01-01T00:00:00"}],
