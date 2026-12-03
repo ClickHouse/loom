@@ -2339,6 +2339,63 @@ async def test_a_changed_file_the_index_holds_no_row_of_is_unread(
 
 
 @pytest.mark.asyncio
+async def test_a_script_whose_language_parse_could_not_run_is_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extensionless script an open PR adds is read by its text, off the event loop:
+    bash parses it, so it is source. When that parse could not run here the file is
+    unread and the read failed, so the brief is unsettled and not stored, where it
+    answered `no_source_change`."""
+    import threading
+
+    from server.code.app.index import ingest_parse
+    from server.code.domain.extract import bounded_parse
+
+    script = ["greet() {", "  echo hi", "}", "greet"]
+    adds = (
+        f"diff --git a/{_SCRIPT} b/{_SCRIPT}\nnew file mode 100755\n--- /dev/null\n"
+        f"+++ b/{_SCRIPT}\n@@ -0,0 +1,{len(script)} @@\n" + "".join(f"+{ln}\n" for ln in script)
+    )
+    inp = dataclasses.replace(_inputs(), diff=adds, changed_paths=[_SCRIPT], open=True)
+    threads: list[int] = []
+    real = ingest_parse.detect_lang
+
+    def detect(path: str, source: bytes) -> str:
+        threads.append(threading.get_ident())
+        return real(path, source)
+
+    monkeypatch.setattr(ingest_parse, "detect_lang", detect)
+    assert await review_brief_build._path_kinds(inp, None, [_SCRIPT], []) == {_SCRIPT: "src"}
+    assert threads and threading.get_ident() not in threads  # parsed off the event loop
+    assert await _verdict(adds, _FileRowsRepo({}), open_pr=True) == (
+        "unsettled",
+        ["symbols:unmapped_changes"],
+    )
+
+    def silent(*args: Any) -> None:
+        raise bounded_parse.ParseTimeout("the parse process did not answer", ran=False)
+
+    monkeypatch.setattr(bounded_parse, "_check_in_child", silent)
+    failed: list[str] = []
+    assert await review_brief_build._path_kinds(inp, None, [_SCRIPT], failed) == {_SCRIPT: "unread"}
+    assert failed == ["detect_lang:ParseTimeout"]
+    repo = _FileRowsRepo({})
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(covered=True, repo=repo),
+        repo=repo,
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = {**payload["sections"], "rationale": {"verdict": "none"}}
+    assert rb.brief_verdict(secs) == (
+        "unsettled",
+        ["symbols:ungraphed:1", "symbols:detect_lang:ParseTimeout"],
+    )
+    assert rb.failed_reads(payload["sections"]) == ["symbols:detect_lang:ParseTimeout"]
+
+
+@pytest.mark.asyncio
 async def test_a_docs_pr_that_adds_an_image_changes_no_source() -> None:
     """A binary file the index holds no row of, in a tree indexed whole: no source."""
     diff = (

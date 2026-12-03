@@ -215,7 +215,8 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`);
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`, and
+    `detect_lang` for a file read by its text whose language rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function that is not
     blank, and `symbols:new_side_unread` for a changed source file whose new side impact
     did not read to place the lines the diff adds (below), with
@@ -294,9 +295,12 @@ A source file is one a lane parser reads for its symbols, by the language its fi
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
 template and an extensionless script are source. A file the diff adds or deletes whole
 and the rows do not hold (one an open PR adds, one a merged PR deletes) is read by its
-text in the diff. A changed file the index holds no row of is read by its path and the
-repository's denylist: the ingest refused it, or reads no symbols of it, unless a lane
-parser reads a file of that path.
+text in the diff, off the request's event loop: an extensionless file in a script
+directory is shell when bash parses it, and when that parse could not run here the file
+is unread and the read failed, so the brief is not stored. The ingest records such a
+file as shell with its parse failed, not as a file in no language. A changed file the
+index holds no row of is read by its path and the repository's denylist: the ingest
+refused it, or reads no symbols of it, unless a lane parser reads a file of that path.
 
 Impact places each changed line on its own side of the diff. A line the diff removes is
 in the innermost function of the index rows at the old side that spans it. A line it
@@ -317,12 +321,13 @@ its lines too. A changed source file whose new side impact did not read is
 past the ingest's size cap, or its parse raised or ran past its limits, as every build
 of it leaves it. A read that failed and a later read may make (a git call that raised, a
 mirror not ready, a parse that did not run in the window or could not run here: no
-answer within its wall bound, a process killed twice, one that did not start or failed
-outside its parse) is `new_side_failed` too, a failed read, so the brief is served and
-not stored. Every line the diff adds there is in no function, and so is each line of a
-hunk sent with its header alone that replaces lines. In a language the call graph is not
-built for (TypeScript, Go, CMake), every changed line is a line in no function, and so
-is every line of a source file an open PR deletes.
+answer within its wall bound, a process killed twice or ended by a signal sent from
+outside, one that did not start or failed outside its parse) is `new_side_failed` too, a
+failed read, so the brief is served and not stored. Every line the diff adds there is in
+no function, and so is each line of a hunk sent with its header alone that replaces
+lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
+changed line is a line in no function, and so is every line of a source file an open PR
+deletes.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A

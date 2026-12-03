@@ -451,6 +451,43 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     assert ov.note == "1 changed file(s) whose parse ran past its limits" and ov.unreached == 0
 
 
+def test_a_script_whose_language_parse_could_not_run_is_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extensionless file in a script directory is shell when bash parses it. A parse
+    that could not run there leaves the file not reached, with nothing kept, where it read
+    as a file in no language with no symbols; a later read finds its function."""
+    from server.code.domain.extract import bounded_parse
+
+    script = "bin/tool"
+    sources = {script: b"greet() {\n  echo hi\n}\ngreet\n"}
+
+    async def read(path: str) -> bytes:
+        return sources[path]
+
+    def overlay() -> po.PrOverlay:
+        out = po.PrOverlay(pr_number=7, changed_paths=[script], hunks={script: [(1, 4)]})
+        asyncio.run(
+            po._parse_post_image(
+                _Repo(), "acme", "code-ch", out, read=read, path_prefixes=(), table_at=None
+            )
+        )
+        return out
+
+    def silent(*args: Any) -> None:
+        raise bounded_parse.ParseTimeout("the parse process did not answer", ran=False)
+
+    with monkeypatch.context() as m:
+        m.setattr(bounded_parse, "_check_in_child", silent)
+        stuck = overlay()
+    assert (stuck.parsed, stuck.unreached) == ([], 1) and po.NOT_REACHED in stuck.note
+    assert po._FILE_FACTS.get((script, po._digest(sources[script]))) is None
+    later = overlay()
+    assert later.parsed == [script] and [s.qualified_name for s in later.symbols] == [
+        "bin.tool::greet"
+    ]
+
+
 def test_files_whose_parse_failed_are_kept_so_a_later_read_reaches_the_rest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

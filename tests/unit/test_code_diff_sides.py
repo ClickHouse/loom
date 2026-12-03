@@ -292,6 +292,25 @@ async def test_a_new_side_not_read_places_no_line(
     assert missed["src/m.py"] == [(6, 6, "added"), (9, 9, "added")]
 
 
+async def test_with_a_new_side_read_the_touched_count_is_the_old_sides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`_touched_rows_for_diff` counts the changed lines the old side places in no
+    definition, which code.test_gate reads; the lines a new side places in none are
+    `unmapped_lines`', blank ones aside. A merged PR that drops a statement of `main` and
+    a constant below it, reversed: at the parent the statement is in `main`, and the two
+    blank lines and the constant in no function."""
+    git_dir, parent, _, diff = _commits(tmp_path, "src/m.py", PY_LONG, PY_SHORT)
+    rows = _rows("src/m.py", PY_SHORT)
+    _, _, changes = _parse_unified_diff_full(reversed_diff(diff))
+    _mirror(monkeypatch, git_dir)
+    side, unread, failed = await impact._new_side(_Repo(rows), ORG, NS, changes, rows, None, parent)
+    assert (unread, failed) == ([], False)
+    touched, _, count = _touched_rows_for_diff(rows, changes, new_side=side)
+    assert [t["qualified_name"] for t in touched] == ["src.m::main"] and count == 0
+    assert unmapped_lines(rows, changes, new_side=side)["src/m.py"] == [(9, 9, "added")]
+
+
 async def test_a_parse_past_its_window_is_a_failed_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

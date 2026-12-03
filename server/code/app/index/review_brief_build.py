@@ -228,7 +228,9 @@ async def _path_kinds(
     whose chunking failed keeps the symbol rows of an older commit, and a failed parse
     leaves none; '' for any other path (an image, a document, a generated file the
     denylist refuses). Without a repository, or when the read raised (named in `failed`),
-    by the path alone."""
+    by the path alone. A file read by its text is read off the event loop, since a
+    language rule may parse it; one whose rule's parse could not run here is `unread`,
+    and that read is named in `failed`."""
     from server.code.app.index.ingest_parse import detect_lang, is_lane
 
     pre = inp.path_prefixes
@@ -246,7 +248,14 @@ async def _path_kinds(
     for p in wanted:
         row = (rows or {}).get(p)
         if p in absent:
-            lang = detect_lang(p, "\n".join(absent[p]).encode())
+            try:
+                lang = await asyncio.to_thread(detect_lang, p, "\n".join(absent[p]).encode())
+            except Exception as e:  # noqa: BLE001 — a later read may answer; the brief is not stored
+                logger.info("review_brief: language of %s not read: %s", p, e)
+                if (cause := failure_cause("detect_lang", e)) not in failed:
+                    failed.append(cause)
+                out[p] = UNREAD
+                continue
         elif rows is None:
             lang = detect_lang(p, b"")
         elif row is None:

@@ -380,6 +380,29 @@ def test_helper_parses_that_stop_take_their_fallback(monkeypatch: pytest.MonkeyP
     assert Declarations.parse("x.go", go) is None
 
 
+def test_a_shell_content_rule_whose_parse_could_not_run_is_a_parse_that_could_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extensionless file in a script directory is shell when bash parses it. When that
+    parse could not run here, nothing is known of the file: it is read as the shell it is
+    tested for, whose parse could not run, not as a file in no language."""
+    from server.code.domain.extract import bounded_parse
+    from server.code.domain.extract.lang_detect import detect_shell
+
+    shell = b"a=(1 2)\necho hi\n"
+
+    def stuck(parser: Any, source: bytes) -> Any:
+        raise bounded_parse.ParseTimeout("did not answer", ran=False)
+
+    monkeypatch.setattr(bounded_parse, "parse", stuck)
+    with pytest.raises(bounded_parse.ParseTimeout):
+        detect_shell("tests/queries/tool", shell)
+    pf, err, ran = parse_with_outcome("tests/queries/tool", shell)
+    assert pf is not None and (pf.lang, pf.symbols) == ("shell", [])
+    assert (err, ran) == ("parse: ParseTimeout", False)
+    assert parse_for_ingest("tests/queries/tool", shell)[1] == "parse: ParseTimeout"
+
+
 def test_the_event_loop_runs_while_an_ingest_round_parses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -745,6 +768,28 @@ def test_a_parse_whose_children_the_kernel_killed_twice_is_refused(
     assert err == "parse: ParseTimeout" and not ran and len(started) == 2
 
 
+def test_a_parse_whose_child_a_signal_ended_after_it_took_the_request_could_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal
+    import threading
+
+    from server.code.domain.extract import bounded_parse
+
+    monkeypatch.setattr(bounded_parse, "_idle", None)
+    real = bounded_parse._start
+
+    def start() -> Any:  # a shutdown's SIGTERM while the child parses
+        child = real()
+        threading.Timer(0.1, child.send_signal, (signal.SIGTERM,)).start()
+        return child
+
+    monkeypatch.setattr(bounded_parse, "_start", start)
+    monkeypatch.setattr(settings, "code_parse_timeout_s", 10.0)
+    pf, err, ran = parse_with_outcome("a.sh", _SECONDS)
+    assert err == "parse: ParseTimeout" and not ran
+
+
 def test_a_parse_whose_process_does_not_start_could_not_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -761,9 +806,9 @@ def test_a_parse_whose_process_does_not_start_could_not_run(
     assert parse_for_ingest("a.go", source)[1] == "parse: OSError"  # what ingest stores
 
 
-def test_what_a_parse_could_not_run_is_told_from_a_failure_of_the_file(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_what_a_parse_could_not_run_is_told_from_a_failure_of_the_file() -> None:
+    import signal
+
     from server.code.domain.extract import bounded_parse as bp
 
     assert bp.ran_here(bp.ParseTimeout("past 3 CPU seconds"))
@@ -771,14 +816,18 @@ def test_what_a_parse_could_not_run_is_told_from_a_failure_of_the_file(
     assert not bp.ran_here(bp.ParseTimeout("did not answer", ran=False))
     assert not bp.ran_here(bp.LockGaveUp("gave up"))
     assert not bp.ran_here(OSError("no process"))
-    # a child that failed outside its parse of the source, which aborts on every error:
-    # an exit status above 0, or an answer out of protocol
-    with pytest.raises(RuntimeError) as status:
-        bp._raise_for_status(3, 3.0, 256 << 20)
-    monkeypatch.setattr(bp, "_ANSWERS", {})  # every answer byte is unknown
-    with pytest.raises(RuntimeError, match="out of protocol") as garbled:
-        bp._check_in_child("tree_sitter_go:language", b"package x\n", 3.0, 256 << 20)
-    assert not bp.ran_here(status.value) and not bp.ran_here(garbled.value)
+
+    def ended(status: int) -> BaseException:
+        with pytest.raises((RuntimeError, bp.ParseTimeout)) as e:
+            bp._raise_for_status(status, 3.0, 256 << 20)
+        return e.value
+
+    # a child that failed outside its parse of the source, which aborts on every error,
+    # and one a signal sent from outside ended; a crash or a limit hit is the source's
+    assert not bp.ran_here(ended(3))
+    for sent in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        assert not bp.ran_here(ended(-sent)), sent
+    assert bp.ran_here(ended(-signal.SIGSEGV)) and bp.ran_here(ended(-signal.SIGXCPU))
 
 
 def _ended_child(code: str) -> Any:
@@ -840,13 +889,17 @@ def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused
     try:
         with monkeypatch.context() as m:  # tree_sitter itself from elsewhere
             m.setattr(bounded_parse.site, "getsitepackages", lambda: ["/nonexistent"])
-            with pytest.raises(LookupError, match="tree_sitter is loaded from outside"):
+            with pytest.raises(LookupError, match="tree_sitter is loaded from outside") as e:
                 bounded_parse._grammar(language)
+            assert not bounded_parse.ran_here(e.value)  # the install's, not the source's
         bounded_parse._grammar.cache_clear()
         with monkeypatch.context() as m:  # only the grammar from elsewhere
             m.setattr(tree_sitter_go, "__file__", "/elsewhere/tree_sitter_go/__init__.py")
-            with pytest.raises(LookupError, match="tree_sitter_go:language is loaded from outside"):
+            with pytest.raises(
+                LookupError, match="tree_sitter_go:language is loaded from outside"
+            ) as e:
                 bounded_parse._grammar(language)  # the child would check another build
+            assert not bounded_parse.ran_here(e.value)
     finally:
         bounded_parse._grammar.cache_clear()
 
@@ -858,5 +911,6 @@ def test_a_child_answering_out_of_protocol_is_a_failure_not_a_kill(
     from server.code.domain.extract import bounded_parse
 
     monkeypatch.setattr(bounded_parse, "_ANSWERS", {})  # every answer byte is unknown
-    with pytest.raises(RuntimeError, match="out of protocol"):
+    with pytest.raises(RuntimeError, match="out of protocol") as garbled:
         bounded_parse._check_in_child("tree_sitter_go:language", b"package x\n", 3.0, 256 << 20)
+    assert not bounded_parse.ran_here(garbled.value)  # the process's fault, not the source's
