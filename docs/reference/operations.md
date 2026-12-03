@@ -25,7 +25,7 @@ carries:
 | `maturity`                              | `stable` or `experimental`. It decides the [MCP `all` listing](#mcp-all-listing), and `op_reach_census.py --check` fails a stable op nothing reaches.                                                                         |
 | `budget_p99_ms`, `shape_budgets_p99_ms` | The target p99 latency, overall and per request shape. A successful call over budget emits a `budget.violated` event.                                                                                                         |
 | `skip_namespace_authz`                  | The op acts _on_ a namespace (join, leave, register) rather than in one, or its target is one only the handler can resolve (an id, an erasure scope); the handler enforces its own rules. The role check still runs.          |
-| `deployment_scoped`                     | The op reads facts about the deployment (build, registry), not tenant data; a namespace-scoped token passes with its best role.                                                                                               |
+| `deployment_scoped`                     | The op reads facts about the deployment (build, registry, incidents), and at most an org-wide aggregate its handler authorizes; a namespace-scoped token passes with its best role.                                           |
 | `row_scoped`                            | The op is addressed by an org-wide id (`memory_id`, `erasure_id`, `pattern_id`). The handler authorizes the row's scope and hides a foreign row ([row-scoped operations](../architecture/security.md#row-scoped-operations)). |
 
 [Adding an operation](../development/adding-an-operation.md) walks through declaring one.

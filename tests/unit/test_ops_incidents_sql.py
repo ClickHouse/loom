@@ -75,6 +75,10 @@ _CALLS = [
     (3, "interactive", "o2", "code.search", 50, 0),  # another org's
     (3, "", "o1", "code.search", 7, 7),  # a resume mark of the rollup
     (40, "batch", "o1", "code.search", 30, 30),  # outside the window
+    (2, "read", "o1", "memory.get", 100, 15),
+    (2, "read", "o1", "ops.incidents", 180, 0),  # a client's polls: not in the share
+    (2, "read", "o3", "memory.get", 10, 10),
+    (2, "read", "o3", "ops.incidents", 30, 0),  # nor toward the call floor
 ]
 
 
@@ -103,6 +107,7 @@ async def test_the_request_read_sums_the_orgs_classes_in_the_window() -> None:
         rows = await ops_store.request_errors_by_class(org, 15, ch=ch)  # type: ignore[arg-type]
         return [(r["slo_class"], int(r["requests"]), int(r["server_errors"])) for r in rows]
 
-    assert await read("o1") == [("interactive", 1618, 1618)]
+    assert await read("o1") == [("interactive", 1618, 1618), ("read", 100, 15)]
     assert await read("o2") == [("interactive", 50, 0)]
-    assert await read("o3") == []
+    assert await read("o3") == [("read", 10, 10)]
+    assert await read("o4") == []

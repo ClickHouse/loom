@@ -52,7 +52,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(incidents, "_locks", {})
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")
     monkeypatch.setattr(
-        "server.auth.context.restricted_namespaces_hidden_from", AsyncMock(return_value=[])
+        "server.auth.context.restricted_hidden", AsyncMock(return_value=([], False))
     )
     provider_health.reset()
     degradations.begin()
@@ -338,26 +338,21 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     the restricted set, or a restricted namespace's grant, cannot be read, none are read
     and the answer says so."""
     ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
-    hidden = AsyncMock(return_value=["code-secret"])
-    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hidden)
+    hidden = AsyncMock(return_value=(["code-secret"], False))
+    monkeypatch.setattr("server.auth.context.restricted_hidden", hidden)
 
     out = await _incidents()
     assert (out.incidents, out.requests) == ([], "not_permitted")
     assert degradations.current() == []
-    hidden.return_value = ["*"]
+    hidden.return_value = (["*"], False)
     out = await _incidents()
     assert (out.incidents, out.requests) == ([], "unread")
     assert degradations.current() == ["ops.incidents: requests_unread (ClassificationUnavailable)"]
 
-    async def _unverified(org: str) -> list[str]:
-        degradations.partial("identity", "restricted_unverified")
-        return ["code-secret"]
-
     degradations.begin()
-    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", _unverified)
+    hidden.return_value = (["code-secret"], True)  # its grant could not be read
     out = await _incidents()
     assert (out.incidents, out.requests) == ([], "unread")
-    assert degradations.current() == ["identity: restricted_unverified"]
     assert ch.statements("sli_minute") == []
 
 

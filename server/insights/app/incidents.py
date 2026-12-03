@@ -166,11 +166,7 @@ async def _reads_org_calls(org: str) -> RequestsRead:
     narrowed or pinned token, a delegated one (never an org admin), or no token where one
     is required, is `not_permitted`; an unknown restricted set, or a restricted
     namespace whose grant could not be read, is `unread`."""
-    from server.auth.context import (
-        current_auth,
-        reads_every_namespace,
-        restricted_namespaces_hidden_from,
-    )
+    from server.auth.context import current_auth, reads_every_namespace, restricted_hidden
     from server.identity.app.request_scope import request_narrowed
 
     auth = current_auth()
@@ -178,9 +174,7 @@ async def _reads_org_calls(org: str) -> RequestsRead:
         return "not_permitted" if settings.auth_actually_required() else "read"
     if not reads_every_namespace(auth, org) or request_narrowed():
         return "not_permitted"
-    with degradations.unit():  # its own note: a grant it could not read
-        hidden = await restricted_namespaces_hidden_from(org)
-        unverified = bool(degradations.current())
+    hidden, unverified = await restricted_hidden(org)
     if hidden == ["*"]:  # the restricted set is unread
         degradations.partial("ops.incidents", "requests_unread", "ClassificationUnavailable")
         return "unread"

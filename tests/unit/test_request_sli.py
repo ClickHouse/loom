@@ -1255,7 +1255,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
         # (a listing the caller did not scope; an unread restricted set marks)
-        ("server/auth/context.py", "restricted_namespaces_hidden_from", cond),
+        ("server/auth/context.py", "restricted_hidden", cond),
         # An id's holder or an in-use name: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),

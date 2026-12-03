@@ -46,8 +46,9 @@ async def readable_repo_namespace(org: str, code_namespace: str) -> str:
         if verdict is None:
             degradations.partial("identity", "repo_gate_unverified")
         return ns if verdict else ""
-    except RegistryUnread:
-        return ""  # unread: closed, and no gate failure worth a warning per request
+    except RegistryUnread as e:  # unread: closed, and no warning per request
+        degradations.partial("identity", "repo_registry_unread", e)
+        return ""
     except Exception as e:  # noqa: BLE001 — a gate that cannot check refuses
         degradations.partial("identity", "repo_gate_unchecked", e)
         # One line per scoped request while the grants read is down.

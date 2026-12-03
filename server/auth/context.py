@@ -237,13 +237,19 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
     left out by `collection_clause`). Empty with auth disabled; `["*"]` when it
     cannot be told. One whose grant could not be read is hidden and noted
     (`identity: restricted_unverified`), naming no namespace."""
+    return (await restricted_hidden(org))[0]
+
+
+async def restricted_hidden(org: str) -> tuple[list[str], bool]:
+    """(`restricted_namespaces_hidden_from`'s list, whether a grant among them could not
+    be read), for a caller that answers differently when it could not tell."""
     from server.auth.authz import restricted_verdict
     from server.observability import degradations
     from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
-        return []
+        return [], False
     try:
         names = directory().restricted_code_namespaces(org)
         names |= set(await directory().restricted_set(org))
@@ -252,17 +258,18 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
         # trust, so the caller must see nothing of the org's namespaces, and
         # the request that hid it all is the server's (fail_closed).
         note_answered_unverified()
-        return ["*"]
+        return ["*"], False
     # A listing the caller did not scope: a namespace left out does not mark the request
     # the server's, and one whose grant could not be read is noted.
-    hidden = []
+    hidden, unverified = [], False
     for ns in sorted(names):
         verdict = await restricted_verdict(auth, Role.VIEWER, org, ns)
-        if verdict is None:
-            degradations.partial("identity", "restricted_unverified")
+        unverified |= verdict is None
         if not verdict:
             hidden.append(ns)
-    return hidden
+    if unverified:
+        degradations.partial("identity", "restricted_unverified")
+    return hidden, unverified
 
 
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
@@ -387,6 +394,7 @@ __all__ = [
     "reads_every_namespace",
     "resolve_my_namespaces",
     "resolve_org_scope",
+    "restricted_hidden",
     "restricted_namespaces_hidden_from",
     "rollup_member_namespaces",
     "set_current_auth",

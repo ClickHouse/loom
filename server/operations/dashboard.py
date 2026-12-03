@@ -177,7 +177,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
-            # polled by clients; only it carries the org's request failure share
+            # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
         ),
         CLIENT_CALL,

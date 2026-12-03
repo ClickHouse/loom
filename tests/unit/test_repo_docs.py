@@ -219,6 +219,17 @@ async def test_the_gate_admits_only_a_readable_repository_in_the_callers_org(
     assert await scoped(f"{ORG}/code-kj") == ""
     assert degradations.current() == ["identity: repo_gate_unverified"]
 
+    def unread(*a, **k):
+        raise repos.RegistryUnread("registry not read yet")
+
+    # the registry is not read yet: closed, and the dropped legs are noted too
+    monkeypatch.setattr("server.code.app.repo_scope.trunk_namespace_of", unread)
+    degradations.begin()
+    assert await scoped(f"{ORG}/code-kj") == ""
+    assert degradations.current() == [
+        "identity: repo_registry_unread (BACKEND_UNAVAILABLE: registry not read yet)"
+    ]
+
 
 @pytest.mark.asyncio
 async def test_a_slow_repository_search_answers_nothing(monkeypatch) -> None:
