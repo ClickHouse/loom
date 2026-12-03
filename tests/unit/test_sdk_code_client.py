@@ -113,7 +113,7 @@ async def test_verify_citations_sends_text_and_optional_commit_fields() -> None:
     assert body["limit"] == 50
 
 
-async def test_test_gate_sends_at_only_when_given() -> None:
+async def test_test_gate_sends_at_commit_only_when_given() -> None:
     ag = _Agent()
     c = CodeClient(ag)  # type: ignore[arg-type]
     await c.test_gate(files=["src/a.cpp"])

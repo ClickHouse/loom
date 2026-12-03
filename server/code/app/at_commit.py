@@ -161,10 +161,14 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             )
         outside = ValidationError(f"{op}: at_commit {at} is not a commit the indexed head contains")
         sha = named.get(at, "")
-        # git reads a ref name before an abbreviation: a branch named `beef` is not the
-        # commit `beef` abbreviates
-        if not sha.startswith(at):
+        if not sha:
             raise outside
+        # git reads a ref name before an abbreviation: a branch named `beef` is not the
+        # commit `beef` abbreviates, and git reads a full sha as the commit
+        if not sha.startswith(at):
+            raise ValidationError(
+                f"{op}: at_commit {at} names a branch or tag on the mirror; give the full sha"
+            )
         placed = await commit_coverage.covered(git_dir, sha, head)
         if placed is None:  # the mirror holds both: the ancestry walk failed
             raise _retry(op, "git did not answer")

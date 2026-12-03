@@ -238,14 +238,18 @@ async def test_an_abbreviation_of_several_objects_and_no_commit_is_refused_as_am
 
 async def test_a_branch_named_like_hex_is_not_the_commit_the_hex_abbreviates(mirror) -> None:
     """git reads a ref name before an abbreviation, so on a mirror with a branch `beef` at
-    the merge, `beef` names the merge though its sha does not start with it: refused as an
-    unknown commit, never answered as of the branch's commit."""
+    the merge, `beef` names the merge though its sha does not start with it: refused with
+    a message that says so and asks for the full sha, never answered as of the branch's
+    commit."""
     git_dir, old, head = mirror["git_dir"], mirror["old"], mirror["head"]
     name = next(h for h in ("beef", "cafe") if not old.startswith(h))
     _git(Path(git_dir), "update-ref", f"refs/heads/{name}", old)
     assert (await gitrepo.commit_ids(git_dir, (name,)))[0] == {name: old}
-    with pytest.raises(ValidationError, match="is not a commit the indexed head contains"):
+    with pytest.raises(ValidationError) as e:
         await at_commit.resolve(_State(head), "o", "n", name, op="code.test_gate")
+    assert str(e.value) == (
+        f"code.test_gate: at_commit {name} names a branch or tag on the mirror; give the full sha"
+    )
     # the merge's own abbreviation, in either case, still resolves to it
     got = await at_commit.resolve(_State(head), "o", "n", old[:8].upper(), op="code.test_gate")
     assert got is not None and got.sha == old
@@ -301,7 +305,9 @@ def test_at_commit_is_empty_or_four_to_forty_hex_chars(model, ask) -> None:
             model(org="o", namespace="n", at_commit=bad, **ask)
 
 
-async def test_a_mirror_without_the_indexed_head_starts_its_fetch(mirror, monkeypatch) -> None:
+async def test_a_mirror_without_the_indexed_head_starts_its_fetch(
+    mirror, monkeypatch, tmp_path
+) -> None:
     """Through the real mirror lookup: the read names the indexed head, so a present
     mirror that lacks it starts fetching it, and the 503 clears once the fetch lands."""
     started: list[tuple[str, Any]] = []
@@ -310,12 +316,24 @@ async def test_a_mirror_without_the_indexed_head_starts_its_fetch(mirror, monkey
         started.append((name, cfg))
         return False
 
+    # the fixture's working tree indexed one commit the mirror's clone does not hold
+    wt = tmp_path / "w"
+    _git(wt, "checkout", "-q", "main")
+    (wt / "later.txt").write_text("y\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "indexed after the mirror's clone")
+    head = _git(wt, "rev-parse", "HEAD")
     cfg = repo_config(git_dir=mirror["git_dir"], git_remote="https://github.com/o/r.git")
     monkeypatch.setattr(mirrors, "history_dir", _HISTORY_DIR)
     monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr(bootstrap, "mirror_job", job)
     with pytest.raises(BackendUnavailableError, match="does not hold the indexed head"):
-        await at_commit.resolve(_State("e" * 40), "o", "n", mirror["old"], op="code.test_gate")
+        await at_commit.resolve(_State(head), "o", "n", mirror["old"], op="code.test_gate")
+    assert started == [("fetch", cfg)]
+    # the fetch lands: the same read answers, and starts no second fetch
+    _git(Path(mirror["git_dir"]), "fetch", "-q", str(wt), "main:main")
+    at = await at_commit.resolve(_State(head), "o", "n", mirror["old"], op="code.test_gate")
+    assert at == at_commit.AtCommit(mirror["old"], head, mirror["git_dir"])
     assert started == [("fetch", cfg)]
 
 
@@ -639,7 +657,9 @@ def _map_row(test_path: str, src_path: str = SOURCE) -> dict[str, Any]:
 
 @pytest.mark.parametrize("full", [False, True], ids=["short_reads", "full_reads"])
 @pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
-async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror, width, full) -> None:
+async def test_the_gate_at_the_head_is_the_gate_without_at_commit(
+    intel, mirror, width, full
+) -> None:
     """The head's full sha reads no mirror; an abbreviation of it resolves on the mirror
     to the head, and both answer as the gate does without `at_commit`, a full test-map and
     neighbour read too: at the head `at_commit` leaves nothing out."""
@@ -902,7 +922,9 @@ async def test_tests_for_at_the_merge_that_leaves_out_every_row_read_is_no_answe
 
 
 @pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
-async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror, width) -> None:
+async def test_tests_for_at_the_head_is_tests_for_without_at_commit(
+    monkeypatch, mirror, width
+) -> None:
     from server.code.app import coverage as cc
 
     repo = _FacetRepo([_row(GTEST), _row(MAPPED), _row(STEADY)], total=3, head=mirror["head"])
@@ -933,7 +955,9 @@ class _WideRepo(_FacetRepo):
         return self.globs
 
 
-async def test_tests_for_closest_at_the_head_is_closest_without_at(monkeypatch, mirror) -> None:
+async def test_tests_for_closest_at_the_head_is_closest_without_at_commit(
+    monkeypatch, mirror
+) -> None:
     from server.code.app import coverage as cc
 
     asked = [("setting", "dialect")]
