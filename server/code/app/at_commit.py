@@ -19,12 +19,12 @@ head's full sha needs no mirror. A namespace no entry indexes reads the scalar e
 mirror (`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror places outside
 the head, an abbreviation that matches more than one object on it and no single commit, or
 hex git reads as a ref to a commit whose sha does not start with it, is refused with a
-validation error. An entry's mirror still cloning, retrying a failed
-clone or not yet holding the indexed head answers `BackendUnavailableError`, a retry, when
-this host clones or fetches it: the read starts that clone or fetch. A read whose mirror
-nothing fetches into for it (the scalar entry's, or an entry's whose remote this host may
-not reach) is refused (422) when it lacks the mirror or the indexed head. A git call that
-fails or times out is a retry. No refusal falls back to an answer at the head.
+validation error. An entry's mirror still cloning, retrying a failed clone or not yet
+holding the indexed head answers `BackendUnavailableError`, a retry, when this host clones
+or fetches it: the read starts that clone or fetch. A read whose mirror nothing fetches
+into for it (the scalar entry's, or an entry's whose remote this host may not reach) is
+refused (422) when it lacks the mirror or the indexed head. A git call that fails or times
+out is a retry. No refusal falls back to an answer at the head.
 """
 
 from __future__ import annotations
@@ -47,7 +47,8 @@ from server.settings import settings
 # The key a row whose file differs between the commit and the head carries.
 CHANGED = "changed_since_at"
 # A gate can name a coverage run per row, each an ancestry walk in its own git process.
-# not a setting: it bounds the processes one read starts, not a throughput to tune
+# This bounds the ancestry walks one read runs at once; the files' batch runs beside them.
+# not a setting: a bound on one read's walks, not a throughput to tune
 _ANCESTRY_WALKS_AT_ONCE = 8
 
 
@@ -128,13 +129,13 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
 
 
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
-    """The commit `at` names, None for ''. The indexed head's full sha needs no mirror. A 422
-    when the namespace has no indexed head or no mirror, the mirror places the commit
-    outside the head, reads `at` as a ref to a commit it does not abbreviate or matches the
-    abbreviation to several objects and no single commit, or
-    it lacks the head and this host fetches nothing into it; a 503 while an entry's mirror
-    clones, retries a clone or fetches the head, and when a git call fails, as an ancestry
-    walk that fails on two commits the mirror holds does."""
+    """The commit `at` names, None for ''. The indexed head's full sha needs no mirror.
+    A 422 when the namespace has no indexed head or no mirror, the mirror places the
+    commit outside the head, reads `at` as a ref to a commit it does not abbreviate or
+    matches the abbreviation to several objects and no single commit, or it lacks the head
+    and this host fetches nothing into it; a 503 while an entry's mirror clones, retries a
+    clone or fetches the head, and when a git call fails, as an ancestry walk that fails on
+    two commits the mirror holds does."""
     at = at.lower()
     if not at:
         return None
@@ -197,7 +198,7 @@ async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]
     mirror lacks is not one, since the mirror holds all of `at`'s history: a run at a
     parsing commit a force push left off the head (an unchanged file keeps its parsing
     commit). An unanswered question about a commit the mirror holds is a retry. At most
-    `_ANCESTRY_WALKS_AT_ONCE` git processes run at once."""
+    `_ANCESTRY_WALKS_AT_ONCE` of the walks run at once."""
     wanted = list(dict.fromkeys(c for c in commits if c))
     gate = asyncio.Semaphore(_ANCESTRY_WALKS_AT_ONCE)
 

@@ -327,23 +327,38 @@ async def test_the_422_row_names_the_failing_field_the_knobs_and_a_query_digest(
 
 
 @pytest.mark.asyncio
-async def test_the_422_row_names_the_at_commit_the_model_refused(capture) -> None:
-    """`at_commit` takes hex only: a branch name sent in its place is refused, and the row
-    keeps what was sent."""
+@pytest.mark.parametrize("op", ["code.test_gate", "code.verify_citations"])
+async def test_the_422_row_names_the_at_commit_the_model_refused(capture, op) -> None:
+    """The row keeps the `at_commit` the model refused: a branch name in place of the hex
+    `code.test_gate` takes, and 65 characters, past the 64 `code.verify_citations`
+    takes."""
     from pydantic import ValidationError as PydanticValidationError
 
     from server.code.api.models_testing import CodeTestGateInput
+    from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.transport._common import validation_errors
 
     rows, _, _ = capture
-    body = {"org": "o", "namespace": "n", "files": ["src/a.cpp"], "at_commit": "main"}
+    model, body, args = {
+        "code.test_gate": (
+            CodeTestGateInput,
+            {"files": ["src/a.cpp"], "at_commit": "main"},
+            {"files_n": 1, "at_commit": "main"},
+        ),
+        "code.verify_citations": (
+            CodeVerifyCitationsInput,
+            {"text": "see `f`", "at_commit": "a" * 65},
+            {"at_commit": "a" * 65},
+        ),
+    }[op]
+    body = {"org": "o", "namespace": "n", **body}
     with pytest.raises(PydanticValidationError) as e:
-        CodeTestGateInput.model_validate(body)
-    cc.schedule_code_trace_validation_failure("code.test_gate", body, validation_errors(e.value))
+        model.model_validate(body)
+    cc.schedule_code_trace_validation_failure(op, body, validation_errors(e.value))
     await _flush()
     (row,) = rows
     assert row["error_text"].startswith("at_commit: ")
-    assert json.loads(row["args_json"]) == {"files_n": 1, "at_commit": "main"}
+    assert json.loads(row["args_json"]) == args
 
 
 @pytest.mark.asyncio

@@ -820,6 +820,49 @@ async def test_tests_for_at_the_merge_reads_wide_and_leaves_out_later_files(
     assert traced == [{"at_commit": mirror["old"]}, {}]
 
 
+async def test_tests_for_charges_its_mirror_read_to_the_at_commit_stage(
+    monkeypatch, mirror
+) -> None:
+    """The git time of a read at an older commit is the `at_commit` stage's, not the
+    `tests_for.read` span's around it, and `at_dropped` is on that span alone."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from server.code.app import coverage as cc
+    from server.code.app import spans
+
+    now = [1000.0]
+    monkeypatch.setattr(spans, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+    real_ids = gitrepo.blob_ids_at
+
+    async def slow(*a: Any, **k: Any) -> Any:
+        now[0] += 0.05  # git takes 50 ms
+        return await real_ids(*a, **k)
+
+    monkeypatch.setattr(gitrepo, "blob_ids_at", slow)
+    real_span = cc.code_span
+    attrs: dict[str, dict[str, Any]] = {}
+
+    @contextlib.contextmanager
+    def named(name: str, **kw: Any) -> Any:
+        with real_span(name, **kw):
+            yield name
+
+    monkeypatch.setattr(cc, "code_span", named)
+    monkeypatch.setattr(cc, "span_attrs", lambda span, **a: attrs.setdefault(span, {}).update(a))
+    facets._patch(monkeypatch, _FacetRepo([_row(GTEST), _row(MAPPED)], 2, mirror["head"]))
+
+    class _In(facets._Input):
+        at_commit = mirror["old"]
+
+    wall = spans.start_stage_wall()
+    out = await cc.handle_code_tests_for(_In())
+    assert [t["path"] for t in out.tests] == [MAPPED] and out.at_commit["dropped"] == 1
+    assert wall.column()["at_commit"] == 50 and wall.column()["read"] == 0
+    assert attrs["tests_for.at_commit"] == {"at_dropped": 1}
+    assert attrs["tests_for.read"] == {"results": 1, "total": 1}
+
+
 async def test_tests_for_at_the_merge_past_500_matches_keeps_total_an_upper_bound(
     monkeypatch, mirror
 ) -> None:
