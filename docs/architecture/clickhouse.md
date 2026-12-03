@@ -892,10 +892,11 @@ fills awaited inline of three caches that would keep a refused read as every req
 answer: the schema guard's ledger read and the code index's override-edge and
 constructor-edge probes (`shared_work()`). The tracker-link snapshot and the tracker
 source registry refresh outside the lane too: a refused refresh keeps nothing, but it
-would log a warning each time and leave its call on the previous snapshot. A cache that keeps only reads that answered,
-such as the code index's coverage positive control, fills inside the lane. The history
-policy gate a `lead` leg passes runs before the leg enters the lane, so its statements
-hold ordinary pool slots and are never refused as best-effort work.
+would log a warning each time and leave its call on the previous snapshot. A cache that
+keeps only reads that answered, such as the code index's coverage positive control,
+fills inside the lane. The history policy gate a `lead` leg passes runs before the leg
+enters the lane, so its statements hold ordinary pool slots and are never refused as
+best-effort work.
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for

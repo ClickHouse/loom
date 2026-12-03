@@ -218,7 +218,14 @@ class _SymbolLegs:
                 _staged(
                     "symbol.lead",
                     code_lead.definition_leads(
-                        "code.symbol", org, ns, input, head, started=started, shape=self.shape
+                        "code.symbol",
+                        org,
+                        ns,
+                        head,
+                        agent=input.agent,
+                        user_id=input.user_id,
+                        started=started,
+                        shape=self.shape,
                     ),
                 )
             )

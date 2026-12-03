@@ -25,11 +25,13 @@ The block is best effort, and its share of the request's resources is bounded:
 - The legs share one wall: what the op's latency budget for the call's shape leaves
   after the time already spent, less a reserve for the rest of the answer (the `lead`
   shape, or for a code.symbol lookup ranked by the change at hand or with the uses brief,
-  that shape, whose budget covers its legs). Each statement is
+  that shape, whose budget covers its legs). code.grep reserves its lessons read's own
+  bound. No leg starts on a wall under `MIN_LEG_WALL_S`. Each statement is
   bounded on the server and in the client by what is left of the wall and a margin, so a
   leg cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
   `unread: deadline`, one that raised `unread: failed`. The history leg's tracker reads
-  go through the tracker source's own client and keep its limits.
+  go through the tracker source's own client: one can keep running on the tracker's
+  server after the wall, and the answer does not wait for it.
 - The policy gate runs before its leg enters the lane: its statements hold ordinary
   slots and are not counted in the lane, since an authorization step is never refused for
   best-effort work. It runs to its end when the wall cancels its leg, since it may flush
@@ -57,8 +59,8 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from server.code.api.models_grep import CodeGrepInput
-from server.code.api.models_symbol import CodeSymbolInput
+from pydantic import ValidationError
+
 from server.code.app.spans import code_span, start_stage_wall
 from server.code.app.symbol.neighbours import is_doc_path
 from server.code.domain.index.symbol_history import PR_WINDOW
@@ -83,10 +85,14 @@ LEAD_ROWS = 3
 # Callers one hop reads before it says `truncated` (code.callers' `max_nodes`).
 _CALLER_NODES = 50
 _TITLE_CHARS = 80
-# Left of the budget for the answer after the wall: the trims, serialization and, for
-# code.grep, the lessons read that runs after the handler.
+# Left of the budget for the answer after the wall: the trims and serialization. code.grep
+# leaves `code_enrich_timeout_s` instead (`reserve_s`), the bound of its lessons read.
 # not a setting: part of the wall each `lead` budget is declared for; raise the budget
 RESERVE_S = 0.1
+# The least wall the legs start on: under it they would read `deadline` and still price
+# the call by its `lead` budget. About the slowest leg's local p50 (50 ms) and a margin.
+# not a setting: a floor under which a leg cannot answer, not a tuning knob
+MIN_LEG_WALL_S = 0.1
 # A leg's statements run at most this long past the wall on the server; the leg is
 # cancelled at the wall, so the margin only keeps the server's bound from firing first.
 # not a setting: the wall's cancel bounds the leg; this only backs it on the server
@@ -112,8 +118,6 @@ LEAD_KINDS = frozenset(
 # Why a leg did not answer, when that is the request's shortfall (a degradation) rather
 # than the index's answer about the name (`ambiguous`, `unresolved`).
 _DEGRADED = frozenset({"deadline", "failed", "busy", "policy"})
-
-Identity = CodeSymbolInput | CodeGrepInput
 
 
 def lead_slots() -> int:
@@ -167,15 +171,22 @@ def named_first(rows: list[dict[str, Any]], patterns: list[str]) -> list[dict[st
     return sorted(rows, key=lambda r: not named(r))
 
 
+def reserve_s(op_name: str) -> float:
+    """What the wall leaves of `op_name`'s budget for the answer after it: code.grep's
+    lessons read runs after its handler, so the legs leave it its whole bound, as on a call
+    without them."""
+    return settings.code_enrich_timeout_s if op_name == "code.grep" else RESERVE_S
+
+
 def wall_s(op_name: str, started: float, shape: str = LEAD_SHAPE) -> float:
     """Seconds the legs may run: the op's effective budget for `shape`, the one the call is
     priced by (runtime and per-consumer overrides and the deployment multiplier applied),
-    less the time the request has spent and the reserve. `started` is the handler's
+    less the time the request has spent and `reserve_s`. `started` is the handler's
     monotonic start, the clock when no transport bound the request."""
     declared = OP_SHAPE_BUDGETS_P99_MS[op_name][shape]
     budget_s = effective_budget_ms(op_name, declared) / 1000.0
     spent = max(request_work.age_s(), time.monotonic() - started)
-    return max(0.0, budget_s - spent - RESERVE_S)
+    return max(0.0, budget_s - spent - reserve_s(op_name))
 
 
 def callers_entry(out: Any) -> dict[str, Any]:
@@ -344,7 +355,13 @@ async def _leg(
 
     op, fields, compact = LEGS[name]
     model, handler = _ops()[op]
-    query = model(**base, **fields(d))
+    try:
+        query = model(**base, **fields(d))
+    except ValidationError as e:
+        if all(err["type"] == "string_too_long" for err in e.errors()):
+            # a name past the op's own bound, which the op refuses too: a known limit
+            return {"unread": "unresolved"}
+        raise
     claim = ch.BestEffortClaim(_slots(), deadline=deadline, width=width)
     with code_span(f"lead.{name}"):
         # the leg's spans report into a wall of its own, so the op's stage table holds the
@@ -436,27 +453,28 @@ async def definition_leads(
     op_name: str,
     org: str,
     ns: str,
-    identity: Identity,
     rows: list[dict[str, Any]],
     *,
+    agent: str,
+    user_id: str,
     started: float,
     cap_s: float = math.inf,
     shape: str = LEAD_SHAPE,
 ) -> list[dict[str, Any]]:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
-    answer; [] when no leg starts. `identity` is the op's input, whose `agent` and
-    `user_id` the legs carry; `cap_s` is a caller's own deadline; `shape` is the budget
-    shape the call is priced by. Never raises but on cancellation, which cancels every
-    leg."""
+    answer; [] when no leg starts, as on a wall under `MIN_LEG_WALL_S`, so the call keeps
+    its base price. The legs carry the op's `agent` and `user_id`; `cap_s` is a caller's
+    own deadline less `reserve_s`; `shape` is the budget shape the call is priced by.
+    Never raises but on cancellation, which cancels every leg."""
     picked = lead_definition(rows)
     wall = min(wall_s(op_name, started, shape), cap_s)
-    if picked is None or wall <= 0:
+    if picked is None or wall < MIN_LEG_WALL_S:
         return []
     base = {
         "org": org,
         "namespace": ns,
-        "agent": identity.agent,
-        "user_id": identity.user_id,
+        "agent": agent,
+        "user_id": user_id,
         "consumer": f"{op_name.removeprefix('code.')}_lead",
     }
     tasks: dict[str, asyncio.Future[dict[str, Any]]] = {}

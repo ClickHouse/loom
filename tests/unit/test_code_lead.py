@@ -223,11 +223,7 @@ def test_history_drops_prs_whose_diff_does_not_name_the_definition():
 # ------------------------------------------------------------------ the legs
 
 
-class _Identity:
-    agent = "a"
-    user_id = "-"
-
-
+_WHO = {"agent": "a", "user_id": "-"}
 _ROWS = [
     {"qualified_name": "A::f", "path": "src/a.cpp", "start_line": 3, "symbol_id": "s1"},
 ]
@@ -273,9 +269,8 @@ def _run_leads(monkeypatch, ops: _Ops, *, wall: float = 5.0, **kw: Any) -> tuple
 
     async def go() -> tuple[list[dict[str, Any]], list[str]]:
         degradations.begin()
-        out = await lead.definition_leads(
-            kw.pop("op_name", "code.symbol"), "o", "n", _Identity(), _ROWS, started=0, **kw
-        )
+        op_name, rows = kw.pop("op_name", "code.symbol"), kw.pop("rows", _ROWS)
+        out = await lead.definition_leads(op_name, "o", "n", rows, started=0, **_WHO, **kw)
         return out, degradations.current()
 
     return asyncio.run(go())
@@ -360,7 +355,7 @@ def test_the_ops_stage_table_holds_each_leg_once_under_its_name(monkeypatch):
 
     async def go() -> dict[str, int]:
         start_stage_wall()
-        await lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
+        await lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
         return current_stage_ms()
 
     stages = asyncio.run(go())
@@ -438,10 +433,23 @@ def test_the_legs_statements_stop_near_the_wall_outside_caller_shaped_ceilings(m
     assert "read_overflow_mode" not in seen["settings"]
 
 
-def test_no_time_left_starts_no_leg_and_serves_no_block(monkeypatch):
+def test_no_time_left_or_a_wall_under_the_floor_starts_no_leg_and_serves_no_block(monkeypatch):
+    for wall in (0.0, lead.MIN_LEG_WALL_S - 0.01):
+        ops = _Ops()
+        out, notes = _run_leads(monkeypatch, ops, wall=wall, op_name="code.grep")
+        assert ops.queries == {} and out == [] and notes == [], wall
+
+
+def test_a_name_past_a_legs_bound_reads_unresolved_and_notes_no_degradation(monkeypatch):
+    """code.coverage_claim and code.symbol_history take names of up to 300 characters, as a
+    direct call would; code.callers takes any."""
+    named = [{"qualified_name": "A::" + "f" * 300, "path": "src/a.cpp", "start_line": 3}]
     ops = _Ops()
-    out, notes = _run_leads(monkeypatch, ops, wall=0.0, op_name="code.grep")
-    assert ops.queries == {} and out == [] and notes == []
+    out, notes = _run_leads(monkeypatch, ops, rows=named)
+    (entry,) = out
+    assert entry["tested"] == entry["changed_by"] == {"unread": "unresolved"}
+    assert list(ops.queries) == ["code.callers"] and "unread" not in entry["callers"]
+    assert notes == [] and lead.unread_of(out) == "tested:unresolved,changed_by:unresolved"
 
 
 def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
@@ -461,7 +469,7 @@ def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
     monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 0.1)
 
     async def go() -> list[dict[str, Any]]:
-        out = await lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
+        out = await lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
         await asyncio.sleep(0.4)
         return out
 
@@ -510,7 +518,7 @@ def test_a_cancelled_block_retrieves_a_leg_that_raised(monkeypatch):
     async def go() -> None:
         asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: lost.append(ctx))
         task = asyncio.ensure_future(
-            lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
+            lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
         )
         await asyncio.sleep(0.05)
         task.cancel()
@@ -530,12 +538,14 @@ def test_a_caller_deadline_caps_the_wall(monkeypatch):
     assert out[0]["changed_by"] == {"unread": "deadline"}
 
 
-def test_the_wall_is_the_lead_budget_less_the_time_spent(monkeypatch):
+def test_the_wall_is_the_lead_budget_less_the_time_spent_and_the_reserve(monkeypatch):
+    """code.grep reserves its lessons read's bound, which runs after its handler."""
     monkeypatch.setattr(lead.time, "monotonic", lambda: 100.2)
     monkeypatch.setattr(lead.request_work, "age_s", lambda: 0.0)
     monkeypatch.setattr(lead, "effective_budget_ms", lambda op, declared: declared)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.4)
     assert lead.wall_s("code.symbol", 100.0) == pytest.approx(0.6 - 0.2 - 0.1)
-    assert lead.wall_s("code.grep", 100.0) == pytest.approx(1.0 - 0.2 - 0.1)
+    assert lead.wall_s("code.grep", 100.0) == pytest.approx(1.0 - 0.2 - 0.4)
     assert lead.wall_s("code.symbol", 99.0) == 0.0
 
 
@@ -698,12 +708,22 @@ _LED = {"symbol": "DB::Foo::bar", "path": "src/Foo.cpp", "line": 10, **_LEGS}
 
 def _recorder(seen: list[dict[str, Any]]) -> Any:
     async def leads(
-        op_name, org, ns, identity, rows, *, started, cap_s=math.inf, shape=lead.LEAD_SHAPE
+        op_name,
+        org,
+        ns,
+        rows,
+        *,
+        agent,
+        user_id,
+        started,
+        cap_s=math.inf,
+        shape=lead.LEAD_SHAPE,
     ):
         seen.append(
             {
                 "op": op_name,
                 "rows": [r["qualified_name"] for r in rows],
+                "who": (agent, user_id),
                 "cap_s": cap_s,
                 "shape": shape,
             }
@@ -750,6 +770,7 @@ def _symbol(
     edit: bool = False,
     repo: Any = None,
     traces: list[dict[str, Any]] | None = None,
+    real_leads: bool = False,
     **fields: Any,
 ) -> tuple[Any, list[Any], str]:
     from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolInput
@@ -762,7 +783,8 @@ def _symbol(
     async def body(r, org, ns, sym):
         return f"<body {sym['symbol_id']}>"
 
-    monkeypatch.setattr(lead, "definition_leads", _recorder(seen))
+    if not real_leads:
+        monkeypatch.setattr(lead, "definition_leads", _recorder(seen))
 
     async def go() -> tuple[Any, str]:
         with (
@@ -796,8 +818,10 @@ def _symbol(
 
 @pytest.mark.usefixtures("_intel_on")
 def test_code_symbol_leads_by_default_and_prices_the_lead_shape(monkeypatch):
-    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar")
-    assert [(s["op"], s["rows"]) for s in seen] == [("code.symbol", ["DB::Foo::bar"])]
+    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", agent="ag", user_id="u")
+    assert [(s["op"], s["rows"], s["who"]) for s in seen] == [
+        ("code.symbol", ["DB::Foo::bar"], ("ag", "u"))
+    ]
     dump = out.model_dump()
     assert list(dump)[0] == "lead"
     assert dump["lead"] == [_LED]
@@ -994,7 +1018,7 @@ def _unread_of_calls(n: int, *, keep: bool = False) -> list[Any]:
     """`n` code.symbol blocks for `_DEF` at once, each one's `unread_of` (or, with `keep`,
     each block)."""
     one = functools.partial(
-        lead.definition_leads, "code.symbol", "o", "n", _Identity(), [_DEF], started=0
+        lead.definition_leads, "code.symbol", "o", "n", [_DEF], started=0, **_WHO
     )
 
     async def go() -> list[list[dict[str, Any]]]:
@@ -1208,6 +1232,164 @@ def test_the_tested_leg_counts_the_tests_code_coverage_claim_counts(monkeypatch,
     assert leg[0]["tested"]["strongest_tier"] == claim.strongest_tier
 
 
+# ------------------------------------------------------------------ as the caller
+
+_PRS = [
+    {
+        "pr_number": n,
+        "title": f"Change {n}",
+        "author": "dev",
+        "merged_at": f"2026-11-{n}T00:00:00",
+        "files": [_DEF["path"]],
+        "body_excerpt": "",
+        "linked_issues": [],
+        "is_revert": False,
+    }
+    for n in (12, 11)
+]
+
+
+@pytest.mark.parametrize("reads_tracker", [False, True])
+def test_through_code_symbol_the_history_leg_reads_a_restricted_tracker_only_as_its_reader(
+    monkeypatch, real_client, reads_tracker
+):
+    """Auth on: the legs run as the caller, so the history leg passes the restricted
+    tracker's own gate on the tracker namespace. A caller who may not read it gets no
+    tracker read and nothing of its answer: the PRs at file level, none marked as
+    naming the definition."""
+    import json
+
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.tracker.app import binding
+    from server.tracker.app import source as tracker_app_source
+    from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+
+    real_client(lambda sql: _PRS if "FROM loom.code_pr_history" in sql else _resolved_only(sql))
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
+    repo = "ClickHouse/example-private"
+    monkeypatch.setattr(settings, "tracker_code_namespace_bindings_json", '{"n": "tracker-priv"}')
+    monkeypatch.setattr(
+        settings, "code_repos_json", json.dumps([{"org": "o", "namespace": "n", "repo": repo}])
+    )
+    monkeypatch.setattr(settings, "tracker_org", "o")
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json({repo: "tracker-priv"}, restricted="tracker-priv"),
+    )
+    monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
+    asked: list[tuple[str, str]] = []
+
+    async def check_authorized(auth, required_role=Role.VIEWER, *, org, namespace, **_k):
+        asked.append((auth.subject, namespace))
+        if namespace not in auth.namespaces:
+            raise PermissionError("not granted")
+
+    monkeypatch.setattr(authz, "check_authorized", check_authorized)
+    read: list[str] = []
+
+    class _Tracker:
+        cfg = None
+
+        async def prs_facts(self, org, ns, numbers, names=()):
+            read.append(ns)
+            return {11: {"matched_symbols": [_DEF["qualified_name"]]}}
+
+        async def open_issues_naming(self, org, ns, frames, limit=5):
+            return []
+
+    monkeypatch.setattr(tracker_app_source, "tracker_source", lambda org, ns: _Tracker())
+    names = ("n", "tracker-priv") if reads_tracker else ("n",)
+    set_current_auth(
+        AuthInfo(
+            subject="alice@x",
+            org="o",
+            namespaces=names,
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        out, _seen, _shape = _symbol(monkeypatch, real_leads=True, name="DB::Foo::bar")
+    finally:
+        set_current_auth(None)
+    changed = out.lead[0]["changed_by"]
+    assert ("alice@x", "tracker-priv") in asked
+    if reads_tracker:
+        assert read == ["tracker-priv"] and changed["level"] == "function"
+        assert [(p["pr_number"], p.get("touches_symbol")) for p in changed["top"]] == [
+            (11, "true"),
+            (12, None),
+        ]
+    else:
+        assert read == [] and changed["level"] == "file"
+        assert [(p["pr_number"], p.get("touches_symbol")) for p in changed["top"]] == [
+            (12, None),
+            (11, None),
+        ]
+
+
+def test_through_code_symbol_a_narrowed_token_gets_from_no_leg_what_its_op_refuses(
+    monkeypatch, real_client
+):
+    """Auth on, a token pinned to one user: each leg sends a query its op's transport
+    admits for that token at code.symbol's role, as that user, and no leg reads a memory
+    (code.callers leaves its lessons out for this token)."""
+    import contextvars
+
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    driver = real_client(_resolved_only)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    handlers = lead._ops()
+    sent: dict[str, Any] = {}
+
+    def recorded(op: str, handler: Any) -> Any:
+        async def run(query: Any) -> Any:
+            sent[op] = query
+            return await handler(query)
+
+        return run
+
+    monkeypatch.setattr(
+        lead, "_ops", lambda: {op: (m, recorded(op, h)) for op, (m, h) in handlers.items()}
+    )
+    auth = AuthInfo(
+        subject="alice@x",
+        org="o",
+        namespaces=("n",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        read_scope="own_user",
+        read_user_id="u1",
+    )
+    set_current_auth(auth)
+    try:
+        out, _seen, _shape = _symbol(
+            monkeypatch, real_leads=True, name="DB::Foo::bar", user_id="u1"
+        )
+    finally:
+        set_current_auth(None)
+    assert set(sent) == {op for op, _fields, _compact in lead.LEGS.values()}
+    role = OPERATIONS_BY_NAME["code.symbol"].required_role
+    for op, query in sent.items():
+        assert OPERATIONS_BY_NAME[op].required_role == role, op
+        admitted = contextvars.copy_context().run(
+            gates.read_scope, OPERATIONS_BY_NAME[op], auth, query
+        )
+        assert query.user_id == admitted.user_id == "u1", op
+    assert all("unread" not in out.lead[0][leg] for leg in lead.LEGS)
+    assert not any("loom.memor" in sql for sql, _in_lane in driver.seen)
+
+
 def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
     """code.grep through its handler over the scan fixture, with two enclosing bodies of
     the match: the first one holds it, the second one is the definition it names."""
@@ -1265,8 +1447,10 @@ def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
 
 
 def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
-    out, seen, shape = _grep(monkeypatch)
-    assert [(s["op"], s["rows"]) for s in seen] == [("code.grep", ["B::parseInput", "B::h"])]
+    out, seen, shape = _grep(monkeypatch, agent="ag", user_id="u")
+    assert [(s["op"], s["rows"], s["who"]) for s in seen] == [
+        ("code.grep", ["B::parseInput", "B::h"], ("ag", "u"))
+    ]
     assert seen[0]["cap_s"] == math.inf
     dump = out.model_dump()
     assert list(dump)[0] == "lead" and dump["lead"][0]["symbol"] == "B::parseInput"
@@ -1275,45 +1459,97 @@ def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
 
 def test_code_grep_caps_the_lead_at_the_callers_deadline_less_the_reserve(monkeypatch):
     out, seen, _ = _grep(monkeypatch, deadline_ms=5000, neighbours=True)
-    assert 0 < seen[0]["cap_s"] <= 5.0 - lead.RESERVE_S
+    assert 0 < seen[0]["cap_s"] <= 5.0 - lead.reserve_s("code.grep") < 5.0 - lead.RESERVE_S
+
+
+_GREP_DEF = {
+    "symbol": "parseInput",
+    "qualified_name": "B::parseInput",
+    "symbol_id": "B::parseInput",
+    "kind": "function",
+    "path": "src/B.cpp",
+    "start_line": 1,
+}
+_HANG = {op: "hang" for op in ("code.callers", "code.coverage_claim", "code.symbol_history")}
+
+
+def _grep_then_lessons(
+    monkeypatch, ops: _Ops, *, multiplier: float, lessons_s: float, after_legs_s: float = 0.0
+) -> tuple[Any, str, float]:
+    """A default code.grep whose handler runs `_grep_lead` over the legs of `ops`, then
+    `after_legs_s` of other work, and whose lessons read answers one lesson after
+    `lessons_s`: (the answer, the shape it is priced by, its seconds)."""
+    import time
+
+    import server.operations.registry  # noqa: F401  the server's boot import, not timed
+    from server.code.app import grep, result_lessons
+    from server.core import request_work
+    from server.observability.budget_shape import current_budget_shape
+
+    monkeypatch.setattr(settings, "latency_budget_multiplier", multiplier)
+    monkeypatch.setattr(settings, "latency_budget_overrides", "")
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.5)
+    monkeypatch.setattr(settings, "code_result_lessons", True)
+    monkeypatch.setattr(lead, "_ops", ops)
+
+    async def namespaces(*a: Any, **k: Any) -> list[str]:
+        await asyncio.sleep(lessons_s)
+        return ["n"]
+
+    async def lessons(*a: Any, **k: Any) -> Any:
+        return result_lessons.path_lessons.Lessons([{"memory_id": "m1"}])
+
+    monkeypatch.setattr(result_lessons.code_plane_reads, "lesson_namespaces", namespaces)
+    monkeypatch.setattr(result_lessons.path_lessons, "lessons_for_paths", lessons)
+
+    async def handler(input: CodeGrepInput) -> CodeGrepOutput:
+        block = await grep._grep_lead(
+            "o", "n", input, {"definitions": [_GREP_DEF]}, time.monotonic(), None, 0, ""
+        )
+        await asyncio.sleep(after_legs_s)
+        return CodeGrepOutput(matches=[], chunks_matched=0, lead=block)
+
+    wrapped = result_lessons.WithLessons(handler, lambda input, out: ["src/a.py"])
+
+    async def go() -> tuple[Any, str, float]:
+        bag = request_work.begin()
+        out = await wrapped(CodeGrepInput(org="o", namespace="n", pattern="parseInput("))
+        return out, current_budget_shape(), time.perf_counter() - bag.began
+
+    return asyncio.run(go())
+
+
+def test_a_grep_wall_under_the_floor_keeps_the_base_price_and_the_lessons_bound(monkeypatch):
+    """Priced by `lead` (200 ms here), the lessons read would have what is left of 200 ms and
+    its 0.3 s answer would be cut; at the base price it keeps `code_enrich_timeout_s`."""
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: lead.MIN_LEG_WALL_S - 0.01)
+    ops = _Ops()
+    out, shape, _took = _grep_then_lessons(monkeypatch, ops, multiplier=0.2, lessons_s=0.3)
+    assert ops.queries == {} and out.lead == [] and shape == ""
+    assert out.lessons == [{"memory_id": "m1"}]
+
+
+def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(monkeypatch):
+    """The legs leave code.grep's lessons read its whole bound, as on a call without them:
+    a 100 ms reserve would leave it about 0.1 s."""
+    out, shape, _took = _grep_then_lessons(
+        monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=0.3
+    )
+    assert shape == lead.LEAD_SHAPE
+    assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
+    assert out.lessons == [{"memory_id": "m1"}]
 
 
 def test_a_default_grep_whose_legs_run_to_the_wall_finishes_inside_its_priced_budget(
     monkeypatch,
 ):
-    """The lessons read after the handler stops where the `lead` price ends, in the reserve
-    the legs left it, though alone it may take `code_enrich_timeout_s`."""
-    import time
-
-    import server.operations.registry  # noqa: F401  the server's boot import
-    from server.code.app import result_lessons
-    from server.core import request_work
-    from server.observability.budget_shape import note_budget_shape
-
-    monkeypatch.setattr(settings, "latency_budget_multiplier", 0.4)  # priced at 400 ms
-    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.5)
-    monkeypatch.setattr(settings, "code_result_lessons", True)
-
-    async def unanswered(*a: Any, **k: Any) -> list[str]:
-        await asyncio.sleep(10)
-        return []
-
-    monkeypatch.setattr(result_lessons.code_plane_reads, "lesson_namespaces", unanswered)
-
-    async def handler(input: CodeGrepInput) -> CodeGrepOutput:
-        note_budget_shape(lead.LEAD_SHAPE)
-        await asyncio.sleep(lead.wall_s("code.grep", time.monotonic()))  # legs to the wall
-        return CodeGrepOutput(matches=[], chunks_matched=0)
-
-    grep = result_lessons.WithLessons(handler, lambda input, out: ["src/a.py"])
-
-    async def go() -> float:
-        bag = request_work.begin()
-        await grep(CodeGrepInput(org="o", namespace="n", pattern="f("))
-        return time.perf_counter() - bag.began
-
-    # read to its own bound, the lessons would end the call at about 0.3 + 0.5 s
-    assert asyncio.run(go()) < 0.4 + 0.2
+    """Work after the legs takes part of the lessons read's reserve: the read stops where
+    the `lead` price (800 ms here) ends, though alone it may take `code_enrich_timeout_s`."""
+    out, _shape, took = _grep_then_lessons(
+        monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=10.0, after_legs_s=0.3
+    )
+    # read to its own bound, the lessons would end the call at about 0.3 + 0.3 + 0.5 s
+    assert out.lessons == [] and took < 0.8 + 0.15
 
 
 def test_code_grep_leads_only_a_first_page_of_bodies(monkeypatch):
