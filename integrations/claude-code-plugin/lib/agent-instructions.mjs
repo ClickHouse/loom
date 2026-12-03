@@ -260,8 +260,9 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  // The repository's own import by its letter case as written, so a file system that folds case
-  // picks no other file, and through a symbolic link inside it, which Claude Code 2.1.335 follows on macOS.
+  // The repository's own import by its letter case as written, so a file system
+  // that folds case picks no other file, and through a symbolic link inside it,
+  // which Claude Code 2.1.335 follows on macOS.
   const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
@@ -362,15 +363,15 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  AGENTS.md holds the block and the CLAUDE.md that held only the block
  *  beside it is deleted, so Claude Code reads the repository's instructions
  *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  (`importer`) ends with the line that imports it (`line`, and `because`
- *  and `spelled`, see `missingImport`), in a new file or after the comments
- *  the file held; `deleted` is the other CLAUDE.md that held only the
- *  block, when there
- *  was one. A removal leaves that line: a person may have written it. Throws, with the files untouched, when the block's
- *  file holds a marker outside a whole block (a start marker whose end was
- *  lost, or the reverse) or more than one block: where the block ends, and
- *  which one stays, is the person's to say. Throws when the file cannot be
- *  read as UTF-8 text or cannot be written. */
+ *  (`importer`) ends with the line that imports it (`line`, and `because` and
+ *  `spelled`, see `missingImport`), in a new file or after the comments the
+ *  file held; `deleted` is the other CLAUDE.md that held only the block, when
+ *  there was one. A removal leaves that line: a person may have written it.
+ *  Throws, with the files untouched, when the block's file holds a marker
+ *  outside a whole block (a start marker whose end was lost, or the reverse)
+ *  or more than one block: where the block ends, and which one stays, is the
+ *  person's to say. Throws when the file cannot be read as UTF-8 text or
+ *  cannot be written. */
 export function applyInstructions(root, { client, remove = false, pointers = false }) {
   const alone = remove ? "" : blockOnlyClaude(root, client);
   const file = alone ? agentsFile(root) : instructionFile(root, client);
@@ -411,8 +412,9 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
 }
 
 /** Why the block's file goes unread, from `missingImport`'s `because` and
- *  `spelled`: the file that holds text, and for the client's own CLAUDE.md
- *  under another spelling, the one the client knows. */
+ *  `spelled`: the file that holds text, and where that file is, or links to,
+ *  the client's own CLAUDE.md under another spelling, the one the client
+ *  knows. */
 export function unreadCause({ because, spelled }) {
   return spelled
     ? `${because} holds text (Claude Code knows its own CLAUDE.md only as ${spelled}, ` +

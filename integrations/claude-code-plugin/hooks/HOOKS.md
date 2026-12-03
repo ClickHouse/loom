@@ -505,8 +505,8 @@ in.
   It also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
-  Where that file is Claude Code's own CLAUDE.md under another spelling of
-  HOME or CLAUDE_CONFIG_DIR, the line says so. Setup adds the line that
+  Where that file is, or links to, Claude Code's own CLAUDE.md under another
+  spelling of HOME or CLAUDE_CONFIG_DIR, the line says so. Setup adds the line that
   imports AGENTS.md to the root's CLAUDE.md.
   The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:

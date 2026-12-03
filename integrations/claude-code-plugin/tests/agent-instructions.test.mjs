@@ -1094,6 +1094,13 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       expectSetup(setup(root, [], { LOOM_MODE: "code" }, homeFolder), imported, above, "", `${at} ${line}`);
     }
     fs.rmSync(above);
+    // The root's CLAUDE.local.md importing through `~/`: a path outside the checkout as written counts as one from
+    // a file above it, by setup's rule (the client was not run on this layout).
+    const local = path.join(root, "CLAUDE.local.md");
+    fs.writeFileSync(local, "Mine.\n@~/work/checkout/AGENTS.md\n");
+    fs.writeFileSync(agents, RULES);
+    expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), imported, local, "", `${at} CLAUDE.local.md`);
+    fs.rmSync(local);
     fs.rmSync(path.dirname(mine), { recursive: true });
   }
 });
