@@ -21,7 +21,8 @@ from server.core.repo_base import _CHClient
 from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
 
-# Protocol constant: erasers acquire every stripe; every publisher acquires one.
+# Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
+# organization's too); a publisher one stripe of each of its scopes.
 _STRIPES = 32
 # The most unfinished erasures one policy read lists, erasures of other single namespaces
 # left out; a full page holds back intake (`_wait_for_erasures`).
