@@ -45,6 +45,20 @@ def test_probe_query_refuses_what_does_not_describe_the_unit() -> None:
     )
 
 
+def test_probe_query_keeps_a_glob_that_ends_a_line() -> None:
+    # The block-comment closer is the two characters `*/`, not a set of characters:
+    # a description that ends in `testdata/*` keeps its glob.
+    doc = "/**\n * Load every fixture listed in testdata/*\n */"
+    assert probe_query(doc) == "Load every fixture listed in testdata/*"
+    # The closer still comes off, with or without a space before it.
+    assert probe_query("/* Load every fixture listed in testdata/* */") == (
+        "Load every fixture listed in testdata/*"
+    )
+    assert probe_query("/* Load every fixture listed in testdata */") == (
+        "Load every fixture listed in testdata"
+    )
+
+
 def test_probe_query_cuts_a_long_paragraph_to_a_sentence_of_words() -> None:
     assert len(probe_query(" ".join(["word"] * 80)).split()) == 32
 

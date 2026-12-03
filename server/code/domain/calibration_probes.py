@@ -58,7 +58,8 @@ def probe_query(doc_comment: str) -> str:
     describe the unit (too short, a tag, a link, a note to maintainers)."""
     words: list[str] = []
     for raw in doc_comment.strip().splitlines():
-        line = _TAG.sub("", _LEADER.sub("", raw).strip().rstrip("*/").strip())
+        # the closer is the two characters `*/`, so a line ending in `src/*` keeps its glob
+        line = _TAG.sub("", _LEADER.sub("", raw).strip().removesuffix("*/").strip())
         if not line:
             if words:
                 break
