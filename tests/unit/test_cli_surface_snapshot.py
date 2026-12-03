@@ -194,8 +194,7 @@ def test_maintenance_commands_options_have_help(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Every option of `demote-activity-narration`, `reextract`,
-    `reconcile-status` and `period-digest` describes itself in --help
-    (https://github.com/ClickHouse/loom/issues/1988)."""
+    `reconcile-status` and `period-digest` describes itself in --help."""
     root = _build_parser(monkeypatch, tmp_path)
     expected = {
         "demote-activity-narration": {"--org", "--namespace", "--action"},
