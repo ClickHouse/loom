@@ -93,8 +93,7 @@ export interface TransportOptions {
   tokenProvider?: TokenProvider;
   /**
    * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
-   * Default 60 s; while unset, an op whose spec names a `clientTimeoutMs` gets that (docs/reference/typescript-sdk.md,
-   * "Options"). Set, it applies to every op.
+   * Default 60 s; while unset, an op whose spec names a `clientTimeoutMs` gets that. Set, it applies to every op.
    */
   timeoutMs?: number;
   /** The retry policy; every field optional, validated by name. */

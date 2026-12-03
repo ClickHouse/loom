@@ -147,7 +147,7 @@ knowledge_restore = Operation(
     idempotent=True,  # a second call finds the document live and restores nothing
     required_role=Role.WRITER,
     audit=True,
-    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back a restore an erasure overlapped
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back a restore a purging erasure overlapped
 )
 
 knowledge_update_metadata = Operation(
