@@ -525,7 +525,11 @@ for row in r.get("co_change_missing", []):
 ```
 
 The diff shape returns the functions the changed lines sit in, the tests linked to them, and
-`co_change_missing`; `files` alone treats every function in those files as changed.
+`co_change_missing`; `files` alone treats every function in those files as changed. A
+line the diff removes sits in a function the index holds; a line it adds sits in a
+function of the diff's new side, which `code.impact` reads for an open pull request
+(`pr_number`) from its overlay. Without one, a line the diff adds that is not blank sits
+in no function: `causes` holds `unmapped_changes` and `epistemic` is `lower_bound`.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
 name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At

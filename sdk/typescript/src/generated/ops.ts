@@ -1123,6 +1123,7 @@ export interface CodeImpactInput {
   per_hop_limit?: number;
   offset?: number;
   pr_number?: number;
+  new_side_sha?: string;
 }
 
 export interface CodeImpactOutput {

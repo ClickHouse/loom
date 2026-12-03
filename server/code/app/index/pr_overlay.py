@@ -140,6 +140,9 @@ class PrOverlay:
     reason: str = ""  # '' when the overlay is live
     note: str = ""  # what a live overlay left out
     unreached: int = 0  # changed files whose parse it did not get back: a later request reads them
+    # The changed files whose post-image parsed whole, within its limits: `symbols` holds
+    # every function of each, so a line the diff adds there sits in one of them or in none
+    parsed: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -561,6 +564,7 @@ class _Facts(NamedTuple):
     symbols: tuple[Any, ...]
     names: frozenset[str]  # the names it defines or calls
     timed_out: bool  # its parse ran past its limits
+    degraded: bool = False  # its parse failed or ran past its limits: `symbols` is not all
 
 
 # Per file, so a push that changes one file of a PR re-parses that file alone, for
@@ -683,13 +687,13 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts]:
     pf, err = parse_for_ingest(path, source)
     timed_out = parse_timed_out(err)
     if pf is None or not pf.symbols:
-        return None, _Facts((), frozenset(), timed_out)
+        return None, _Facts((), frozenset(), timed_out, bool(err))
     names = {s.name for s in pf.symbols if s.kind in ("function", "method")}
     try:
         names |= collect_call_names(pf)
     except Exception as e:  # noqa: BLE001 — a file whose calls cannot be listed binds nothing
         logger.debug("pr_overlay: call names of %s failed: %s", path, e)
-    return pf, _Facts(tuple(pf.symbols), frozenset(names), timed_out)
+    return pf, _Facts(tuple(pf.symbols), frozenset(names), timed_out, bool(err))
 
 
 def _file_edges(
@@ -757,8 +761,10 @@ async def _parse_post_image(
         if got is None:
             ov.unreached += 1
             continue
-        pf, (symbols, file_names, file_timed_out) = got
+        pf, (symbols, file_names, file_timed_out, degraded) = got
         timed_out += file_timed_out
+        if not degraded:
+            ov.parsed.append(p)
         if not symbols:
             continue
         files[p] = (source, digest, pf, symbols, file_names)

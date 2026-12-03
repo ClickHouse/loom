@@ -882,6 +882,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `per_hop_limit` | `int` | `200` | At most this many `impacted_symbols` rows from each hop (1–500). |
 | `offset` | `int` | `0` | Rows to skip within each hop before `per_hop_limit` applies; pages a hub's radius. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds. |
+| `new_side_sha` | `str` | `''` | The mirror commit the diff's new side is at, where a line the diff adds sits in a function only when one the index also holds spans it there ('' = in none). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

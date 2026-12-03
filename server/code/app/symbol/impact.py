@@ -31,8 +31,10 @@ from server.code.app.symbol.coverage import (
 )
 from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
+    NewSide,
     _parse_unified_diff_full,
     _touched_rows_for_diff,
+    class_member,
     unmapped_changes,
 )
 from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
@@ -53,13 +55,14 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
-from server.code.domain.index.epistemic import CAUSE_UNMAPPED
+from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
     is_abstain,
+    is_graphed_path,
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
@@ -106,9 +109,8 @@ def _page_by_hop(
 
 def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The touched rows on the wire: the index's rows (first 200) and then every function
-    the PR adds (at most 200 more), with its `end_line` at the head. The added seeds are the
-    rows a pre-merge reader came for, so a wide PR's master rows never push them off the
-    list."""
+    the PR adds (at most 200 more). The added seeds are the rows a pre-merge reader came
+    for, so a wide PR's master rows never push them off the list."""
     wire = [
         {
             "qualified_name": str(r["qualified_name"]),
@@ -116,7 +118,6 @@ def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "start_line": int(r["start_line"] or 0),
             "tier": str(r["tier"]),
             "via": r["via"],
-            **({"end_line": int(r.get("end_line") or 0)} if r["via"] == "added" else {}),
         }
         for r in touched_rows
     ]
@@ -151,21 +152,24 @@ async def _diff_seeds(
     in_files: list[str],
     in_diff: str,
     overlay: Any,
+    new_side_sha: str = "",
 ) -> tuple[
     list[str],
     list[dict[str, Any]],
     list[dict[str, Any]],
     list[str],
     tuple[list[dict[str, Any]], list[dict[str, Any]]],
-    bool,
+    list[str],
 ]:
     """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
-    file; whether a changed source line sits in no function, `unmapped_changes`). The
-    changed lines narrow whole files to the functions actually edited, which is
-    what makes this sharper than a flat file-level reaching set; the functions an open PR
-    adds are seeds the index lacks, appended as tier `overlay`."""
+    file; the causes that say a changed line was not placed, `new_side_unread` and
+    `unmapped_changes`). The changed lines narrow whole files to the functions actually
+    edited, which is what makes this sharper than a flat file-level reaching set; the
+    functions an open PR adds are seeds the index lacks, appended as tier `overlay`. A
+    line the diff adds is placed on its new side (`_new_side`), read from an open PR's
+    overlay or at `new_side_sha`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
@@ -177,16 +181,17 @@ async def _diff_seeds(
             else []
         )
         span_attrs(sp, results=len(definitions))
+    # Only the files the index reads: a path outside its prefixes holds no function
+    prefixes = _indexed_prefixes(org, ns)
+    changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
+    new_side, unread = await _new_side(org, ns, changes, definitions, overlay, new_side_sha)
     # Classes are read so that a line of a class body is not taken for the method below it;
     # the radius is seeded by functions only.
-    touched_rows, _, _ = _touched_rows_for_diff(definitions, changes)
+    touched_rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
     added_rows = _overlay_added_rows(overlay)
-    # A run an open PR inserts is in the function it adds there, at its head's lines
-    extents: dict[str, list[tuple[int, int]]] = {}
-    for r in added_rows:
-        span = (int(r.get("start_line") or 0), int(r.get("end_line") or 0))
-        extents.setdefault(str(r["path"]), []).append(span)
-    unmapped = unmapped_changes(definitions, changes, added=extents)
+    causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
+    if unmapped_changes(definitions, changes, new_side=new_side):
+        causes.append(CAUSE_UNMAPPED)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (
@@ -200,7 +205,86 @@ async def _diff_seeds(
         touched_rows = [*touched_rows, *added_rows]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
-    return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unmapped
+    return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
+
+
+async def _new_side(
+    org: str,
+    ns: str,
+    changes: dict[str, list[Any]],
+    definitions: list[dict[str, Any]],
+    overlay: Any,
+    sha: str,
+) -> tuple[NewSide | None, list[str]]:
+    """(the diff's new side, the changed source files whose new side was asked for and
+    not read). An open PR's overlay parsed its head: every function there places a line,
+    the ones the PR adds among them. At `sha` (a merged review brief's reversed diff,
+    whose new side is the merge's parent) each changed source file the diff adds lines to
+    is parsed as the ingest parses it, and a function there places a line only when the
+    index holds it in that file: one only that side holds is deleted code, which the index
+    answers nothing for. Neither: None, and no line the diff adds is placed."""
+    if overlay is None and not sha:
+        return None, []
+    wanted = [
+        p
+        for p, hunks in changes.items()
+        if is_graphed_path(p)
+        and not is_test_path(p)
+        and any(b.added for h in hunks for b in h.blocks)
+    ][:50]
+    out: NewSide = {}
+    if overlay is not None:
+        if overlay.ok:
+            for s in overlay.symbols:
+                if s.path in overlay.parsed:
+                    out.setdefault(s.path, []).append((s.start_line, s.end_line, s.qualified_name))
+            out.update((p, []) for p in overlay.parsed if p not in out)
+    else:
+        out = await _parsed_at(org, ns, sha, wanted, definitions)
+    return out, [p for p in wanted if p not in out]
+
+
+async def _parsed_at(
+    org: str, ns: str, sha: str, paths: list[str], definitions: list[dict[str, Any]]
+) -> NewSide:
+    """The functions of each of `paths` at commit `sha` of the namespace's mirror that the
+    index holds in that file (`class_member`, which both tiers agree on), by the ingest's
+    parse (`parse_for_ingest`, in a thread). A file the mirror lacks at `sha`, past the
+    ingest's size cap, or whose parse degraded or ran past its limits is left out."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.ingest_parse import parse_for_ingest
+    from server.code.app.index.mirrors import history_dir
+    from server.code.domain.index.repos import repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None or not paths:
+        return {}
+    git_dir, gap = await history_dir(cfg)
+    if gap:
+        return {}
+    held = {(str(r["path"]), class_member(str(r["qualified_name"]))) for r in definitions}
+    out: NewSide = {}
+    for p in paths:
+        try:
+            source = await gitrepo.show_file(
+                git_dir, sha, p, max_bytes=settings.code_ingest_max_file_bytes
+            )
+        except (gitrepo.BlobTooLarge, gitrepo.GitError) as e:
+            logger.info("impact: %s at %s not read: %s", p, sha[:12], e)
+            continue
+        if source is None:
+            continue
+        pf, error = await asyncio.to_thread(parse_for_ingest, p, source)
+        if pf is None or error:
+            continue
+        out[p] = [
+            (int(s.start_line), int(s.end_line), str(s.qualified_name))
+            for s in pf.symbols
+            if s.kind in ("function", "method")
+            and getattr(s, "has_body", True)
+            and (p, class_member(str(s.qualified_name))) in held
+        ]
+    return out
 
 
 async def _test_links(
@@ -253,10 +337,10 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     seeds: list[dict[str, Any]] = []
     symbol_rows: list[dict[str, Any]] = []
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
-    unmapped = False
+    unplaced: list[str] = []
     if diff_shaped:
-        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unmapped = await _diff_seeds(
-            repo, org, ns, in_files, in_diff, overlay
+        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unplaced = await _diff_seeds(
+            repo, org, ns, in_files, in_diff, overlay, input.new_side_sha
         )
         seeds = touched_rows
         touched_symbols = _touched_wire(touched_rows)
@@ -340,8 +424,8 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         dispatch_missing=dispatch_missing,
         truncated=truncated,
     )
-    if unmapped:
-        env.epistemic, env.causes = "lower_bound", [*env.causes, CAUSE_UNMAPPED]
+    if unplaced:
+        env.epistemic, env.causes = "lower_bound", [*env.causes, *unplaced]
     # An empty radius is a verdict, not an abstain. Seeds that resolved and a walk that
     # found nobody is "nothing calls this" (risk by the seeds' tier, as for any graph
     # answer); a change that touches no indexed function is "the graph is untouched". Only
@@ -544,6 +628,7 @@ def _impact_args(input: CodeImpactInput) -> dict[str, Any]:
         "per_hop_limit",
         "offset",
         "pr_number",
+        "new_side_sha",
         shape=shape,
         diff_bytes=len(input.diff) or None,
     )

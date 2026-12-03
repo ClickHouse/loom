@@ -594,11 +594,13 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # An OPEN pull request whose head the mirror holds. With no `files` / `diff` the
     # PR's own range (merge-base .. head) is the diff; either way its post-image is
     # parsed and merged over the index: the functions the PR ADDS become seeds
-    # (`touched_symbols` rows with `via: "added"`, tier `overlay`, and the function's
-    # `end_line` at the head) and the call sites
-    # inside the PR count as hop-1 callers. `overlay: true` on the answer; 0 = the index
-    # only.
+    # (`touched_symbols` rows with `via: "added"`, tier `overlay`), the call sites
+    # inside the PR count as hop-1 callers, and the lines the diff adds are placed on the
+    # head's functions. `overlay: true` on the answer; 0 = the index only.
     pr_number: int = Field(default=0, ge=0)
+    # The mirror commit the diff's new side is at, where a line the diff adds sits in a
+    # function only when one the index also holds spans it there ('' = in none).
+    new_side_sha: str = Field(default="", max_length=64, json_schema_extra=MCP_HIDDEN)
 
 
 class CodeImpactOutput(_LessonsOut):
@@ -669,8 +671,9 @@ class CodeImpactOutput(_LessonsOut):
     # constructor seed with no edge in an index that predates constructor
     # calls through factories), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
-    # no function the index holds, such as module-level code, a class body or a
-    # file with no definition)}.
+    # no function, such as module-level code, a class body, a file with no
+    # definition, or a line the diff adds with no new side read), new_side_unread
+    # (diff shape: the new side of a changed source file was asked for and not read)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

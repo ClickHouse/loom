@@ -58,7 +58,7 @@ from server.code.app.index.review_brief import (
     whole_files,
     wiring_kind,
 )
-from server.code.app.symbol.diff import Side
+from server.code.app.symbol.diff import is_blank
 from server.code.domain.index.epistemic import CAUSE_UNMAPPED
 from server.code.domain.index.test_gate import is_test_path
 
@@ -97,6 +97,8 @@ async def build_brief(
                 "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
+                # A merged PR's reversed diff adds lines its parent holds
+                **({} if inp.open else {"new_side_sha": inp.parent_sha}),
             },
         )
     except Exception as e:  # noqa: BLE001 — every section fails open
@@ -114,11 +116,7 @@ async def build_brief(
         if not is_test_path(str(t.get("path") or ""))
     ]
     touched = every_touched[:MAX_SYMBOL_ROWS]
-    fn_paths = [
-        *(str(t.get("path") or "") for t in touched),
-        *(p for p in kinds if kinds[p] == SRC),
-    ]
-    fn_rows, fn_whole = await _function_rows(inp, repo, fn_paths, failed)
+    fn_rows = await _function_rows(inp, repo, [str(t.get("path") or "") for t in touched], failed)
     claimed_rows: list[dict[str, Any]] = []
     if impact is not None:
         sections["symbols"], claimed_rows = await _symbols_section(
@@ -128,7 +126,6 @@ async def build_brief(
             repo,
             fn_rows,
             facts=facts,
-            whole=fn_whole,
             diff=diff,
             failed=failed,
             kinds=kinds,
@@ -213,10 +210,13 @@ async def _path_kinds(
     section: `src` when a lane parser reads it for its symbols (`ingest_parse.is_lane`),
     by the language its `code_files` row records, or by its text for a file absent where
     the rows are, which the diff holds whole (one a merged PR deletes, one an open PR
-    adds); `unread` when the index holds no row of it; `errored` when its row records an
-    index error: a file over the size cap or whose chunking failed keeps the symbol rows
-    of an older commit, and a failed parse leaves none; '' for any other path. Without a
-    repository, or when the read raised (named in `failed`), by the path alone."""
+    adds); `unread` when the index holds no row of a file the ingest reads for its
+    symbols, by its path (`detect_lang`) and `_denylist`; `errored` when the row of such a
+    file, or of one in no language, records an index error: a file over the size cap or
+    whose chunking failed keeps the symbol rows of an older commit, and a failed parse
+    leaves none; '' for any other path (an image, a document, a generated file the
+    denylist refuses). Without a repository, or when the read raised (named in `failed`),
+    by the path alone."""
     from server.code.app.index.ingest_parse import detect_lang, is_lane
 
     pre = inp.path_prefixes
@@ -229,6 +229,7 @@ async def _path_kinds(
         except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
             logger.info("review_brief: file rows read failed for PR %s: %s", inp.pr_number, e)
             failed.append(failure_cause("file_rows_for_paths", e))
+    deny = _denylist(inp)
     out: dict[str, str] = {}
     for p in wanted:
         row = (rows or {}).get(p)
@@ -236,13 +237,33 @@ async def _path_kinds(
             lang = detect_lang(p, "\n".join(absent[p]).encode())
         elif rows is None:
             lang = detect_lang(p, b"")
-        elif row is None or row.get("index_error"):
-            out[p] = UNREAD if row is None else ERRORED
+        elif row is None:
+            read = not deny.reason(p) and is_lane(p, detect_lang(p, b""))
+            out[p] = UNREAD if read else ""
             continue
         else:
             lang = str(row.get("lang") or "")
-        out[p] = SRC if is_lane(lang) else ""
+            if row.get("index_error"):
+                out[p] = ERRORED if not lang or is_lane(p, lang) else ""
+                continue
+        out[p] = SRC if is_lane(p, lang) else ""
     return out
+
+
+def _denylist(inp: BriefInputs) -> Any:
+    """The files the ingest refuses in the namespace's repository, by its config's rules:
+    its ignore file and attributes are not read, and the denylist without them refuses
+    fewer files, so more read as unread. One that refuses nothing when the config is
+    unread."""
+    from server.code.app.index.denylist import Denylist, default_denylist, denylist_for
+    from server.code.domain.index.repos import repo_for_namespace
+
+    try:
+        cfg = repo_for_namespace(inp.org, inp.ns)
+        return denylist_for(cfg) if cfg is not None else default_denylist()
+    except Exception as e:  # noqa: BLE001 — refusing nothing reads every such file as unread
+        logger.info("review_brief: repository config unread for PR %s: %s", inp.pr_number, e)
+        return Denylist()
 
 
 def _paths_section(
@@ -298,17 +319,16 @@ _CLASS_KINDS = ("class", "struct")
 
 async def _function_rows(
     inp: BriefInputs, repo: Any, paths: list[str], failed: list[str]
-) -> tuple[list[dict[str, Any]], bool]:
-    """(the functions and classes the index holds in the touched paths and the PR's source
-    paths, whether that is every one of them). Read once, shared by the symbols section:
-    the functions the PR adds, the ids for the caller counts, the extents and the classes
-    the collapse reads, and the lines it maps. Not whole when the read failed or reached
-    its 60 paths or 400 rows; a read that raised is named in `failed`."""
+) -> list[dict[str, Any]]:
+    """The functions and classes the index holds in the touched paths, read once and
+    shared by the symbols section: the functions the PR adds, the ids for the caller
+    counts, the extents and the classes the collapse reads. A read that raised is named in
+    `failed`."""
     from server.code.store.index.symbols import FUNCTION_KINDS
 
     wanted = list(dict.fromkeys(p for p in paths if p))
     if repo is None or not wanted:
-        return [], repo is not None
+        return []
     try:
         rows = await repo.functions_for_paths(
             inp.org, inp.ns, wanted[:60], limit=400, kinds=(*FUNCTION_KINDS, *_CLASS_KINDS)
@@ -316,8 +336,8 @@ async def _function_rows(
     except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
         logger.info("review_brief: functions_for_paths failed for PR %s: %s", inp.pr_number, e)
         failed.append(failure_cause("functions_for_paths", e))
-        return [], False
-    return list(rows), len(wanted) <= 60 and len(rows) < 400
+        return []
+    return list(rows)
 
 
 async def _symbols_section(
@@ -328,7 +348,6 @@ async def _symbols_section(
     fn_rows: list[dict[str, Any]],
     *,
     facts: DiffFacts,
-    whole: bool,
     diff: str,
     failed: list[str],
     kinds: dict[str, str],
@@ -337,11 +356,9 @@ async def _symbols_section(
     touched, the first `MAX_SYMBOL_ROWS` of them with their callers. The wiring the PR adds
     among them is shown as counts (`_collapse`), not rows, and read for all the same. An
     open PR's diff is its head's, which the index rows are not at, so nothing folds.
-    `whole` when `fn_rows` holds every function and class of the PR's files; `kinds` is
-    `_path_kinds`. A read the
-    section rests on that raised (the function rows, the caller counts, the commits the
-    rows are at) is a cause and in `failed`, read off the `failed` it is handed; the
-    fold's own read only keeps the brief unstored."""
+    `kinds` is `_path_kinds`. A read the section rests on that raised (the function rows,
+    the caller counts, the commits the rows are at) is a cause and in `failed`, read off
+    the `failed` it is handed; the fold's own read only keeps the brief unstored."""
     rows = [_symbol_row(t) for t in touched[:MAX_SYMBOL_ROWS]]
     ids: dict[tuple[str, str], list[str]] = {}
     if rows and repo is not None:
@@ -364,20 +381,15 @@ async def _symbols_section(
         causes.append(f"{DRIFTED}:{drifted}")
     if inp.drift_failed:
         failed.append(inp.drift_failed)
-    # A changed file the index holds no row of, and a source file with no function row,
-    # read or not, nor one the overlay adds: its lines land on nothing
-    have = {str(r.get("path")) for r in [*fn_rows, *touched]}
-    ungraphed = sum(1 for p, k in kinds.items() if k == UNREAD or (k == SRC and p not in have))
+    # A changed source file the index holds no row of: its lines land on nothing
+    ungraphed = sum(1 for k in kinds.values() if k == UNREAD)
     if ungraphed:
         causes.append(f"{UNGRAPHED}:{ungraphed}")
     errored = sum(1 for k in kinds.values() if k == ERRORED)
     if errored:
         causes.append(f"{INDEX_ERROR}:{errored}")
-    says = CAUSE_UNMAPPED in causes
-    if _unmapped(diff, inp, fn_rows, touched, whole=whole, impact_says=says, kinds=kinds):
-        causes += [] if CAUSE_UNMAPPED in causes else [CAUSE_UNMAPPED]
-    elif CAUSE_UNMAPPED in causes:
-        causes.remove(CAUSE_UNMAPPED)
+    if CAUSE_UNMAPPED not in causes and _unmapped(diff, inp, kinds):
+        causes.append(CAUSE_UNMAPPED)
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
@@ -412,151 +424,30 @@ def _symbol_row(t: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _unmapped(
-    diff: str,
-    inp: BriefInputs,
-    fn_rows: list[dict[str, Any]],
-    touched: list[dict[str, Any]],
-    *,
-    whole: bool,
-    impact_says: bool,
-    kinds: dict[str, str],
-) -> bool:
-    """Whether a changed source line sits in no function and may change behaviour. The
-    lines are what impact read (a diff past `MAX_DIFF_CHARS` is a cause of the paths
-    section, and leaves impact's answer as it is): those it maps to no function
-    (`diff.unmapped_lines`, the same mapping over the same rows), every changed line of a
-    source file the call graph is not built for, and every line of a source file an open
-    PR deletes, which its diff's parse leaves out. Only a blank line is no change; with
-    `fn_rows` not `whole`, or the diff cut, nothing is. Impact's `unmapped_changes` is
-    dropped only when it touched every function this mapping touches: else it read other
-    rows or another diff."""
-    from server.code.app.symbol.diff import DEFINITION_KINDS, _parse_unified_diff_full
+def _unmapped(diff: str, inp: BriefInputs, kinds: dict[str, str]) -> bool:
+    """Whether a changed source line impact does not map sits in no function: a line that
+    is not blank (`diff.is_blank`) of a source file the call graph is not built for, any
+    change to one the diff carries no text of, and a line that is not blank of a source
+    file an open PR deletes, which impact's parse of its diff leaves out. Impact maps
+    every other source line (`unmapped_changes`)."""
+    from server.code.app.symbol.diff import _parse_unified_diff_full
     from server.code.domain.index.verdicts import is_graphed_path
-
-    if len(diff) > MAX_DIFF_CHARS:
-        return impact_says
-    _, _, changes = _parse_unified_diff_full(diff)
-    lanes = {
-        p: h for p, h in changes.items() if h and kinds.get(p) == SRC and not is_graphed_path(p)
-    }
-    deleted = (
-        {p: ls for p, ls in whole_files(diff).items() if kinds.get(p) == SRC} if inp.open else {}
-    )
-    if not (impact_says or lanes or deleted):
-        return False
-    if not whole:
-        return True
-    defs = [f for f in fn_rows if str(f.get("kind")) in DEFINITION_KINDS]
-    if impact_says and not _touched_alike(defs, changes, touched):
-        return True
-    return not _blank(changes, lanes, deleted, inp, defs, touched)
-
-
-def _touched_alike(
-    defs: list[dict[str, Any]], changes: dict[str, list[Any]], touched: list[dict[str, Any]]
-) -> bool:
-    """Whether impact's touched functions (`touched`) hold every function the diff's
-    lines touch in `defs` of the diff's files, tests and classes aside, as impact counts
-    them."""
-    from server.code.app.symbol.diff import _touched_rows_for_diff
-
-    rows, _, _ = _touched_rows_for_diff([d for d in defs if str(d["path"]) in changes], changes)
-    mine = {
-        (str(r["path"]), str(r["qualified_name"]))
-        for r in rows
-        if str(r.get("kind")) != "class" and not is_test_path(str(r["path"]))
-    }
-    return mine <= {(str(t.get("path")), str(t.get("qualified_name"))) for t in touched}
-
-
-def _blank(
-    changes: dict[str, list[Any]],
-    lanes: dict[str, list[Any]],
-    deleted: dict[str, list[str]],
-    inp: BriefInputs,
-    defs: list[dict[str, Any]],
-    touched: list[dict[str, Any]],
-) -> bool:
-    """Whether every changed source line in no function is blank: each line of a `lanes`
-    file's hunks and of a `deleted` file, and each line `unmapped_lines` names, a line it
-    removes read with the other side of its block. On an open PR's diff, a line its
-    overlay places in a function the PR adds is that function's. A hunk the diff carries
-    no text of leaves its change unread."""
-    from server.code.app.symbol.diff import unmapped_lines
 
     # ponytail: a blank line inside a multi-line string or a heredoc in no function reads
     # as no change; telling it apart needs the lexer's string spans
-    if any(t.strip() for lines in deleted.values() for t in lines):
-        return False
-    for hunks in lanes.values():
+    if inp.open:
+        deleted = whole_files(diff)
+        if any(not is_blank(t) for p, ls in deleted.items() if kinds.get(p) == SRC for t in ls):
+            return True
+    _, _, changes = _parse_unified_diff_full(diff)
+    for p, hunks in changes.items():
+        if not hunks or kinds.get(p) != SRC or is_graphed_path(p):
+            continue
         if any(not h.blocks for h in hunks):
-            return False
-        if any(t.strip() for h in hunks for b in h.blocks for t in (*b.removed, *b.added)):
-            return False
-    added = _added_extents(touched) if inp.open else {}
-    for p, missed in unmapped_lines(defs, changes, added=added).items():
-        blocks = [b for h in changes[p] for b in h.blocks]
-        texts = _missed_texts(blocks, missed, added.get(p) or [])
-        if texts is None or any(t.strip() for t in texts):
-            return False
-    return True
-
-
-def _missed_texts(
-    blocks: list[Any], missed: list[tuple[int, int, Side]], extents: list[tuple[int, int]]
-) -> list[str] | None:
-    """The text of each line `unmapped_lines` names (`missed`) in one file's blocks
-    (`diff.Block`, in line order): an added line's, an inserted run's lines, a removed
-    line's with the added lines of its block, outside the `extents` of the functions an
-    open PR adds. None when a block it names is not in the diff's text. Blocks are found
-    by bisection and each one's added lines read once, so the cost is linear in the
-    lines."""
-    from bisect import bisect_left, bisect_right
-
-    afters, news = [b.after for b in blocks], [b.new for b in blocks]
-    out: list[str] = []
-    read: set[int] = set()  # blocks whose added lines were read
-    for first, last, side in missed:
-        for n in [first] if side == "inserted" else range(first, last + 1):
-            if side == "added":
-                i = bisect_right(news, n) - 1
-                if i < 0 or n >= news[i] + len(blocks[i].added):
-                    return None
-                out.append(blocks[i].added[n - news[i]])
-                continue
-            i = bisect_left(afters, n)
-            if side == "inserted":
-                # the block that inserts after `n` and removes nothing
-                while i < len(blocks) and afters[i] == n and blocks[i].removed:
-                    i += 1
-                if i == len(blocks) or afters[i] != n:
-                    return None
-            else:
-                # the block that removes old line `n`
-                i -= 1
-                if i < 0 or n > afters[i] + len(blocks[i].removed):
-                    return None
-                out.append(blocks[i].removed[n - afters[i] - 1])
-            if i not in read:
-                read.add(i)
-                b = blocks[i]
-                out += [
-                    t
-                    for k, t in enumerate(b.added, b.new)
-                    if not any(x <= k <= y for x, y in extents)
-                ]
-    return out
-
-
-def _added_extents(touched: list[dict[str, Any]]) -> dict[str, list[tuple[int, int]]]:
-    """Per path, the head extents of the functions an open PR's overlay adds."""
-    out: dict[str, list[tuple[int, int]]] = {}
-    for t in touched:
-        if str(t.get("via") or "") == "added" and int(t.get("end_line") or 0):
-            span = (int(t.get("start_line") or 0), int(t["end_line"]))
-            out.setdefault(str(t.get("path") or ""), []).append(span)
-    return out
+            return True
+        if any(not is_blank(t) for h in hunks for b in h.blocks for t in (*b.removed, *b.added)):
+            return True
+    return False
 
 
 # A factory or a constructor whose call sites outside a registration are all in methods of
@@ -1327,6 +1218,7 @@ async def _drift(
             "--literal-pathspecs",
             "diff",
             "--name-only",
+            "-z",
             "--no-renames",
             side,
             rows_at,
@@ -1336,7 +1228,7 @@ async def _drift(
     except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
         logger.info("review_brief: drift read %s..%s failed: %s", side[:12], rows_at[:12], e)
         return (), failure_cause("git_diff", e)
-    return tuple(sorted(src & set(names.splitlines()))), ""
+    return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
 
 
 async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:

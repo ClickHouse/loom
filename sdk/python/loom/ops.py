@@ -6887,6 +6887,7 @@ class CodeImpactInput(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -6913,6 +6914,7 @@ class CodeImpactBody(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):

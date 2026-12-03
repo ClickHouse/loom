@@ -204,15 +204,54 @@ holds, whatever the tier serves, and off `rationale` when this read serves it. A
 other than `gaps` or `unsettled` says that every check it rests on ran in full. The
 values are tried in this order:
 
-| `verdict`          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gaps`             | something to act on; `verdict_causes` names each: `uncovered_symbol` (the coverage claim of a touched function or setting says `uncovered`), `symbol_with_regressions` (a fix PR or revert names a touched function), `randomized_setting` (CI randomizes a touched setting), `rationale_check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `unsettled`        | what the brief is of was not read in full: `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (the diff past the 200,000 characters impact reads), `paths:not_read:<n>` (source paths past the 50 files impact reads), `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`, `no_match`; `symbols:code.impact:<error>` when it raised), `symbols:<op>:<error>` for another read the section rests on that raised (`file_rows_for_paths`, `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`), `symbols:unmapped_changes` for a changed source line in no function that is not blank (below), `symbols:drifted:<n>` for changed source files that differ between the diff's old side and the commit the index rows are at, `symbols:ungraphed:<n>` for changed files the index holds no file row of and changed source files it holds no function or class of, `symbols:index_error:<n>` for changed files whose file row records an index error (a file over the size cap, a failed chunking or parse), whose symbol rows are an older commit's or none, `symbols:not_read:<n>` for touched functions past the first 30, `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`, `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial` for one that did not read every changed file or whose parse ran past its limits, `brief:v<n>` for a brief stored at an older payload version |
-| `no_source_change` | every changed path is a test, a document, configuration or outside the index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go, CMake, a Kubernetes manifest and the rest) is source                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `unsettled`        | a check did not run in full or did not decide: a read that raised (`tests:coverage_claim:TimeoutError`, named in the section's `failed` too), a cap or a request an op refuses (`tests:not_claimed:<n>`, `history:not_read:<n>`, `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`, `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open (`settings:declaration_unread:<n>`, `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`, `rationale:unread`, or a section verdict such as `tests:partly_covered`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `nothing_to_check` | the PR's source changes are blank lines in no function (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only in a language the call graph is not built for: `symbols:no_indexed_paths`) is `unsettled`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `covered_no_gaps`  | every claim says `covered_by`, the regression record is clean or file-level, every setting is known and the rationale `clear` or `none`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `""`               | no brief was found (`source` is `missing`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+- `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
+  coverage claim of a touched function or setting says `uncovered`),
+  `symbol_with_regressions` (a fix PR or revert names a touched function),
+  `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
+- `unsettled`, when what the brief is of was not read in full:
+  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (the diff past the 200,000
+    characters impact reads), `paths:not_read:<n>` (source paths past the 50 files
+    impact reads);
+  - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
+    `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
+    for another read the section rests on that raised (`file_rows_for_paths`,
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`);
+  - `symbols:unmapped_changes` for a changed source line in no function that is not
+    blank, and `symbols:new_side_unread` for a changed source file whose new side impact
+    could not read to place the lines the diff adds (below);
+  - `symbols:drifted:<n>` for changed source files that differ between the diff's old
+    side and the commit the index rows are at;
+  - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
+    the ingest reads for its symbols and does not refuse;
+  - `symbols:index_error:<n>` for changed source files, or files in no language, whose
+    file row records an index error (a file over the size cap, a failed chunking or
+    parse), whose symbol rows are an older commit's or none;
+  - `symbols:not_read:<n>` for touched functions past the first 30;
+  - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
+    `overlay:partial` for one that did not read every changed file or whose parse ran
+    past its limits;
+  - `brief:v<n>` for a brief stored at an older payload version.
+- `no_source_change`: every changed path is a test, a document, configuration, a file
+  the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
+  index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
+  CMake, a Kubernetes manifest and the rest) is source.
+- `unsettled`, when a check did not run in full or did not decide: a read that raised
+  (`tests:coverage_claim:TimeoutError`, named in the section's `failed` too), a cap or a
+  request an op refuses (`tests:not_claimed:<n>`, `history:not_read:<n>`,
+  `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`,
+  `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read
+  (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
+  (`settings:declaration_unread:<n>`, `settings:history_unread:<n>`,
+  `settings:randomizer_unread:<n>`), `rationale:unknown`, `rationale:unread`, or a
+  section verdict such as `tests:partly_covered`.
+- `nothing_to_check`: the PR's source changes are blank lines in no function
+  (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
+  in a language the call graph is not built for: `symbols:no_indexed_paths`) is
+  `unsettled`.
+- `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
+  file-level, every setting is known and the rationale `clear` or `none`.
+- `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
 settings, regression records for the first six functions, facts for the first eight
@@ -225,8 +264,9 @@ is never stored, so a read that does not serve it (the trivial tier, or `section
 without it) answers `gaps`, `unsettled` with `rationale:unread`, or `no_source_change`.
 A brief one of whose reads raised is served and not stored, and the next read builds it
 again (the test home is advice: a read of it that raised or was refused decides no
-verdict, though one that raised still keeps the brief unstored); so is an open PR's brief built without its diff, or from an overlay that was off
-or did not read every changed file. A stored brief is served as it was built: one of an
+verdict, though one that raised still keeps the brief unstored); so is an open PR's
+brief built without its diff, or from an overlay that was off or did not read every
+changed file. A stored brief is served as it was built: one of an
 older payload version (`v` in the payload) records no cap or failed read, so its verdict
 is `gaps` or `unsettled`.
 
@@ -245,21 +285,30 @@ A source file is one a lane parser reads for its symbols, by the language its fi
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
 template and an extensionless script are source. A file the diff adds or deletes whole
 and the rows do not hold (one an open PR adds, one a merged PR deletes) is read by its
-text in the diff. In a language the call graph is not built for (TypeScript, Go, CMake),
-every changed line is a line in no function, and so is every line of a source file an
-open PR deletes. A changed source line in no function, read with the other side of its
-block (the lines the diff removes and adds there), is `unmapped_changes` unless it is
-blank. A comment is not: the compiler reads some (a Go build constraint, a cgo preamble,
-a TypeScript reference), and a prototype or a call in a class body can change what the
-class holds. A block that replaces a function's first or last line is in the function by
-that old line alone, so the lines it adds above the line that names the function, or
-below its closing line, are lines in no function too (a registration above a changed
-signature). Every such line stays `unmapped_changes` when the functions of the PR's
-files were not read whole, or the diff was cut, and impact's own `unmapped_changes`
-stands unless impact touched every function the brief's mapping touches. The rule reads
-one line at a time, so a blank line inside a multi-line string or a heredoc reads as
-one. The functions an open PR adds come from its overlay (`via: added`, with their
-extent at the head): a line in that extent is the added function's.
+text in the diff. A changed file the index holds no row of is read by its path and the
+repository's denylist: the ingest refused it, or reads no symbols of it, unless a lane
+parser reads a file of that path.
+
+Impact places each changed line on its own side of the diff. A line the diff removes is
+in the innermost function of the index rows at the old side that spans it. A line it
+adds is in a function only where the diff's new side holds one that spans it: an open
+PR's head, from its overlay's parse, where a function the PR adds holds its own lines;
+or the parent of a merged PR, whose reversed diff adds the lines the PR removed, parsed
+from the mirror as the ingest parses it. There a function the merge commit's rows do not
+hold is code the PR deleted, and it holds none of them. A changed source file whose new
+side impact could not read (the overlay did not parse it, the mirror lacks it, it is
+past the ingest's size cap or its parse degraded) is `new_side_unread`, and every line
+the diff adds there is in no function. In a language the call graph is not built for
+(TypeScript, Go, CMake), every changed line is a line in no function, and so is every
+line of a source file an open PR deletes.
+
+A changed source line in no function, outside every function or in a class body, is
+`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A
+comment is not: the compiler reads some (a Go build constraint, a cgo preamble, a
+TypeScript reference), and a prototype or a call in a class body can change what the
+class holds. A registration above a changed signature, or a member below a function's
+closing line, is in no function at the side that holds it. The rule reads one line at a
+time, so a blank line inside a multi-line string or a heredoc reads as one.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records
@@ -272,10 +321,11 @@ in a block that deletes none, so wiring the PR changes keeps its row, and its ca
 were counted for it alone (one definition of its name in the file). A function only the
 compiler tier holds (a file the parser does not read, a function a macro expands to)
 has no parser extent, so it keeps its row. Call sites are counted in both tiers,
-under each tier's id of the definition, and a site both record counts once. Then a registration function of at most eight lines is collapsed
-when it has at most one call site and that one is a registration (a registry method such
-as `registerFunction` is called by every registration; a `registerStorageFoo` whose
-creator lambda checks the engine's arguments keeps its row). A one-line definition, a
+under each tier's id of the definition, and a site both record counts once. Then a
+registration function of at most eight lines is collapsed when it has at most one call
+site and that one is a registration (a registry method such as `registerFunction` is
+called by every registration; a `registerStorageFoo` whose creator lambda checks the
+engine's arguments keeps its row). A one-line definition, a
 factory or a constructor is collapsed only as a member of a class the PR adds in the same
 file (one the PR inserts into an existing class changes that class, so it keeps its
 row): a one-line definition when no call site is outside a registration; a factory or a

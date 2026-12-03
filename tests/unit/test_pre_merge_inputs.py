@@ -398,6 +398,7 @@ OVERLAY = po.PrOverlay(
         # a site the index already carries: counted once, the index's tier winning
         po.OverlayEdge("calls", "sX", "sOld", "DB::X::x", "DB::A::old", "src/X.cpp", 5, 1.0),
     ],
+    parsed=["src/A.cpp"],
 )
 
 
@@ -442,7 +443,6 @@ async def test_impact_with_pr_number_seeds_added_functions_and_counts_pr_call_si
         "start_line": 50,
         "tier": "overlay",
         "via": "added",
-        "end_line": 60,
     }
     # hop 1: X::x from the index (once), and the PR's own site old() -> fresh()
     names = sorted((r["qualified_name"], r["tier"], r["hop"]) for r in data["impacted_symbols"])
@@ -492,17 +492,25 @@ async def test_impact_added_function_alone_is_a_seed_the_index_lacks(intel) -> N
     assert out.overlay and out.overlay_added == 1
 
 
-async def test_impact_maps_a_run_the_pr_inserts_to_the_function_its_overlay_adds(intel) -> None:
+async def test_impact_places_a_run_the_pr_inserts_on_the_functions_its_overlay_parsed(
+    intel,
+) -> None:
     """`fresh` is new at the PR's head, lines 50-60, below every function of the base: the
     run the diff inserts there is `fresh`'s, no change in no function. A run outside the
-    extent stays `unmapped_changes`."""
+    extent stays `unmapped_changes`, and so does every run of a file the overlay did not
+    parse, whose new side is named unread."""
     from server.code.api.models_symbol import CodeImpactInput
 
     head = "diff --git a/src/A.cpp b/src/A.cpp\n--- a/src/A.cpp\n+++ b/src/A.cpp\n"
     body = "".join(f"+  line{i};\n" for i in range(11))
-    for hunk, unmapped in (
-        (f"@@ -45,0 +50,11 @@\n{body}", False),
-        (f"@@ -45,0 +50,11 @@\n{body}@@ -60,0 +72 @@\n+int counter = 0;\n", True),
+    for hunk, parsed, causes in (
+        (f"@@ -45,0 +50,11 @@\n{body}", ["src/A.cpp"], []),
+        (
+            f"@@ -45,0 +50,11 @@\n{body}@@ -60,0 +72 @@\n+int counter = 0;\n",
+            ["src/A.cpp"],
+            ["unmapped_changes"],
+        ),
+        (f"@@ -45,0 +50,11 @@\n{body}", [], ["new_side_unread", "unmapped_changes"]),
     ):
         ov = po.PrOverlay(
             pr_number=77,
@@ -513,13 +521,14 @@ async def test_impact_maps_a_run_the_pr_inserts_to_the_function_its_overlay_adds
             hunks={"src/A.cpp": [(50, 60)]},
             symbols=[FRESH],
             edges=[],
+            parsed=parsed,
         )
         with patch.object(intel, "CodeRepo", return_value=_Repo()), _patch_overlay(intel, ov):
             out = await intel.handle_code_impact(
                 CodeImpactInput(org=ORG, namespace=NS, pr_number=77)
             )
         assert [t.get("via") for t in out.touched_symbols] == ["added"]
-        assert ("unmapped_changes" in out.causes) is unmapped, hunk
+        assert [c for c in out.causes if c in ("new_side_unread", "unmapped_changes")] == causes
 
 
 async def test_impact_without_pr_number_is_byte_for_byte_what_it_was(intel) -> None:
@@ -815,7 +824,6 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
             None,
             [],
             facts=rb.DiffFacts(),
-            whole=False,
             diff="",
             failed=[],
             kinds={},

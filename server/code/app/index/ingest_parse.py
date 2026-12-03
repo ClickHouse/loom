@@ -48,13 +48,7 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
     lang = detect_lang(path, source)
     if not lang or (lang == REFERENCE_LANG and len(source) > REFERENCE_MAX_BYTES):
         return None, ""  # no language, or a multi-megabyte answer set: not indexed at all
-    parser = _PARSERS.get(lang)
-    if lang == SQL_LANG and _statement_records_on():
-        parser = parse_sql  # One `statement` symbol per record
-    if lang == "shell" and is_bats_path(path):
-        parser = _parse_bats  # `@test` blocks as function symbols
-    if lang == "config" and _host_islands_on() and host_kind(path):
-        parser = _parse_host  # Jobs / targets / stages, invoked scripts
+    parser = _parser_for(path, lang)
     if parser is not None:
         try:
             pf = parser(path, source)
@@ -354,10 +348,22 @@ def _code_sql_units(pf: ParsedFile) -> Any:
     return java_sql_units(pf)
 
 
-def is_lane(lang: str) -> bool:
-    """Whether a lane parser reads a file of `lang` (`detect_lang`) for its symbols; a
-    document is not one. What the review brief counts as source."""
-    return lang in _PARSERS and lang != "doc"
+def _parser_for(path: str, lang: str) -> Any:
+    """The parser `parse_for_ingest` reads the file at `path` of `lang` with, None for
+    none."""
+    if lang == SQL_LANG and _statement_records_on():
+        return parse_sql  # One `statement` symbol per record
+    if lang == "shell" and is_bats_path(path):
+        return _parse_bats  # `@test` blocks as function symbols
+    if lang == "config" and _host_islands_on() and host_kind(path):
+        return _parse_host  # Jobs / targets / stages, invoked scripts
+    return _PARSERS.get(lang)
+
+
+def is_lane(path: str, lang: str) -> bool:
+    """Whether `parse_for_ingest` reads the file at `path` of `lang` (`detect_lang`) for
+    its symbols; a document is not one. What the review brief counts as source."""
+    return lang != "doc" and _parser_for(path, lang) is not None
 
 
 def _lane_language(lang: str, path: str, source: bytes) -> str:

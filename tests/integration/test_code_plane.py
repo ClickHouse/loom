@@ -1774,19 +1774,24 @@ def _unified_diff(path: str, before: str, after: str) -> str:
 @pytest.mark.parametrize("changes_outside", [True, False])
 @pytest.mark.parametrize("tested", [True, False])
 async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_verdict(
-    code_env, monkeypatch, tested, changes_outside
+    code_env, monkeypatch, tmp_path, tested, changes_outside
 ) -> None:
     """The brief lists the functions the PR changed at the merge commit, not the ones its
-    base's line numbers land on there. The include, the comments the PR moves and the
-    member it adds are lines in no function, where only a blank line is no change, so with
-    them the brief cannot settle. On a base that already holds them, its verdict is the
-    claims': `covered_no_gaps` with the PR's test, which names the function's SQL name,
-    and `gaps` without it."""
+    base's line numbers land on there, and places a line the reversed diff adds on the
+    functions of the merge's parent in the mirror. The include, the comments the PR moves
+    and the member it adds are lines in no function, where only a blank line is no change,
+    so with them the brief cannot settle. On a base that already holds them, its verdict
+    is the claims': `covered_no_gaps` with the PR's test, which names the function's SQL
+    name, and `gaps` without it."""
+    import subprocess
+
     from server.code.api.models_review import CodeReviewBriefInput
     from server.code.app import coverage, memory_links
+    from server.code.app.index import mirrors
     from server.code.app.index import review_brief as rb
     from server.code.app.index.review_brief_build import brief_row, build_brief
     from server.code.app.review_brief import call_code_op, handle_code_review_brief
+    from server.code.domain.index import repos
     from server.embedding.fake import fake_model_name
     from server.settings import settings
 
@@ -1810,6 +1815,41 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         base = base.replace(head_text, base_text)
     files = {src: _SETTING_FN, control: _CONTROL_TEST}
     diff = _unified_diff(src, base, _SETTING_FN)
+    # the namespace's mirror: the merge's parent holds the base, the merge the PR's file
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t"}
+    env |= {"GIT_COMMITTER_EMAIL": "t@t", "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, env=env, check=True, capture_output=True, text=True
+        ).stdout
+
+    git("init", "-q", "-b", "master")
+    (tmp_path / src).parent.mkdir(parents=True)
+    for text in (base, _SETTING_FN):
+        (tmp_path / src).write_text(text)
+        git("add", src)
+        git("commit", "-qm", "c")
+    parent = git("rev-parse", "HEAD~1").strip()
+    cfg = repos.RepoConfig(
+        org=org,
+        namespace=ns,
+        repo="o/r",
+        git_dir=str(tmp_path / ".git"),
+        git_remote="",
+        git_branch="master",
+        path_prefixes=(),
+        github_token="",
+    )
+    configured = repos.repo_for_namespace
+
+    async def history_dir(c, **kw):
+        return c.git_dir, ""
+
+    monkeypatch.setattr(
+        repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (org, ns) else configured(o, n)
+    )
+    monkeypatch.setattr(mirrors, "history_dir", history_dir)
     if tested:
         files[test] = _ROW_POLICY_TEST
         diff += _unified_diff(test, "", _ROW_POLICY_TEST)
@@ -1824,6 +1864,7 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         title="Reject getMergeTreeSetting under a row policy",
         changed_paths=list(facts.paths),
         diff=diff,
+        parent_sha=parent,
         indexed_commit=merge,
     )
     payload = await build_brief(inp, call=call_code_op, repo=repo)

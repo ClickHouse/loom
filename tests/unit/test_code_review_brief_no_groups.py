@@ -18,7 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 
 # pinned canonical digest of the brief below
-PAYLOAD_DIGEST = "c80fdb2d69565b7a06d2bed73d0fbb920bbf810d25b5158b00cb100af660f100"
+PAYLOAD_DIGEST = "53da828e9bdb0dbd916e1b39bd89a30b48f266401e0d9f2f804575bb4b83113d"
 ORG, NS = "clickhouse", "code-clickhouse"
 SHA = "1e93c0a25f177d3a971668e058745a6e8bfe3e2c"
 PARENT = "b41b780feecc85780bebca041acda03358719a79"
@@ -336,8 +336,8 @@ async def test_the_brief_is_built_without_groups_reviewers_or_the_tangled_bit() 
         "deleted_lines_blamed",
     }
     assert payload["sections"]["symbols"]["status"] == rb.SERVED
-    # Settings.cpp and MergeTreeData.h: changed source files the fixture's index has no row of
-    assert payload["sections"]["symbols"]["causes"] == ["ungraphed:2"]
+    # every changed file has a file row; impact maps the lines
+    assert payload["sections"]["symbols"]["causes"] == []
     # neither the hunk-group edge read nor the unit-risk read runs
     assert "unit_risk_rows" not in [c[0] for c in repo.calls]
     # byte for byte the pinned payload

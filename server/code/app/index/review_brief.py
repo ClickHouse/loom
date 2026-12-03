@@ -65,8 +65,9 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
+from server.code.app.symbol.diff import class_member
 from server.code.domain.anchor import bare_name, mentions
-from server.code.domain.index.epistemic import CAUSE_UNMAPPED
+from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
 from server.memory.domain import code_change
 
@@ -610,9 +611,9 @@ NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
 # differ between the commit the diff's old side is and the one the index rows are at
-# (`drifted:<n>`), changed files the index holds no row of and source files it holds no
-# function or class of (`ungraphed:<n>`), and changed files whose row records an index
-# error, whose symbol rows are an older commit's or none (`index_error:<n>`)
+# (`drifted:<n>`), changed source files the index holds no row of (`ungraphed:<n>`), and
+# changed files whose row records an index error, whose symbol rows are an older
+# commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
@@ -643,8 +644,9 @@ def brief_verdict(
       (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
       could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
       or was cut (`symbols:not_read:<n>`), a changed source line in no function it
-      holds (`symbols:unmapped_changes`), a changed source file whose lines are mapped
-      onto rows of another commit (`symbols:drifted:<n>`) or that has no row
+      holds (`symbols:unmapped_changes`), a changed source file whose new side was not
+      read to place the lines the diff adds (`symbols:new_side_unread`), whose lines are
+      mapped onto rows of another commit (`symbols:drifted:<n>`) or that has no row
       (`symbols:ungraphed:<n>`), a changed file whose row records an index error
       (`symbols:index_error:<n>`), an open PR's overlay that was off
       (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
@@ -681,13 +683,14 @@ def brief_verdict(
     if v["symbols"] in _UNREAD_SYMBOLS:
         unread.append(f"symbols:{v['symbols']}")
     # a read that raised, a cap, lines mapped to no function (outside every definition, in
-    # a class body or in a source file with none) or onto rows of another commit or none
+    # a class body or in a source file with none, or added on a side nobody read) or onto
+    # rows of another commit or none
     failed = set(symbols.get("failed") or [])
     unread += [
         f"symbols:{c}"
         for c in symbols.get("causes") or []
         if c.startswith((NOT_READ, DRIFTED, UNGRAPHED, INDEX_ERROR))
-        or c == CAUSE_UNMAPPED
+        or c in (CAUSE_UNMAPPED, CAUSE_NEW_SIDE_UNREAD)
         or c in failed
     ]
     if overlay_note:
@@ -786,15 +789,6 @@ def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
         elif path and (m := _HUNK_HEADER.match(line)):
             left = int(m.group(4 if added else 2) or 1)
     return out
-
-
-def class_member(qualified_name: str) -> tuple[str, str]:
-    """(class, member) of a qualified name: its last two `::` parts, a parameter list
-    dropped; the class is '' for a name with one part. The compiler tier scopes a
-    file-local class under `$anonymous_namespace_<path>`, the parser does not, and both
-    agree on these two."""
-    parts = qualified_name.split("(", 1)[0].strip().split("::")
-    return (parts[-2] if len(parts) > 1 else "", parts[-1])
 
 
 def paths_verdict(rows: list[dict[str, Any]]) -> str:
@@ -1095,25 +1089,25 @@ def serve(
 __all__ = [
     "BRIEF_VERDICTS",
     "DEFAULT_TIER",
+    "DRIFTED",
     "EMPTY",
     "FAILED",
     "IMPACT_SEED_FILES",
-    "PATHS_ROWS",
+    "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",
     "NOT_CLAIMED",
     "NOT_READ",
-    "DRIFTED",
-    "INDEX_ERROR",
-    "UNDECIDED",
-    "UNGRAPHED",
     "OPTIONAL_SECTIONS",
+    "PATHS_ROWS",
     "RATIONALE",
     "RESTRICTED",
     "SECTION_ORDER",
     "SERVED",
     "SERVED_ORDER",
     "TIERS",
+    "UNDECIDED",
+    "UNGRAPHED",
     "WIRING_KINDS",
     "BriefInputs",
     "DiffFacts",
@@ -1130,7 +1124,6 @@ __all__ = [
     "has_check",
     "names_in",
     "parse_diff",
-    "whole_files",
     "rationale_section",
     "refused",
     "reversed_diff",
@@ -1138,5 +1131,6 @@ __all__ = [
     "serve",
     "source_stems",
     "tier_sections",
+    "whole_files",
     "wiring_kind",
 ]

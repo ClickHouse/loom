@@ -11029,6 +11029,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub new_side_sha: Option<String>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -11059,6 +11065,7 @@ impl CodeImpactInput {
             per_hop_limit: None,
             offset: None,
             pr_number: None,
+            new_side_sha: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -11149,6 +11156,10 @@ impl CodeImpactInput {
     }
     pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
         self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn new_side_sha(mut self, new_side_sha: impl Into<String>) -> Self {
+        self.new_side_sha = Some(new_side_sha.into());
         self
     }
     pub async fn send(
