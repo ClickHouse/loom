@@ -383,7 +383,7 @@ def test_the_jvm_batch_carries_version_two():
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"))
-    delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=2, producer="scip-jvm")
+    delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=2)
     assert delta["delta_version"] == 2
 
 

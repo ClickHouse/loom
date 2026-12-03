@@ -1539,7 +1539,6 @@ def convert(
     exclude_generated: bool = False,
     path_prefix: str = "",
     delta_version: int = 1,
-    producer: str = "",
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
