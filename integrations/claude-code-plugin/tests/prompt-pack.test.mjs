@@ -329,14 +329,14 @@ test("a picked answer is sent only when its first result is a place", () => {
     kind: "function",
   };
   const query = "solve_all drops a solution";
-  // The server's confidence is in its first pick: the results below it are not sent in its place.
+  // A picked answer's first result decides: the results below it are not sent in its place.
   assert.deepEqual(places({ results: [{ ...first, kind: "class_skeleton" }, second] }, { query, picked: true }), []);
   assert.deepEqual(places({ results: [{ ...first, kind: "class_skeleton" }, second] }, { query }), [second]);
   assert.deepEqual(places({ results: [second, { ...first, kind: "class_skeleton" }] }, { query, picked: true }), [
     second,
   ]);
   assert.deepEqual(places({ results: [] }, { query, picked: true }), []);
-  // The pick was measured on its first results: what is dropped among them is not replaced from below.
+  // A picked answer is its first results: what is dropped among them is not replaced from below.
   const third = { path: "pkg/solvers/other.py", start_line: 1, end_line: 9, symbol: "later", kind: "function" };
   const ranked = [second, { ...first, kind: "class_skeleton" }, third];
   assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [second]);
@@ -929,11 +929,11 @@ test("a picked answer is sent by the model's word: high and medium its first thr
     assert.deepEqual(block.pointers, results.slice(0, 3), word);
     assert.match(block.text, /src\/upload3\.py:10-14 send3$/, word);
   }
-  // the model doubts its own first pick: nothing is sent, the ranking it replaced included
+  // the model says probably none of its picks is the place: nothing is sent, the ranking it replaced included
   assert.deepEqual(sent(answer("low")), { pointers: [], text: "" });
   // no word (no pick model, a skipped, cut or failed call): the answer as served, under the plain rules
   for (const word of ["", undefined]) assert.deepEqual(sent(answer(word)).pointers, results, String(word));
-  // The word is of the first pick: when that is no place, the picks below it are not sent for it.
+  // One rule for both words: when the first pick is no place, the picks below it are not sent for it.
   const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
   for (const word of ["high", "medium"]) assert.deepEqual(sent(answer(word, misplaced)).pointers, [], word);
   assert.deepEqual(sent(answer("", misplaced)).pointers, results.slice(1));

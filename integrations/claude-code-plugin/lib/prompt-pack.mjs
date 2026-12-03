@@ -307,7 +307,8 @@ export function searchBody(repo, prompt, { topK = 3, token } = {}) {
 // The listwise pick: the server's pick model chooses the pointers among its ranked
 // results and says how sure it is (`pick_confidence`).
 export const PICK = "builtin:pick";
-// The most pointers a picked answer sends: the gate's precision was measured on three.
+// The most pointers a picked answer sends, whatever `topK` asks for: the model orders its
+// picks most likely first, and a session reads every pointer again on each later request.
 export const PICK_CAP = 3;
 // The server's reading of a bug report, the only query it runs the pick for: twelve
 // words or more, or a word that starts like one of these
@@ -580,10 +581,12 @@ export const LONG_RANGE_LINES = 200;
  * `query` is the text the search was asked with (it says whether tests or
  * documentation were asked for) and `text` the prompt (it says what is named:
  * a mention anywhere in it counts, also in a sentence that tells the agent
- * what not to edit and in a pasted traceback). For a `picked` answer (the
- * pick model said `high` or `medium` of it) the model's word is of its first
- * result, and the pick was measured on its first `cap`: when the first is no
- * place nothing is sent, and no result below them is.
+ * what not to edit and in a pasted traceback). A `picked` answer (the pick
+ * model said `high` or `medium` of it) is its first `cap` results, and its
+ * first result decides: when that is no place nothing is sent, and no result
+ * below the first `cap` is. `high` is the model's word about that first
+ * result. `medium` says only that one of the picks probably is the place: it
+ * is held to the same rule by choice, one rule for both words.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
@@ -659,14 +662,15 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * is named by the whole prompt, not only by the request the search was asked
  * with.
  *
- * The pick model's word about its first pick (`pick_confidence`) says how the
- * answer is read. `high` or `medium`: the model chose the results, and at
- * most `PICK_CAP` are sent under the picked rules of `places`. `low`: the
- * model doubts its own first pick, and none is sent. No word: the answer as
- * served, under the plain rules. That is an answer no pick was asked for, a
- * deployment with no pick model, a call the server skipped, cut at the
- * request's deadline or lost, and a page whose first unit is not the pick's
- * first (the server clears the word there and keeps the picked order).
+ * The pick model's word (`pick_confidence`) says how the answer is read.
+ * `high` (it is confident of its first pick) or `medium` (one of its picks
+ * probably is the place): the model chose the results, and at most `PICK_CAP`
+ * are sent under the picked rules of `places`. `low` (probably none of its
+ * picks is the place): none is sent. No word: the answer as served, under
+ * the plain rules. That is an answer no pick was asked for, a deployment
+ * with no pick model, a call the server skipped, cut at the request's
+ * deadline or lost, and a page whose first unit is not the pick's first (the
+ * server clears the word there and keeps the picked order).
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const word = res?.pick_confidence;

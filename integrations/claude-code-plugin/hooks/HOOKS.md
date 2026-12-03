@@ -875,8 +875,8 @@ in.
   that method; with none inside it, it is sent as its first line, the
   definition's signature, with its length
   (`path:643 Permutation (372 lines)`). For a
-  picked answer (**The listwise pick**, below) the model's word is of its
-  first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
+  picked answer (**The listwise pick**, below) the first result decides:
+  when it is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
   a fix is made, and no field of the answer tells the two apart. The place
   test reads a unit's path and kind and does not tell them apart either: an
@@ -917,7 +917,9 @@ in.
   definitions it would change first, with one word for how sure it is
   (`pick_confidence`). The hook reads that word, under the conditions above.
   `high` (the first pick is a definition the fix changes) or `medium` (one of
-  the picks probably is): at most 3 of those pointers are sent. `low`
+  the picks probably is): at most 3 of those pointers are sent, and none
+  when the first is no place to edit. `medium` does not say that much of its
+  first pick; both words are held to the one rule by choice. `low`
   (probably none is): none is sent, the ranking the pick replaced included.
   No word: the answer is sent as any other request's. A server with no pick
   model says none and answers with its ranking in the search's own time; so
@@ -925,7 +927,8 @@ in.
   request's deadline. A page whose first unit is not the pick's first
   carries no word either, and keeps the picked order.
   The search carries what is left of the prompt's bound, less 300 ms, as its
-  `deadline_ms` (200 ms at least): the server skips a pick it has too little
+  `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
+  takes): the server skips a pick it has too little
   time left to start, cuts one still running shortly before the deadline,
   and answers with its ranking either way. Such a request's bound is
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms) on every server, with or
@@ -936,11 +939,16 @@ in.
   pick: the server's pick model is the one switch. A request of twelve words
   or more that reports no failure asks for the pick too, and gets no
   pointers where the model says `low` of it.
-  The pick was measured on bug reports of public repositories a model may
-  know: about three quarters of the pick's gain was on reports where the
-  model could name the changed function with no index, so the gain on
-  private code is unconfirmed. The predicted effect on a session's total
-  cost is small, about 1% on the measured tasks.
+  The pick was measured on bug reports of public repositories. There the
+  model said `high` or `medium` of about nine reports in ten, and the first
+  of its picks that is a place to edit was in a file the fix changed for
+  about four in five of those: more than nine in ten on `high`, about two in
+  three on `medium`. On `low` it was about one in three, and for the ranking
+  with no pick about half. The replies were scored with no deadline, so a
+  pick the server skips or cuts is not in these figures. A model may know
+  those repositories: about three quarters of the pick's gain was on reports
+  where the model could name the changed function with no index, so the gain
+  on private code is unconfirmed.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;

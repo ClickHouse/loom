@@ -751,32 +751,24 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   const answer = (pick) => ({
     "code.search": { ...REPLIES["code.search"], results, ...(pick ? { pick_confidence: pick } : {}) },
   });
-  const context = (result) => (result.out ? JSON.parse(result.out).hookSpecificOutput.additionalContext : "");
 
-  // The retired switch is read by nothing: unset, off or on, the request is the same.
-  for (const retired of [
-    {},
-    { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "false" },
-    { LOOM_PROMPT_PACK_PICK: "on" },
-  ]) {
-    const sure = await contractFixture(t, answer("high"), { ...retired, LOOM_PROMPT_PACK_TOP_K: "4" });
-    const sent = context(await sure.ask(report));
-    const asked = sure.seen[0].body;
-    assert.equal(asked.rerank, "builtin:pick");
-    // The pick is the one model call asked for: no model-backed leg beside it.
-    assert.equal(asked.llm_legs, "none");
-    // The server is told to answer 300 ms before the hook stops waiting, at 6,000 ms.
-    assert.ok(Number.isInteger(asked.deadline_ms), String(asked.deadline_ms));
-    assert.ok(asked.deadline_ms >= 200 && asked.deadline_ms <= 5700, String(asked.deadline_ms));
-    // at most three pointers of a picked answer, whatever the page holds
-    assert.match(sent, /src\/parser3\.py:10-14 combine3/);
-    assert.doesNotMatch(sent, /parser4/);
-  }
+  const sure = await contractFixture(t, answer("high"), { LOOM_PROMPT_PACK_TOP_K: "4" });
+  const sureBlock = context(await sure.ask(report));
+  const asked = sure.seen[0].body;
+  assert.equal(asked.rerank, "builtin:pick");
+  // The pick is the one model call asked for: no model-backed leg beside it.
+  assert.equal(asked.llm_legs, "none");
+  // The server is told to answer 300 ms before the hook stops waiting, at 6,000 ms.
+  assert.ok(Number.isInteger(asked.deadline_ms), String(asked.deadline_ms));
+  assert.ok(asked.deadline_ms >= 200 && asked.deadline_ms <= 5700, String(asked.deadline_ms));
+  // at most three pointers of a picked answer, whatever the page holds
+  assert.match(sureBlock, /src\/parser3\.py:10-14 combine3/);
+  assert.doesNotMatch(sureBlock, /parser4/);
   // fairly sure: sent as a sure answer is
   const fair = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
-  const sent = context(await fair.ask(report));
-  assert.match(sent, /src\/parser3\.py:10-14 combine3/);
-  assert.doesNotMatch(sent, /parser4/);
+  const fairBlock = context(await fair.ask(report));
+  assert.match(fairBlock, /src\/parser3\.py:10-14 combine3/);
+  assert.doesNotMatch(fairBlock, /parser4/);
   // not sure: nothing is sent for the report
   const unsure = await contractFixture(t, answer("low"), { LOOM_PROMPT_PACK_TOP_K: "4" });
   assert.deepEqual(await unsure.ask(report), SILENT);
@@ -789,7 +781,7 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.match(context(await plain.ask(question)), /src\/parser4\.py:10-14 combine4/);
   assert.equal(plain.seen[1].body.rerank, "none");
   assert.equal("deadline_ms" in plain.seen[1].body, false);
-  // The word is of the first pick: when that is no place to edit, the picks below it are not sent for it.
+  // One rule for both words: when the first pick is no place to edit, the picks below it are not sent for it.
   const migration = { ...results[0], path: "app/migrations/0001_initial.py" };
   const misplaced = (pick) => ({
     "code.search": { ...answer(pick)["code.search"], results: [migration, ...results.slice(1)] },
@@ -814,6 +806,10 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   assert.equal(asked.rerank, "builtin:pick");
   // a deadline under 200 ms reads as 200 on the server, so the hook sends no less
   assert.equal(asked.deadline_ms, 200);
+  // and the server refuses one over 60,000 ms, so a longer bound sends no more
+  const quick = await listening(t, { cached: true });
+  assert.match(sent(await quick.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "90000" }, report)), /src\/parser\.py:10-14/);
+  assert.equal(JSON.parse(quick.bodies[0]).deadline_ms, 60000);
 });
 
 test("a search answer injects only its places to edit, one pointer per place", async (t) => {

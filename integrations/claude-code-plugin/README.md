@@ -464,9 +464,12 @@ host writes itself when a background command ends (it opens with
 - **`on` searches whatever index Loom matched to the checkout**: the
   checkout's own, else the `upstream` remote's, another remote's,
   a fork's parent's or the one `code_repo` names.
-- **The search starts no model call but the query's embedding.** The request
-  names `rerank: "none"` and `llm_legs: "none"`, so a deployment whose
+- **The search starts no model call but the query's embedding and, for a bug
+  report, the pick.** The request names `llm_legs: "none"` and, for a prompt
+  that does not read as a bug report, `rerank: "none"`, so a deployment whose
   defaults name a reranker or a model-backed leg runs neither for a prompt.
+  The pick, for a bug report on a server that names a pick model, is the one
+  other model call (below).
   The hook has only the prompt's text to search with, and no rule it can
   apply tells a list that names the code a task changes from one that does
   not: the pointers are candidates.
@@ -489,10 +492,12 @@ host writes itself when a background command ends (it opens with
 
 Where a prompt gets code pointers, one that reads as a bug report (twelve words or
 more, or the vocabulary of a failure) asks the server's pick model to choose them. The
-model says how sure it is of its first pick: on `high` or `medium` at most three of its
-picks are sent, on `low` none, and a reply with no word is sent as any other prompt's
-(a server that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at
-the request's deadline or lost). Such a prompt waits up to
+model says one word for how sure it is. On `high` (it is confident of its first pick)
+or `medium` (one of its picks probably is the place) at most three of its picks are
+sent, and none when the first is no place to edit: one rule for both words, by choice.
+On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
+that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
+request's deadline or lost). Such a prompt waits up to
 `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on every server, and the pick
 is a model call of two to three seconds where the server names a model. The plugin has
 no switch for the pick: the server's pick model is the one switch. The pick was

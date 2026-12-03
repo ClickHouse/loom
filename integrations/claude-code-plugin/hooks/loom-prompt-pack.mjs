@@ -54,13 +54,17 @@
 //                                   (twelve words or more, or a word such as `error` or
 //                                   `crash`). Its search asks the server's pick model
 //                                   (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers
-//                                   and carries what is left of this bound, less 300 ms,
-//                                   as the server's deadline, so a pick that would run
-//                                   late is skipped or cut and the ranking comes back
-//                                   without it. The model says `high` or `medium` of its
-//                                   first pick: at most 3 are sent. `low`: none. No word
-//                                   (no pick model, a pick skipped, cut or failed): the
-//                                   answer is sent as any other prompt's
+//                                   and carries what is left of this bound, less 300 ms
+//                                   and 60,000 ms at most, as the server's deadline, so
+//                                   a pick that would run late is skipped or cut and the
+//                                   ranking comes back without it. The model says one
+//                                   word. `high` (it is confident of its first pick) or
+//                                   `medium` (one of its picks probably is the place):
+//                                   at most 3 are sent, and none when the first pick is
+//                                   no place to edit, one rule for both words by choice.
+//                                   `low`: none. No word (no pick model, a pick skipped,
+//                                   cut or failed): the answer is sent as any other
+//                                   prompt's
 
 import {
   envNumber,
@@ -99,9 +103,10 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 // A prompt the listwise pick is asked for waits for the server's model call.
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 // What the server's deadline leaves of that bound for the page and the network. The
-// server reads a deadline under 200 ms as 200.
+// server reads a deadline under 200 ms as 200 and refuses one over 60,000.
 const DEADLINE_MARGIN_MS = 300;
 const MIN_DEADLINE_MS = 200;
+const MAX_DEADLINE_MS = 60000;
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
 
@@ -229,7 +234,8 @@ async function main() {
   }
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
-  if (pickAsked(body)) body.deadline_ms = Math.max(MIN_DEADLINE_MS, left - DEADLINE_MARGIN_MS);
+  if (pickAsked(body))
+    body.deadline_ms = Math.min(MAX_DEADLINE_MS, Math.max(MIN_DEADLINE_MS, left - DEADLINE_MARGIN_MS));
   const res = await requestLookup(lookup.op, body, {
     token,
     serverUrl: resolveServerUrl(),

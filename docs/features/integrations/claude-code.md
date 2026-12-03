@@ -1242,7 +1242,7 @@ Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one th
 as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
 `rerank: "builtin:pick"`: on a server that names a pick model, one call of it reads the
 prompt against one line for each of the first 100 ranked units, puts the definitions it
-would change first and says how sure it is of the first
+would change first and says one word for how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
 The hook reads that word, `pick_confidence`:
 
@@ -1253,11 +1253,12 @@ The hook reads that word, `pick_confidence`:
 | no word          | the answer as any other prompt's                                                                          |
 
 `high` says the first pick is a definition the fix changes, `medium` that one of the
-picks probably is, `low` that probably none is. The word is of the first pick, so on
-`high` or `medium` the picks below it are not sent in its place, and no result below the
-third is sent. A reply carries no word when the server made no pick, and when the page's
-first unit is not the pick's first, which keeps the picked order. Any other prompt is
-searched with no pick.
+picks probably is, `low` that probably none is. On `high` or `medium` the first pick
+decides: when it is no place to edit, the picks below it are not sent in its place, and
+no result below the third is sent. `medium` does not say that much of its first pick;
+the hook holds both words to one rule by choice. A reply carries no word when the server
+made no pick, and when the page's first unit is not the pick's first, which keeps the
+picked order. Any other prompt is searched with no pick.
 
 - **The server names the model, and is the one switch.** Set
   `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
@@ -1268,16 +1269,23 @@ searched with no pick.
   to three seconds more for the model call, and the server pays for about 7,000 input
   tokens.
 - **The server is told when to stop.** The search carries what is left of the bound,
-  less 300 ms, as its `deadline_ms`. The server skips a pick it has too little time
-  left to start and cuts one still running shortly before the deadline; either way,
-  and after a failed call, it answers with its ranking and no word.
+  less 300 ms and 60 s at most, as its `deadline_ms`. The server skips a pick it has
+  too little time left to start and cuts one still running shortly before the
+  deadline; either way, and after a failed call, it answers with its ranking and no
+  word.
 - **A long prompt asks too.** Twelve words or more make a bug report, so a long prompt
   that reports no failure pays the call, and gets no pointers where the model says
   `low` of it.
-- **It was measured on public repositories a model may know.** About three quarters
-  of the pick's gain was on reports where the model could name the changed function
-  with no index, so the gain on private code is unconfirmed. The predicted effect on
-  a session's total cost is small, about 1% on the measured tasks.
+- **What the word was worth where it was measured.** On bug reports of public
+  repositories the model said `high` or `medium` of about nine reports in ten. The
+  first of its picks that is a place to edit was in a file the fix changed for about
+  four in five of those: more than nine in ten on `high`, about two in three on
+  `medium`. On `low` it was about one in three, and for the ranking with no pick about
+  half. The replies were scored with no deadline, so a pick the server skips or cuts
+  is not in these figures.
+- **Those repositories are ones a model may know.** About three quarters of the
+  pick's gain was on reports where the model could name the changed function with no
+  index, so the gain on private code is unconfirmed.
 
 ### Tuning knobs
 
