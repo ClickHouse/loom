@@ -7,6 +7,7 @@ commits is retired under the old key. A real git repository; no ClickHouse.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -17,11 +18,19 @@ from tests.unit.test_scip_to_delta_cli import _CONVERTER, _add_doc, _fn, _pb
 _HARNESS = _CONVERTER.parent
 _LIB = _HARNESS / "lib.sh"
 _TS_PROJECTS = _HARNESS / "scip_ts_projects.py"
+_MERGE = _HARNESS / "scip_merge_indexes.py"
 
 _VALID = "src/café.ts"  # UTF-8: 63 61 66 c3 a9 2e 74 73
 _VALID_BYTES = b"src/caf\xc3\xa9.ts"
 _INVALID = b"src/caf\xe9.ts"  # c3 a9 replaced by the single byte e9: not UTF-8
 _KEY = "src/caf\ufffd.ts"  # what `replace` decoding makes of _INVALID
+
+# A project directory whose own name is not UTF-8: the harness names it as argv text
+# (a lone surrogate, from the surrogate escape Python decodes those bytes with), a
+# document path inside it as `replace`-decoded text. One key, `caf\ufffd`.
+_BAD_DIR = b"caf\xe9"
+_BAD_DIR_KEY = "caf\ufffd"
+_BAD_DIR_ARG = _BAD_DIR.decode("utf-8", "surrogateescape")
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -144,6 +153,14 @@ def _ts_projects():
     return mod
 
 
+def _merge():
+    spec = importlib.util.spec_from_file_location("scip_merge_indexes_encoding", _MERGE)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _index(tmp_path: Path) -> Path:
     """An index holding src/café.ts and a document whose path is the raw _INVALID bytes
     (`src/cafX.ts` is the same length as _INVALID, so every length prefix still holds
@@ -233,3 +250,87 @@ def test_a_deleted_path_holding_a_newline_is_still_listed(tmp_path: Path) -> Non
         str(_index(tmp_path)), {"src/we\nird.ts"}, [_VALID], "h" * 40, base, source_root=""
     )
     assert delta["deleted_files"] == [_VALID]
+
+
+def _module_index(tmp_path: Path, names: list[str]) -> Path:
+    """An index of a module below the repository root: its document paths are
+    module-relative, and `--path-prefix` puts the module's directory back."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///nonexistent-checkout"
+    for i, name in enumerate(names):
+        _add_doc(index, name, [(_fn(f"f{i}", "aa"), 0)], [])
+    path = tmp_path / "module.scip"
+    path.write_bytes(index.SerializeToString())
+    return path
+
+
+def _convert_bytes(tmp_path: Path, index: Path, *extra: bytes) -> dict:
+    """`scip_to_delta.py` over a window whose names are raw bytes: the module's
+    directory arrives as argv (which Python decodes with `surrogateescape`), the lists
+    as the NUL file git wrote."""
+    out = tmp_path / "delta.json"
+    proc = subprocess.run(
+        [
+            os.fsencode(sys.executable),
+            os.fsencode(_CONVERTER),
+            b"--index",
+            os.fsencode(index),
+            b"--commit",
+            b"h" * 40,
+            b"--source-root",
+            b"",
+            *extra,
+            b"--dry-run",
+            os.fsencode(out),
+        ],
+        capture_output=True,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    return json.loads(out.read_text())
+
+
+def test_a_deleted_file_under_an_undecodable_project_keeps_the_projects_key(
+    tmp_path: Path,
+) -> None:
+    """The module's directory reaches the script as argv text holding a lone surrogate,
+    the window's names as `replace`-decoded text. Both are the same repository path only
+    after one decode: otherwise a deleted file under it carries the prefix twice and
+    names no row, and the module's own document is not the changed one."""
+    changed = tmp_path / "changed.bin"
+    changed.write_bytes(_BAD_DIR + b"/a.ts\0")
+    deleted = tmp_path / "deleted.bin"
+    deleted.write_bytes(_BAD_DIR + b"/gone.ts\0")
+
+    delta = _convert_bytes(
+        tmp_path,
+        _module_index(tmp_path, ["a.ts", "gone.ts"]),
+        b"--path-prefix",
+        _BAD_DIR,
+        b"--changed-files",
+        os.fsencode(changed),
+        b"--deleted-files",
+        os.fsencode(deleted),
+    )
+    assert [f["path"] for f in delta["files"]] == [_BAD_DIR_KEY + "/a.ts"]
+    assert delta["deleted_files"] == [_BAD_DIR_KEY + "/gone.ts"]
+
+
+def test_merge_keeps_a_document_of_a_member_whose_directory_is_not_utf8(
+    tmp_path: Path,
+) -> None:
+    """The plan names the member as argv text (a surrogate escape), the merged document's
+    path as `replace`-decoded text; ownership compares the two. A member whose own name
+    is not UTF-8 owns its documents only after one decode — without it the merge is
+    empty and the converter cannot mark the member's document stale."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///repo"
+    _add_doc(index, "cafX/a.ts", [(_fn("f", "aa"), 0)], [])
+    part = tmp_path / "app.scip"
+    # `cafX` is the same length as _BAD_DIR, so every length prefix still holds
+    part.write_bytes(index.SerializeToString().replace(b"cafX/", _BAD_DIR + b"/"))
+
+    out = tmp_path / "merged.scip"
+    _merge().merge_indexes([part], out, projects=[_BAD_DIR_ARG])
+    assert _BAD_DIR + b"/a.ts" in out.read_bytes()

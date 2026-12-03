@@ -17,7 +17,9 @@ writes a zero-byte output so the converter treats it as an empty index.
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Documents
 are told apart by the raw path bytes; the path is decoded only to ask which
-project owns it. A document python-protobuf would refuse (a string field
+project owns it, and the member's own name is decoded the same way
+(`owner_key`, `replace`) so a member whose directory is not UTF-8 owns its
+documents. A document python-protobuf would refuse (a string field
 that is not UTF-8) reaches the converter, which decides what to do with it. A
 record, fixed-width value, varint, tag or group that the protobuf parser would
 refuse is corrupt: the merge stops and names the part, as the whole-index parse
@@ -50,6 +52,7 @@ _ts_projects = _load_harness_module("scip_ts_projects")
 project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
 scope_specificity = _ts_projects.scope_specificity
+owner_key = _ts_projects.owner_key
 _converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
 _top_level_records = _converter._top_level_records
@@ -111,7 +114,11 @@ def merge_indexes(
     """Write the merged index; return the paths whose document it holds, as text."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
-    owners = known_projects if known_projects is not None else (projects or [])
+    # The plan names a member as argv text, where a directory whose name is not UTF-8
+    # arrives surrogate-escaped; a document's path is the `replace` decoding of its raw
+    # bytes. Ownership compares the two, so both sides are the one key (`owner_key`).
+    owner_source = known_projects if known_projects is not None else (projects or [])
+    owners = [owner_key(project) for project in owner_source]
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
     external_symbols: list[Any] = []
@@ -120,7 +127,7 @@ def merge_indexes(
         data = _read_index(str(path)) if path.is_file() else b""
         if not data:
             continue
-        project = projects[i] if projects is not None else None
+        project = owner_key(projects[i]) if projects is not None else None
         try:
             for field, payload in _top_level_records(data):
                 if field == _METADATA and not has_payload:
