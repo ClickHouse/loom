@@ -983,9 +983,10 @@ async def _coverage_cached(
     fingerprint of `state` matches and the entry is younger than the counts max age (60 s while
     an index builds, 10 min steady). The gap counts are None when their queries failed — the
     page renders without the gaps row, nothing is published, and the entry is kept only
-    `PROBE_ERROR_TTL_S`, so the next read after it computes again."""
+    `PROBE_ERROR_TTL_S`, so the next read after it computes again; a row another process
+    published in that time answers at once."""
     from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
-    from server.code.store.index import counts_fingerprint
+    from server.code.store.index import counts_fingerprint, parse_shared_coverage
 
     key = (org, ns)
     fp = counts_fingerprint(state)
@@ -994,17 +995,19 @@ async def _coverage_cached(
     max_age_s = _counts_max_age_s(state)
     if hit is not None and hit[3] is None:
         max_age_s = min(max_age_s, PROBE_ERROR_TTL_S)
-    if hit is not None and hit[0] == fp and now - hit[1] < max_age_s:
-        if hit[3] is None:  # each page served from a failed gap read names it
-            degradations.partial("code_index", "coverage_gaps_unread", hit[4])
+    fresh = hit is not None and hit[0] == fp and now - hit[1] < max_age_s
+    if hit is not None and fresh and hit[3] is not None:
         return hit[2], hit[3]
     # The pass that moved the rows published their
     # coverage beside its counts; a row whose fingerprint is ours is the
     # answer — a point read instead of 1.2 GB of FINAL aggregates. No row (a
     # namespace nobody computed yet): compute once and publish it ourselves.
-    from server.code.store.index import parse_shared_coverage
-
     published = parse_shared_coverage(state.get("coverage"), fp)
+    if hit is not None and fresh and published is None:
+        # a kept failed gap read answers until a row does, and each page served from it
+        # names it
+        degradations.partial("code_index", "coverage_gaps_unread", hit[4])
+        return hit[2], hit[3]
     refresh = getattr(repo, "refresh_coverage", None)
     failure = ""
     if published is not None:
@@ -1021,8 +1024,8 @@ async def _coverage_cached(
             logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, e)
             gap_counts, failure = None, caller_text(e)
     if gap_counts is None:
-        # The gap queries failed here, or in the publisher (which keeps no kind): the page
-        # renders without its gaps row.
+        # The gap queries failed here, or in `refresh_coverage` (which answers no kind): the
+        # page renders without its gaps row.
         degradations.partial("code_index", "coverage_gaps_unread", failure)
     if len(_coverage_cache) > 256:
         _coverage_cache.clear()

@@ -173,6 +173,27 @@ async def test_a_failed_gap_read_publishes_nothing_and_is_computed_again(
 
 
 @pytest.mark.asyncio
+async def test_a_row_another_process_published_answers_over_a_kept_failure() -> None:
+    from server.observability import degradations
+
+    class _NoGaps(_Repo):
+        async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
+            raise TimeoutError
+
+    repo = _NoGaps()
+    state = _state(("h1", "s1", "p1"))
+    _, gaps = await index_status._coverage_cached(repo, "o", "n", state)
+    assert gaps is None and repo.computed == 1
+    row = {
+        "value": json.dumps({"cov": _COV, "gaps": _GAPS}),
+        "detail": cr.counts_fingerprint(state),
+    }
+    degradations.begin()
+    _, gaps = await index_status._coverage_cached(repo, "o", "n", dict(state, coverage=row))
+    assert gaps == _GAPS and repo.computed == 1 and degradations.current() == []
+
+
+@pytest.mark.asyncio
 async def test_a_must_land_refresh_raises_on_a_failed_gap_read() -> None:
     class _NoGaps(_Repo):
         async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
