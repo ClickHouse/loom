@@ -165,7 +165,7 @@ async def _vector_leg_rows(
         except Exception as e:  # noqa: BLE001 — lexical-only degrade
             logger.warning("code.search vector leg failed: %s", e)
             # An embedder failure is already counted by the embedder's client.
-            degradations.note("code_index", "vector_leg_dropped", e, health=False)
+            degradations.partial("code_index", "vector_leg_dropped", e)
             work["vector_leg_failed"] = 1
         span_attrs(sp, results=len(rows))
     return rows, qvec

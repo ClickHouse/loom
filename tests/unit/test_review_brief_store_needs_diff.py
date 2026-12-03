@@ -130,7 +130,7 @@ def _noting_build(monkeypatch: pytest.MonkeyPatch, *, noting: set[int]) -> None:
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
         if inp.pr_number in noting:
-            degradations.note("code_index", "calls_tests_dropped", "DatabaseError", health=False)
+            degradations.partial("code_index", "calls_tests_dropped", "DatabaseError")
         return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": {}}
 
     async def author(*a: Any) -> str:
@@ -193,7 +193,7 @@ def test_the_ingest_stores_each_brief_by_its_own_notes(monkeypatch: pytest.Monke
 
     async def pass_() -> list[str]:
         degradations.begin()
-        degradations.note("rerank", "input_order_kept", "x", health=False)  # the request's
+        degradations.partial("rerank", "input_order_kept", "x")  # the request's
         for pr in (7, 9):
             await build(
                 repo,

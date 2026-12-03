@@ -176,12 +176,11 @@ async def _compute_repo_status(
             degradations.restore(hit[2])
             return hit[1]
         # its own notes: a listing computes the other repositories' statuses alongside
-        with degradations.scoped():
+        with degradations.unit():
             # a caller without a prefetched state (code.index_status, tests' fakes)
             # keeps the one-argument call
             st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
             noted = degradations.current()
-        degradations.restore(noted)
         _status_cache[key] = (time.monotonic(), st, noted)
         if not noted:  # another process's listing would serve the row without them
             create_deferred_task(_publish_status_snapshot(cfg, st))
@@ -189,6 +188,8 @@ async def _compute_repo_status(
 
 
 async def _refresh_repo_status(cfg: Any, *, state: IndexState | None = None) -> None:
+    # a task of the request that served the stale entry: its notes are no part of that answer
+    degradations.begin()
     key = (cfg.org, cfg.namespace)
     try:
         await _compute_repo_status(cfg, state=state)
@@ -469,7 +470,7 @@ async def _index_quality(
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
-        degradations.note("code_index", "compiler_inference_unread", e, health=False)
+        degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
 
@@ -561,14 +562,18 @@ async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]
         return hit
     # Single-flight. A cold listing starts every repository's status together, and each would
     # ask this question before the first answer had landed (several identical 1.6 MB reads).
+    # Each waiter lists the read's notes, so no status a failed read left smaller is kept.
     inflight = _ledger_passes_inflight.get(cache_key)
     if inflight is not None:
-        return await asyncio.shield(inflight)
-    fut: asyncio.Future[dict[str, dict[str, Any]]] = asyncio.get_running_loop().create_future()
+        out, noted = await asyncio.shield(inflight)
+        degradations.restore(noted)
+        return out
+    fut: asyncio.Future[_LedgerRead] = asyncio.get_running_loop().create_future()
     _ledger_passes_inflight[cache_key] = fut
     try:
-        out = await _read_worker_passes(get_client(), days)
-        fut.set_result(out)
+        with degradations.unit():
+            out = await _read_worker_passes(get_client(), days)
+            fut.set_result((out, degradations.current()))
         return out
     except BaseException as e:
         fut.set_exception(e)
@@ -577,7 +582,9 @@ async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]
         _ledger_passes_inflight.pop(cache_key, None)
 
 
-_ledger_passes_inflight: dict[str, asyncio.Future[dict[str, dict[str, Any]]]] = {}
+# the passes, and the notes the read made
+_LedgerRead = tuple[dict[str, dict[str, Any]], list[str]]
+_ledger_passes_inflight: dict[str, asyncio.Future[_LedgerRead]] = {}
 
 
 async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any]]:
@@ -589,7 +596,7 @@ async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any
     try:
         rows = await status_store.pass_summaries("code_", days, ch=client)
     except Exception as e:  # noqa: BLE001 — the ledger is best-effort here
-        degradations.note("code_index", "worker_ledger_unread", e, health=False)
+        degradations.partial("code_index", "worker_ledger_unread", e)
         logger.debug("code status: worker ledger unavailable: %s", e)
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -786,7 +793,7 @@ async def _table_summary_cached(
         n, stamp = await read(CodeRepo())
         rows, at = int(n), summary_stamp(stamp)
     except Exception as e:  # noqa: BLE001 — status stays whole when the read fails
-        degradations.note("code_index", f"{what.replace(' ', '_')}_summary_unread", e, health=False)
+        degradations.partial("code_index", f"{what.replace(' ', '_')}_summary_unread", e)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
         return rows, at  # not kept: the status entry names the failure, the next one reads
     if key and published is None:

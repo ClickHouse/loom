@@ -307,7 +307,7 @@ async def _file_presence(
             index_as_of(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
-        degradations.note("code_index", "branch_presence_unread", e, health=False)
+        degradations.partial("code_index", "branch_presence_unread", e)
         logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
         return [], [], False
     return (
@@ -321,7 +321,7 @@ async def _ledger_backports(repo: CodeRepo, org: str, ns: str, number: int) -> l
     try:
         rows = await repo.backport_prs_titled(org, ns, number)
     except Exception as e:  # noqa: BLE001 — the ledger leg is a second opinion
-        degradations.note("code_index", "backport_ledger_dropped", e, health=False)
+        degradations.partial("code_index", "backport_ledger_dropped", e)
         logger.debug("backport_gap: ledger read failed on %s: %s", ns, e)
         return []
     return [
@@ -511,7 +511,7 @@ async def _fix_stage(
         try:
             return await repo.pr_facts(req.org, req.namespace, number)
         except Exception as e:  # noqa: BLE001 — the ledger miss is disclosed on the fix block
-            degradations.note("code_index", "fix_ledger_unread", e, health=False)
+            degradations.partial("code_index", "fix_ledger_unread", e)
             logger.debug("backport_gap: ledger fix read failed: %s", e)
             return None
 

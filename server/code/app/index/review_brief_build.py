@@ -631,70 +631,72 @@ async def build_for_merge(
     carries no such key. The author comes from the
     caller or the ledger's row, when the PR backfill has written it (one point read);
     blank otherwise."""
-    from server.code.app.index import gitrepo
+    # the brief is stored only when the reads that built it noted nothing
+    with degradations.unit():
+        from server.code.app.index import gitrepo
 
-    if not author:
-        author = await _ledger_author(repo, org, ns, pr_number)
+        if not author:
+            author = await _ledger_author(repo, org, ns, pr_number)
 
-    parent = parent_sha
-    if not parent:
-        try:
-            parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
-        except Exception as e:  # noqa: BLE001 — blame section degrades without it
-            logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
-            if changed_paths:
-                degradations.note("git_mirror", "diff_unread", e, health=False)
-            parent = ""
-    diff = ""
-    if parent:
-        try:
-            diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
-        except Exception as e:  # noqa: BLE001 — the brief still has the file list
-            logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
-            if changed_paths:
-                degradations.note("git_mirror", "diff_unread", e, health=False)
-    head = ""
-    try:
-        head = str(await repo.get_state(org, ns, "git_head") or "")
-    except Exception:  # noqa: BLE001 — an unread head is blank; the brief still serves
+        parent = parent_sha
+        if not parent:
+            try:
+                parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
+            except Exception as e:  # noqa: BLE001 — blame section degrades without it
+                logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
+                if changed_paths:
+                    degradations.partial("git_mirror", "diff_unread", e)
+                parent = ""
+        diff = ""
+        if parent:
+            try:
+                diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
+            except Exception as e:  # noqa: BLE001 — the brief still has the file list
+                logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
+                if changed_paths:
+                    degradations.partial("git_mirror", "diff_unread", e)
         head = ""
-    inp = BriefInputs(
-        org=org,
-        ns=ns,
-        pr_number=int(pr_number),
-        merge_sha=merge_sha,
-        title=title,
-        changed_paths=list(changed_paths or []),
-        diff=diff,
-        parent_sha=parent,
-        indexed_commit=head,
-        path_prefixes=path_prefixes,
-        author=author,
-    )
-    payload = await build_brief(inp, call=call, repo=repo)
-    if provenance:
-        payload["provenance"] = dict(provenance)
-    # A PR that changed files but whose diff could not be read (no mirror here
-    # yet, or a failed git call) gets a brief without its
-    # blame and diff sections: serve it, but leave the store to a process that
-    # reads the diff, or every later read would serve the degraded copy.
-    if store and changed_paths and not diff:
-        logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
-        payload["stored"] = False
-    elif store and degradations.current():
-        # A read it ran fell back: the stored copy would be served later without its
-        # `degraded`.
-        logger.info("review_brief: PR %s served unstored, a read fell back", pr_number)
-        payload["stored"] = False
-    elif store:
         try:
-            await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
-        except Exception as e:  # noqa: BLE001 — served now, stored on a later call
-            logger.warning(
-                "review_brief: store of PR %s failed (served unstored): %s", pr_number, e
-            )
+            head = str(await repo.get_state(org, ns, "git_head") or "")
+        except Exception:  # noqa: BLE001 — an unread head is blank; the brief still serves
+            head = ""
+        inp = BriefInputs(
+            org=org,
+            ns=ns,
+            pr_number=int(pr_number),
+            merge_sha=merge_sha,
+            title=title,
+            changed_paths=list(changed_paths or []),
+            diff=diff,
+            parent_sha=parent,
+            indexed_commit=head,
+            path_prefixes=path_prefixes,
+            author=author,
+        )
+        payload = await build_brief(inp, call=call, repo=repo)
+        if provenance:
+            payload["provenance"] = dict(provenance)
+        # A PR that changed files but whose diff could not be read (no mirror here
+        # yet, or a failed git call) gets a brief without its
+        # blame and diff sections: serve it, but leave the store to a process that
+        # reads the diff, or every later read would serve the degraded copy.
+        if store and changed_paths and not diff:
+            logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
             payload["stored"] = False
-    return payload
+        elif store and degradations.current():
+            # A read it ran fell back: the stored copy would be served later without its
+            # `degraded`.
+            logger.info("review_brief: PR %s served unstored, a read fell back", pr_number)
+            payload["stored"] = False
+        elif store:
+            try:
+                await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
+            except Exception as e:  # noqa: BLE001 — served now, stored on a later call
+                logger.warning(
+                    "review_brief: store of PR %s failed (served unstored): %s", pr_number, e
+                )
+                payload["stored"] = False
+        return payload
 
 
 async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
@@ -744,55 +746,59 @@ async def build_for_open(
     pushed head is a miss and a rebuild; the payload says `overlay: true`, `head_sha`,
     `base_sha`, and its `merge_sha` is ''. A `diff` the caller sent replaces the
     mirror's, and git is not read."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index import pr_overlay as po
+    # the brief is stored only when the reads that built it noted nothing
+    with degradations.unit():
+        from server.code.app.index import gitrepo
+        from server.code.app.index import pr_overlay as po
 
-    if diff is None:
-        diff = ""
-        try:
-            diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
-        except Exception as e:  # noqa: BLE001 — the brief still has the file list
-            logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
-            if changed_paths:
-                degradations.note("git_mirror", "diff_unread", e, health=False)
-    head = ""
-    try:
-        head = str(await repo.get_state(org, ns, "git_head") or "")
-    except Exception:  # noqa: BLE001 — an unread head is blank; the brief still serves
+        if diff is None:
+            diff = ""
+            try:
+                diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
+            except Exception as e:  # noqa: BLE001 — the brief still has the file list
+                logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
+                if changed_paths:
+                    degradations.partial("git_mirror", "diff_unread", e)
         head = ""
-    inp = BriefInputs(
-        org=org,
-        ns=ns,
-        pr_number=int(pr_number),
-        merge_sha="",
-        title=title,
-        changed_paths=list(changed_paths or []),
-        diff=diff,
-        parent_sha=base_sha,
-        indexed_commit=head,
-        path_prefixes=path_prefixes,
-        author=author,
-    )
-    payload = await build_brief(inp, call=overlay_call(pr_number, call), repo=repo)
-    payload["overlay"] = True
-    payload["head_sha"] = head_sha
-    payload["base_sha"] = base_sha
-    if store and po.NOT_REACHED in str(payload.get("overlay_note") or ""):
-        # served, not stored: a stored partial brief would be served instead of the one
-        # a later request completes
-        logger.info("review_brief: open PR %s served unstored, its overlay is partial", pr_number)
-        payload["stored"] = False
-    elif store and degradations.current():
-        logger.info("review_brief: open PR %s served unstored, a read fell back", pr_number)
-        payload["stored"] = False
-    elif store:
         try:
-            await repo.insert_rows(
-                "code_review_briefs", [brief_row(org, ns, {**payload, "merge_sha": head_sha})]
-            )
-        except Exception as e:  # noqa: BLE001 — served now, stored on a later call
-            logger.warning(
-                "review_brief: store of open PR %s failed (served unstored): %s", pr_number, e
+            head = str(await repo.get_state(org, ns, "git_head") or "")
+        except Exception:  # noqa: BLE001 — an unread head is blank; the brief still serves
+            head = ""
+        inp = BriefInputs(
+            org=org,
+            ns=ns,
+            pr_number=int(pr_number),
+            merge_sha="",
+            title=title,
+            changed_paths=list(changed_paths or []),
+            diff=diff,
+            parent_sha=base_sha,
+            indexed_commit=head,
+            path_prefixes=path_prefixes,
+            author=author,
+        )
+        payload = await build_brief(inp, call=overlay_call(pr_number, call), repo=repo)
+        payload["overlay"] = True
+        payload["head_sha"] = head_sha
+        payload["base_sha"] = base_sha
+        if store and po.NOT_REACHED in str(payload.get("overlay_note") or ""):
+            # served, not stored: a stored partial brief would be served instead of the one
+            # a later request completes
+            logger.info(
+                "review_brief: open PR %s served unstored, its overlay is partial", pr_number
             )
             payload["stored"] = False
-    return payload
+        elif store and degradations.current():
+            logger.info("review_brief: open PR %s served unstored, a read fell back", pr_number)
+            payload["stored"] = False
+        elif store:
+            try:
+                await repo.insert_rows(
+                    "code_review_briefs", [brief_row(org, ns, {**payload, "merge_sha": head_sha})]
+                )
+            except Exception as e:  # noqa: BLE001 — served now, stored on a later call
+                logger.warning(
+                    "review_brief: store of open PR %s failed (served unstored): %s", pr_number, e
+                )
+                payload["stored"] = False
+        return payload

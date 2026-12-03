@@ -118,7 +118,7 @@ async def _paths_for_symbols(
         try:
             rows = await repo.symbols_by_name(org, ns, name, limit=12)
         except Exception as e:  # noqa: BLE001 — one frame's miss is not the answer
-            degradations.note("code_index", "frame_paths_dropped", e, health=False)
+            degradations.partial("code_index", "frame_paths_dropped", e)
             logger.debug("bisect: symbol lookup failed for %s: %s", name, e)
             rows = []
         paths = [
@@ -211,7 +211,7 @@ async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> l
             )
         )
     except Exception as e:  # noqa: BLE001 — the graph is a bonus, not the range
-        degradations.note("tracker", "issue_edges_dropped", e, health=False)
+        degradations.partial("tracker", "issue_edges_dropped", e)
         logger.info("bisect: issue edges unavailable (%s)", e)
         return []
 
@@ -328,7 +328,7 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
     try:
         ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
     except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
-        degradations.note("code_index", "mirror_search_skipped", e, health=False)
+        degradations.partial("code_index", "mirror_search_skipped", e)
         logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
         ref = ""
     since = min((br.unix_of(c.merged_at) for c in ranked), default=0)

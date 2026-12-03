@@ -30,7 +30,7 @@ async def _declined_safe(
         return await _declined_calls_for(repo, org, ns, seeds)
     except Exception as e:  # noqa: BLE001
         logger.debug("declined-call lookup skipped: %s", e)
-        degradations.note("code_index", "declined_calls_uncounted", e, health=False)
+        degradations.partial("code_index", "declined_calls_uncounted", e)
         return 0, 0
 
 
@@ -49,7 +49,7 @@ async def _declined_outgoing_safe(
         by_path = await repo.live_call_misses_for_paths(org, ns, paths)
     except Exception as e:  # noqa: BLE001 — a disclosure read; the walk stands
         logger.debug("outgoing declined-call lookup skipped: %s", e)
-        degradations.note("code_index", "declined_calls_uncounted", e, health=False)
+        degradations.partial("code_index", "declined_calls_uncounted", e)
         return 0, 0
     unresolved = ambiguous = 0
     for path, rows in by_path.items():
@@ -77,7 +77,7 @@ async def _scip_coverage(
             covered |= await repo.scip_covered_paths(org, ns, remaining)
         except Exception as e:  # noqa: BLE001
             logger.debug("scip coverage read skipped: %s", e)
-            degradations.note("code_index", "compiler_coverage_unread", e, health=False)
+            degradations.partial("code_index", "compiler_coverage_unread", e)
     return covered
 
 
@@ -92,7 +92,7 @@ async def _scip_stale(repo: CodeRepo, org: str, ns: str, edges: list[Any]) -> se
         return await repo.scip_stale_paths(org, ns, paths)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the walk
         logger.debug("scip staleness read skipped: %s", e)
-        degradations.note("code_index", "compiler_freshness_unread", e, health=False)
+        degradations.partial("code_index", "compiler_freshness_unread", e)
         return set(paths)
 
 
@@ -127,7 +127,7 @@ async def _unindexed_paths(repo: CodeRepo, org: str, ns: str, bare: list[str]) -
         return set(bare) - await repo.live_paths_present(org, ns, bare)
     except Exception as e:  # noqa: BLE001
         logger.debug("indexed-paths read skipped: %s", e)
-        degradations.note("code_index", "indexed_paths_unread", e, health=False)
+        degradations.partial("code_index", "indexed_paths_unread", e)
         return set(bare)
 
 
@@ -178,7 +178,7 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
             hit, ttl = (False, False, caller_text(e)), PROBE_ERROR_TTL_S
         _CTOR_CACHE.put((org, ns), hit, ttl_s=ttl)
     if hit[2]:
-        degradations.note("code_index", "constructor_coverage_unread", hit[2], health=False)
+        degradations.partial("code_index", "constructor_coverage_unread", hit[2])
     return hit[0], hit[1]
 
 

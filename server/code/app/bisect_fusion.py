@@ -38,7 +38,7 @@ async def _embed(text: str) -> list[float]:
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — no vector leg, the others still rank
-        degradations.note("embedder", "fusion_vector_leg_dropped", e, health=False)
+        degradations.partial("embedder", "fusion_vector_leg_dropped", e)
         logger.info("bisect fusion: embed failed: %s", e)
         return []
 
@@ -61,7 +61,7 @@ async def _vector_order(
             numbers=numbers,
         )
     except Exception as e:  # noqa: BLE001 — the vector leg is optional
-        degradations.note("tracker", "fusion_vector_leg_dropped", e, health=False)
+        degradations.partial("tracker", "fusion_vector_leg_dropped", e)
         logger.info("bisect fusion: vector read failed: %s", e)
         return []
     return [int(h["number"]) for h in hits]

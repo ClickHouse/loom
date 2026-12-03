@@ -268,12 +268,14 @@ async def _render_map(
         cached = _MAP_CACHE.get(key)
         if cached is not None:
             return cached
-        text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
+        with degradations.unit():
+            text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
+            whole = not degradations.current()  # a map a read left smaller is served, not kept
         # Detect a completed index advance, not a snapshot of its progressive writes.
         if await repo.get_state(org, ns, "git_head") != head:
             continue
         artifact = _MapArtifact(text=text, commit_sha=head)
-        if not degradations.current():  # a map a read left smaller is served, not kept
+        if whole:
             _MAP_CACHE.put(key, artifact)
         return artifact
     raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
@@ -306,7 +308,7 @@ async def _build_map_text(
     try:
         hubs = await code_fan_in.top_under(repo, org, ns, module_prefix, limit=10)
     except Exception as e:  # noqa: BLE001 — the file cards stand alone
-        degradations.note("code_index", "most_called_dropped", e, health=False)
+        degradations.partial("code_index", "most_called_dropped", e)
         hubs = []
     if hubs:
         head = "## Most-called symbols" + (f" under {module_prefix}" if module_prefix else "")
@@ -334,7 +336,7 @@ async def _call_graph_hubs(
         cards = await repo.cards_for_paths(org, ns, model, paths) if paths else {}
     except Exception as e:  # the include-graph map is served without the call-graph hubs
         logger.info("code map: call-graph hubs unavailable for %s/%s", org, ns, exc_info=True)
-        degradations.note("code_index", "call_graph_hubs_dropped", e, health=False)
+        degradations.partial("code_index", "call_graph_hubs_dropped", e)
         return [], {}
     return callers, cards
 

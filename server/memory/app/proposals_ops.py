@@ -144,7 +144,7 @@ async def _usage_counts(
             params={"org": org, "ns": namespace, "ids": memory_ids},
         )
     except Exception as e:  # noqa: BLE001 — proposals list without usage
-        degradations.note("memory.proposals", "usage_unread", e, health=False)
+        degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)
         return {}
     return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}

@@ -108,7 +108,7 @@ async def collect(
             wider = await ordinary(width)
             await collect_pass(width, wider)
         except Exception as err:  # noqa: BLE001 — a wider ordinary failure must preserve the usable first pass
-            degradations.note("memory.stack", "knowledge_short", err, health=False)
+            degradations.partial("memory.stack", "knowledge_short", err)
             wider = None
     pools = await passes.finish()
     mixed = [[ranked.chunk for ranked in pool] for pool in pools]

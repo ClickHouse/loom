@@ -86,7 +86,7 @@ async def _history_leg(
                     )
                 )
         except Exception as e:  # noqa: BLE001 — history is a vote, never a gate
-            degradations.note("code_index", "history_leg_dropped", e, health=False)
+            degradations.partial("code_index", "history_leg_dropped", e)
             logger.warning("code.search history leg failed: %s", e)
             rows = []
         span_attrs(sp, results=len(rows), prs=history_stats["prs"], files=history_stats["files"])

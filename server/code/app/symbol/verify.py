@@ -77,7 +77,7 @@ async def _body_complete(repo: CodeRepo, org: str, ns: str, seeds: list[dict[str
     try:
         span = await repo.chunk_line_span(org, ns, path, start, end)
     except Exception as err:  # noqa: BLE001 — an unreadable span proves nothing
-        degradations.note("code_index", "body_span_unread", err, health=False)
+        degradations.partial("code_index", "body_span_unread", err)
         return False
     return span is not None and span[0] <= start and span[1] >= end
 

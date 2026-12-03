@@ -404,7 +404,7 @@ async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> lis
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
-        degradations.note("code_index", "definition_leg_dropped", e, health=False)
+        degradations.partial("code_index", "definition_leg_dropped", e)
         logger.warning("code.search definition leg failed (%s lookup): %s", lookup, e)
         return []
 

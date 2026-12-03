@@ -216,7 +216,7 @@ async def _recall_turns(kwargs: dict[str, Any]) -> list[DatedTurn]:
 
         out = await handle_memory_recall(MemoryRecallInput(**kwargs))
     except Exception as e:  # noqa: BLE001 — the first answer stands when recall fails
-        degradations.note("memory.ask", "dated_turns_dropped", e, health=False)
+        degradations.partial("memory.ask", "dated_turns_dropped", e)
         log.warning("ask when-evidence recall failed (open): %s", e)
         return []
     turns: list[DatedTurn] = []

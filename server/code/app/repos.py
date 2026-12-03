@@ -419,7 +419,7 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
         # the gate reads each grant for itself.
         maintained = maintained_now
     except Exception as err:  # noqa: BLE001 — directory state is an affordance, not a gate
-        degradations.note("identity", "directory_state_unread", err, health=False)
+        degradations.partial("identity", "directory_state_unread", err)
         return policies, standing, roles, maintained
     return policies, standing, roles, maintained
 

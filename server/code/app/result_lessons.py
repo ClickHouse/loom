@@ -156,7 +156,7 @@ async def lessons_for(
             )
         except Exception as e:  # noqa: BLE001 — lesson enrichment must not fail the code answer
             logger.debug("code lessons skipped: %s", e)
-            degradations.note("code_lessons", "lessons_dropped", e, health=False)
+            degradations.partial("code_lessons", "lessons_dropped", e)
             return path_lessons.Lessons([])
 
 

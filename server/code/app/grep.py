@@ -983,7 +983,7 @@ async def _extra_related_source(
         return None, {"partial": True, "partial_reason": f"{stage} timed out"}
     except Exception as error:  # noqa: BLE001 — preserve exact evidence on optional read failure
         logger.debug("%s failed: %s", stage, type(error).__name__)
-        degradations.note("code_index", "related_source_dropped", error, health=False)
+        degradations.partial("code_index", "related_source_dropped", error)
         return None, {"partial": True, "partial_reason": f"{stage} failed"}
     if batch and evidence is not None:
         bodies = await definitions_for(
@@ -1145,7 +1145,7 @@ async def _grep_neighbours(
         )
     except Exception as e:  # a failed graph read leaves the grep hits intact
         logger.warning("code.grep: neighbours block failed for %r", input.pattern, exc_info=True)
-        degradations.note("code_index", "neighbours_dropped", e, health=False)
+        degradations.partial("code_index", "neighbours_dropped", e)
         return [], False, 0, route
     return entries, capped, tokens, route + "+neighbours"
 

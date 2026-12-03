@@ -788,7 +788,7 @@ async def _canonical_keys_for_rows(org: str, namespace: str, rows: list[Any]) ->
     try:
         by_id = await canonical_keys_for(org, namespace, list(dups.values()))
     except Exception as e:  # noqa: BLE001 — rows return without canonicals
-        degradations.note("memory.get", "canonical_unread", e, health=False)
+        degradations.partial("memory.get", "canonical_unread", e)
         log.warning("memory.get: canonical lookup failed: %s", e)
         by_id = {}
     return {k: by_id.get(cid, "") for k, cid in dups.items()}

@@ -104,7 +104,7 @@ async def _symbol_neighbours(
         )
     except Exception as e:  # the definitions are served without the block
         logger.warning("code.symbol: neighbours block failed for %r", input.name, exc_info=True)
-        degradations.note("code_index", "neighbours_dropped", e, health=False)
+        degradations.partial("code_index", "neighbours_dropped", e)
         return [], 0
     return entries, tokens
 
@@ -113,10 +113,10 @@ async def _dependency_presence(
     input: CodeSymbolInput, org: str, ns: str
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """When the namespace defines no such symbol and its entry names `depends_on`
-    namespaces, the definition's presence per dependency (the shared presence run: every
-    namespace authorized at VIEWER first, fail closed, one deadline). A location, a
-    symbol_id or an entry without dependencies asks nothing; an authorization failure
-    answers nothing rather than failing the miss."""
+    namespaces, the definition's presence per dependency the caller may read (the shared
+    presence run, one deadline). Loom added those namespaces, so one the caller cannot
+    read is left out unnamed, as `search_fanout.readable_subset` does. A location, a
+    symbol_id or an entry without dependencies asks nothing."""
     if input.symbol_id or not input.name or _parse_location(input.name):
         return [], {}
     from server.code.domain.index.repos import repo_for_namespace
@@ -126,6 +126,7 @@ async def _dependency_presence(
     if not deps:
         return [], {}
     from server.code.app import presence as code_presence
+    from server.code.app import search_fanout as fanout
 
     def sub_for(dep: str) -> CodeSymbolInput:
         return input.model_copy(
@@ -142,10 +143,13 @@ async def _dependency_presence(
         )
 
     try:
-        with code_span("symbol.dependency", seeds=len(deps)):
+        readable, _ = await fanout.readable_subset(org, list(deps))
+        if not readable:
+            return [], {}
+        with code_span("symbol.dependency", seeds=len(readable)):
             rows = await code_presence.run(
                 input,
-                list(deps),
+                readable,
                 sub_for,
                 handle_code_symbol,
                 row_of=code_presence._symbol_row,
@@ -153,7 +157,7 @@ async def _dependency_presence(
             )
     except Exception as e:  # the miss is served without its dependency rows
         logger.info("code.symbol: dependency presence declined for %s/%s", org, ns, exc_info=True)
-        degradations.note("code_index", "dependency_presence_unread", e, health=False)
+        degradations.partial("code_index", "dependency_presence_unread", e)
         return [], {}
     return rows, code_presence.summarize(rows)
 
@@ -259,7 +263,7 @@ async def _chunk_hashes(
             org, ns, [str(r.get("symbol_id") or "") for r in head], rows=head
         )
     except Exception as err:  # noqa: BLE001 — additive, never fatal
-        degradations.note("code_index", "body_hash_unread", err, health=False)
+        degradations.partial("code_index", "body_hash_unread", err)
         return {}
 
 

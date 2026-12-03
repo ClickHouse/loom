@@ -407,7 +407,7 @@ async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple
         head = await history_bound.pull_head(repo, org, ns, git_dir, cfg.git_branch, pr_number)
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
         logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
-        degradations.note("git_mirror", "open_head_unread", e, health=False)
+        degradations.partial("git_mirror", "open_head_unread", e)
         head = ""
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
@@ -468,7 +468,7 @@ async def _build_open(
         )
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: open build failed for PR %s: %s", pr_number, e)
-        degradations.note("code.review_brief", "brief_missing", e, health=False)
+        degradations.partial("code.review_brief", "brief_missing", e)
         return None
 
 
@@ -521,7 +521,7 @@ async def _build_on_miss(
         )
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: on-demand build failed for PR %s: %s", pr_number, e)
-        degradations.note("code.review_brief", "brief_missing", e, health=False)
+        degradations.partial("code.review_brief", "brief_missing", e)
         return None, "missing"
     return payload, source
 
@@ -554,5 +554,5 @@ async def _mirror_facts(
             merge_sha[:12],
             e,
         )
-        degradations.note("git_mirror", "brief_missing", e, health=False)
+        degradations.partial("git_mirror", "brief_missing", e)
         return None

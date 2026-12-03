@@ -248,7 +248,7 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     try:
         mine = (await resolve_fanout(org)).namespaces
     except Exception as e:  # noqa: BLE001 — unresolved, the page narrows to the addressed namespace
-        _degradations.note("memory.search", "page_narrowed", e, health=False)
+        _degradations.partial("memory.search", "page_narrowed", e)
         log.warning("parked page: fan-out unresolved for %s/%s: %s", org, namespace, e)
         return authorized
     return (named & set(mine)) | authorized
@@ -557,7 +557,7 @@ async def _attach_scratchpad(input: Any, output: Any) -> None:
             max_chars=int(_s.memory_scratchpad_max_chars),
         )
     except Exception as e:  # noqa: BLE001 — a missing note must not fail a search
-        _degradations.note("memory.search", "scratchpad_unread", e, health=False)
+        _degradations.partial("memory.search", "scratchpad_unread", e)
         log.debug("scratchpad load skipped: %s", e)
         return
     if blocks is None:

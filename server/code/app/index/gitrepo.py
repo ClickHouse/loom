@@ -33,7 +33,11 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 class GitError(RuntimeError):
-    pass
+    """A git call that failed; `returncode` is git's exit status when git exited."""
+
+    def __init__(self, message: str, returncode: int | None = None) -> None:
+        super().__init__(message)
+        self.returncode = returncode
 
 
 class ArgumentsTooLong(GitError):
@@ -292,7 +296,8 @@ async def _git(
     if returncode != 0:
         raise GitError(
             f"git {' '.join(args[:3])} rc={returncode}: "
-            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}"
+            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}",
+            returncode,
         )
     return out.decode("utf-8", "replace")
 

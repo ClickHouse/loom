@@ -569,7 +569,7 @@ async def lookup_canonical_entities(
     except VectorInputTooLargeError:
         raise
     except Exception as err:  # noqa: BLE001 — a failed alias read keeps the given entities
-        degradations.note("memory.search", "entity_aliases_dropped", err, health=False)
+        degradations.partial("memory.search", "entity_aliases_dropped", err)
         return ordered
     # A full sentinel page cannot prove that omitted aliases fit the bound.
     if len(rows) > _MAX_EFFECTIVE_ENTITY_FILTER:

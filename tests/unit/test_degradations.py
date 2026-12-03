@@ -45,9 +45,9 @@ def test_a_repeated_note_is_listed_once_and_the_cap_counts_distinct_notes():
     reads, record the same entry: it is listed once and takes one place of the eight."""
     D.begin()
     for _ in range(10):
-        D.note("code_index", "declined_calls_uncounted", ConnectionError("x"), health=False)
+        D.partial("code_index", "declined_calls_uncounted", ConnectionError("x"))
     for i in range(7):
-        D.note("p", f"e{i}", health=False)
+        D.partial("p", f"e{i}")
     assert D.current()[0] == "code_index: declined_calls_uncounted (ConnectionError)"
     assert len(D.current()) == 8 and len(set(D.current())) == 8
     assert D.current()[-1] == "p: e6"
@@ -59,6 +59,23 @@ def test_notes_feed_provider_health():
     assert st.get("degraded") is True or any(
         k == "classify" for k in (st.get("providers") or {})
     ), st
+
+
+def test_a_partial_note_leaves_provider_health_alone():
+    D.partial("code_index", "lexical_leg_dropped", ConnectionError("x"))
+    assert D.current() == ["code_index: lexical_leg_dropped (ConnectionError)"]
+    assert "code_index" not in (provider_health.status().get("providers") or {})
+
+
+def test_a_unit_reads_only_its_own_notes_and_the_request_still_names_them():
+    """A cache inside a unit keeps an answer only when the unit noted nothing; a note
+    the request made before it does not stop that, and the response lists both."""
+    D.partial("rerank", "input_order_kept", "x")
+    with D.unit():
+        assert D.current() == []
+        D.partial("code_index", "fan_in_dropped", "y")
+        assert D.current() == ["code_index: fan_in_dropped (y)"]
+    assert D.current() == ["rerank: input_order_kept (x)", "code_index: fan_in_dropped (y)"]
 
 
 @pytest.mark.asyncio
@@ -200,8 +217,8 @@ def test_on_response_puts_the_requests_notes_after_the_ops_own_each_once():
     D.begin()
     assert D.on_response({"found": True}) == {"found": True}  # nothing degraded: no key
     assert D.on_response({"found": True, "degraded": []}) == {"found": True}
-    D.note("rerank", "input_order_kept", "x", health=False)
-    D.note("code_index", "risk_unannotated", "y", health=False)
+    D.partial("rerank", "input_order_kept", "x")
+    D.partial("code_index", "risk_unannotated", "y")
     body = {"version": 1, "degraded": ["rerank: input_order_kept (x)"]}
     assert D.on_response(body)["degraded"] == [
         "rerank: input_order_kept (x)",
@@ -223,7 +240,7 @@ def test_every_op_response_carries_the_requests_notes_on_both_transports():
     assert "degraded" not in response_body(op, {}, MemoryGetOutput(found=False))
     assert "degraded" not in mcp_op_result("memory.get", {"found": False}, {}, None)
 
-    D.note("memory.webhook", "not_announced", "z", health=False)
+    D.partial("memory.webhook", "not_announced", "z")
     assert response_body(op, {}, MemoryGetOutput(found=False))["degraded"] == [
         "memory.webhook: not_announced (z)"
     ]
@@ -259,7 +276,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     assert "degraded" not in clean["structuredContent"]
     assert "Degraded" not in clean["content"][0]["text"]
 
-    D.note("rerank", "input_order_kept", "ReadTimeout", health=False)
+    D.partial("rerank", "input_order_kept", "ReadTimeout")
     answer = _search_answer(call, result)  # type: ignore[arg-type]
     assert answer["structuredContent"]["degraded"] == ["rerank: input_order_kept (ReadTimeout)"]
     assert answer["content"][0]["text"].endswith(

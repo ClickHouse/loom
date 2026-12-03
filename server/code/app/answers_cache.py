@@ -331,7 +331,7 @@ def _exact_cached(llm: Any, org: str, ns: str) -> Any:
 
 async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
     """Store a memoizable answer, or a negative entry for an abstain. A partial answer,
-    or one served from a fallback (`degraded`), is not stored."""
+    or one served from a fallback (a note of the unit `ask` builds it in), is not stored."""
     if res.partial or degradations.current():
         return
     try:

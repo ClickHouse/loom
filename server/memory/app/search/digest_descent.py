@@ -98,7 +98,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
             try:
                 return ns, sid, await _ch.query_all(sql, params=params)
             except Exception as e:  # noqa: BLE001 — additive arm
-                degradations.note("memory.search", "digest_descent_dropped", e, health=False)
+                degradations.partial("memory.search", "digest_descent_dropped", e)
                 log.warning("digest descent failed for %s/%s (non-fatal): %s", ns, sid, e)
                 return ns, sid, []
 

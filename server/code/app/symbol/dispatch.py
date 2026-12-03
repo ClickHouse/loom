@@ -105,7 +105,7 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
             hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
         _OVR_CACHE.put((org, ns), hit, ttl_s=ttl)
     if hit[1]:
-        degradations.note("code_index", "override_coverage_unread", hit[1], health=False)
+        degradations.partial("code_index", "override_coverage_unread", hit[1])
     return hit[0]
 
 
@@ -192,7 +192,7 @@ async def _dispatch_seeds(
                 limit=10,
             )
         except Exception as err:  # noqa: BLE001 — the walk goes on without the exact edges
-            degradations.note("code_index", "override_edges_unread", err, health=False)
+            degradations.partial("code_index", "override_edges_unread", err)
             ov = []
         exact = False
         for e in ov:
@@ -246,7 +246,7 @@ async def _dispatch_seeds(
                         bases.append(b)
                         frontier.append(str(e["to_symbol_id"]))
         except Exception as err:  # noqa: BLE001 — hierarchy is best-effort
-            degradations.note("code_index", "inherited_dispatch_dropped", err, health=False)
+            degradations.partial("code_index", "inherited_dispatch_dropped", err)
             bases = []
         for b in bases:
             for r in await repo.symbols_by_name(org, ns, f"{b}::{method}", limit=3):

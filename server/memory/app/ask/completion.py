@@ -386,7 +386,7 @@ async def _completion_read(read: Any, *, leg: str) -> list[dict[str, Any]] | Non
     try:
         return await _call_retrying_empty_block(_once, leg=leg)
     except Exception as e:  # noqa: BLE001 — additive, never fatal: fail open to no rows
-        degradations.note("memory.ask", f"{leg.replace(' ', '_')}_dropped", e, health=False)
+        degradations.partial("memory.ask", f"{leg.replace(' ', '_')}_dropped", e)
         logger.debug("%s failed: %s", leg, e)
         return None
 

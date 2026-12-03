@@ -281,7 +281,7 @@ async def _fuzzy_symbol_vote(
         try:
             hit = bool(await repo.symbols_fuzzy(org, ns, bare, limit=1))
         except Exception as e:  # noqa: BLE001 — a vote, never a gate
-            degradations.note("code_index", "symbol_vote_dropped", e, health=False)
+            degradations.partial("code_index", "symbol_vote_dropped", e)
             logger.warning("code.search fuzzy-symbol vote failed: %s", e)
             hit = False
         span_attrs(sp, results=int(hit))

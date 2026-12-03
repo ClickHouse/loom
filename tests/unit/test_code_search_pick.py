@@ -373,7 +373,7 @@ def _handle(
         if noted:
             from server.observability import degradations
 
-            degradations.note("code_index", "lexical_leg_dropped", "DatabaseError", health=False)
+            degradations.partial("code_index", "lexical_leg_dropped", "DatabaseError")
         return 0.30, 0.22, 0.62
 
     async def cap(org: str, ns: str, **k: Any) -> bool:
@@ -484,3 +484,28 @@ def test_only_code_search_takes_the_pick_and_an_empty_confidence_is_off_the_wire
     assert "pick_confidence" not in CodeSearchOutput(results=[], route="hybrid").model_dump()
     served = CodeSearchOutput(results=[], route="hybrid", pick_confidence="medium")
     assert served.model_dump()["pick_confidence"] == "medium"
+
+
+def test_a_search_is_kept_by_its_own_notes_not_by_its_requests_earlier_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A note the request made before the search ran (a code.ask step, a fan-out's other
+    namespace) leaves the search's own answer whole: it is memoized, its pool row lists
+    none of it, and the response still names it. A note of its own keeps it out."""
+    from server.code.app import search_cursor as paging
+    from server.observability import degradations
+
+    pools: list[Any] = []
+    monkeypatch.setattr(paging, "enabled", lambda: True)
+    monkeypatch.setattr(paging, "encode", lambda **k: "cursor")
+    monkeypatch.setattr(paging, "put_pool", lambda o, n, k, payload, **kw: pools.append(payload))
+    earlier = "rerank: input_order_kept (x)"
+    for own in (False, True):
+        degradations.begin()
+        degradations.partial("rerank", "input_order_kept", "x")
+        out, puts = _handle(monkeypatch, _picks(2, 1), noted=own)
+        mine = ["code_index: lexical_leg_dropped (DatabaseError)"] if own else []
+        assert len(puts) == (0 if own else 1)
+        assert [p["degraded"] for p in pools] == [mine] and out["next_cursor"] == "cursor"
+        assert degradations.current() == [earlier, *mine]
+        pools.clear()

@@ -301,7 +301,7 @@ async def fetch_raw_evidence(
             else []
         )
     except Exception as e:  # noqa: BLE001 — fail-open, keep the excerpt answer
-        degradations.note("memory.ask", "raw_evidence_dropped", e, health=False)
+        degradations.partial("memory.ask", "raw_evidence_dropped", e)
         log.warning("deep-evidence fetch failed (fail-open): %s", e)
         return []
     rows = join_links_to_evidence(links, evidence)

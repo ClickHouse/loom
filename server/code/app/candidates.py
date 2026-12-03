@@ -335,7 +335,7 @@ async def overrides_of(
             limit=OVERRIDE_FANOUT_CAP + 1,
         )
     except Exception as e:  # noqa: BLE001
-        degradations.note("code_index", "override_callers_dropped", e, health=False)
+        degradations.partial("code_index", "override_callers_dropped", e)
         logger.debug("overrides read skipped: %s", e)
         return [], False
     out: list[dict[str, Any]] = []

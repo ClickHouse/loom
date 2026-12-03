@@ -292,7 +292,7 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         _AS_OF_CACHE.put((org, ns), block)
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
-        degradations.note("code_index", "as_of_unread", err, health=False)
+        degradations.partial("code_index", "as_of_unread", err)
         return {}
 
 

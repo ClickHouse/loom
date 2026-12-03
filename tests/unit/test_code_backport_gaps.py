@@ -1379,29 +1379,72 @@ async def test_a_failed_path_listing_is_not_a_missing_path(mirror, monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_a_fix_whose_read_fell_back_writes_nothing() -> None:
-    """A branch's ledger read that failed can flip its verdict: the fix keeps last
-    night's rows, as for a tracker miss, and the pass's own notes hold none of it."""
+async def test_a_fix_whose_read_fell_back_writes_nothing(caplog) -> None:
+    """A branch's ledger read that failed can flip its verdict: the fix is read once
+    more, and when that falls back too it keeps last night's rows, as for a tracker
+    miss, the log names the notes and the pass's own notes hold none of them."""
+    import logging
     from types import SimpleNamespace
 
     from server.observability import degradations
 
+    calls: list[int] = []
+
     async def _runner(req):
-        degradations.note(
-            "code_index", "backport_ledger_dropped", ConnectionError("x"), health=False
-        )
+        calls.append(req.pr_number)
+        degradations.partial("code_index", "backport_ledger_dropped", ConnectionError("x"))
         return _out(req.pr_number)
 
     degradations.begin()
     result = wk.BackportGapsResult()
-    rows = await wk.compute_fix(
-        SimpleNamespace(org="acme", namespace=NS),
-        7,
-        {},
-        runner=_runner,
-        result=result,
-        stamp=NOW,
-        version=1,
-    )
+    with caplog.at_level(logging.INFO, logger=wk.logger.name):
+        rows = await wk.compute_fix(
+            SimpleNamespace(org="acme", namespace=NS),
+            7,
+            {},
+            runner=_runner,
+            result=result,
+            stamp=NOW,
+            version=1,
+        )
     assert rows == [] and result.fixes_unavailable == 1 and result.fixes_computed == 0
+    assert calls == [7, 7]
+    assert "backport_ledger_dropped (ConnectionError)" in caplog.text
     assert degradations.current() == []
+
+
+async def test_a_fix_that_fell_back_is_read_again_only_within_the_pass_budget() -> None:
+    """A fallback is often a timed-out leg: the second read that answers whole writes
+    the fix's rows; a pass already past its budget does not read it again."""
+    import time
+    from types import SimpleNamespace
+
+    from server.observability import degradations
+
+    calls: list[int] = []
+
+    async def _once(req):
+        calls.append(req.pr_number)
+        if len(calls) == 1:
+            degradations.partial("code_index", "backport_ledger_dropped", ConnectionError("x"))
+        return _out(req.pr_number)
+
+    async def _fix(deadline):
+        result = wk.BackportGapsResult()
+        rows = await wk.compute_fix(
+            SimpleNamespace(org="acme", namespace=NS),
+            7,
+            {},
+            runner=_once,
+            result=result,
+            stamp=NOW,
+            version=1,
+            deadline=deadline,
+        )
+        return rows, result
+
+    rows, result = await _fix(time.monotonic() + 60)
+    assert calls == [7, 7] and rows and result.fixes_computed == 1
+    calls.clear()
+    rows, result = await _fix(time.monotonic() - 1)
+    assert calls == [7] and rows == [] and result.fixes_unavailable == 1

@@ -139,7 +139,7 @@ async def _lexical_recall_fallback(
             lambda: ch.query_all(sql, params=params), leg="lexical"
         )
     except Exception as e:  # noqa: BLE001 — the lexical fallback leg is additive; fail open
-        degradations.note("memory.search", "lexical_leg_dropped", e, health=False)
+        degradations.partial("memory.search", "lexical_leg_dropped", e)
         log.warning("_lexical_recall_fallback failed (fail-open): %s", e)
         return []
 
@@ -370,7 +370,7 @@ async def _search_memory_records(
             lambda: ch.query_all(sql, params=params), leg="records"
         )
     except Exception as e:  # noqa: BLE001 — the records leg is additive; fail open
-        degradations.note("memory.search", "records_leg_dropped", e, health=False)
+        degradations.partial("memory.search", "records_leg_dropped", e)
         log.warning("_search_memory_records failed (fail-open): %s", e)
         return []
 
@@ -470,7 +470,7 @@ async def _fetch_unmatched_candidates(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the unmatched-candidate leg is additive; fail open
-        degradations.note("memory.search", "unmatched_leg_dropped", e, health=False)
+        degradations.partial("memory.search", "unmatched_leg_dropped", e)
         log.warning("_fetch_unmatched_candidates failed (fail-open): %s", e)
         return []
 

@@ -115,9 +115,7 @@ async def test_a_status_a_read_left_smaller_names_it_on_every_answer_and_is_not_
 
     async def _status(cfg: Any):
         if cfg.namespace == "code-x":
-            degradations.note(
-                "code_index", "worker_ledger_unread", ConnectionError("x"), health=False
-            )
+            degradations.partial("code_index", "worker_ledger_unread", ConnectionError("x"))
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
 
     async def _publish(cfg: Any, st: Any) -> None:
@@ -136,4 +134,52 @@ async def test_a_status_a_read_left_smaller_names_it_on_every_answer_and_is_not_
         assert degradations.current() == []
     await asyncio.sleep(0)
     assert published == ["code-y"]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_statuses_that_share_a_failed_ledger_read_each_name_it_and_none_is_published(
+    monkeypatch,
+) -> None:
+    """A cold listing computes every repository's status together, and they share the one
+    worker-ledger read in flight: when it fails, each status names it, so none is kept
+    as whole or published."""
+    import asyncio
+
+    from server.observability import degradations
+    from server.workers import status_store
+
+    index_status.reset_repo_status_cache()
+    reads: list[int] = []
+    published: list[str] = []
+
+    async def _down(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        await asyncio.sleep(0.01)
+        raise ConnectionError("x")
+
+    async def _status(cfg: Any):
+        await index_status._worker_passes_from_ledger()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    async def _publish(cfg: Any, st: Any) -> None:
+        published.append(cfg.namespace)
+
+    monkeypatch.setattr(status_store, "pass_summaries", _down)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
+    degradations.begin()
+    names = ("code-x", "code-y")
+    await asyncio.gather(
+        *(
+            index_status._compute_repo_status(SimpleNamespace(org="acme", namespace=ns))
+            for ns in names
+        )
+    )
+    await asyncio.sleep(0)
+    note = "code_index: worker_ledger_unread (ConnectionError)"
+    assert len(reads) == 1 and published == []
+    assert [index_status._status_cache[("acme", ns)][2] for ns in names] == [[note], [note]]
+    assert degradations.current() == [note]
     index_status.reset_repo_status_cache()

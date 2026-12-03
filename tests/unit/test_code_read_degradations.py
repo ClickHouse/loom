@@ -163,7 +163,7 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
         top_similarity=0.5,
         score_explanation="",
     )
-    degradations.note("code_index", "vector_leg_dropped", "DatabaseError", health=False)
+    degradations.partial("code_index", "vector_leg_dropped", "DatabaseError")
     cursor = handler._issue_search_cursor(
         request,
         "o",

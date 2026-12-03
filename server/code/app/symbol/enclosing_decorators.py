@@ -64,9 +64,8 @@ async def extend_decorated_spans(
                 org, ns, served_model_label(settings.embedding_model), keys, revisions=revisions
             )
             span_attrs(span, rows=len(starts))
-    except Exception as err:
-        # Optional ownership evidence can be absent while exact matches still work.
-        degradations.note("code_index", "decorator_extents_unread", err, health=False)
+    except Exception as err:  # exact matches answer without the extents
+        degradations.partial("code_index", "decorator_extents_unread", err)
         logger.warning("code.enclosing could not read declaration extents", exc_info=True)
         return set()
     widened: set[tuple[str, str]] = set()

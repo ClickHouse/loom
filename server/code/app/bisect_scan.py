@@ -265,7 +265,7 @@ async def _code_history_rows(
                 org, ns, paths=paths, dirs=dirs, before=before, after=after, limit=limit
             )
     except Exception as e:  # noqa: BLE001 — a failed history read is no candidates
-        degradations.note("code_index", "history_candidates_dropped", e, health=False)
+        degradations.partial("code_index", "history_candidates_dropped", e)
         logger.info("bisect: code history of %s/%s unavailable: %s", org, ns, e)
         return []
     cfg = repo_for_namespace(org, ns)

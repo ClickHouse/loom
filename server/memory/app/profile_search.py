@@ -228,7 +228,7 @@ async def _similarities(
     try:
         qv = await embedder.embed(query)
     except Exception as e:  # noqa: BLE001 — the leg degrades to lexical, never fails the search
-        degradations.note("embedder", "profile_vector_dropped", e, health=False)
+        degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: query embed failed: %s", e)
         return {}
     by_ident = {_ident(r): r for r in rows}
@@ -291,7 +291,7 @@ async def _score_unvectored(
     try:
         vecs = await embedder.embed_many(texts)
     except Exception as e:  # noqa: BLE001 — the word rule still answers
-        degradations.note("embedder", "profile_vector_dropped", e, health=False)
+        degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: on-the-fly embed failed: %s", e)
         return {}
     out: dict[Ident, float] = {}

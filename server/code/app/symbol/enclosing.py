@@ -330,7 +330,7 @@ async def _doc_sections(
             chunks = await repo.chunk_spans_for_paths(org, ns, paths)
             span_attrs(sp, rows=sum(len(v) for v in chunks.values()))
     except Exception as err:  # A section lookup failure leaves other locations usable.
-        degradations.note("code_index", "sections_dropped", err, health=False)
+        degradations.partial("code_index", "sections_dropped", err)
         logger.warning("code.enclosing section read failed", exc_info=True)
         return {}
     return section_rows(chunks)

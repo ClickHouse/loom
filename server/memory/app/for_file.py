@@ -784,7 +784,7 @@ async def _linked(
         links = await current_links(input.org, links)
         seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
     except Exception as e:  # noqa: BLE001 — the links are additive; the files match stands
-        degradations.note("memory.for_file", "code_links_dropped", e, health=False)
+        degradations.partial("memory.for_file", "code_links_dropped", e)
         log.debug("memory.for_file: code links skipped: %s", e)
         return None
     out: dict[str, list[LinkRow]] = defaultdict(list)
@@ -904,10 +904,11 @@ async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]
         return None
     try:
         return await asyncio.wait_for(_read_own(input, path, tags), _OWN_ROWS_SECONDS)
-    except TimeoutError:
+    except TimeoutError as e:
+        degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
-        degradations.note("memory.for_file", "other_namespaces_dropped", e, health=False)
+        degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.warning("memory.for_file: the caller's other namespaces skipped: %r", e)
     return []
 

@@ -188,7 +188,7 @@ async def fetch_derived_aggregate(
         agg = agg_rows[0]
         item_rows = await ch.query_all(items_sql, params=params)
     except Exception as e:  # noqa: BLE001 — the aggregate leg is additive; fail open
-        degradations.note("memory.search", "aggregate_dropped", e, health=False)
+        degradations.partial("memory.search", "aggregate_dropped", e)
         log.warning("fetch_derived_aggregate failed (fail-open): %s", e)
         return None
 
@@ -291,7 +291,7 @@ async def _resolve_operand_event_date(
             },
         )
     except Exception as e:  # noqa: BLE001 — a failed operand read means no date answer
-        degradations.note("memory.search", "temporal_diff_dropped", e, health=False)
+        degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("_resolve_operand_event_date failed (fail-open): %s", e)
         return None
     if not rows:
@@ -416,7 +416,7 @@ async def fetch_current_state_observation(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the current-state leg is additive; fail open
-        degradations.note("memory.search", "current_state_leg_dropped", e, health=False)
+        degradations.partial("memory.search", "current_state_leg_dropped", e)
         log.warning("fetch_current_state_observation failed (fail-open): %s", e)
         return []
     if not rows:
@@ -545,7 +545,7 @@ async def fetch_temporal_diff(
             params={"a": earlier, "b": later},
         )
     except Exception as e:  # noqa: BLE001 — a failed date diff means no temporal answer
-        degradations.note("memory.search", "temporal_diff_dropped", e, health=False)
+        degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("fetch_temporal_diff failed (fail-open): %s", e)
         return None
     if not rows:

@@ -206,7 +206,7 @@ async def test_an_answer_served_from_a_fallback_is_not_stored(
     ctx = SimpleNamespace(index_head="h" * 40)
 
     degradations.begin()
-    degradations.note("code_lessons", "lessons_dropped", "DatabaseError", health=False)
+    degradations.partial("code_index", "lexical_leg_dropped", "DatabaseError")
     await answers_cache._remember(ctx, result, None)
     assert stored == []
     degradations.begin()

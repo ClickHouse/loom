@@ -242,6 +242,25 @@ async def collect_fixes(
     return fixes
 
 
+async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
+    """The fix's composed read, and the notes it made apart from the pass's."""
+    from server.code.app.backport import BackportGapRequest
+
+    with degradations.scoped():
+        out = await runner(
+            BackportGapRequest(
+                org=cfg.org,
+                namespace=cfg.namespace,
+                pr_number=pr,
+                exact=True,
+                history=True,
+                consumer=CONSUMER,
+                trace=False,
+            )
+        )
+        return out, degradations.current()
+
+
 async def compute_fix(
     cfg: Any,
     pr: int,
@@ -251,32 +270,25 @@ async def compute_fix(
     result: BackportGapsResult,
     stamp: datetime,
     version: int,
+    deadline: float | None = None,
 ) -> list[GapRow]:
     """One fix's composed read → its table rows; [] when the fix could not be
     read, its tracker record did not answer, or a read it fell back on left a
     smaller answer (a night of unknowns must not overwrite verdicts), counted on
-    the result either way."""
-    from server.code.app.backport import BackportGapRequest
-
+    the result either way. A read that fell back is retried once while the pass is
+    before `deadline` (on the monotonic clock; None: no bound)."""
     try:
-        with degradations.scoped():
-            out = await runner(
-                BackportGapRequest(
-                    org=cfg.org,
-                    namespace=cfg.namespace,
-                    pr_number=pr,
-                    exact=True,
-                    history=True,
-                    consumer=CONSUMER,
-                    trace=False,
-                )
-            )
-            noted = degradations.current()
+        out, noted = await _read_fix(cfg, pr, runner)
+        if noted and (deadline is None or time.monotonic() < deadline):
+            logger.info("code_backport_gaps: #%s fell back (%s), read again", pr, "; ".join(noted))
+            out, noted = await _read_fix(cfg, pr, runner)
     except Exception as e:  # noqa: BLE001 — one fix must not end the pass
         result.fixes_unavailable += 1
         note_failure(e, f"code_backport_gaps:#{pr}")
         logger.info("code_backport_gaps: #%s failed: %s", pr, e)
         return []
+    if noted:
+        logger.info("code_backport_gaps: #%s not written, it fell back: %s", pr, "; ".join(noted))
     if (
         noted
         or bool(getattr(out, "tracker_unavailable", False))
@@ -341,6 +353,7 @@ async def refresh_namespace(
                 result=result,
                 stamp=stamp,
                 version=version,
+                deadline=started + budget,
             )
         )
         if len(batch) >= INSERT_EVERY * max(1, len(sibs)):

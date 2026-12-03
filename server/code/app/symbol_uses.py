@@ -291,7 +291,7 @@ async def uses_brief(
     try:
         stats = await code_fan_in.stats_for(repo, org, ns, ids)
     except Exception as e:  # noqa: BLE001 — the gate falls back to the read cap
-        degradations.note("code_index", "fan_in_dropped", e, health=False)
+        degradations.partial("code_index", "fan_in_dropped", e)
         logger.debug("code.symbol uses fan-in gate skipped: %s", e)
     threshold = int(settings.code_symbol_uses_hub_fan_in)
     fan_in = hub_fan_in(stats, ids)

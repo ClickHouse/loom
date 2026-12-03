@@ -235,7 +235,7 @@ async def runs_manifest(
             ch, org=org, namespace=namespace, agent=agent, user_id=user_id, limit=limit
         )
     except Exception as e:  # noqa: BLE001 — additive section, never fails the pack
-        degradations.note("context.pack", "runs_manifest_dropped", e, health=False)
+        degradations.partial("context.pack", "runs_manifest_dropped", e)
         log.warning("context.pack runs manifest skipped: %s", e)
         return "", 0
     if not rows:

@@ -5709,7 +5709,7 @@ def test_a_fallback_that_is_no_providers_stays_out_of_health() -> None:
 
     provider_health.reset()
     degradations.begin()
-    degradations.note("memory.search", "anchor_first_unchecked", "down", health=False)
+    degradations.partial("memory.search", "anchor_first_unchecked", "down")
     assert degradations.current() == ["memory.search: anchor_first_unchecked (down)"]
     assert "memory.search" not in provider_health.status()["providers"]
 

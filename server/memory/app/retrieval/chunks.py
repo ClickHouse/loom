@@ -718,8 +718,8 @@ async def _search_memory_chunks(
     try:
         stage1_sql = _chunk_candidates_sql(chunk_agent_pred)
         candidates = await _chunk_query(ch, stage1_sql, stage1_params)
-    except Exception as err:
-        degradations.note("memory.search", "chunk_leg_dropped", err, health=False)
+    except Exception as err:  # the fact leg answers without the chunk plane
+        degradations.partial("memory.search", "chunk_leg_dropped", err)
         log.exception(
             "chunk plane query failed; degrading to fact-only retrieval "
             "(namespace=%s entity_filter=%s stage=candidates)",
@@ -787,8 +787,8 @@ async def _search_memory_chunks(
     )
     try:
         rows = await _chunk_query(ch, sql, chunk_params)
-    except Exception as err:
-        degradations.note("memory.search", "chunk_leg_dropped", err, health=False)
+    except Exception as err:  # the fact leg answers without the chunk plane
+        degradations.partial("memory.search", "chunk_leg_dropped", err)
         # Degrade to fact-only retrieval rather than 500'ing the query, but
         # log it — a silently-disabled chunk plane must leave a trace.
         log.exception(

@@ -338,7 +338,7 @@ async def render_run_blocks(
     try:
         rows = await run_rows(ch, org, namespace, run_id, limit=limit)
     except Exception as e:  # noqa: BLE001 — a scratchpad read never blocks an answer
-        degradations.note("memory.ask", "run_scratchpad_unread", e, health=False)
+        degradations.partial("memory.ask", "run_scratchpad_unread", e)
         log.warning("working_memory: run block read failed (open): %s", e)
         return ""
     parts = [

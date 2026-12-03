@@ -354,7 +354,7 @@ async def test_an_answer_a_fallback_served_is_no_precedent(
     from tests.unit.test_memory_ask import _search_output
 
     async def degraded_search(search_input: Any):
-        degradations.note("memory.search", "lexical_leg_dropped", ConnectionError(), health=False)
+        degradations.partial("memory.search", "lexical_leg_dropped", ConnectionError())
         return _search_output(list(prec_env.hits))
 
     monkeypatch.setattr(hsearch, "handle_memory_search", degraded_search)

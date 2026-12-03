@@ -78,7 +78,7 @@ async def _symbol_hierarchy(
         return await _hierarchy_of(repo, org, ns, seeds)
     except Exception as e:  # noqa: BLE001 — a failed side read never fails the definition
         logger.warning("code.symbol hierarchy read failed: %s", e)
-        degradations.note("code_index", "hierarchy_dropped", e, health=False)
+        degradations.partial("code_index", "hierarchy_dropped", e)
         return {}
 
 

@@ -20,6 +20,7 @@ from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.api.models_common import run_next_hint
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.memory.app.ask.result import MemoryAskResult
@@ -230,14 +231,17 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
     input = input.model_copy(deep=True)
     if input.allow_synthesis:
         refuse_synthesis("memory.ask", "allow_synthesis=false")
-    prepared = await prepare_knowledge(
-        input,
-        input.query,
-        enabled=input.knowledge,
-        corpus=(input.allow_synthesis and input.as_of is None and is_corpus_task(input.query)),
-    )
-    with prepared.scope():
-        return await _handle_prepared_ask(input, prepared)
+    # One unit of notes: whether the answer becomes a precedent is judged by the notes
+    # of the reads that built it, not by those the request made before the handler.
+    with degradations.unit():
+        prepared = await prepare_knowledge(
+            input,
+            input.query,
+            enabled=input.knowledge,
+            corpus=(input.allow_synthesis and input.as_of is None and is_corpus_task(input.query)),
+        )
+        with prepared.scope():
+            return await _handle_prepared_ask(input, prepared)
 
 
 async def _handle_prepared_ask(
@@ -286,7 +290,7 @@ async def _handle_prepared_ask(
 
         scratchpad = await render_run_blocks(input.org, input.namespace, rid)
 
-    pending = await _pending_extraction(input) if prepared.plan.marked else None
+    pending, pending_noted = await _pending_beside(input) if prepared.plan.marked else (None, [])
     res = await ask(
         search_input,
         question=input.query,
@@ -320,6 +324,7 @@ async def _handle_prepared_ask(
         default_answer_chars=input.default_answer_chars,
         prepared_knowledge=prepared,
     )
+    degradations.restore(pending_noted)
 
     if not prepared.plan.marked:
         _schedule_cited_used(input, res)
@@ -498,6 +503,14 @@ async def _route_to_synthesize(
     except Exception as e:  # noqa: BLE001 - the memory path is always available
         log.debug("memory.ask synthesize route skipped: %s", e)
         return None
+
+
+async def _pending_beside(input: MemoryAskInput) -> tuple[int, list[str]]:
+    """The pending count and its notes, kept apart: the count is no part of the answer
+    `ask` judges as a precedent, so the caller lists its notes after `ask`."""
+    with degradations.scoped():
+        pending = await _pending_extraction(input)
+        return pending, degradations.current()
 
 
 async def _pending_extraction(input: MemoryAskInput) -> int:

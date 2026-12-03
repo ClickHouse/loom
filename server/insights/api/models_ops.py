@@ -168,9 +168,9 @@ class OpsIncidentsInput(BaseModel):
     """Whether Loom is degraded now, from its checks, providers, workers and calls.
 
     It lists failing readiness checks, providers and workers, and the share of the org's
-    calls that failed on the server; a token narrowed to some namespaces or pinned to one
-    user reads no call counts. Identity is optional: the org is the token's (role check
-    only; no namespace is addressed)."""
+    calls that failed on the server, which only a caller that reads the org whole (an
+    org admin over `*`, a platform admin) reads. Identity is optional: the org is the
+    token's (role check only; no namespace is addressed)."""
 
     org: str = ""
 

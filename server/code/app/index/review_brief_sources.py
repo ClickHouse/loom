@@ -117,10 +117,18 @@ async def mirror_commit_facts(
     timeout_s: float = 20.0,
 ) -> dict[str, Any] | None:
     """The same facts for a merge commit named by sha (a `merge_sha`-only
-    read with no ledger row): None when the sha is not a commit or its
-    subject names no PR."""
+    read with no ledger row): None when the mirror holds no such commit or its
+    subject names no PR. A mirror git cannot read raises."""
     from server.code.app.index import gitrepo
 
+    try:
+        await gitrepo.run(
+            git_dir, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", timeout_s=timeout_s
+        )
+    except gitrepo.GitError as e:
+        if e.returncode == 1:  # read, and no such commit: a miss, not a failed mirror
+            return None
+        raise
     text = await gitrepo.run(
         git_dir,
         "log",

@@ -232,7 +232,7 @@ async def _reference_head(repo: CodeRepo, org: str, ns: str, path: str) -> tuple
     try:
         rows = await repo.chunks_of_path(org, ns, path, limit=1)
     except Exception as e:  # noqa: BLE001
-        degradations.note("code_index", "reference_head_unread", e, health=False)
+        degradations.partial("code_index", "reference_head_unread", e)
         logger.debug("reference head read skipped: %s", e)
         return "", False
     if not rows:

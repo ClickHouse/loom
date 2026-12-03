@@ -130,7 +130,7 @@ async def _soft(coro: Any, default: Any) -> Any:
         return await coro
     except Exception as e:  # noqa: BLE001 — additive block, the definitions still ship
         logger.debug("code neighbour/enrichment read skipped: %s", e)
-        degradations.note("code_index", "neighbour_block_dropped", e, health=False)
+        degradations.partial("code_index", "neighbour_block_dropped", e)
         return default
 
 

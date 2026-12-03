@@ -34,7 +34,7 @@ async def _supplemental_leg(
         ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + 1
         sub_vec = await ctx.embedder.embed(sub_q)
     except Exception as err:  # noqa: BLE001 — a failed sub-query embed drops only that sub-query
-        degradations.note("embedder", "sub_query_dropped", err, health=False)
+        degradations.partial("embedder", "sub_query_dropped", err)
         return []
     ctx.actual_work["vector_queries"] = int(ctx.actual_work["vector_queries"]) + len(ctx.namespaces)
     sub_per_ns = await asyncio.gather(
@@ -98,7 +98,7 @@ async def _run_set_expansion(ctx: SearchContext) -> None:
             *[_supplemental_leg(ctx, ph, leg_top_k, seen_keys) for ph in phrases]
         )
     except Exception as e:  # noqa: BLE001 — additive legs
-        degradations.note("memory.search", "set_expansion_dropped", e, health=False)
+        degradations.partial("memory.search", "set_expansion_dropped", e)
         log.warning("set expansion legs failed (non-fatal): %s", e)
         return
     # A phrase names the question's entity; a row that answers it does too.

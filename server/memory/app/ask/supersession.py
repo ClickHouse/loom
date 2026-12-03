@@ -118,7 +118,7 @@ async def superseded_rows_for_pool(
             params={**params, "keys": keys, "lim": int(limit)},
         )
     except Exception as e:  # noqa: BLE001 — a mask read never blocks an answer
-        degradations.note("memory.ask", "supersession_unchecked", e, health=False)
+        degradations.partial("memory.ask", "supersession_unchecked", e)
         logger.warning("memory.ask superseded-row read failed (open): %s", e)
         return []
     from types import SimpleNamespace

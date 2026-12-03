@@ -157,7 +157,7 @@ async def namespace_health(
         hit = _cache[key]
     if hit[2]:
         # every pack served from the remembered failure says so
-        degradations.note("context.pack", "namespace_health_dropped", hit[2], health=False)
+        degradations.partial("context.pack", "namespace_health_dropped", hit[2])
     return hit[1]
 
 

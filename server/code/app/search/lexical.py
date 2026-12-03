@@ -67,7 +67,7 @@ async def _lexical_leg(
                 span_attrs(sp, results=len(rows))
     except Exception as e:  # noqa: BLE001 — vector-only degrade
         logger.warning("code.search lexical leg failed: %s", e)
-        degradations.note("code_index", "lexical_leg_dropped", e, health=False)
+        degradations.partial("code_index", "lexical_leg_dropped", e)
         work["lexical_leg_failed"] = 1
         return [], tokens, []
     return rows, lex_tokens, idfs

@@ -195,7 +195,7 @@ async def fetch_session_summaries(
             ch, rows, org=org, namespace=namespace, as_of=as_of, as_of_basis=as_of_basis
         )
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
-        degradations.note("memory.search", "session_summary_leg_dropped", e, health=False)
+        degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
         return []
     # A stored vector does not establish that the digest passes the sensitivity check.
@@ -350,7 +350,7 @@ async def fetch_entity_summaries(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the entity-summary leg is additive; fail open
-        degradations.note("memory.search", "entity_summary_leg_dropped", e, health=False)
+        degradations.partial("memory.search", "entity_summary_leg_dropped", e)
         log.warning("fetch_entity_summaries failed (fail-open): %s", e)
         return []
     out: list[SearchHit] = []

@@ -148,7 +148,7 @@ async def context_paths(
     try:
         facts = await repo.prs_by_number(org, ns, [int(pr_number)])
     except Exception as e:  # noqa: BLE001 — context is a ranking aid, never fatal
-        degradations.note("code_index", "pr_context_unread", e, health=False)
+        degradations.partial("code_index", "pr_context_unread", e)
         logger.debug("code.symbol pr_number context read failed: %s", e)
         return []
     row = facts.get(int(pr_number)) or {}

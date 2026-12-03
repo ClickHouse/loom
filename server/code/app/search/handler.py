@@ -51,11 +51,14 @@ logger = logging.getLogger(__name__)
 
 async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
     """code.search. A pattern or path globs put the caller's own expression into the
-    scans, so such a search runs under the caller-shaped ClickHouse ceilings."""
-    if not (input.pattern or input.path_globs or input.exclude_globs):
-        return await _code_search(input)
-    with caller_shaped():
-        return await _code_search(input)
+    scans, so such a search runs under the caller-shaped ClickHouse ceilings. One run is
+    one unit of notes: its memo and its pool row are kept by its own notes, not by those
+    of the request that called it (a code.ask step, a fan-out's other namespace)."""
+    with degradations.unit():
+        if not (input.pattern or input.path_globs or input.exclude_globs):
+            return await _code_search(input)
+        with caller_shaped():
+            return await _code_search(input)
 
 
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
@@ -424,7 +427,7 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
         return spent
     except Exception as e:  # the units are served without their risk block
         logger.warning("code.search: risk annotation failed", exc_info=True)
-        degradations.note("code_index", "risk_unannotated", e, health=False)
+        degradations.partial("code_index", "risk_unannotated", e)
         return 0
 
 
@@ -640,7 +643,7 @@ async def _serve_search_page(
                 )
         except Exception as e:  # the page is served without its risk block
             logger.warning("code.search page: risk annotation failed", exc_info=True)
-            degradations.note("code_index", "risk_unannotated", e, health=False)
+            degradations.partial("code_index", "risk_unannotated", e)
 
     calib = dict(payload.get("calib") or {})
     route = f"{payload.get('route') or 'hybrid'}+page"

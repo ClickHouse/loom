@@ -170,7 +170,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 prev = folded_by_key.get((ns, key), 0)
                 folded_by_key[(ns, key)] = max(prev, int(count))
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
-        degradations.note("memory.search", "usage_unread", e, health=False)
+        degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)
         return 0
     filled = 0
@@ -504,7 +504,7 @@ async def _expand_source_bodies(
                     by_key[k], spans[k] = linked_eid, span
                     break
     except Exception as e:  # noqa: BLE001 — a body read never fails a search
-        degradations.note("memory.search", "source_bodies_unread", e, health=False)
+        degradations.partial("memory.search", "source_bodies_unread", e)
         log.debug("source bodies read failed: %s", e)
         return (0, 0)
     budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)

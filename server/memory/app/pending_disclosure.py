@@ -57,7 +57,7 @@ async def pending_extraction(
             _cache.clear()
         hit = _cache[key] = (now + settings.memory_pending_disclosure_ttl_s, n, failure)
     if hit[2]:
-        degradations.note("memory", "pending_count_unread", hit[2], health=False)
+        degradations.partial("memory", "pending_count_unread", hit[2])
     return hit[1]
 
 

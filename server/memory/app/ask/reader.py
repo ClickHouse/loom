@@ -162,7 +162,7 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[Any]:
             params={**params, "keys": keys},
         )
     except Exception as e:  # noqa: BLE001 — a trust read never blocks an answer
-        degradations.note("memory.ask", "trust_unread", e, health=False)
+        degradations.partial("memory.ask", "trust_unread", e)
         logger.warning("memory.ask trusted-row read failed (open): %s", e)
         return []
     return trusted_rows([dict(r) for r in rows], keys)

@@ -196,7 +196,7 @@ async def pending_evidence_for(
         turns = rank_pending_turns(question, batches, max_turns=max_turns)
         return pending_hits(turns, namespace=namespace)
     except Exception as e:  # noqa: BLE001 — pending evidence never fails an answer
-        degradations.note("memory.ask", "pending_evidence_dropped", e, health=False)
+        degradations.partial("memory.ask", "pending_evidence_dropped", e)
         log.debug("pending evidence read failed (fail-open): %s", e)
         return []
 

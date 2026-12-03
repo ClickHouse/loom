@@ -121,7 +121,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             try:
                 return ns, await _ch_a.query_all(anchor_sql, params=params)
             except Exception as e:  # noqa: BLE001 — one namespace's anchor pool failure must not fail search
-                degradations.note("memory.search", "anchor_pool_dropped", e, health=False)
+                degradations.partial("memory.search", "anchor_pool_dropped", e)
                 log.warning("anchor pool fetch failed for ns=%s (non-fatal): %s", ns, e)
                 return ns, []
 

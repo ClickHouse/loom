@@ -116,11 +116,11 @@ async def bounded[T](coro: Awaitable[T], fallback: T, seconds: float | None = No
     except TimeoutError as e:
         logger.debug("code enrich cut by its bound")
         if seconds is None:
-            degradations.note("code_index", "enrichment_skipped", e, health=False)
+            degradations.partial("code_index", "enrichment_skipped", e)
         return fallback
     except Exception as e:  # noqa: BLE001 — enrichment degrades, never fails
         logger.debug("code enrich degraded: %s", e)
-        degradations.note("code_index", "enrichment_skipped", e, health=False)
+        degradations.partial("code_index", "enrichment_skipped", e)
         return fallback
 
 

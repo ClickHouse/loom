@@ -73,7 +73,7 @@ async def _cached(
                 incidents, failure = [], caller_text(e)
             hit = _cache[key] = (time.monotonic(), incidents, failure)
     if hit[2]:
-        degradations.note("ops.incidents", f"{source}_unread", hit[2], health=False)
+        degradations.partial("ops.incidents", f"{source}_unread", hit[2])
     return hit[1]
 
 
@@ -151,18 +151,29 @@ async def _workers() -> list[OpsIncident]:
     return out
 
 
-def _reads_org_calls() -> bool:
-    """Whether the caller may read the org's call counts: a token over every namespace
-    of its org that reads whole namespaces, since the rollup keeps no namespace or user;
-    with auth off, the install's caller. Fails closed: a token narrowed to some
-    namespaces or pinned to one user, or no token where one is required, reads none."""
-    from server.auth.context import current_auth
+async def _reads_org_calls(org: str) -> bool:
+    """Whether the caller may read `org`'s call counts. The rollup keeps no namespace or
+    user, so only a caller that reads the org whole does (`reads_every_namespace`, the
+    org-wide rollups' rule), reading whole namespaces, with no restricted namespace
+    hidden from it; with auth off, the install's caller. Fails closed: a member, a
+    narrowed or pinned token, an unknown restricted set, or no token where one is
+    required, reads none."""
+    from server.auth.context import (
+        current_auth,
+        reads_every_namespace,
+        restricted_namespaces_hidden_from,
+    )
     from server.identity.app.request_scope import request_narrowed
 
     auth = current_auth()
     if auth is None:
         return not settings.auth_actually_required()
-    return "*" in auth.namespaces and not request_narrowed()
+    if not reads_every_namespace(auth, org) or request_narrowed():
+        return False
+    hidden = await restricted_namespaces_hidden_from(org)
+    if hidden == ["*"]:  # the restricted set is unread
+        degradations.partial("ops.incidents", "requests_unread", "ClassificationUnavailable")
+    return not hidden
 
 
 async def _requests(org: str, minutes: int) -> list[OpsIncident]:
@@ -198,7 +209,7 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     # read the whole org's counts: no request incidents.
     requests = (
         _cached("requests", org, lambda: _requests(org, minutes))
-        if org and org != "*" and _reads_org_calls()
+        if org and org != "*" and await _reads_org_calls(org)
         else _no_incidents()
     )
     ready, workers, calls = await asyncio.gather(

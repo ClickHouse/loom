@@ -88,11 +88,11 @@ async def _gh_items_fallback_answer(
         try:
             prs = await repo.prs_by_number(code_org, code_ns, numbers)
         except Exception as e:  # noqa: BLE001 — items alone still answer
-            degradations.note("memory.ask", "pr_history_dropped", e, health=False)
+            degradations.partial("memory.ask", "pr_history_dropped", e)
             logger.warning("memory.ask pr-history fallback failed (open): %s", e)
             prs = {}
     except Exception as e:  # noqa: BLE001 — the fallback never blocks an abstention
-        degradations.note("memory.ask", "items_fallback_dropped", e, health=False)
+        degradations.partial("memory.ask", "items_fallback_dropped", e)
         logger.warning("memory.ask gh-items fallback failed (open): %s", e)
         return None
     as_of = getattr(search_input, "as_of", None)

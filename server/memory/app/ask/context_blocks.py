@@ -118,7 +118,7 @@ async def knowledge_passages(
     except LostCorpus:
         raise
     except Exception as err:  # noqa: BLE001 — an unavailable additive plane contributes no passages
-        degradations.note("memory.ask", "knowledge_dropped", err, health=False)
+        degradations.partial("memory.ask", "knowledge_dropped", err)
         logger.warning("knowledge plane on ask unavailable")
         return AskKnowledge()
 

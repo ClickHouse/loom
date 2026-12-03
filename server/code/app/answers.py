@@ -130,28 +130,30 @@ async def ask(
         outcome = looked.outcome
     llm_cache_on = cacheable and not no_cache and _pre_synthesis_cache_on()
     scope = exact_cache_scope(org, ns) if llm_cache_on else contextlib.nullcontext()
-    with scope:
-        res = await _answer_fresh(
-            ctx,
-            embedder=embedder if qvec else None,
-            llm=llm,
-            search_kwargs=search_kwargs
-            if qvec
-            else {**search_kwargs, "embedding_model": ctx.model},
-            allow_synthesis=allow_synthesis,
-            cache_llm=llm_cache_on,
-        )
-    res.cache = outcome
-    _disclose_retrieval(res)
-    if not qvec:
-        _mark_incomplete(
-            res,
-            "question embedding unavailable",
-            "Semantic retrieval and answer-cache lookup were unavailable; "
-            "available repository evidence was used.",
-        )
-    if cacheable:
-        await _remember(ctx, res, llm)
+    # the answer's own notes decide whether it is stored, not the request's before it
+    with degradations.unit():
+        with scope:
+            res = await _answer_fresh(
+                ctx,
+                embedder=embedder if qvec else None,
+                llm=llm,
+                search_kwargs=search_kwargs
+                if qvec
+                else {**search_kwargs, "embedding_model": ctx.model},
+                allow_synthesis=allow_synthesis,
+                cache_llm=llm_cache_on,
+            )
+        res.cache = outcome
+        _disclose_retrieval(res)
+        if not qvec:
+            _mark_incomplete(
+                res,
+                "question embedding unavailable",
+                "Semantic retrieval and answer-cache lookup were unavailable; "
+                "available repository evidence was used.",
+            )
+        if cacheable:
+            await _remember(ctx, res, llm)
     return res
 
 
@@ -387,7 +389,7 @@ async def _expand_mechanism(
         return out
     except Exception as e:  # noqa: BLE001 — expansion must never sink an answer
         logger.debug("mechanism expansion skipped: %s", e)
-        degradations.note("code_index", "mechanism_expansion_skipped", e, health=False)
+        degradations.partial("code_index", "mechanism_expansion_skipped", e)
         return []
 
 
@@ -407,7 +409,7 @@ async def _propose_identifiers(llm: Any, question: str) -> list[str]:
     except Exception as e:  # noqa: BLE001 — expansion is best-effort
         logger.debug("identifier proposal skipped: %s", e)
         # The model client counted its own failure in provider health.
-        degradations.note("llm", "identifier_expansion_skipped", e, health=False)
+        degradations.partial("llm", "identifier_expansion_skipped", e)
         return []
 
 
@@ -548,7 +550,7 @@ async def _inject_memory_context(question: str) -> MemoryContext:
             return MemoryContext()
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.debug("code.ask memory enrichment authorization failed: %s", e)
-        degradations.note("memory", "ask_context_dropped", e, health=False)
+        degradations.partial("memory", "ask_context_dropped", e)
         return MemoryContext()
     shown = 3  # memory lines, one per key
     try:
@@ -570,7 +572,7 @@ async def _inject_memory_context(question: str) -> MemoryContext:
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.ask memory enrichment failed: %s", e)
-        degradations.note("memory", "ask_context_dropped", e, health=False)
+        degradations.partial("memory", "ask_context_dropped", e)
         return MemoryContext()
     if getattr(out, "abstain", False):
         return MemoryContext()

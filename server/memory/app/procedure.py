@@ -177,8 +177,8 @@ async def _goal_similarities(
     try:
         goal_vec = await get_embedder().embed(goal)
         key_vecs = await _load_key_embeddings(org, keys_by_ns)
-    except Exception as err:
-        degradations.note("procedure.match", "goal_axis_dropped", err, health=False)
+    except Exception as err:  # the match runs on the situation axis alone
+        degradations.partial("procedure.match", "goal_axis_dropped", err)
         log.warning(
             "procedure.match: goal axis unavailable, matching on situation only", exc_info=True
         )

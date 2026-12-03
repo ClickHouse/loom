@@ -195,7 +195,7 @@ async def _read_names(
             try:
                 return await repo.symbols_by_name(org, ns, name, limit=20)
             except Exception as e:  # noqa: BLE001 — one name's failure is one unresolved
-                degradations.note("code_index", "name_unresolved", e, health=False)
+                degradations.partial("code_index", "name_unresolved", e)
                 logger.info("verify_citations: name lookup failed for %s: %s", name, e)
                 return []
 

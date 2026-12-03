@@ -216,7 +216,7 @@ async def _tracker_facts(org: str, ns: str, nums: list[int]) -> dict[int, dict[s
             return {}
         return await tracker_facts_for_numbers(org, tracker_ns, nums)
     except Exception as e:  # noqa: BLE001 — additive
-        degradations.note("tracker", "history_facts_dropped", e, health=False)
+        degradations.partial("tracker", "history_facts_dropped", e)
         logger.debug("qa history enrichment skipped: %s", e)
         return {}
 

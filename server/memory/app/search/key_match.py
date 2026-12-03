@@ -338,7 +338,7 @@ async def _run_key_match_pool(ctx: SearchContext) -> None:
             try:
                 return ns, await _ch.query_all(sql, params=params), False
             except Exception as e:  # noqa: BLE001 — additive arm
-                degradations.note("memory.search", "key_match_dropped", e, health=False)
+                degradations.partial("memory.search", "key_match_dropped", e)
                 log.warning("key-match arm failed for ns=%s (non-fatal): %s", ns, e)
                 return ns, [], False
 

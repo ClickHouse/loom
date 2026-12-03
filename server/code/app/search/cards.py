@@ -228,7 +228,7 @@ async def _card_and_concept_rows(
                     skip_tests=True,
                 )
             except Exception as e:  # noqa: BLE001 — a vote, never a gate
-                degradations.note("code_index", "card_leg_dropped", e, health=False)
+                degradations.partial("code_index", "card_leg_dropped", e)
                 logger.warning("code.search card term read failed: %s", e)
                 return []
 

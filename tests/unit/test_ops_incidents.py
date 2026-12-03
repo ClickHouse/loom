@@ -24,18 +24,24 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
 
 
-def _token(org: str = "acme", namespaces: tuple[str, ...] = ("*",), **kw: Any) -> AuthInfo:
+def _token(
+    org: str = "acme",
+    namespaces: tuple[str, ...] = ("*",),
+    roles: tuple[Role, ...] = (Role.VIEWER,),
+    **kw: Any,
+) -> AuthInfo:
     return AuthInfo(
         subject="viewer",
         org=org,
         namespaces=namespaces,
-        roles=(Role.VIEWER,),
+        roles=roles,
         is_service_account=True,
         **kw,
     )
 
 
-ORG_WIDE = _token()
+# reads the org whole, as the org-wide rollups' rule has it (`reads_every_namespace`)
+ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +51,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(incidents, "_cache", {})
     monkeypatch.setattr(incidents, "_locks", {})
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")
+    monkeypatch.setattr(
+        "server.auth.context.restricted_namespaces_hidden_from", AsyncMock(return_value=[])
+    )
     provider_health.reset()
     degradations.begin()
     yield
@@ -228,7 +237,7 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
     await _incidents()
     degradations.begin()  # the next poll is another request
     await _incidents()
-    await _incidents(org="other", auth=_token(org="other"))
+    await _incidents(org="other", auth=_token(org="other", roles=(Role.ORG_ADMIN,)))
 
     assert len(ch.statements("loom.worker_status")) == 1
     assert [s.params["org"] for s in ch.statements("sli_minute")] == ["acme", "other"]
@@ -263,21 +272,45 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_only_a_token_over_the_whole_org_reads_its_request_counts(monkeypatch) -> None:
-    """The rollup keeps no namespace or user: a narrowed or a pinned token, an org-wide
+async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
+    monkeypatch,
+) -> None:
+    """The rollup keeps no namespace or user: a member's `*` token, a delegated `*`
+    token, an org admin narrowed to some namespaces or pinned to one user, an org-wide
     token that names no org, and no token where one is required read no counts."""
     ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
+    admin = (Role.ORG_ADMIN,)
 
-    narrowed = await _incidents(auth=_token(namespaces=("team",)))
-    pinned = await _incidents(auth=_token(read_scope="own_user", read_user_id="ada"))
-    await _incidents(org="*", auth=_token(org="*"))
-    await _incidents(org="", auth=_token(org="*"))
+    member = await _incidents(auth=_token())
+    delegated = await _incidents(auth=_token(creator="ada", parents=("tok-1",)))
+    narrowed = await _incidents(auth=_token(namespaces=("team",), roles=admin))
+    pinned = await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada"))
+    await _incidents(org="*", auth=_token(org="*", roles=admin))
+    await _incidents(org="", auth=_token(org="*", roles=admin))
     await _incidents(auth=None)
 
     assert ch.statements("sli_minute") == []
-    assert narrowed.incidents == pinned.incidents == []
+    assert member.incidents == delegated.incidents == narrowed.incidents == pinned.incidents == []
     whole = await _incidents()
     assert [i.subject for i in whole.incidents] == ["code"]
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
+    monkeypatch,
+) -> None:
+    """The counts would include a restricted namespace the admin holds no grant for; when
+    the restricted set cannot be read, none are read and the answer says so."""
+    ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
+    hidden = AsyncMock(return_value=["code-secret"])
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hidden)
+
+    assert (await _incidents()).incidents == []
+    assert degradations.current() == []
+    hidden.return_value = ["*"]
+    assert (await _incidents()).incidents == []
+    assert ch.statements("sli_minute") == []
+    assert degradations.current() == ["ops.incidents: requests_unread (ClassificationUnavailable)"]
 
 
 def test_any_viewer_polls_it_and_it_reads_no_namespace() -> None:

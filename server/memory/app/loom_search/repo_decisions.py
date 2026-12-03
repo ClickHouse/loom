@@ -79,7 +79,7 @@ async def search_repo_decisions(
     except VectorInputTooLargeError:
         raise
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
-        degradations.note("loom_search", "repo_decisions_dropped", e, health=False)
+        degradations.partial("loom_search", "repo_decisions_dropped", e)
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )

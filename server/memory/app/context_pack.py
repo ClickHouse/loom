@@ -422,7 +422,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
         recent = await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
     except Exception as e:  # noqa: BLE001 — recall is best-effort
-        degradations.note("context.pack", "startup_recall_dropped", e, health=False)
+        degradations.partial("context.pack", "startup_recall_dropped", e)
         log.warning("context.pack startup recall failed: %s", e)
         return
 
@@ -555,7 +555,7 @@ async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
             scope=request_scope(),
         )
     except Exception as e:  # noqa: BLE001 — authorship labels are best-effort; lines say by=unknown
-        degradations.note("context.pack", "authors_unknown", e, health=False)
+        degradations.partial("context.pack", "authors_unknown", e)
         log.warning("context.pack: memory authors unavailable: %s", e)
         return {}
 
@@ -1052,7 +1052,7 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
     try:
         return await work
     except Exception as error:  # noqa: BLE001 — a failed optional section leaves other sections available
-        degradations.note("context.pack", f"{name}_dropped", error, health=False)
+        degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         return None
 
@@ -1373,7 +1373,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
             )
             scopes.update(request.namespaces)
         except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
-            degradations.note("context.pack", "knowledge_scope_dropped", err, health=False)
+            degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
     if input.include_knowledge and st.wanted("memory_stack"):
         scopes.add(input.namespace)

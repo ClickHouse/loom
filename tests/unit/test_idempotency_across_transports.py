@@ -52,7 +52,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def _handler(inp: Any) -> _Out:
         if inp.text == "degraded":
-            degradations.note("rerank", "input_order_kept", "ReadTimeout", health=False)
+            degradations.partial("rerank", "input_order_kept", "ReadTimeout")
         ran.append(inp.text)
         return _Out(calls=len(ran))
 

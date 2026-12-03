@@ -651,7 +651,7 @@ async def _issue_titles(
         items = await repo.items_by_number(org, ns, nums)
     except Exception as e:  # noqa: BLE001 — a promotion source, not a leg
         logger.info("blame_range: issue titles unread: %s", e)
-        degradations.note("tracker", "issue_titles_unread", e, health=False)
+        degradations.partial("tracker", "issue_titles_unread", e)
         return {}
     return {n: str(r.get("title") or "") for n, r in items.items()}
 
@@ -928,7 +928,7 @@ async def _indexed(repo: CodeRepo, org: str, ns: str, path: str) -> bool:
     try:
         return path in await repo.live_paths_present(org, ns, [path])
     except Exception as e:  # noqa: BLE001 — a fact for the verdict, not a leg
-        degradations.note("code_index", "path_presence_unread", e, health=False)
+        degradations.partial("code_index", "path_presence_unread", e)
         logger.debug("blame_range: live_paths_present failed: %s", e)
         return False
 

@@ -13,10 +13,15 @@ every op response as `degraded` (`on_response`), so a handler only notes. The
 transport binds a fresh list per op next to the cost accumulator, so notes
 never leak across requests. Bounded (each entry once, at most `_MAX_NOTES`), never
 raises, and a note also feeds `provider_health` so the /v1/health flag agrees with
-the responses. A note passes `health=False` in two cases:
+the responses. `partial(provider, effect, reason)` notes without feeding it, in two
+cases:
 
 - the fallback belongs to no provider (a store read or a handler's own step);
 - a provider failed, and its own client already recorded the failure.
+
+An answer kept for a later call (a memo, a stored brief) is built inside `unit()`, and
+kept only when the unit's own notes are empty: an earlier note of the request is not
+the answer's.
 
     degraded: ["classify: caller_type_kept (HTTPStatusError)",
                "rerank: input_order_kept (ReadTimeout)"]
@@ -59,6 +64,20 @@ def scoped() -> Iterator[None]:
         _notes.reset(token)
 
 
+@contextmanager
+def unit() -> Iterator[None]:
+    """As `scoped`, and the block's notes are then listed in the caller's too: inside
+    it `current()` reads only the answer the block builds, which a cache keeps only
+    when that is empty, and the response still names every note."""
+    token = _notes.set([])
+    try:
+        yield
+    finally:
+        own = _notes.get() or []
+        _notes.reset(token)
+        restore(own)
+
+
 def note(provider: str, effect: str, reason: object = "", *, health: bool = True) -> None:
     """Record that `provider` fell back to `effect` because of `reason`.
 
@@ -99,6 +118,12 @@ def note(provider: str, effect: str, reason: object = "", *, health: bool = True
         log.debug("degradations.note failed", exc_info=True)
 
 
+def partial(provider: str, effect: str, reason: object = "") -> None:
+    """`note` for a fallback that is no provider's failure to count, or one its own
+    client already counted: a store read, a handler's step, a failed provider call."""
+    note(provider, effect, reason, health=False)
+
+
 def current() -> list[str]:
     """The notes recorded so far in this request (a copy)."""
     lst = _notes.get()
@@ -137,4 +162,4 @@ def on_response(body: Any) -> Any:
     return {k: v for k, v in body.items() if k != "degraded"} if "degraded" in body else body
 
 
-__all__ = ["begin", "current", "note", "on_response", "restore", "scoped"]
+__all__ = ["begin", "current", "note", "on_response", "partial", "restore", "scoped", "unit"]

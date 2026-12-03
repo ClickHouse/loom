@@ -270,7 +270,7 @@ async def _file_row(repo: CodeRepo, org: str, ns: str, path: str) -> dict[str, A
     try:
         rows = await repo.live_files_for_path(org, ns, path)
     except Exception as e:  # noqa: BLE001
-        degradations.note("code_index", "file_row_unread", e, health=False)
+        degradations.partial("code_index", "file_row_unread", e)
         logger.debug("file-row read skipped: %s", e)
         return None
     return rows[0] if rows else None

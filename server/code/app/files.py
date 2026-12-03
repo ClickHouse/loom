@@ -44,7 +44,7 @@ async def attach_reference_siblings(
     try:
         present = await repo.live_paths_present(org, ns, [p for c in cands.values() for p in c])
     except Exception as e:  # noqa: BLE001 — the sibling is decoration, never the answer
-        degradations.note("code_index", "reference_siblings_unread", e, health=False)
+        degradations.partial("code_index", "reference_siblings_unread", e)
         logger.debug("code.files: reference sibling read skipped: %s", e)
         present = set()
     for i in cands:

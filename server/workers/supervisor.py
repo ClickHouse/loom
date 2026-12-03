@@ -526,13 +526,15 @@ def first_pass_delay(spec: WorkerSpec) -> float:
 
 
 def _begin_pass_accounting() -> Any:
-    """Bind a fresh cost accumulator to this worker task (fail-quiet), and
-    the ClickHouse work bag (statements, read bytes, elapsed)
-    the pass's store row reads."""
+    """Bind a fresh cost accumulator to this worker task (fail-quiet), the
+    ClickHouse work bag (statements, read bytes, elapsed) the pass's store row
+    reads, and an empty list of degradation notes: no pass reads the last one's."""
     try:
         from server.core import request_work
+        from server.observability import degradations
 
         request_work.begin()
+        degradations.begin()
     except Exception:  # noqa: BLE001 — accounting never breaks the loop
         pass
     try:
