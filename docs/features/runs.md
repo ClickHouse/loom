@@ -124,12 +124,13 @@ the decay a boost fades by does not restart.
   `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
   ledger row nor a label of the run, the call answers as not found.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
-  run or none. They cancel only the caller's own labels, admin or not. `until` defaults
-  to now, and `since` is no earlier than 1970-01-02. A label's credit time is a whole
-  second, and an `until` inside a second takes that whole second, so a label credited a
-  moment ago is in the window. A window's read runs under the caller-shaped caps
-  (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
-  more answers 422, and a later `since` or a shorter window narrows it.
+  run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
+  now, and `since` is no earlier than 1970-01-02. A label's credit time is a whole second.
+  An `until` inside a second takes that whole second, so a label credited a moment ago is
+  in the window, and a `since` inside a second takes that whole second too. A window's
+  read runs under the caller-shaped caps (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its
+  time and memory peers); one that needs more answers 422, and a later `since` or a
+  shorter window narrows it.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.
@@ -139,16 +140,16 @@ the decay a boost fades by does not restart.
   that rewrites the namespace's usage events holds the same claim for as long as its
   mutation runs, up to `LOOM_ERASURE_MUTATION_WAIT_S`, so a call meanwhile answers
   `503 OVERLOADED` too. A call that finds an update or delete of the usage events still
-  running, such as an erasure's in any namespace, answers `503 BACKEND_UNAVAILABLE` with `Retry-After: 5` and "a mutation
-  of the usage events is still running; retry", and writes nothing too: while one
-  rewrites a label's run and principal, a read could see the label without its
-  cancellation. A call that cannot read ClickHouse's mutation queue answers the same way
-  with "could not read the mutation queue; retry".
+  running, such as an erasure's in any namespace, answers `503 BACKEND_UNAVAILABLE` with
+  `Retry-After: 5` and "a mutation of the usage events is still running; retry", and
+  writes nothing too: while one rewrites a label's run and principal, a read could see the
+  label without its cancellation. A call that cannot read ClickHouse's mutation queue
+  answers the same way with "could not read the mutation queue; retry".
 - `dry_run=true` reports the counts and writes nothing, without waiting for another
-  retraction in the namespace. One call cancels at most 5,000
-  labels; `more=true` says some are left, and the next call continues. A dry run counts
-  at most the first 5,000 labels and says so with `more=true`; since it cancels none,
-  repeating it counts the same ones.
+  retraction in the namespace. One call cancels at most 5,000 labels; `more=true` says
+  some are left, and the next call continues. A dry run counts at most the first 5,000
+  labels and says so with `more=true`; since it cancels none, repeating it counts the same
+  ones.
 
 ```python
 from datetime import UTC, datetime, timedelta

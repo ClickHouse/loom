@@ -248,7 +248,8 @@ class RunRetractCreditInput(BaseModel):
     # both: the caller's own labels credited at or after it, in any run or none.
     since: datetime | None = None
     # End of the window, exclusive (UTC); unset or later than now means now, and an
-    # `until` inside a second covers that whole second (a credit time is whole seconds).
+    # `until` inside a second covers that whole second, and so does a `since` (a credit
+    # time is whole seconds).
     until: datetime | None = None
     # True reports what would be cancelled and writes nothing.
     dry_run: bool = False

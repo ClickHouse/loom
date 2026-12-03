@@ -2999,7 +2999,7 @@
         "erasure_mutation_wait_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation. A step that rewrites the usage events first waits as long for each namespace's credit-retraction claim, which another erasure's step holds while its mutation runs."
         },
         "erasure_reclaim_enabled": {
           "default": true,

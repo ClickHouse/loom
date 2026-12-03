@@ -576,6 +576,54 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
         ]
 
 
+@pytest.mark.parametrize("scope", ["namespace", "user"])
+async def test_an_erasure_step_waits_out_another_holder_as_long_as_its_mutation_then_fails(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """Another erasure's step holds the namespace's claim for as long as its mutation runs,
+    so a step waits for the claim as long as for its own mutation
+    (`erasure_mutation_wait_s`). Still held after that, the step fails with
+    BACKEND_UNAVAILABLE before it writes anything, and the saga runs it again."""
+    from server.core.errors import BackendUnavailableError
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations
+    from server.settings import settings
+
+    monkeypatch.setattr(mutations, "_default_client", lambda: kept)
+    monkeypatch.setattr(steps_ledgers, "_default_client", lambda: kept)
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return ["u42"]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(settings, "erasure_mutation_wait_s", 1)
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    other = await leases.take("run.retract_credit/o/n", ttl_s=60)  # the other step's claim
+    assert other is not None
+    waits: list[float] = []
+    take = leases.take
+
+    async def recorded(name: str, **kw: Any) -> leases.Lease | None:
+        waits.append(kw["wait_s"])
+        return await take(name, **kw)
+
+    monkeypatch.setattr(leases, "take", recorded)
+    with pytest.raises(BackendUnavailableError) as busy:
+        if scope == "namespace":
+            await saga_steps._step_delete_usage_events_by_ns("o", "n")
+        else:
+            await saga_steps._step_scrub_usage_labels_by_user("o", "U42")
+    assert busy.value.message == (
+        "a credit retraction or another erasure holds n's claim; retry the erasure"
+    )
+    assert waits == [1]
+    left = await kept.query_all("SELECT event_count, run_id, actor FROM loom.memory_usage_events")
+    assert [(r["event_count"], r["run_id"], r["actor"]) for r in left] == [
+        (1, "r7", "human:user:U42")
+    ]
+    await other.release()
+
+
 @pytest.mark.parametrize("earlier", [True, False], ids=["one-namespace", "none"])
 async def test_a_label_posted_after_the_users_namespaces_were_read_waits_for_the_rerun(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch, earlier: bool

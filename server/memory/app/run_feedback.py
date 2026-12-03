@@ -172,8 +172,10 @@ async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator
     """Each namespace's retraction claim, for an erasure step that rewrites its usage
     events, renewed until the step's mutation has settled however long it runs. A
     retraction holds it from its read until its compensation can no longer land, so none
-    lands after the step. BackendUnavailableError when a claim stays taken past the wait:
-    the step fails and the saga runs it again."""
+    lands after the step. Another erasure's step holds it for as long as its mutation
+    runs, so the wait is the mutation's (`erasure_mutation_wait_s`).
+    BackendUnavailableError when a claim stays taken past it: the step fails and the saga
+    runs it again."""
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
             try:
@@ -181,12 +183,12 @@ async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator
                     leases.cluster_lease(
                         _claim_name(org, ns),
                         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-                        wait_s=30,
+                        wait_s=settings.erasure_mutation_wait_s,
                     )
                 )
             except leases.LeaseBusy as e:
                 raise BackendUnavailableError(
-                    f"a credit retraction is running in {ns}; retry the erasure"
+                    f"a credit retraction or another erasure holds {ns}'s claim; retry the erasure"
                 ) from e
         yield
 

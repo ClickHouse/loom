@@ -384,7 +384,8 @@ upgrade does not make older writers participate in those fences
 
     ```sql
     SELECT count() FROM loom.memory_usage_events
-    WHERE org = '<org>' AND lowerUTF8(actor) IN ('human:<user_id>', 'human:user:<user_id>')
+    WHERE org = '<org>'
+      AND lowerUTF8(actor) IN (lowerUTF8('human:<spelling>'), lowerUTF8('human:user:<spelling>'))
     ```
 
 While a migration applies, the old build keeps serving: every migration is additive.

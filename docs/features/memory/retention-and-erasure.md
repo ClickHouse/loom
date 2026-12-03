@@ -244,7 +244,9 @@ flowchart TD
   namespace it rewrites (for a user, each namespace holding one of their labels, read with
   sequential consistency) and renews it until its mutation has settled. A retraction holds
   that claim from its read until its compensating event can no longer land, so none lands
-  after the step. A claim still held after 30 seconds fails the step with
+  after the step. Another erasure's step holds the claim for as long as its mutation
+  runs, so a step waits for each claim as long as for its own mutation,
+  `LOOM_ERASURE_MUTATION_WAIT_S`. A claim still held after that fails the step with
   `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga. A step whose mutation
   outlives its claim (its wait runs out, or it loses the lease) leaves the mutation
   running, and a retraction refuses with `503` until it ends. A user's step rewrites only
