@@ -208,12 +208,14 @@ function agentsUnreadFor(root, agents) {
     files.push(...names.map((name) => join(dir, name)));
   }
   // The client knows its own CLAUDE.md by the spelling of the home folder (HOME, USERPROFILE on
-  // Windows) or of CLAUDE_CONFIG_DIR, as written; where that differs from the file system's, the
-  // file is one above the checkout (letter case checked on Claude Code 2.1.335).
+  // Windows) or of CLAUDE_CONFIG_DIR, as written: in another letter case than the file system's,
+  // the file is one above the checkout (checked on Claude Code 2.1.335 on macOS). Setup follows a
+  // symbolic link in that spelling.
   const user = asWritten(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
   const own = files.filter((file) => hasText(file) && asWritten(file) !== user);
-  // This machine's file system resolves an import of these files: the client reads one under any
-  // letter case where the file system ignores it (checked on Claude Code 2.1.335, `~/` under another case of HOME).
+  // An import line in these files is compared as this machine's file system names its path: the
+  // client follows one under any letter case where the file system ignores it (checked on Claude
+  // Code 2.1.335, `~/` under another case of HOME).
   return own.some((file) => imports(file, agents, realPath)) ? undefined : own[0];
 }
 
