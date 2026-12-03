@@ -368,11 +368,11 @@ def test_base_namespaces_are_read_only_when_the_caller_may_read_them() -> None:
     from server.code.app import citations as h
     from server.core.errors import AuthInsufficientError
 
-    async def _only_n(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _only_n(org: str, ns: str, role: Any) -> bool:
         return ns == "n"
 
     repo = _repo()
-    with patch.object(authz, "row_in_scope", _only_n):
+    with patch.object(authz, "row_reach", _only_n):
         with pytest.raises(AuthInsufficientError):
             _run(repo, "#101", base_namespace="base")
         assert not any(c[1] == "base" for c in repo.calls), "refused before any base read"

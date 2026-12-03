@@ -542,10 +542,10 @@ async def test_trunk_and_sibling_namespaces_are_read_only_when_the_caller_may_re
     repo.all_state = _recorded_state
     readable = {"code-clickhouse-26-3"}
 
-    async def _only(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _only(org: str, ns: str, role: Any) -> bool:
         return ns in readable
 
-    monkeypatch.setattr(authz, "row_in_scope", _only)
+    monkeypatch.setattr(authz, "row_reach", _only)
     repo.rows[NS] = [
         {
             "pr_number": 100,
@@ -705,11 +705,11 @@ async def test_a_window_end_outside_the_indexed_head_does_not_resolve(wired, mon
     async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
         return ancestor != later or descendant == other_head
 
-    async def _only(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _only(org: str, ns: str, role: Any) -> bool:
         return ns in readable
 
     monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
-    monkeypatch.setattr(authz, "row_in_scope", _only)
+    monkeypatch.setattr(authz, "row_reach", _only)
     commit_coverage.reset()
     base = {"stage": "last_touched", "org": ORG, "namespace": NS, "path": PATH}
     lines = {"start_line": 10, "end_line": 12}
@@ -755,11 +755,11 @@ async def test_the_default_window_start_is_a_cut_this_namespaces_head_contains(
     async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
         return ancestor != BASE or descendant == other_head
 
-    async def _all(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _all(org: str, ns: str, role: Any) -> bool:
         return True
 
     monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
-    monkeypatch.setattr(authz, "row_in_scope", _all)
+    monkeypatch.setattr(authz, "row_reach", _all)
     commit_coverage.reset()
     out = await h.handle_code_blame_range(
         CodeBlameRangeInput(

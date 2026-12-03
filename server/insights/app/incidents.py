@@ -23,7 +23,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.errors import caller_text
-from server.insights.api.models_ops import OpsIncident, OpsIncidentsInput, OpsIncidentsOutput
+from server.insights.api.models_ops import (
+    OpsIncident,
+    OpsIncidentsInput,
+    OpsIncidentsOutput,
+    RequestsRead,
+)
 from server.insights.store import ops as ops_store
 from server.observability import degradations, provider_health
 from server.settings import settings
@@ -52,10 +57,11 @@ def _line(text: object) -> str:
 
 async def _cached(
     source: str, org: str, read: Callable[[], Awaitable[list[OpsIncident]]]
-) -> list[OpsIncident]:
-    """`read()`'s incidents, or the ones it gave within `_SOURCE_TTL_S`. Polls that arrive
-    while it reads wait for that read rather than start their own. A failed read is
-    cached too, and named in `degraded` on every answer that serves it."""
+) -> tuple[list[OpsIncident], bool]:
+    """(`read()`'s incidents, or the ones it gave within `_SOURCE_TTL_S`; whether that
+    read answered). Polls that arrive while it reads wait for that read rather than start
+    their own. A failed read is cached too, and named in `degraded` on every answer that
+    serves it."""
     key = (source, org)
     lock = _locks.get(key)
     if lock is None:
@@ -74,7 +80,7 @@ async def _cached(
             hit = _cache[key] = (time.monotonic(), incidents, failure)
     if hit[2]:
         degradations.partial("ops.incidents", f"{source}_unread", hit[2])
-    return hit[1]
+    return hit[1], not hit[2]
 
 
 async def _readiness() -> list[OpsIncident]:
@@ -151,14 +157,15 @@ async def _workers() -> list[OpsIncident]:
     return out
 
 
-async def _reads_org_calls(org: str) -> bool:
-    """Whether the caller may read `org`'s call counts. The rollup keeps no namespace or
-    user, so only a caller that reads the org whole does (`reads_every_namespace`, the
+async def _reads_org_calls(org: str) -> RequestsRead:
+    """`read` when the caller may read `org`'s call counts. The rollup keeps no namespace
+    or user, so only a caller that reads the org whole does (`reads_every_namespace`, the
     org-wide rollups' rule), reading whole namespaces, with no restricted namespace
     hidden from it; with auth off, the install's caller. The counts include calls to
     collections it cannot read, which they do not name. Fails closed: a member, a
-    narrowed or pinned token, a delegated one (never an org admin), an unknown
-    restricted set, or no token where one is required, reads none."""
+    narrowed or pinned token, a delegated one (never an org admin), or no token where one
+    is required, is `not_permitted`; an unknown restricted set, or a restricted
+    namespace whose grant could not be read, is `unread`."""
     from server.auth.context import (
         current_auth,
         reads_every_namespace,
@@ -168,13 +175,18 @@ async def _reads_org_calls(org: str) -> bool:
 
     auth = current_auth()
     if auth is None:
-        return not settings.auth_actually_required()
+        return "not_permitted" if settings.auth_actually_required() else "read"
     if not reads_every_namespace(auth, org) or request_narrowed():
-        return False
-    hidden = await restricted_namespaces_hidden_from(org)
+        return "not_permitted"
+    with degradations.unit():  # its own note: a grant it could not read
+        hidden = await restricted_namespaces_hidden_from(org)
+        unverified = bool(degradations.current())
     if hidden == ["*"]:  # the restricted set is unread
         degradations.partial("ops.incidents", "requests_unread", "ClassificationUnavailable")
-    return not hidden
+        return "unread"
+    if unverified:
+        return "unread"
+    return "not_permitted" if hidden else "read"
 
 
 async def _requests(org: str, minutes: int) -> list[OpsIncident]:
@@ -198,23 +210,22 @@ async def _requests(org: str, minutes: int) -> list[OpsIncident]:
     return out
 
 
-async def _no_incidents() -> list[OpsIncident]:
-    return []
+async def _request_incidents(org: str, minutes: int) -> tuple[list[OpsIncident], RequestsRead]:
+    """The org's request incidents, and whether its counts were read. No single org to
+    read (an org-wide token that named none) is `not_permitted`, as is a token that may
+    not read the whole org's counts."""
+    reach: RequestsRead = await _reads_org_calls(org) if org and org != "*" else "not_permitted"
+    if reach != "read":
+        return [], reach
+    calls, answered = await _cached("requests", org, lambda: _requests(org, minutes))
+    return calls, "read" if answered else "unread"
 
 
 async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     """The current incidents, errors first."""
     minutes = settings.ops_incidents_window_minutes
-    org = input.org
-    # No single org to read (an org-wide token that named none), or a token that may not
-    # read the whole org's counts: no request incidents.
-    requests = (
-        _cached("requests", org, lambda: _requests(org, minutes))
-        if org and org != "*" and await _reads_org_calls(org)
-        else _no_incidents()
-    )
-    ready, workers, calls = await asyncio.gather(
-        _readiness(), _cached("workers", "", _workers), requests
+    ready, (workers, _), (calls, requests) = await asyncio.gather(
+        _readiness(), _cached("workers", "", _workers), _request_incidents(input.org, minutes)
     )
     incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
@@ -222,4 +233,5 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
         status="degraded" if incidents else "ok",
         incidents=incidents[:MAX_INCIDENTS],
         window_minutes=minutes,
+        requests=requests,
     )

@@ -53,6 +53,7 @@ async def _scoped_lesson_paths(
     symbols: dict[str, set[str]],
     source: path_lessons.SourceSpans,
     remaining: float,
+    cut_noted: bool,
 ) -> list[str]:
     limit = settings.code_result_lessons_paths
     if not trunk or not namespaces or not any(path in symbols for path in paths[limit:]):
@@ -66,6 +67,7 @@ async def _scoped_lesson_paths(
             ),
             set(),
             seconds=timeout_s,
+            cut_noted=cut_noted,
         )
         span_attrs(sp, results=len(linked))
     return sorted(paths, key=lambda path: path not in linked)[:limit]
@@ -121,6 +123,9 @@ async def lessons_for(
 
     narrowed = _bound_s(input, started)
     bound = settings.code_enrich_timeout_s if narrowed is None else narrowed
+    # A read cut within the fixed bound is the store's slowness, and noted; one cut by
+    # the call's own deadline is its budget working.
+    fixed = narrowed is None
     if bound <= 0:
         return path_lessons.Lessons([])
     with code_span("enrich.lessons"):
@@ -133,7 +138,7 @@ async def lessons_for(
         top = offered_paths[: settings.code_result_lessons_paths]
         if on_trunk and source is not None and matched_symbols:
             top = await _scoped_lesson_paths(
-                org, nss, trunk, offered_paths, matched_symbols, source, remaining
+                org, nss, trunk, offered_paths, matched_symbols, source, remaining, fixed
             )
             remaining = bound - (time.monotonic() - read_started)
             if remaining <= 0:
@@ -150,6 +155,7 @@ async def lessons_for(
                 top,
                 token_budget=settings.code_result_lessons_tokens,
                 timeout_s=remaining,
+                cut_noted=fixed,
                 matched_symbols=matched_symbols if on_trunk else None,
                 source=source,
                 query=query,

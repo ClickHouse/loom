@@ -32,6 +32,7 @@ from server.memory.domain.files import names_file
 from server.memory.domain.lemmatize import snowball_stem_tokens
 from server.memory.domain.recall import query_tokens
 from server.memory.store import code_links
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +260,7 @@ async def lessons_for_paths(
     *,
     token_budget: int,
     timeout_s: float | None = None,
+    cut_noted: bool = False,
     query: str = "",
     matched_symbols: dict[str, set[str]] | None = None,
     source: SourceSpans | None = None,
@@ -280,7 +282,8 @@ async def lessons_for_paths(
     another path or symbol than the row was written against, when there are any; and
     `supersedes_key`, the key of the older row it replaces, when the conflict check linked
     one. `timeout_s` bounds the file reads together;
-    failed or unfinished reads leave the completed files' rows intact. A nonempty `query`
+    failed or unfinished reads leave the completed files' rows intact. A failed read is
+    named in `degraded`, and so is one `timeout_s` cut when `cut_noted`. A nonempty `query`
     ranks matching excerpts after constraints and pins across the selected paths,
     preserving path and listing order on ties. Uncapped grep and read answers focus
     lessons on the returned source. Search focuses a file when a matched definition has a
@@ -305,7 +308,9 @@ async def lessons_for_paths(
         for group in groups
     ]
     windows = source if source is not None and source.windows is not None else None
-    per_read = await _read_paths(reads, timeout_s, include_source_links=windows is not None)
+    per_read = await _read_paths(
+        reads, timeout_s, cut_noted=cut_noted, include_source_links=windows is not None
+    )
     # every row a row read here replaces, whichever file or read it came from
     superseded = {i for hits, _ in per_read for h in hits for i in h.get("supersedes_ids") or []}
     out: list[dict[str, Any]] = []
@@ -395,9 +400,11 @@ async def _read_paths(
     reads: Sequence[MemoryForFileInput],
     timeout_s: float | None,
     *,
+    cut_noted: bool = False,
     include_source_links: bool = False,
 ) -> list[tuple[list[dict[str, Any]], bool]]:
-    """Keep completed file reads when another fails or runs past the shared bound."""
+    """Keep completed file reads when another fails or runs past the shared bound. A
+    failed read is noted, and so are unfinished ones when `cut_noted`."""
     tasks = [
         asyncio.create_task(
             listing_rows(inp, include_source_links=True)
@@ -408,6 +415,11 @@ async def _read_paths(
     ]
     try:
         done, _ = await asyncio.wait(tasks, timeout=timeout_s)
+        for task in done:
+            if not task.cancelled() and (e := task.exception()) is not None:
+                degradations.partial("code_lessons", "file_lessons_dropped", e)
+        if cut_noted and len(done) < len(tasks):
+            degradations.partial("code_lessons", "file_lessons_dropped", "TimeoutError")
         return [
             task.result()
             if task in done and not task.cancelled() and task.exception() is None

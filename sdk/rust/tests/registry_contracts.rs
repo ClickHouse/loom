@@ -6785,7 +6785,8 @@ fn ops_incidents() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::OpsIncidentsOutput =
-        serde_json::from_str("{\"status\":\"ok\",\"window_minutes\":1}").unwrap();
+        serde_json::from_str("{\"status\":\"ok\",\"window_minutes\":1,\"requests\":\"read\"}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

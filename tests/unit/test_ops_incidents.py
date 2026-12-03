@@ -79,7 +79,7 @@ async def test_a_healthy_deployment_answers_ok_with_no_incident(monkeypatch) -> 
 
     out = await _incidents()
 
-    assert (out.status, out.incidents) == ("ok", [])
+    assert (out.status, out.incidents, out.requests) == ("ok", [], "read")
     assert out.window_minutes == settings.ops_incidents_window_minutes
     assert degradations.current() == []
     (sli,) = ch.statements("sli_minute")
@@ -216,6 +216,7 @@ async def test_an_unread_source_is_named_in_degraded_and_the_others_answer(monke
     out = await _incidents()
 
     assert [(i.kind, i.subject) for i in out.incidents] == [("readiness", "migrations")]
+    assert out.requests == "unread"  # `ok` would not have covered the org's calls
     notes = degradations.current()
     assert [n.split(" (")[0] for n in notes] == [
         "ops.incidents: workers_unread",
@@ -277,8 +278,9 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
 ) -> None:
     """The rollup keeps no namespace or user: a member's `*` token, an org admin narrowed
     to some namespaces or pinned to one user, a token an org admin delegated (capped at
-    admin, since `org_admin` is never delegated), an org-wide token that names no org, and
-    no token where one is required read no counts."""
+    admin, since `org_admin` is never delegated, flat or per namespace), an org-wide token
+    that names no org, and no token where one is required read no counts, and each answer
+    says so in `requests`."""
     import time
 
     from server.auth.delegation import delegate
@@ -297,19 +299,35 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     )
     child = verify_token(minted.mint("sa:bot"))
     assert child.namespaces == ("*",) and child.roles == (Role.ADMIN,)
+    # A per-namespace child takes its creator's grant on each namespace it names.
+    ch.on("loom.namespace_grants", [{"role": "admin"}]).on("loom.namespaces", [])
+    minted = await delegate(
+        parent,
+        org="acme",
+        requested={"team": None, "ops": None},
+        scoped=True,
+        ttl_seconds=None,
+        is_service_account=True,
+    )
+    per_namespace = verify_token(minted.mint("sa:bot2"))
+    assert per_namespace.has_ns_roles() and per_namespace.best_ns_role() == Role.ADMIN
 
-    member = await _incidents(auth=_token())
-    delegated = await _incidents(auth=child)
-    narrowed = await _incidents(auth=_token(namespaces=("team",), roles=admin))
-    pinned = await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada"))
-    await _incidents(org="*", auth=_token(org="*", roles=admin))
-    await _incidents(org="", auth=_token(org="*", roles=admin))
-    await _incidents(auth=None)
+    outs = [
+        await _incidents(auth=_token()),  # a member
+        await _incidents(auth=child),
+        await _incidents(auth=per_namespace),
+        await _incidents(auth=_token(namespaces=("team",), roles=admin)),
+        await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada")),
+        await _incidents(org="*", auth=_token(org="*", roles=admin)),
+        await _incidents(org="", auth=_token(org="*", roles=admin)),
+        await _incidents(auth=None),
+    ]
 
     assert ch.statements("sli_minute") == []
-    assert member.incidents == delegated.incidents == narrowed.incidents == pinned.incidents == []
+    assert [(o.incidents, o.requests) for o in outs] == [([], "not_permitted")] * len(outs)
+    assert degradations.current() == []
     whole = await _incidents()
-    assert [i.subject for i in whole.incidents] == ["code"]
+    assert [i.subject for i in whole.incidents] == ["code"] and whole.requests == "read"
 
 
 @pytest.mark.asyncio
@@ -317,17 +335,30 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     monkeypatch,
 ) -> None:
     """The counts would include a restricted namespace the admin holds no grant for; when
-    the restricted set cannot be read, none are read and the answer says so."""
+    the restricted set, or a restricted namespace's grant, cannot be read, none are read
+    and the answer says so."""
     ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
     hidden = AsyncMock(return_value=["code-secret"])
     monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hidden)
 
-    assert (await _incidents()).incidents == []
+    out = await _incidents()
+    assert (out.incidents, out.requests) == ([], "not_permitted")
     assert degradations.current() == []
     hidden.return_value = ["*"]
-    assert (await _incidents()).incidents == []
-    assert ch.statements("sli_minute") == []
+    out = await _incidents()
+    assert (out.incidents, out.requests) == ([], "unread")
     assert degradations.current() == ["ops.incidents: requests_unread (ClassificationUnavailable)"]
+
+    async def _unverified(org: str) -> list[str]:
+        degradations.partial("identity", "restricted_unverified")
+        return ["code-secret"]
+
+    degradations.begin()
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", _unverified)
+    out = await _incidents()
+    assert (out.incidents, out.requests) == ([], "unread")
+    assert degradations.current() == ["identity: restricted_unverified"]
+    assert ch.statements("sli_minute") == []
 
 
 def test_any_viewer_polls_it_and_it_reads_no_namespace() -> None:
@@ -350,12 +381,16 @@ def transports(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from server.transport import http as http_mod
     from server.transport import mcp_tools
 
-    tokens = {"acme": _token(), "acme-team": _token(namespaces=("team",))}
+    tokens = {
+        "acme": _token(),
+        "acme-team": _token(namespaces=("team",)),
+        "acme-admin": ORG_WIDE,
+    }
     ran: list[str] = []
 
     async def _handler(inp: OpsIncidentsInput) -> OpsIncidentsOutput:
         ran.append(inp.org)
-        return OpsIncidentsOutput(status="ok", window_minutes=15)
+        return await handle_ops_incidents(inp)
 
     def _verify(token: str, *, secret: str | None = None) -> AuthInfo:
         if token not in tokens:
@@ -386,6 +421,7 @@ def transports(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     http_app.include_router(http_mod.build_router())
     mcp_app = FastAPI()
     mcp.attach(mcp_app)
+    _ch(monkeypatch)
     return {"http": TestClient(http_app), "mcp": TestClient(mcp_app), "ran": ran}
 
 
@@ -433,3 +469,31 @@ def test_a_body_without_org_polls_the_tokens_org(transports: dict[str, Any]) -> 
         )
         assert r.status_code == 200, r.text
     assert transports["ran"] == ["acme", "acme"]
+
+
+def test_loom_op_reaches_it_and_every_answer_says_whether_the_counts_were_read(
+    transports: dict[str, Any],
+) -> None:
+    """Off the default listing, a client reaches it through `loom_op`; a member's answer
+    says its `ok` does not cover the org's calls, an org admin's that it does."""
+
+    def _loom_op(who: str) -> dict[str, Any]:
+        body = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "loom_op",
+                "arguments": {"op": "ops.incidents", "arguments": {"org": "acme"}},
+            },
+        }
+        r = transports["mcp"].post("/mcp", json=body, headers={"Authorization": f"Bearer {who}"})
+        assert r.status_code == 200, r.text
+        return dict(r.json()["result"])
+
+    member, admin = _loom_op("acme"), _loom_op("acme-admin")
+    assert member["isError"] is False and admin["isError"] is False
+    assert member["structuredContent"]["requests"] == "not_permitted"
+    assert admin["structuredContent"]["requests"] == "read"
+    assert _http(transports, "acme", "acme").json()["requests"] == "not_permitted"
+    assert transports["ran"] == ["acme", "acme", "acme"]

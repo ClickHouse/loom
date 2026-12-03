@@ -18484,6 +18484,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
     status: Required[Literal["ok", "degraded"]]
     incidents: NotRequired[list["OpsIncident"]]
     window_minutes: Required[int]
+    requests: Required[Literal["read", "not_permitted", "unread"]]
 
 
 class OpsIncident(TypedDict, total=False):

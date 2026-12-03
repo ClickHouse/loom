@@ -328,8 +328,9 @@ error's kind only; the full text is in the server log.
   answer served from it: `code.index_status` and `code.repos` keep such a status for
   `LOOM_CODE_STATUS_TTL_S`, the constructor-coverage and `overrides` probes keep a
   failed read for 30 seconds, the pending-extraction count for
-  `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S` and namespace health for
-  `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`.
+  `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S`, namespace health for
+  `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`, and each of `ops.incidents`' ClickHouse
+  sources for 5 seconds.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.

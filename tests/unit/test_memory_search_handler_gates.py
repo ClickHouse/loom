@@ -1138,3 +1138,32 @@ async def test_a_parked_page_keeps_the_rankings_notes_not_the_served_blocks(
     assert out.next_page and parked["hits"]
     assert parked["degraded"] == ["memory.search: lexical_leg_dropped (DatabaseError)"]
     assert "memory.search: tags_unread (TimeoutError)" in degradations.current()
+
+
+async def test_a_parked_page_keeps_the_term_legs_note(search_env, monkeypatch) -> None:
+    """The term leg joins the pool before its tail is parked: when its read fails, the
+    definitions it would have placed are missing from every page, so the note is parked
+    with the tail."""
+    import asyncio
+    import json
+
+    from server.memory.app import search_pages
+    from server.memory.app.search import term_leg
+    from server.observability import degradations
+
+    parked: dict[str, Any] = {}
+
+    async def failed_read() -> Any:
+        raise ConnectionError("x")
+
+    async def store_page(ch: Any, **kw: Any) -> str:
+        parked.update(json.loads(kw["content"]))
+        return "page/abc"
+
+    monkeypatch.setattr(term_leg, "launch", lambda *a, **k: asyncio.ensure_future(failed_read()))
+    monkeypatch.setattr(search_pages, "store_page", store_page)
+    search_env.hits = [_svc_hit(k, sim=s) for k, s in (("a", 0.9), ("b", 0.8), ("c", 0.7))]
+    degradations.begin()
+    out = await _run(search_env, top_k=1, paging=True)
+    assert out.next_page and parked["hits"]
+    assert parked["degraded"] == ["memory.search: term_definitions_withheld (ConnectionError)"]

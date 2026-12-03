@@ -386,7 +386,8 @@ def _brief_builder(cfg: Any) -> Any:
     from server.observability import degradations
 
     async def _build(repo: Any, org: str, ns: str, **kw: Any) -> None:
-        # Each brief's own notes decide whether it is stored (`build_for_merge`).
+        # A brief's notes stay off the pass's list and off a waiting `code.refresh`'s;
+        # `build_for_merge`'s own `unit()` decides whether it is stored.
         with degradations.scoped():
             await build_for_merge(
                 repo, org, ns, path_prefixes=tuple(cfg.path_prefixes), call=call_code_op, **kw

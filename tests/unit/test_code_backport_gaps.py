@@ -1413,6 +1413,53 @@ async def test_a_fix_whose_read_fell_back_writes_nothing(caplog) -> None:
     assert degradations.current() == []
 
 
+@pytest.mark.asyncio
+async def test_a_fix_that_falls_back_every_night_fails_each_pass() -> None:
+    """A fix that is never written must not go unseen: each pass in which its read falls
+    back twice notes a failure, so the worker's streak builds and alerts; a fix whose
+    second read answers whole is no failure."""
+    from types import SimpleNamespace
+
+    from server.observability import degradations
+    from server.workers import pass_context
+
+    async def _always(req):
+        degradations.partial("code_index", "backport_ledger_dropped", ConnectionError("x"))
+        return _out(req.pr_number)
+
+    reads: list[int] = []
+
+    async def _once(req):
+        reads.append(req.pr_number)
+        if len(reads) % 2:
+            degradations.partial("code_index", "backport_ledger_dropped", ConnectionError("x"))
+        return _out(req.pr_number)
+
+    async def _pass(runner) -> pass_context.PassContext:
+        ctx = pass_context.begin("code_backport_gaps")
+        degradations.begin()
+        try:
+            await wk.compute_fix(
+                SimpleNamespace(org="acme", namespace=NS),
+                7,
+                {},
+                runner=runner,
+                result=wk.BackportGapsResult(),
+                stamp=NOW,
+                version=1,
+            )
+        finally:
+            pass_context.clear()
+        return ctx
+
+    nights = [await _pass(_always) for _ in range(2)]
+    assert [(c.count, c.failures[0][:2]) for c in nights] == [
+        (1, ("code_backport_gaps:#7", "FellBack"))
+    ] * 2
+    assert "backport_ledger_dropped" in nights[0].failures[0][2]
+    assert (await _pass(_once)).count == 0
+
+
 async def test_a_fix_that_fell_back_is_read_again_only_within_the_pass_budget() -> None:
     """A fallback is often a timed-out leg: the second read that answers whole writes
     the fix's rows; a pass already past its budget does not read it again."""

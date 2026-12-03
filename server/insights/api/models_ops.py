@@ -169,8 +169,9 @@ class OpsIncidentsInput(BaseModel):
 
     It lists failing readiness checks, providers and workers, and the share of the org's
     calls that failed on the server, which only a caller that reads the org whole (an
-    org admin over `*`, a platform admin) reads. Identity is optional: the org is the
-    token's (role check only; no namespace is addressed)."""
+    org admin over `*`, a platform admin) reads; `requests` says whether they were read.
+    Identity is optional: the org is the token's (role check only; no namespace is
+    addressed)."""
 
     org: str = ""
 
@@ -195,6 +196,9 @@ class OpsIncident(BaseModel):
     age_s: float | None = None
 
 
+RequestsRead = Literal["read", "not_permitted", "unread"]
+
+
 class OpsIncidentsOutput(BaseModel):
     """The deployment's current incidents, as the server that answers sees them. A
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
@@ -206,3 +210,9 @@ class OpsIncidentsOutput(BaseModel):
     incidents: list[OpsIncident] = Field(default_factory=list)
     # Minutes of history a `provider` or `requests` incident reads.
     window_minutes: int
+    # Whether the org's call counts were read, so `ok` covers its calls only with `read`:
+    # `not_permitted` when the call names no single org or the caller does not read the
+    # org whole (a member, a narrowed, pinned or delegated token, a restricted namespace
+    # hidden from it); `unread` when the counts, the restricted set or a restricted
+    # namespace's grant could not be read.
+    requests: RequestsRead

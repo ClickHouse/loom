@@ -601,7 +601,7 @@ async def test_a_namespace_the_caller_cannot_read_is_never_read(
     check), only the role check faked."""
     from server.auth import authz
 
-    async def _in_scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _reach(org: str, ns: str, role: Any) -> bool:
         return ns in {"mem-home", "code-repo"}
 
     calls: list[dict[str, Any]] = []
@@ -612,7 +612,7 @@ async def test_a_namespace_the_caller_cannot_read_is_never_read(
         calls.append({"nss": nss, "trunk": trunk})
         return path_lessons.Lessons([])
 
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: object())
     monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", _trunk)
     monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
@@ -1091,3 +1091,79 @@ async def test_unlimited_lessons_keep_all_selected_rows(monkeypatch: pytest.Monk
     ]
     found = await _lessons(monkeypatch, {"a.py": rows}, ["a.py"], budget=0)
     assert {row["memory_key"] for row in found} == {str(i) for i in range(8)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_file", ["slow", "failing"])
+@pytest.mark.parametrize("bound", ["fixed", "deadline"])
+async def test_a_file_whose_lessons_are_missing_is_noted_unless_the_deadline_cut_it(
+    monkeypatch: pytest.MonkeyPatch, other_file: str, bound: str
+) -> None:
+    """A failed file read is noted; a slow one is noted when the fixed bound cut it (the
+    store answered slowly), not when what was left of the call's deadline did."""
+    from server.observability import degradations
+
+    async def _nss(org: str, code_ns: str, extra: list[str]) -> list[str]:
+        return ["code-repo"]
+
+    async def _rows(inp: Any) -> tuple[list[dict[str, Any]], bool]:
+        if inp.path == "a.py":
+            return [_hit("notes/known", state="fresh")], False
+        if other_file == "failing":
+            raise RuntimeError("the other file's read failed")
+        await asyncio.sleep(5)
+        raise AssertionError("the unfinished read must be cancelled")
+
+    monkeypatch.setattr(code_plane_reads, "lesson_namespaces", _nss)
+    monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", _trunk)
+    monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
+    monkeypatch.setattr(path_lessons, "listing_rows", _rows)
+    started = time.monotonic()
+    if bound == "fixed":
+        monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
+        inp = _input(deadline_ms=0)
+    else:
+        monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
+        inp, started = _input(deadline_ms=1000), started - 0.9  # about 0.1 s left
+    degradations.begin()
+
+    found = await result_lessons.lessons_for(inp, ["a.py", "b.py"], started)
+
+    assert [row["memory_key"] for row in found.rows] == ["notes/known"]
+    noted = {
+        "failing": ["code_lessons: file_lessons_dropped (RuntimeError)"],
+        "slow": ["code_lessons: file_lessons_dropped (TimeoutError)"] if bound == "fixed" else [],
+    }[other_file]
+    assert degradations.current() == noted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_noted", [True, False])
+async def test_a_lesson_path_read_cut_is_noted_only_within_the_fixed_bound(
+    monkeypatch: pytest.MonkeyPatch, cut_noted: bool
+) -> None:
+    """Placing files with a matched lesson first takes a share of the read's bound: a cut
+    within the fixed bound is the store's slowness and noted, one within the call's
+    deadline is not. The files keep their order either way."""
+    from server.observability import degradations
+
+    async def _slow(*a: Any, **kw: Any) -> set[str]:
+        await asyncio.sleep(5)
+        return {"b.py"}
+
+    monkeypatch.setattr(path_lessons, "paths_with_matched_links", _slow)
+    monkeypatch.setattr(settings, "code_result_lessons_paths", 1)
+    degradations.begin()
+    top = await result_lessons._scoped_lesson_paths(
+        "acme",
+        ["code-repo"],
+        "code-repo",
+        ["a.py", "b.py"],
+        {"b.py": {"f"}},
+        None,  # type: ignore[arg-type]
+        0.03,
+        cut_noted,
+    )
+    assert top == ["a.py"]
+    noted = ["code_index: enrichment_skipped (TimeoutError)"] if cut_noted else []
+    assert degradations.current() == noted

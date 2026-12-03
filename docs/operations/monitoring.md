@@ -168,6 +168,11 @@ however many clients poll during an outage, and each read is cut at
 `LOOM_READINESS_CHECK_TIMEOUT_S`. A source that failed is named in the response's
 `degraded` while its failure is cached, and the other sources still answer.
 
+Every answer says in `requests` whether the org's call counts were read, since `ok`
+covers the org's calls only when they were: `read`; `not_permitted` when the call names
+no single org or the caller does not read the org whole; `unread` when the counts, the
+restricted set or a restricted namespace's grant could not be read.
+
 ### Smoke test
 
 After a deploy, write and read one memory end to end:

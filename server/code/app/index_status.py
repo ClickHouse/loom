@@ -275,7 +275,9 @@ async def _clone_lags(
         )
         for (name, _), n in zip(marks, lag_counts, strict=True):
             lags[name] = n
-    except Exception as e:  # noqa: BLE001 — missing clone must not break status
+    except Exception as e:  # noqa: BLE001 — the lags stay unknown (-1)
+        if not clone_head:  # no published tip, and git could not read the mirror's
+            degradations.partial("git_mirror", "lag_unknown", e)
         logger.debug("code status: clone tip unavailable for %s: %s", cfg.namespace, e)
     return clone_head, lags
 
@@ -807,7 +809,7 @@ async def _table_summary_cached(
     try:
         n, stamp = await read(CodeRepo())
         rows, at = int(n), summary_stamp(stamp)
-    except Exception as e:  # noqa: BLE001 — status stays whole when the read fails
+    except Exception as e:  # noqa: BLE001 — the status names the failure and is not published
         degradations.partial("code_index", f"{what.replace(' ', '_')}_summary_unread", e)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
         return rows, at  # not kept: the status entry names the failure, the next one reads

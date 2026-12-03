@@ -8925,6 +8925,7 @@ export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
+  requests: "read" | "not_permitted" | "unread";
 }
 
 export interface OpsProjectionFailuresListInput {

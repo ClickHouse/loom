@@ -186,13 +186,14 @@ async def test_statuses_that_share_a_failed_ledger_read_each_name_it_and_none_is
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mirror", ["lacks_the_watermark", "unreadable"])
+@pytest.mark.parametrize("mirror", ["lacks_the_watermark", "unreadable", "tip_unread"])
 async def test_a_lag_the_clone_cannot_count_is_noted_only_when_git_cannot_read_it(
     tmp_path, monkeypatch, mirror: str
 ) -> None:
     """A watermark the clone does not hold is an unknown lag (-1), a miss: no `degraded`,
     and the status is published. A mirror git cannot read is a failed read: noted, and
-    the status is not published."""
+    the status is not published, whether the clone's tip was published or had to be read
+    from it."""
     import asyncio
     import subprocess
 
@@ -212,7 +213,7 @@ async def test_a_lag_the_clone_cannot_count_is_noted_only_when_git_cannot_read_i
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
     head = git("rev-parse", "HEAD")
     git_dir = repo / ".git"
-    if mirror == "unreadable":
+    if mirror != "lacks_the_watermark":
         git_dir = tmp_path / "not-a-repo"
         git_dir.mkdir()
     absent = "0123456789abcdef0123456789abcdef01234567"
@@ -226,7 +227,8 @@ async def test_a_lag_the_clone_cannot_count_is_noted_only_when_git_cannot_read_i
     async def _publish(c: Any, st: Any) -> None:
         published.append(c.namespace)
 
-    monkeypatch.setattr(index_status, "published_clone_head", lambda state, branch: head)
+    tip = "" if mirror == "tip_unread" else head  # no clone_head row: git reads the tip
+    monkeypatch.setattr(index_status, "published_clone_head", lambda state, branch: tip)
     monkeypatch.setattr(index_status, "_repo_status", _status)
     monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
     index_status.reset_repo_status_cache()
@@ -235,7 +237,7 @@ async def test_a_lag_the_clone_cannot_count_is_noted_only_when_git_cannot_read_i
     st = await index_status._repo_status_cached(cfg)
     await asyncio.sleep(0)
     assert st.lags == {"git_head": -1}
-    if mirror == "unreadable":
+    if mirror != "lacks_the_watermark":
         assert [n.split(" (")[0] for n in degradations.current()] == ["git_mirror: lag_unknown"]
         assert published == []
     else:

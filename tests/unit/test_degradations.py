@@ -79,6 +79,28 @@ def test_a_unit_reads_only_its_own_notes_and_the_request_still_names_them():
 
 
 @pytest.mark.asyncio
+async def test_a_unit_in_gathered_child_tasks_lists_its_notes_in_the_parent():
+    """A task runs in a copy of the context that holds the request's list: each child's
+    unit reads only its own notes, and leaves them in the request's list."""
+    D.begin()
+    D.partial("rerank", "input_order_kept", "x")
+
+    async def child(name: str) -> list[str]:
+        with D.unit():
+            await asyncio.sleep(0)
+            D.partial("code_index", f"{name}_dropped", "y")
+            return D.current()
+
+    own = await asyncio.gather(child("a"), child("b"))
+    assert own == [["code_index: a_dropped (y)"], ["code_index: b_dropped (y)"]]
+    assert D.current() == [
+        "rerank: input_order_kept (x)",
+        "code_index: a_dropped (y)",
+        "code_index: b_dropped (y)",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_requests_are_isolated_by_contextvar():
     D.begin()
     D.note("a", "b")

@@ -128,14 +128,16 @@ def _tag_namespaces(org: str) -> list[tuple[str, str]]:
 
 
 async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
-    """The namespaces among `namespaces` the caller may read."""
-    from server.auth.authz import row_in_scope
+    """The namespaces among `namespaces` the caller may read. One whose grant could not
+    be read is left out and noted (`identity: code_links_unverified`), naming no
+    namespace."""
+    from server.auth.authz import row_reach
     from server.operations.base import Role
 
     names = sorted(namespaces)
-    allowed = await asyncio.gather(
-        *(row_in_scope(org, ns, Role.VIEWER, hides_answer=False) for ns in names)
-    )
+    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
+    if None in allowed:
+        degradations.partial("identity", "code_links_unverified")
     return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
 
 

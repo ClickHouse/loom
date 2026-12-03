@@ -49769,6 +49769,17 @@ pub struct OpsIncident {
     pub age_s: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsIncidentsOutputRequests {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+    #[serde(rename = "unread")]
+    Unread,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsIncidentsOutput {
@@ -49776,6 +49787,7 @@ pub struct OpsIncidentsOutput {
     #[serde(default = "default_2209")]
     pub incidents: Vec<OpsIncident>,
     pub window_minutes: Integer,
+    pub requests: OpsIncidentsOutputRequests,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

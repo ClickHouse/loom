@@ -452,10 +452,10 @@ async def test_the_lesson_scope_is_the_callers_own_the_teams_and_the_readable_ex
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
-    async def readable(org, ns, role, *, hides_answer=True):
+    async def readable(org, ns, role):
         return ns not in ("secret", "code-a")
 
-    monkeypatch.setattr(authz, "row_in_scope", readable)
+    monkeypatch.setattr(authz, "row_reach", readable)
     monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda org, n: "code-a")
     set_current_auth(
         AuthInfo(
@@ -485,10 +485,10 @@ async def test_lessons_keep_the_named_order_and_read_nothing_when_none_is_readab
 
     hidden = {"secret"}
 
-    async def readable(org, ns, role, *, hides_answer=True):
+    async def readable(org, ns, role):
         return ns not in hidden
 
-    monkeypatch.setattr(authz, "row_in_scope", readable)
+    monkeypatch.setattr(authz, "row_reach", readable)
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, n: "code-a")
     nss = await code_plane_reads.lesson_namespaces("o", "code-a-26-8", ["bob", "secret", "alice"])
     assert nss == [settings.default_namespace, "bob", "alice", "code-a"]

@@ -235,8 +235,10 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
     """Restricted namespaces of `org` the current caller may NOT read — the
     set an org-wide rollup must exclude even for an org admin (collections are
     left out by `collection_clause`). Empty with auth disabled; `["*"]` when it
-    cannot be told."""
-    from server.auth.authz import restricted_allows
+    cannot be told. One whose grant could not be read is hidden and noted
+    (`identity: restricted_unverified`), naming no namespace."""
+    from server.auth.authz import restricted_verdict
+    from server.observability import degradations
     from server.operations.base import Role
 
     auth = current_auth()
@@ -251,12 +253,16 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
         # the request that hid it all is the server's (fail_closed).
         note_answered_unverified()
         return ["*"]
-    # A listing the caller did not scope: a namespace left out does not mark.
-    return [
-        ns
-        for ns in sorted(names)
-        if not await restricted_allows(auth, Role.VIEWER, org, ns, hides_answer=False)
-    ]
+    # A listing the caller did not scope: a namespace left out does not mark the request
+    # the server's, and one whose grant could not be read is noted.
+    hidden = []
+    for ns in sorted(names):
+        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns)
+        if verdict is None:
+            degradations.partial("identity", "restricted_unverified")
+        if not verdict:
+            hidden.append(ns)
+    return hidden
 
 
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:

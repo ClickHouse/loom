@@ -43,6 +43,10 @@ CONSUMER = "worker.code_backport_gaps"
 SETTLED = frozenset({"covered", "not_affected"})
 
 
+class FellBack(RuntimeError):
+    """A fix's composed read served a smaller answer (its notes are the message)."""
+
+
 @dataclass
 class BackportGapsResult:
     namespaces: int = 0
@@ -276,7 +280,9 @@ async def compute_fix(
     read, its tracker record did not answer, or a read it fell back on left a
     smaller answer (a night of unknowns must not overwrite verdicts), counted on
     the result either way. A read that fell back is retried once while the pass is
-    before `deadline` (on the monotonic clock; None: no bound)."""
+    before `deadline` (on the monotonic clock; None: no bound); one that falls back again
+    is a failure of the pass (`note_failure`), so a fix that falls back every night
+    builds the worker's failure streak."""
     try:
         out, noted = await _read_fix(cfg, pr, runner)
         if noted and (deadline is None or time.monotonic() < deadline):
@@ -289,6 +295,7 @@ async def compute_fix(
         return []
     if noted:
         logger.info("code_backport_gaps: #%s not written, it fell back: %s", pr, "; ".join(noted))
+        note_failure(FellBack("; ".join(noted)), f"code_backport_gaps:#{pr}")
     if (
         noted
         or bool(getattr(out, "tracker_unavailable", False))

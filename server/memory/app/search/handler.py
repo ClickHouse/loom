@@ -336,9 +336,6 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         run.retrieval_cost_estimate = retrieval_cost_estimate
 
         final_hits = await pg_validation.validate(ctx)
-        # The ranked pool's notes, which its later pages name again; the tags and bodies
-        # filled below are each page's own.
-        ctx.pool_degraded = degradations.current()
 
         reread_result = await _consistency_reread(ctx, final_hits)
         if reread_result is not None:
@@ -357,6 +354,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         final_hits, calibration, abstain_verdict = await _verdict(
             ctx, run, final_hits, evidence_support_count
         )
+        # The ranked pool's notes, the term leg's included, which its later pages name
+        # again; the tags and bodies filled below are each page's own.
+        ctx.pool_degraded = degradations.current()
 
         final_hits, _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(
