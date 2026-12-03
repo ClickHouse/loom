@@ -268,27 +268,64 @@ async def test_crystallize_reads_a_large_flush_in_field_sized_slices(install_ch,
 
 
 @pytest.mark.asyncio
-async def test_crystallize_reads_a_plugin_flush_at_the_cap_in_two_slices(install_ch, monkeypatch):
-    from server.memory import store as memory_repo
+async def test_crystallize_at_the_cap_reads_two_slices_and_writes_fence_sized_ones(
+    install_ch, monkeypatch
+):
+    """2,000 keys under a UUID session id are read in two slices and written in slices
+    of one fence wave's rows, and every row is counted."""
+    import datetime as _dt
+    import uuid
 
-    ch = install_ch(StubCH())
-    sid = "0f8fad5b-d9cb-469f-a165-70867728950e"  # the plugin's session ids are UUIDs
+    from server.memory import store as memory_repo
+    from server.settings import settings
+
+    sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
     keys = [f"obs:{sid}:{i:08x}" for i in range(2000)]
-    ch.query_all_returns.append([{"memory_key": k} for k in keys])
-    sizes: list[int] = []
+    reads: list[int] = []
+    writes: list[int] = []
 
     async def _fake_get_many_by_keys(identity, memory_keys, **kw):
-        sizes.append(len(memory_keys))
-        return []
+        reads.append(len(memory_keys))
+        return [
+            memory_repo.MemoryRow(
+                memory_id=str(uuid.UUID(int=i + 1)),
+                org="o",
+                namespace="n",
+                agent="a",
+                user_id="-",
+                session_id=sid,
+                memory_key=k,
+                memory_type="episodic",
+                value={"kind": "file_edit"},
+                confidence=1.0,
+                version=1,
+                pinned=False,
+                created_at=_dt.datetime(2026, 6, 12),
+                expires_at=None,
+                tags=[OBSERVATION_TAG],
+            )
+            for i, k in enumerate(memory_keys)
+        ]
+
+    async def _fake_insert(rows, read, **kw):
+        assert [r["memory_key"] for r in rows] == [h.memory_key for h in read]
+        writes.append(len(rows))
+        return len(rows)
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _fake_insert)
+    monkeypatch.setattr(settings, "ch_write_fence_concurrency", 16)
+    ch = install_ch(StubCH())
+    ch.query_all_returns.append([{"memory_key": k} for k in keys])
 
-    await handle_observe_crystallize(
+    out = await handle_observe_crystallize(
         ObserveCrystallizeInput(
             org="o", namespace="n", agent="a", session_id=sid, max_observations=2000
         )
     )
-    assert sizes == [1024, 976]
+    assert reads == [1024, 976]
+    assert set(writes) == {16} and sum(writes) == 2000
+    assert out.enqueued == 2000
 
 
 @pytest.mark.asyncio

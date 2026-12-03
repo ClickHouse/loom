@@ -46,7 +46,8 @@ from server.memory.domain.observation_tags import (
     is_self_referential,
 )
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.rows import version_over
+from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+from server.settings import settings
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
@@ -374,6 +375,14 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     )
 
 
+def _ready_version(existing: MemoryRow) -> dict[str, Any]:
+    """The next version of a pending observation, tagged READY."""
+    new_tags = list(existing.tags or [])
+    if CRYSTALLIZE_READY_TAG not in new_tags:
+        new_tags.append(CRYSTALLIZE_READY_TAG)
+    return build_memory_version_row(existing, version=version_over(existing), tags=new_tags)
+
+
 async def handle_observe_crystallize(
     input: ObserveCrystallizeInput,
 ) -> ObserveCrystallizeOutput:
@@ -431,28 +440,21 @@ async def handle_observe_crystallize(
         session_id=input.session_id,
     )
 
-    # One strong read (whole rows, for the version builder) and one write per slice.
-    # A slice fits one ClickHouse field as its keys and as the read's
-    # (memory_id, version) pairs.
+    # One strong read (whole rows, for the version builder) per slice that fits one
+    # ClickHouse field as its keys and as the read's (memory_id, version) pairs.
+    # Writes are smaller: a ClickHouse write holds every row's fences at once,
+    # and one of many rows would hold most of the org's shared stripes against
+    # every other writer, so each write takes one fence wave's rows.
+    write_rows = max(1, settings.ch_write_fence_concurrency)
     enqueued = 0
     for batch in itertools.batched(keys, _PAIRS_PER_FIELD):
         for part in chunks(batch):
             heads = await memory_repo.get_many_by_keys(
                 identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
-            version_rows = []
-            for existing in heads:
-                new_tags = list(existing.tags or [])
-                if CRYSTALLIZE_READY_TAG not in new_tags:
-                    new_tags.append(CRYSTALLIZE_READY_TAG)
-                version_rows.append(
-                    memory_repo.build_memory_version_row(
-                        existing,
-                        version=version_over(existing),
-                        tags=new_tags,
-                    )
-                )
-            await memory_repo.insert_versions_over_heads(version_rows, heads, ch=ch)
-            enqueued += len(version_rows)
+            for some in itertools.batched(heads, write_rows):
+                version_rows = [_ready_version(existing) for existing in some]
+                await memory_repo.insert_versions_over_heads(version_rows, list(some), ch=ch)
+                enqueued += len(version_rows)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)
