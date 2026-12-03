@@ -1319,9 +1319,10 @@ run so its cold start includes loading the model. A run file's `hardware.cpus` i
 host's CPU count; the cap is the container's and is not recorded there. Each of the three
 model arms ran three times; quality was identical in every run, as the models are
 deterministic on CPU, so only the timings vary. The chat row is a fourth run, with the
-current reply parser; it stores each reply in its run file, and its scores match the first
-three except denied relations: the first three runs store no replies and counted denials
-with endpoint types (none), so only this run is rescored by edge.
+current reply parser; it stores each reply in its run file. Its relation scores match the
+first three. Those runs skipped four notes whose reply the current parser reads, so their
+coverage (0.983), entity scores and corrections differ slightly. They also store no replies
+and counted denials with endpoint types (none), so only this run is rescored by edge.
 
 | Measure (240 notes)       | Writer | Rules | GLiNER2 base | GLiNER2 large |  Chat | Loom stated |
 | ------------------------- | -----: | ----: | -----------: | ------------: | ----: | ----------: |
@@ -1394,13 +1395,13 @@ about 5 hours on this hardware): recall 0.138, no denied relation, 0.018 notes a
 and a 188 s cold start. 46 of the 60 notes gave no triple at all (their memories were
 written, with the right entities). It wrote 16 triples of a declared relation; the harness
 accepts 8, all correct, so its precision of 1.000 is over accepted triples only. It
-rejects the other 8 as they fit no declared signature: 7 `own_by` triples name the owner,
-a team or a person, as the subject, which read the other way round are the labeled
-relation (`loom_rejected.reversed`: 7); the eighth misspells the service
-(`notifications_service`). The server keeps the direction a writer passes on
-`memory.set`, so the reversal is the model's. Loom's extraction prompt is about 2,500 tokens against the
-chat arm's 150: a note takes 13–15 s when the model server reuses the cached prompt and
-100–136 s when the relation backfill call has evicted it.
+rejects the other 8. 7 fit no declared signature: they are `own_by` triples that name the
+owner, a team or a person, as the subject, which read the other way round are the labeled
+relation (`loom_rejected.reversed`: 7). The eighth names no entity in the note, as it
+misspells the service (`notifications_service`). The server keeps the direction a writer
+passes on `memory.set`, so the reversal is the model's. Loom's extraction prompt is about
+2,500 tokens against the chat arm's 150: a note takes 13–15 s when the model server reuses
+the cached prompt and 100–136 s when the relation backfill call has evicted it.
 
 **Retiring edges.** `--check-retire` writes each of the 30 notes with several relations
 through `memory.set` (labels as `relations`), revises it with `memory.update_by_id` to a
