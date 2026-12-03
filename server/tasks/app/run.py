@@ -1045,8 +1045,8 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     An admin also reaches labels whose run has no ledger row in the namespace (a
     `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
     label, the run answers as missing. So does a run named `ERASED`, which a user erasure
-    writes on the labels it scrubs, even one a client named so: an admin's call would
-    cancel every scrubbed label of the namespace."""
+    writes on every label it scrubs that names a run, even one a client named so: an
+    admin's call would cancel every such label of the namespace."""
     from server.auth.authz import row_reach
     from server.erasure.domain.scopes import ERASED
     from server.operations.base import Role

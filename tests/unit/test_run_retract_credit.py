@@ -146,10 +146,10 @@ async def test_an_admin_reaches_labels_whose_run_has_no_ledger_row(env) -> None:
 
 @pytest.mark.parametrize("admin", [True, False])
 async def test_a_call_for_the_erasure_placeholder_run_finds_it_missing(env, admin) -> None:
-    """A user erasure writes `ERASED` as the run of every label it scrubs, so the run form
-    answers that run as missing and cancels nothing: an admin's call would take the credit
-    of every label any erasure scrubbed in the namespace. A writer's call for a run a
-    client named so answers the same."""
+    """A user erasure writes `ERASED` as the run of every label it scrubs that names a run,
+    so the run form answers that run as missing and cancels nothing: an admin's call would
+    take the credit of every such label any erasure scrubbed in the namespace. A writer's
+    call for a run a client named so answers the same."""
     from server.erasure.domain.scopes import ERASED
 
     h, state, calls = env
