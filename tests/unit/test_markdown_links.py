@@ -36,7 +36,7 @@ def test_site_ids_are_the_docs_site_ids() -> None:
     # The expected ids are github-slugger's and `procedureHeadingId`'s output for these
     # headings: a step drops the underscore that github-slugger keeps, and the site renders
     # a link as its label, an autolink as its URL, emphasis without its markers, an entity
-    # decoded and an escaped `<` as itself before github-slugger slugs the text.
+    # decoded and an escaped character as itself before github-slugger slugs the text.
     headings = [
         (1, "Guide"),
         (2, "1. Set `max_rows`"),
@@ -52,6 +52,8 @@ def test_site_ids_are_the_docs_site_ids() -> None:
         (2, "A &amp; B"),
         (2, "See <https://example.com>"),
         (2, "Option\\<T\\>"),
+        (2, "The \\_quick\\_ path"),
+        (2, "Write to <support@example.com>"),
     ]
     assert site_ids(headings) == [
         None,
@@ -68,4 +70,6 @@ def test_site_ids_are_the_docs_site_ids() -> None:
         "a--b",
         "see-httpsexamplecom",
         "optiont",
+        "the-_quick_-path",
+        "write-to-supportexamplecom",
     ]
