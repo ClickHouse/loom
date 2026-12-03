@@ -368,7 +368,10 @@ async def cluster_lease(name: str, *, ttl_s: float, **options: Any) -> AsyncIter
     LeaseUnavailable when the store cannot answer; once the lease is lost the block is
     cancelled and LeaseLost raised."""
     lease = await take(name, ttl_s=ttl_s, raise_busy=True, **options)
-    if lease is None:  # raise_busy answers LeaseBusy instead; None narrows the type
+    # Never taken: with raise_busy, take raises LeaseBusy instead of answering None. The
+    # check narrows the type; an overload pair on `take` would repeat its eleven keyword
+    # parameters twice to save these two lines.
+    if lease is None:
         raise LeaseBusy(name)
     async with lease.renewed():
         yield lease

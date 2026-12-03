@@ -937,7 +937,7 @@ async def test_a_stale_column_list_keeps_a_labels_stamps_and_projects_server_eve
             {**event, "event_type": "used", "run_id": "r1", "actor": "human:alice"},
         ]
     )
-    await usage._flush_usage_buffer_now(client, background=False)
+    await usage._flush_once(client, background=False)
     by_kind = {r["event_type"]: r for r in driver.committed}
     # The server's event is projected onto the cached list, as before the label columns.
     assert set(by_kind["recall"]) == set(_BEFORE_120)

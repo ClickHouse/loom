@@ -183,6 +183,25 @@ async def test_a_window_holds_a_credit_and_its_cancellation_together(kept: KeptC
     assert await _totals(kept) == {M1: (0, 1, 1, 4), M2: (1, 0, 0, 0)}
 
 
+async def test_a_window_reaches_the_callers_own_labels_on_a_run_named_erased(
+    kept: KeptCH,
+) -> None:
+    """A client may name a run `<erased>`, the run a user erasure writes on the labels it
+    scrubs. The window form matches by principal, so it cancels the caller's own label on
+    that run and leaves a scrubbed label alone: its principal is `<erased>` too."""
+    from server.erasure.domain.scopes import ERASED
+
+    await _labels(
+        kept,
+        (M1, "used", 1, ERASED, ALICE, "2026-01-05 10:00:00"),
+        (M2, "used", 1, ERASED, ERASED, "2026-01-05 10:00:00"),
+    )
+    since, until = datetime(2026, 1, 5), datetime(2026, 1, 6)
+    done = await _retract(kept, since=since, until=until, ts_from=since, actors=[ALICE])
+    assert (done.used, done.events_written) == (1, 1)
+    assert await _totals(kept) == {M1: (0, 0, 0, 0), M2: (1, 0, 0, 0)}
+
+
 async def test_a_run_has_labels_while_any_names_it_netted_or_not(kept: KeptCH) -> None:
     await _seed_run(kept)
     assert await usage_credit.run_has_labels("o", "n", "r1", ch=kept)

@@ -432,15 +432,26 @@ WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
 ```
 
 Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
-finds nothing left to rewrite. If it cannot finish as submitted, end it with
-`KILL MUTATION`, and the saga's next run submits it again:
+finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has
+attempts left, and `loom erasure-re-verify --resume` resumes a saga marked `failed`.
+
+Ending the mutation does not get past a cause left in place: the saga's next run submits
+the same statement over the rows it has not rewritten, and a statement that fails on the
+table's data fails the same way. Such a saga ends `failed` after its attempts, and a
+person escalates, as for any [abandoned saga](#abandoned-sagas). `KILL MUTATION` is for
+stopping a mutation that keeps every retraction refused while that is decided:
 
 ```sql
 KILL MUTATION WHERE database = 'loom' AND table = '<table>' AND mutation_id = '<id>'
 ```
 
-`erasure_recovery` runs the saga again while it has attempts left, and
-`loom erasure-re-verify --resume` resumes a saga marked `failed`.
+Resume the saga right after (`loom erasure-re-verify --resume` for one marked `failed`).
+Until its next run claims them again, retractions in the namespaces it was rewriting are
+unguarded: the failed step has released its claims, and with the mutation gone a
+retraction no longer refuses. A run-form retraction can then cancel a label whose
+compensation the killed mutation already rewrote, and the saga's rerun folds the label
+and both compensations into the `<erased>` group at -1, which no retraction reaches, so
+the extra cancellation stays.
 
 ### Operations
 

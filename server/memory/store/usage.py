@@ -70,15 +70,11 @@ LABEL_COLUMNS = frozenset({"run_id", "actor"})
 _LABEL_RETRY: list[dict[str, Any]] = []
 
 
-async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> None:
+async def _flush_once(ch: _CHClient | None = None, *, background: bool) -> tuple[set[int], int]:
     """Drain the usage-event buffer: one CH insert of the server's events, one of the
-    agents' labels. No-op when empty. `background=False` for the flush a request waits
-    on (the buffer is full)."""
-    await _flush_once(ch, background=background)
-
-
-async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[set[int], int]:
-    """One flush; returns the flushes in flight and the label failures at its swap."""
+    agents' labels; returns the flushes in flight and the label failures at its swap.
+    No-op when empty. `background=False` for the flush a request waits on (the buffer
+    is full)."""
     global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
         earlier, failures = set(_IN_FLIGHT), _LABEL_FAILURES
@@ -161,7 +157,7 @@ async def drain(*, wait_s: float = math.inf) -> bool:
     (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. It
     waits, at most `wait_s`, for the flushes in flight when it swapped too, a loop tick
     still sending among them; False when one is still sending then."""
-    earlier, _ = await _flush_once(None, background=True)
+    earlier, _ = await _flush_once(background=True)
     if await _flushes_ended(earlier, wait_s):
         return True
     log.warning(
@@ -176,7 +172,7 @@ async def labels_landed(wait_s: float) -> bool:
     """Whether every label this process buffered has landed, those of a flush in flight
     when it swapped among them: a request that reads its own labels next reads them
     only on True. It flushes in the foreground and waits at most `wait_s`."""
-    earlier, failures = await _flush_once(None, background=False)
+    earlier, failures = await _flush_once(background=False)
     # Read with no await after the wait. A label any flush since the swap could not land,
     # this one's included, raised the count: it is queued again, or already in a later
     # flush that has not answered, and either way not in.
@@ -196,10 +192,10 @@ async def _usage_flush_loop() -> None:
     while True:
         try:
             await asyncio.sleep(_USAGE_FLUSH_INTERVAL_S)
-            await _flush_usage_buffer_now(background=True)
+            await _flush_once(background=True)
         except asyncio.CancelledError:
             # Drain on shutdown so we don't lose events.
-            await _flush_usage_buffer_now(background=True)
+            await _flush_once(background=True)
             raise
         except Exception:  # noqa: BLE001 — one failure must not kill the loop
             # Don't let one transient failure kill the flush loop.
@@ -321,7 +317,7 @@ async def record_usage_event(
             should_flush = True
     if should_flush:
         # Back-pressure: caller waits for the drain so the buffer can't grow unbounded.
-        await _flush_usage_buffer_now(ch=ch, background=False)
+        await _flush_once(ch, background=False)
 
 
 async def record_usage_for_keys(

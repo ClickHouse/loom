@@ -12,7 +12,10 @@
 -- (recalls) that make up most of the table. A window also skips by `credited_at`, which
 -- is a row's own `ts` except on a compensation: in the months after the window it reads
 -- only the granules holding a compensation of one of its labels. Parts written before
--- this migration carry no index and read in full until a merge rewrites them.
+-- this migration carry no index, and a month merged to its final parts is normally never
+-- merged again: a read that reaches such a month (the run form from the epoch, a window
+-- over it, a user erasure's read of the org) reads it in full on every call, about 1 MB
+-- and under 1 ms a million rows.
 ALTER TABLE loom.memory_usage_events
     ADD COLUMN IF NOT EXISTS run_id String DEFAULT '',
     ADD COLUMN IF NOT EXISTS actor LowCardinality(String) DEFAULT '',

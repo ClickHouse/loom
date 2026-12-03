@@ -52,7 +52,7 @@ async def test_next_recorder_starts_a_fresh_flusher(monkeypatch: pytest.MonkeyPa
     usage._reset_for_tests()
     await usage.record_usage_event(memory_id="m2", org="o", namespace="n", event_type="recall")
     assert usage._USAGE_FLUSH_TASK is not None and not usage._USAGE_FLUSH_TASK.done()
-    await usage._flush_usage_buffer_now(background=True)
+    await usage._flush_once(background=True)
     assert [r["memory_id"] for _, rows in ch.inserted for r in rows] == ["m2"]
     usage._reset_for_tests()
 
@@ -141,7 +141,7 @@ async def test_the_label_check_waits_for_the_flush_already_sending_its_labels(
         await usage.record_usage_event(
             memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
         )
-        loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        loop_flush = asyncio.create_task(usage._flush_once(background=True))
         await sent.wait()
         check = asyncio.create_task(usage.labels_landed(math.inf))
         await asyncio.sleep(0)
@@ -176,7 +176,7 @@ async def test_a_full_buffer_flushes_beside_a_flush_already_sending(
     usage._reset_for_tests()
     try:
         await usage.record_usage_event(memory_id="m", org="o", namespace="n", event_type="recall")
-        loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        loop_flush = asyncio.create_task(usage._flush_once(background=True))
         await sent.wait()
 
         async def fill() -> None:
@@ -224,7 +224,7 @@ async def test_the_label_check_refuses_when_a_later_flush_holds_the_labels_an_ea
         await usage.record_usage_event(
             memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
         )
-        first = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        first = asyncio.create_task(usage._flush_once(background=True))
         await first_sent.wait()
         check = asyncio.create_task(usage.labels_landed(math.inf))
         for _ in range(3):
@@ -237,7 +237,7 @@ async def test_the_label_check_refuses_when_a_later_flush_holds_the_labels_an_ea
         fail_first.set()
         for _ in range(3):
             await asyncio.sleep(0)
-        second = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        second = asyncio.create_task(usage._flush_once(background=True))
         await asyncio.sleep(0)
         lock.release()
         await second_sent.wait()
@@ -277,7 +277,7 @@ async def test_a_cancelled_requests_flush_still_lands_or_requeues_its_labels(
         await usage.record_usage_event(
             memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
         )
-        request = asyncio.create_task(usage._flush_usage_buffer_now(ch, background=False))
+        request = asyncio.create_task(usage._flush_once(ch, background=False))
         await sent.wait()
         check = asyncio.create_task(usage.labels_landed(math.inf))
         await asyncio.sleep(0)
@@ -322,7 +322,7 @@ async def test_a_flush_cancelled_twice_in_its_cleanup_leaves_no_label_check_wait
         await usage.record_usage_event(
             memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
         )
-        request = asyncio.create_task(usage._flush_usage_buffer_now(ch, background=False))
+        request = asyncio.create_task(usage._flush_once(ch, background=False))
         await sent.wait()
         target = request
         if cancelled == "flush":
@@ -368,7 +368,7 @@ async def test_the_label_check_answers_false_once_its_wait_runs_out(
         await usage.record_usage_event(
             memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
         )
-        loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        loop_flush = asyncio.create_task(usage._flush_once(background=True))
         await sent.wait()
         check = usage.labels_landed(0.05)
         assert await asyncio.wait_for(check, timeout=1) is False
@@ -401,7 +401,7 @@ async def test_the_shutdown_drain_waits_for_a_tick_still_sending(
     usage._reset_for_tests()
     try:
         await usage.record_usage_event(memory_id="m", org="o", namespace="n", event_type="recall")
-        tick = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        tick = asyncio.create_task(usage._flush_once(background=True))
         await sent.wait()
         with caplog.at_level("WARNING", logger=usage.log.name):
             assert await usage.drain(wait_s=0.05) is False

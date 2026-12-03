@@ -271,9 +271,9 @@ What an agent framework holds between turns:
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels the reads with it (the
   `X-Loom-Run-Id` header, not a filter), and on exit credits the keys a
-  non-abstained `memory.ask` cited as the run's `memories_used`. Once
-  `run.delivered(*keys)` names the keys the client put in front of the model, only the
-  used keys among them and the cited ones earn credit. `bot.run.retract_credit(run_id)`
+  non-abstained `memory.ask` cited as the run's `memories_used`. Once the scope's
+  `delivered(*keys)` names the keys the client put in front of the model, only the used
+  keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).

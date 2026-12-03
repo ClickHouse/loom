@@ -208,7 +208,9 @@ reach. It leaves:
 - the labels posted with a token narrowed to one user, such as an end user's token: such a
   token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,
   and a token of the same principal that is not narrowed cancels them in either form. A
-  user erasure takes an end user's principal and run off the labels their token posted.
+  user erasure takes an end user's principal and run off the labels their token posted;
+- the labels a user erasure scrubbed: their run and principal are `<erased>`, so neither
+  form can retract them, and their credit stays in the totals.
 
 The 24-hour agent-label gauge sums the net, so it drops by what a retraction cancels, and
 reads below zero when the cancelled labels were posted before its window.
