@@ -171,7 +171,8 @@ function linksResolved(file) {
 
 /** `p` as the file system names it where the two differ only in letter case,
  *  which the file system ignores; as written otherwise, so a path through a
- *  symbolic link stays apart, as Claude Code compares an import's path. */
+ *  symbolic link stays apart, as Claude Code compares an import from a file
+ *  above the checkout. */
 function caseFolded(p) {
   const disk = realPath(p);
   return disk.toLowerCase() === p.toLowerCase() ? disk : p;
@@ -215,8 +216,8 @@ function imports(file, target, spelling) {
  *  rule). The client knows that file only as `clientFile` spells it: in
  *  another letter case or through a symbolic link, it is one above the
  *  checkout. It follows an import line under another letter case the file
- *  system ignores, but not through a symbolic link. Both checked on Claude
- *  Code 2.1.335 on macOS. */
+ *  system ignores, but not through a symbolic link outside the checkout, as a
+ *  linked home folder is. Both checked on Claude Code 2.1.335 on macOS. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const files = [join(root, "CLAUDE.local.md")];
@@ -249,8 +250,8 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  // The repository's own import by its letter case as written: a file system that folds case must
-  // not pick another file.
+  // The repository's own import by its letter case as written, so a file system that folds case
+  // picks no other file, and through a symbolic link inside it, which Claude Code 2.1.335 follows.
   const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }

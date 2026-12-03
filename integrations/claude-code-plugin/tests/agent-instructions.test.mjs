@@ -987,6 +987,25 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
         assert.equal(wrote.stdout, added, `${at}: ${wrote.stderr}`);
         assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
         fs.rmSync(claude);
+        // Without the import, the session-start notice names the same cause.
+        const known = { HOME: homeFolder, USERPROFILE: homeFolder, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR };
+        const saved = Object.fromEntries(Object.keys(known).map((k) => [k, process.env[k]]));
+        const put = (vars) => {
+          for (const [k, v] of Object.entries(vars)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+        };
+        put(known);
+        try {
+          assert.equal(
+            setupNotice(root, { client: "claude-code", tmp: scratch() }),
+            `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this ` +
+              `machine, where ${mine} holds text (Claude Code knows its own CLAUDE.md only as ` +
+              `${path.join(at, ".claude", "CLAUDE.md")}, so it reads this one as a file above the checkout); ` +
+              "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
+            at,
+          );
+        } finally {
+          put(saved);
+        }
       }
     }
     // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder: the client follows an import
@@ -1004,6 +1023,17 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       fs.rmSync(claude);
     } else {
       assert.equal(read.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${read.stderr}`);
+      assert.equal(fs.existsSync(claude), false);
+    }
+    // The same import by an absolute path, with HOME as created.
+    fs.writeFileSync(above, `@${path.join(at, "work", "checkout", "AGENTS.md")}\n`);
+    fs.writeFileSync(agents, RULES);
+    const whole = setup(root, [], { LOOM_MODE: "code" }, home);
+    if (at === link) {
+      assert.match(whole.stdout, /now holds the line `@AGENTS.md`/, `${at}: ${whole.stderr}`);
+      fs.rmSync(claude);
+    } else {
+      assert.equal(whole.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${whole.stderr}`);
       assert.equal(fs.existsSync(claude), false);
     }
     fs.rmSync(above);
