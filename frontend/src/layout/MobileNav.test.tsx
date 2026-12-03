@@ -37,7 +37,6 @@ describe("mobileMoreItems", () => {
       ...ADMIN_BASE.map((m) => m.id),
       ...ADMIN_OPERATOR_ONLY.map((m) => m.id),
       "setup",
-      "help",
     ];
     for (const id of expected) {
       if (PRIMARY_IDS.includes(id)) continue;

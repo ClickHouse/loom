@@ -10,6 +10,7 @@ import { sharedBudgetStatus, sharedHasAutoResolved } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { roleOnNamespace } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
+import { DOCS_URL } from "../lib/docsLinks";
 import { isMemoryNamespace } from "../lib/namespace";
 import { LoomBrand } from "./LoomBrand";
 
@@ -72,7 +73,6 @@ export const RAIL_GROUPS: NavGroup[] = [
 ];
 export const MAIN: NavItem[] = RAIL_GROUPS.flatMap((g) => g.items);
 export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "gear", scope: "namespace" };
-export const DOCS_ITEM: NavItem = { id: "help", label: "Documentation", icon: "book" };
 
 // Admin drawer items. Review queue is added by `adminItems` for an admin of a memory
 // namespace, so it can be found with nothing pending or after a failed count.
@@ -471,7 +471,7 @@ export function Sidebar() {
       </nav>
 
       <nav aria-label="Workspace" className={`border-t border-border ${NAV_LIST} ${collapsed ? "p-2" : "p-3"}`}>
-        <NavBtn item={DOCS_ITEM} active={view === "help"} collapsed={collapsed} onActivate={() => setView("help")} />
+        <DocsLink collapsed={collapsed} />
         <NavBtn
           item={SETTINGS_ITEM}
           active={view === "setup" || view === "connected-accounts"}
@@ -562,6 +562,33 @@ function NavBtn({
     // The tip only says the label the collapsed item's name already starts with.
     <Tip content={item.label} side="right" disabled={!collapsed} describes={false}>
       {anchor}
+    </Tip>
+  );
+}
+
+/** Documentation: the docs site, in a new tab. */
+function DocsLink({ collapsed }: { collapsed: boolean }) {
+  return (
+    <Tip content="Documentation" side="right" disabled={!collapsed} describes={false}>
+      <a
+        href={DOCS_URL}
+        target="_blank"
+        rel="noreferrer"
+        className={`${NAV_ITEM} ${collapsed ? "justify-center px-2!" : "justify-between"}`}
+        aria-label={collapsed ? "Documentation (opens in a new tab)" : undefined}
+      >
+        <span className={`flex items-center min-w-0 ${NAV_GAP}`}>
+          <span className={NAV_ICON}>
+            <Icon name="book" size="sm" aria-hidden="true" />
+          </span>
+          {!collapsed && (
+            <span className="truncate">
+              Documentation <span className="sr-only">(opens in a new tab)</span>
+            </span>
+          )}
+        </span>
+        {!collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
+      </a>
     </Tip>
   );
 }

@@ -6,7 +6,8 @@ import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { openNewDialog } from "../lib/newDialogs";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore, viewHref, type AdminBadges } from "../lib/state";
-import { adminItems, groupAdminItems, NavBadge, RAIL_GROUPS, SETTINGS_ITEM, DOCS_ITEM, type NavItem } from "./Sidebar";
+import { DOCS_URL } from "../lib/docsLinks";
+import { adminItems, groupAdminItems, NavBadge, RAIL_GROUPS, SETTINGS_ITEM, type NavItem } from "./Sidebar";
 import { ACTIVE, PRIMARY_IDS } from "./mobileTabs";
 
 // The sheet is generated from the sidebar's own nav arrays rather than a second hand-written
@@ -29,7 +30,7 @@ export function mobileMoreItems(
   }));
   const admin = groupAdminItems(adminItems(whoami, mine, namespace, badges));
   groups.push(...admin.map(({ label, items }) => ({ group: label, items })));
-  groups.push({ group: "Workspace", items: [SETTINGS_ITEM, DOCS_ITEM] });
+  groups.push({ group: "Workspace", items: [SETTINGS_ITEM] });
   return groups;
 }
 
@@ -119,6 +120,19 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                 </a>
               );
             })}
+            {g.group === "Workspace" && (
+              <a
+                href={DOCS_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="flex min-h-11 items-center gap-2 border border-border p-2.5 rounded-sm transition-colors no-underline hover:no-underline text-text bg-surface-2 hover:bg-surface-3"
+              >
+                <Icon name="book" size="md" aria-hidden="true" />
+                <span className="min-w-0 text-xs font-medium">
+                  Documentation <span className="sr-only">(opens in a new tab)</span>
+                </span>
+              </a>
+            )}
           </div>
         </nav>
       ))}
