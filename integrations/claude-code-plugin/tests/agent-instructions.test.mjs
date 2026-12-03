@@ -1027,8 +1027,17 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
         "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.";
       assert.equal(notice, unread, at);
     }
-    fs.rmSync(path.dirname(mine), { recursive: true });
-    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder, and by a whole path.
+    // The checkout entered under that spelling: only HOME's spelling counts, as for the client, which read
+    // AGENTS.md from a checkout entered in other letter case or through the link and none with HOME through it.
+    const cwd = path.join(at, "work", "checkout");
+    fs.writeFileSync(agents, RULES);
+    expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, home), true, mine, note, `cwd ${at}`);
+    if (at === link) {
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, at), false, mine, note, `cwd and HOME ${at}`);
+    }
+    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder, and by a whole path, beside
+    // the client's own CLAUDE.md, as in the client's runs.
     for (const [line, homeFolder] of [
       ["@~/work/checkout/AGENTS.md", at],
       [`@${path.join(at, "work", "checkout", "AGENTS.md")}`, home],
@@ -1038,6 +1047,7 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       expectSetup(setup(root, [], { LOOM_MODE: "code" }, homeFolder), imported, above, "", `${at} ${line}`);
     }
     fs.rmSync(above);
+    fs.rmSync(path.dirname(mine), { recursive: true });
   }
 });
 
@@ -1223,6 +1233,23 @@ test("the status check warns about a checkout without the current block and pass
       "/r/CLAUDE.md holds only the Loom instruction block, so Claude Code reads it and not this repository's " +
       "AGENTS.md; `/loom:loom-setup` moves the block into AGENTS.md",
   });
+});
+
+test("a root CLAUDE.local.md that imports AGENTS.md through a symbolic link inside the checkout leaves it read", () => {
+  // Claude Code 2.1.335 on macOS reads `.claude/AGENTS.md` through `@config/AGENTS.md` there, `config` a link to
+  // `.claude`, and no AGENTS.md beside a CLAUDE.local.md without that line.
+  const root = scratch();
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const [agents, local] = [path.join(root, ".claude", "AGENTS.md"), path.join(root, "CLAUDE.local.md")];
+  fs.mkdirSync(path.dirname(agents));
+  fs.writeFileSync(agents, `${RULES}\n${BLOCK}\n`);
+  fs.symlinkSync(".claude", path.join(root, "config"), "junction");
+  fs.writeFileSync(local, "Mine.\n");
+  assert.equal(instructionStatus(root, "claude-code").state, "unread");
+  fs.writeFileSync(local, "Mine.\n@config/AGENTS.md\n");
+  assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "current", client: "claude-code" });
+  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file: agents, action: "unchanged" });
+  assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
 });
 
 test("the repository's own import picks the block's file by its spelling, on every file system", () => {

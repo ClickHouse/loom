@@ -169,13 +169,14 @@ function linksResolved(file) {
   }
 }
 
-/** `p` as the file system names it where the two differ only in letter case,
- *  which the file system ignores; as written otherwise, so a path through a
- *  symbolic link stays apart: Claude Code does not follow an import from a
- *  file above the checkout through a linked home folder. */
-function caseFolded(p) {
+/** `p` in the file system's letter case where it holds no symbolic link and
+ *  differs from the file system's name in letter case alone, which the file
+ *  system ignores; as written otherwise, so a path through a link stays
+ *  apart: Claude Code does not follow an import from a file above the
+ *  checkout through a linked home folder. */
+function diskCase(p) {
   const disk = realPath(p);
-  return disk.toLowerCase() === p.toLowerCase() ? disk : p;
+  return linksResolved(p) === p && disk.toLowerCase() === p.toLowerCase() ? disk : p;
 }
 
 /** The CLAUDE.md of Claude Code's own configuration folder, spelled as the
@@ -217,11 +218,15 @@ function imports(file, target, spelling) {
  *  another letter case or through a symbolic link, it is one above the
  *  checkout. From a file above the checkout it follows an import line under
  *  another letter case the file system ignores, but none through a linked
- *  home folder, external imports approved or not (both checked on Claude
- *  Code 2.1.335 on macOS). Setup counts no import through a symbolic link. */
+ *  home folder, external imports approved or not. From the root's
+ *  CLAUDE.local.md it follows an import through a symbolic link inside the
+ *  checkout, as from the checkout's CLAUDE.md (all checked on Claude Code
+ *  2.1.335 on macOS). Setup counts no other import through a link. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
-  const files = [join(root, "CLAUDE.local.md")];
+  const local = join(root, "CLAUDE.local.md");
+  const inside = (p) => (p.startsWith(root + sep) ? realPath(p) : diskCase(p));
+  const files = [local];
   let dir = root;
   while (dir !== dirname(dir)) {
     dir = dirname(dir);
@@ -229,7 +234,7 @@ function agentsUnreadFor(root, agents) {
   }
   const user = clientFile();
   const own = files.filter((file) => hasText(file) && file !== user); // the spelling as written
-  return own.some((file) => imports(file, agents, caseFolded)) ? undefined : own[0];
+  return own.some((file) => imports(file, agents, file === local ? inside : diskCase)) ? undefined : own[0];
 }
 
 /** The file the block belongs in, the same one on every machine: no file
