@@ -127,12 +127,14 @@ last write, so the decay a boost fades by does not restart.
   `503 BACKEND_UNAVAILABLE`, writes nothing, and is safe to resend.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
-  now, and `since` is no earlier than 1970-01-02. A label's credit time is a whole second.
-  An `until` inside a second takes that whole second, so a label credited a moment ago is
-  in the window, and a `since` inside a second takes that whole second too. A window's
-  read runs under the caller-shaped caps (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its
-  time and memory peers); one that needs more answers 422, and a later `since` or a
-  shorter window narrows it.
+  now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,
+  so a `since` 30 days before the caller's now passes when that clock runs behind the
+  server's. A label's credit time is a whole second. An `until` inside a second takes
+  that whole second, so a label credited a moment ago is in the window, and a `since`
+  inside a second takes that whole second too. A window's read runs under the
+  caller-shaped caps (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory
+  peers); one that needs more answers 422, and a later `since` or a shorter window
+  narrows it.
 - The caller's own labels are those posted under any spelling of its principal: the
   token's subject and each spelling the directory ties to it (the login handle and the
   verified email), in any case, since a label stamps its principal lower-cased. When the

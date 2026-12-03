@@ -973,6 +973,9 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 # ones net to zero). A dry run counts the same first page and answers `more` too.
 RETRACT_WINDOW_MAX = timedelta(days=30)
 RETRACT_MAX_LABELS = 5000  # not a setting: a page; any size cancels the same labels
+# How far past RETRACT_WINDOW_MAX a window may run: `since` 30 days before the caller's
+# now, read against the server's own a moment later or on a clock ahead, still passes.
+RETRACT_WINDOW_SKEW = timedelta(minutes=1)
 # How far before `since` a window's read starts on `ts`. `ts >= ts_from` filters rows: a
 # label and its compensations are written at or after the credit, by any replica's
 # clock, so a day covers one running behind (a compensation it wrote before the label's
@@ -1091,7 +1094,7 @@ async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRe
         raise ValidationError("since must be before until and before now")
     if since < RETRACT_SINCE_MIN:
         raise ValidationError(floor)
-    if until - since > RETRACT_WINDOW_MAX:
+    if until - since > RETRACT_WINDOW_MAX + RETRACT_WINDOW_SKEW:
         raise ValidationError(f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it")
     if until.microsecond:
         # A credit time is a whole second and the bound is bound as one: rounded down,

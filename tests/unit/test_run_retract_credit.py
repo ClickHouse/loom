@@ -270,6 +270,21 @@ async def test_a_window_ending_now_takes_the_labels_of_the_current_second(
     assert calls[0]["until"] == NOW + timedelta(seconds=1)
 
 
+async def test_the_longest_window_from_a_clock_behind_the_servers_passes(env) -> None:
+    """`since` 30 days before the caller's now, sent from a clock a second behind the
+    server's with `until` unset, is the longest window and is read to now; a minute past
+    30 days answers 422."""
+    h, _, calls = env
+    since = NOW - timedelta(days=30, seconds=1)
+    await h.handle_run_retract_credit(RunRetractCreditInput(org="o", namespace="n", since=since))
+    assert (calls[0]["since"], calls[0]["until"]) == (since, NOW)
+    with pytest.raises(ValidationError):
+        await h.handle_run_retract_credit(
+            RunRetractCreditInput(org="o", namespace="n", since=since - timedelta(minutes=1))
+        )
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(
     "body",
     [
