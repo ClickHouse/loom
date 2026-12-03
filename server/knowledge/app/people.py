@@ -52,8 +52,9 @@ async def one_person(org: str, subject: str) -> str:
 
 
 async def folded_person(org: str, subject: str) -> str:
-    """`one_person`, raising `PersonUnresolved` where the directory fails or ties the
-    subject to two accounts. '' only when no person stands behind the subject."""
+    """`one_person`, raising `PersonUnresolved` where the service-account registry or the
+    directory fails, or the directory ties the subject to two accounts. '' only when no
+    person stands behind the subject."""
     from server.auth.aliases import login_handle
 
     subject = await _registered_creator(org, subject)
@@ -72,15 +73,19 @@ async def folded_person(org: str, subject: str) -> str:
 async def _registered_creator(org: str, subject: str) -> str:
     """The person behind a service account, for a token minted without the `creator`
     claim: the first subject in its creator chain that is not a service account, as the
-    registry records it; any other subject as given. '' when the chain cannot be read, has
-    no person in it, or is longer than `_MAX_CREATOR_HOPS`: an unknown principal is
-    never counted as a separate person."""
-    from server.auth.service_accounts import sa_creator
+    registry records it; any other subject as given. '' when the chain has no person in it
+    or is longer than `_MAX_CREATOR_HOPS`: an unknown principal is never counted as a
+    separate person. A registry that cannot be read raises `PersonUnresolved`, since the
+    same token names its person once the registry answers."""
+    from server.auth.service_accounts import RegistryUnreadable, read_sa_creator
 
     for _ in range(_MAX_CREATOR_HOPS):
         if not subject.startswith("sa:"):
             return subject
-        creator = await sa_creator(org, subject)
+        try:
+            creator = await read_sa_creator(org, subject)
+        except RegistryUnreadable as e:
+            raise PersonUnresolved("the service-account registry could not be read") from e
         if creator is None or not creator.subject:
             return ""
         if creator.kind == "agent":

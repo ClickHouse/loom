@@ -1331,6 +1331,49 @@ def test_a_reporter_the_directory_cannot_fold_is_refused(
     assert _submit().report_id == rid and len(store.inserts) == 1
 
 
+def test_a_service_account_registry_that_cannot_be_read_files_nothing(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import service_accounts
+    from server.knowledge.app import people
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    monkeypatch.setattr(reports_app, "folded_person", people.folded_person)
+    monkeypatch.setattr("server.auth.aliases.login_handle", same)
+    monkeypatch.setattr(service_accounts, "_creators", {})
+    owners = {"sa:bot": ("alice", "service_account"), "sa:agent-x": ("agent-x", "agent")}
+    down = [True]
+
+    async def registry_row(org: str, subject: str, **_: Any) -> dict[str, Any] | None:
+        if down[0]:
+            raise ConnectionError("registry down")
+        creator, kind = owners[subject]
+        return {
+            "created_by": creator,
+            "kind": kind,
+            "inherit_creator_grants": True,
+            "revoked_at": None,
+        }
+
+    monkeypatch.setattr(service_accounts, "_creator_row", registry_row)
+    _target(monkeypatch, (3, "a" * 64))
+    # A token minted without the creator claim: only the registry names its person.
+    _as(monkeypatch, "sa:bot")
+    with pytest.raises(BackendUnavailableError):
+        _submit()
+    assert store.inserts == []
+    down[0] = False
+    row = store.rows[_submit().report_id]
+    assert (row["reporter"], row["written_by"]) == ("alice", "alice")
+    # An account the registry confirms has no person behind it reports as itself.
+    _as(monkeypatch, "sa:agent-x")
+    row = store.rows[_submit().report_id]
+    assert (row["reporter"], row["written_by"]) == ("sa:agent-x", "sa:agent-x")
+    assert len(store.inserts) == 2
+
+
 def test_evidence_repeated_from_the_report_does_not_count_toward_the_cap(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

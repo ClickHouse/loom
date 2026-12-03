@@ -45,7 +45,8 @@ The reporter is the person the token stands for, as knowledge gaps count askers
 (`token_person` and `folded_person` in `server/knowledge/app/people.py`): the token's end
 user, else its creator, folded onto one spelling per person. A token no person stands
 behind, such as an agent's own account, reports under its own principal. When the
-directory cannot be read the request is a 503 to retry, and a token tied to two accounts
+service-account registry or the directory cannot be read the request is a 503 to retry,
+never filed under the account itself, and a token tied to two accounts
 is a 403; neither is filed or matched under another spelling, since the report id and the
 reporter checks would stop matching once the person folds. Reads and evidence resolve the
 caller before the report, so neither answer says whether it exists; a namespace admin whose
