@@ -188,6 +188,7 @@ server/memory/app/embedder_calibration.py::_read_shared::1                      
 server/memory/app/embedder_calibration.py::_served_model::1                            settings
 server/memory/app/embedder_calibration.py::calibrate_embedder::1                       logged_only_nonanswer
 server/memory/app/embedder_calibration.py::calibrate_embedder::2                       logged_only_nonanswer
+server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key::1     logged_only_nonanswer  # the code_calibration worker's key check
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
