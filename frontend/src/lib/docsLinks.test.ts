@@ -28,5 +28,6 @@ describe("helpAddressDocs", () => {
     expect(at("/memories")).toBeNull();
     expect(at("/helpers")).toBeNull();
     expect(at("/?view=memories&page=x.md")).toBeNull();
+    expect(at("/memories?view=help")).toBeNull();
   });
 });

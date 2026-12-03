@@ -15,14 +15,15 @@ installStaleChunkReload();
 labelSelectSearch();
 keepFocusThroughLoading();
 
-// A bookmarked docs address opens its page on the docs site instead of the dashboard.
-const docs = helpAddressDocs(window.location);
-// A render error anywhere shows a message, Reload and Copy diagnostics instead of a blank
-// page.
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element to mount the app into");
-if (docs) window.location.replace(docs);
-else
+// A bookmarked docs address opens its page on the docs site instead of the dashboard.
+const docs = helpAddressDocs(window.location);
+if (docs) {
+  window.location.replace(docs);
+} else {
+  // A render error anywhere shows a message, Reload and Copy diagnostics instead of a blank
+  // page.
   ReactDOM.createRoot(root).render(
     <React.StrictMode>
       {/* Click UI's components use tooltips internally and expect a provider above them,
@@ -34,3 +35,4 @@ else
       </RadixTooltip.Provider>
     </React.StrictMode>,
   );
+}

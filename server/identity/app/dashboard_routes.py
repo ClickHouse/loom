@@ -27,9 +27,10 @@ _FRONTEND_DIST = FRONTEND_DIST
 MAX_ASSET_PATH_CHARS = 1024  # not a setting: longer than any bundle path
 
 # The first URL segment of every dashboard view: `viewToPath` over `ALL_VIEWS`
-# in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant`:
-# a bookmarked address; the dashboard lands on the account's landing page and opens
-# the assistant over it.
+# in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant` and
+# `help`, bookmarked addresses the dashboard answers: it opens the assistant over the
+# account's landing page, or the page a `help` address names on the docs site
+# (docs/architecture/rolling-upgrades.md, rules 46 and 71).
 PAGE_SEGMENTS = frozenset(
     {
         "admin",

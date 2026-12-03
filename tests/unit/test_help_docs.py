@@ -5,8 +5,6 @@ may read the agent guide."""
 from __future__ import annotations
 
 import asyncio
-import html
-import re
 import threading
 from pathlib import Path
 
@@ -21,6 +19,7 @@ from server.help.domain import index as docs_index
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import MCP_ASSISTANT_OPS, listed_under_all, op_toolsets
 from server.transport import gates
+from tests.unit.markdown_links import site_ids
 
 _PAGE = """# Sharing
 
@@ -411,60 +410,21 @@ def test_a_page_read_names_each_heading_as_the_page_writes_it(shipped_docs) -> N
     ]
 
 
-def _rendered(heading: str) -> str:
-    """A heading's text as the site renders it: code spans verbatim, a link by its label,
-    no emphasis markers, inline HTML or entities."""
-    out = []
-    for part in re.split(r"(`[^`]*`)", heading):
-        if len(part) > 1 and part[0] == part[-1] == "`":
-            out.append(part[1:-1])
-            continue
-        part = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", part)
-        part = re.sub(r"<[^>]+>", "", part)
-        part = re.sub(r"\*\*(.+?)\*\*|\*(.+?)\*", lambda m: m[1] or m[2], part)
-        part = re.sub(r"(?<!\w)__?(?=\S)(.+?)(?<=\S)__?(?!\w)", r"\1", part)
-        out.append(html.unescape(part))
-    return "".join(out).strip()
+def _level(section: str) -> int:
+    """The level of the heading a section starts with, ATX or setext."""
+    first, _, rest = section.partition("\n")
+    if first.startswith("#"):
+        return len(first) - len(first.lstrip("#"))
+    return 1 if rest.startswith("=") else 2
 
 
 def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
-    # A help citation links its section on the docs site by this index's anchor. The site
-    # renders a page's first run of numbered level-two headings as steps and ids each from
-    # its Markdown (`procedureMdx` and `procedureHeadingId` in
-    # docs/scripts/prepare-content.mjs). It ids any other heading with github-slugger over
-    # its rendered text, numbering a repeat as github-slugger does, except the page title,
-    # which it renders without an id. Both are ported here.
+    # A help citation links its section on the docs site by this index's anchor.
     mismatched = []
     for path, text in docs.pages(DOCS_DIR):
-        steps = "before"
-        seen: dict[str, int] = {}
-        title = True
-        for section in docs_index.split_page(path, text):
-            if not section.breadcrumb:
-                continue
-            first, _, rest = section.text.partition("\n")
-            if title and (first.startswith("# ") or re.match(r"=+\s*(\n|$)", rest)):
-                title = False
-                continue
-            title = False
-            setext_two = not first.startswith("#") and bool(re.match(r"-+\s*(\n|$)", rest))
-            level_two = first.startswith("## ") or setext_two
-            step = re.fullmatch(r"## (\d+)\. (.+)", first)
-            if level_two:
-                if steps == "before" and step:
-                    steps = "in"
-                elif steps == "in" and not step:
-                    steps = "after"
-            if step and steps == "in":
-                site = re.sub(r"[^\w\s-]|_", "", f"{step[1]}-{step[2]}".lower()).strip()
-                site = re.sub(r"\s+", "-", site)
-            else:
-                words = re.sub(r"[^\w\- ]", "", _rendered(section.heading).lower())
-                base = site = words.replace(" ", "-")
-                while site in seen:
-                    seen[base] += 1
-                    site = f"{base}-{seen[base]}"
-                seen[site] = 0
-            if section.anchor != site:
+        sections = [s for s in docs_index.split_page(path, text) if s.breadcrumb]
+        headings = [(_level(s.text), s.heading) for s in sections]
+        for section, site in zip(sections, site_ids(headings), strict=True):
+            if site is not None and section.anchor != site:
                 mismatched.append(f"{path}: {section.heading} -> {section.anchor}, site {site}")
     assert mismatched == []

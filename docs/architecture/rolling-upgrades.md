@@ -1055,8 +1055,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `frontend/src/lib/docsLinks.ts`), which describes the latest `main` and can be ahead
     of N. The server keeps serving the `help` page segment for bookmarks, which N answers
     the same way at boot, so this answer stays as long as the segment is served. The
-    mixed-version gate does not check this rule; `frontend/src/lib/docsLinks.test.ts`
-    checks the address each entry maps to.
+    mixed-version gate does not check this rule; `frontend/e2e/help-address.spec.ts` ("an
+    entry an earlier build pushed opens its page on the docs site on Back after a reload")
+    does.
 
 ## What checks them
 
