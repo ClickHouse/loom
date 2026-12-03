@@ -371,3 +371,60 @@ def test_discover_lists_claude_and_codex_sessions_by_project(
     assert "2026-10-10..2026-11-05" in out
     assert claude_file.read_bytes() == claude_before
     assert codex_file.read_bytes() == codex_before
+
+
+def test_injected_tags_stripped_without_dropping_real_prompts_or_xml_replies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("dry run wrote")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    src = tmp_path / "mixed.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "session_meta",
+                "timestamp": "2026-11-03T10:00:00Z",
+                "payload": {"id": "mix-1", "cwd": "/tmp/p"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-03T10:00:01Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<environment_context>cwd=/tmp/p</environment_context>",
+                        },
+                        {"type": "input_text", "text": "render an HTML snippet"},
+                    ],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-03T10:00:02Z",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "<div>hello</div>"}],
+                },
+            },
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would ingest 2 turns" in out
+
+
+def test_empty_jsonl_reports_jsonl_specific_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "empty.jsonl"
+    src.write_text('{"type": "unknown"}\n', encoding="utf-8")
+    assert shell._cmd_ingest_transcript(_args(src)) == 5
+    err = capsys.readouterr().err
+    assert "Claude Code or Codex JSONL session file" in err

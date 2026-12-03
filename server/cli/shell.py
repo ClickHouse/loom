@@ -254,9 +254,14 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
 
     turns = [t for t in turns if t["content"].strip()]
     if not turns:
+        expected = (
+            "Expected a Claude Code or Codex JSONL session file."
+            if suffix == ".jsonl"
+            else "Expected JSON array of {role, content} or markdown with "
+            "`# user` / `# assistant` headers."
+        )
         print(
-            f"ERROR: no valid turns parsed from {src}. Expected JSON array "
-            f"of {{role, content}} or markdown with `# user` / `# assistant` headers.",
+            f"ERROR: no valid turns parsed from {src}. {expected}",
             file=sys.stderr,
         )
         return 5
