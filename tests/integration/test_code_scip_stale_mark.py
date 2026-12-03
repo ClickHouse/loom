@@ -1,8 +1,8 @@
 """A file whose compiler-tier document a delta skipped reads as stale, although the
 tier's watermark moved past the file's last change, until a later delta of this build
-applies it or, for an entry whose tier this build's worker runs, a pass of that worker
-finds a later apply of it published. The marks stay out of the whole-namespace state
-reads."""
+applies it or a pass finds the file's own rows stamped with the watermark's commit — an
+apply's record that it wrote the file there (`retire_published_marks`). The marks stay out
+of the whole-namespace state reads."""
 
 from __future__ import annotations
 
@@ -556,7 +556,8 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
     and moves the watermark; `PY_BAD` never changes again. An apply whose edge insert
     fails also writes `PY_OTHER`'s symbols, and `PY_OTHER` is the same at both commits.
     The next pass of this build's Python worker, with nothing to index, empties the mark
-    of `PY_BAD`, which the watermark holds published, and keeps the other."""
+    of `PY_BAD`, whose rows the apply stamped with the watermark's commit, and keeps the
+    other, whose blob did not move."""
     org, ns = unique_org("scip-stale-retire"), "code-stale-retire"
     git_dir, (first, second, _) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
@@ -587,14 +588,15 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_retires_a_mark_the_previous_build_published_without_rewriting_a_row(
+async def test_a_mark_whose_apply_rewrote_no_row_keeps_itself(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """This build applies `PY_BAD`, then a delta of the same commit skips it. The
     previous build applies the next commit, which changes a function body alone: the
     file's symbols and edges are the rows it already holds, so the apply rewrites none,
-    and it moves the watermark. The next pass of this build's Python worker empties the
-    mark."""
+    and it moves the watermark. The next pass of this build's Python worker keeps the
+    mark: no row of the file carries the new commit, so nothing records that an apply
+    published it there, and the mark ends when this build applies the file."""
     org, ns = unique_org("scip-stale-body"), "code-stale-body"
     git_dir, (first, second, _) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
@@ -621,8 +623,8 @@ async def test_a_pass_retires_a_mark_the_previous_build_published_without_rewrit
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
 
     await _python_pass(cfg, monkeypatch)
-    assert await repo.scip_stale_marks(org, ns, "python") == set()
-    assert await repo.scip_stale_paths(org, ns, [PY_BAD]) == set()
+    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
+    assert await repo.scip_stale_paths(org, ns, [PY_BAD]) == {PY_BAD}
 
 
 async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:

@@ -355,19 +355,20 @@ async def retire_published_marks(
     the mark counting; for an entry whose tier this build's worker runs, this is how such a
     mark ends when the file never changes again. `code_scip_apply` never calls it, so a
     namespace fed by uploads alone keeps the mark until this build applies the file. A file is
-    published when the tier's `watermark` holds another blob of it than the mark's commit.
-    The Python, TypeScript and C++ workers move the watermark only after a whole apply of
-    the window from the one before, and the previous build fails a run on a document it
-    cannot read, so that watermark is a completed apply of the file's current content,
-    whether or not the apply rewrote a row of the file (a change to a function body alone
-    rewrites none). An upload batch whose apply fails leaves the watermark to the next
-    batch, which does not apply the failed one's files, so a mark older than a failed batch
-    of the namespace is kept (`scip_marks_retirable`). The Go worker passes a module it
-    could not fetch without a retry, so a Go mark also needs a compiler-tier row of the file
-    written after it. A tier that owes a retry (`<watermark>_retry`: a Go module that did not
-    build, whose files the watermark passed) keeps its marks, as does a read that fails. A
-    mirror that lacks the watermark's commit keeps every mark, one that lacks a mark's commit
-    that mark."""
+    published only on positive evidence: the tier's `watermark` holds another blob of it than
+    the mark's commit, and the file holds a compiler-tier symbol or edge row stamped with
+    that commit, which is an apply's own record that it wrote the file there. Both builds
+    stamp every apply that way, an upload's and a worker's alike, and an apply that did not
+    reach the file writes no such row; a file an apply skipped or left unbuilt has none at
+    the watermark's commit, so its mark stays. Nothing is inferred from a batch's absence: a
+    `code_scip_batches` record expires 30 days on, and no row there is evidence of anything.
+    A tier that owes a retry (`<watermark>_retry`: a Go module that did not build, whose
+    files the watermark passed) keeps its marks, as does a read that fails. The Go tier also
+    keeps them while its durable record notes a dependency this host cannot fetch
+    (`tier_health:go`, state `unavailable`), since the worker passes such a module without a
+    retry, and a Go mark needs a compiler-tier row of the file written after it. A mirror
+    that lacks the watermark's commit keeps every mark, one that lacks a mark's commit that
+    mark."""
     try:
         published = await _published(repo, org, ns, tier, watermark)
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
@@ -380,11 +381,28 @@ async def retire_published_marks(
     return published
 
 
+async def _dependency_unavailable(repo: Any, org: str, ns: str) -> bool:
+    """Whether the Go tier's durable record notes a module dependency this host cannot
+    fetch (`tier_health:go`, state `unavailable`). The worker passes such a module without
+    a retry, so no apply of the files in it can be taken as published."""
+    from server.code.domain.index import tier_health
+
+    raw = str(await repo.get_state(org, ns, tier_health.state_key("go")) or "")
+    record = tier_health.parse("go", raw)
+    return record is not None and record.state == "unavailable"
+
+
 async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) -> set[str]:
-    """The marked paths `retire_published_marks` empties."""
-    written = await repo.scip_marks_retirable(org, ns, tier, rewritten=tier == "go")
-    target = str(await repo.get_state(org, ns, watermark) or "") if written else ""
+    """The marked paths `retire_published_marks` empties: the file's own rows carry the
+    watermark's commit (`scip_marks_retirable`), and its blob differs from the mark's."""
+    target = str(await repo.get_state(org, ns, watermark) or "")
     if not target or await repo.get_state(org, ns, f"{watermark}_retry"):
+        return set()
+    # A module the Go worker passed cannot have been applied, whatever the watermark says.
+    if tier == "go" and await _dependency_unavailable(repo, org, ns):
+        return set()
+    written = await repo.scip_marks_retirable(org, ns, tier, commit=target, rewritten=tier == "go")
+    if not written:
         return set()
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace

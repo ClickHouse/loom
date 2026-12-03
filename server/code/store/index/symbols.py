@@ -625,12 +625,14 @@ class SymbolsMixin(CodeRepoBase):
         return {str(r["path"]) for r in rows}
 
     async def scip_marks_retirable(
-        self, org: str, ns: str, tier: str, *, rewritten: bool
+        self, org: str, ns: str, tier: str, *, commit: str, rewritten: bool
     ) -> dict[str, str]:
-        """`tier`'s marks in force written after the namespace's newest failed upload batch
-        (`code_scip_apply`), each path with the commit its mark holds; with `rewritten`, only
-        those whose file holds a compiler-tier symbol or edge row written after the mark
-        (`retire_published_marks`)."""
+        """`tier`'s marks in force whose file holds a compiler-tier symbol or edge row
+        stamped with `commit` — an apply's own record that it wrote this file at that commit
+        — each path with the commit its mark holds; with `rewritten`, only those whose file
+        also holds a row written after the mark (`retire_published_marks`). What an apply did
+        not write is not evidence, and `code_scip_batches` expires: nothing here reads the
+        absence of a `failed` row as a sign that a file was published."""
         rows = await self._ch.query_all(
             """
             WITH marks AS (
@@ -642,32 +644,29 @@ class SymbolsMixin(CodeRepoBase):
                   AND startsWith(state_key, {mark:String}) AND state_value != ''
             ),
             written AS (
-                SELECT path, max(version) AS rewritten
+                SELECT path, max(version) AS rewritten,
+                       countIf(indexed_commit = {commit:String}) AS stamped
                 FROM (
-                    SELECT path, version FROM loom.code_symbols
+                    SELECT path, indexed_commit, version FROM loom.code_symbols
                     WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
                       AND path IN (SELECT path FROM marks)
                     UNION ALL
-                    SELECT path, version FROM loom.code_edges
+                    SELECT path, indexed_commit, version FROM loom.code_edges
                     WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
                       AND path IN (SELECT path FROM marks)
                 )
                 GROUP BY path
-            ),
-            failed AS (
-                -- 0 when no batch failed; a batch retried and applied since is no row here
-                SELECT max(version) AS at FROM loom.code_scip_batches FINAL
-                WHERE org = {org:String} AND namespace = {ns:String} AND status = 'failed'
             )
             SELECT marks.path AS path, marks.mark_commit AS mark_commit
             FROM marks LEFT JOIN written ON written.path = marks.path
-            WHERE marks.marked > (SELECT at FROM failed)
+            WHERE written.stamped > 0
               AND ({rewritten:UInt8} = 0 OR written.rewritten > marks.marked)
             """,
             {
                 "org": org,
                 "ns": ns,
                 "mark": f"{SCIP_STALE_PREFIX}{tier}:",
+                "commit": commit,
                 "rewritten": int(rewritten),
             },
         )
