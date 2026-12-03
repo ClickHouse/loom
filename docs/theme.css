@@ -405,12 +405,6 @@
   }
 }
 
-@media (min-width: 92rem) {
-  .prose > :is(h2#start-here:has(~ h2#browse-the-docs), h2#browse-the-docs) + ul {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
 [data-blume-nav-tree] .truncate {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -435,11 +429,6 @@
 
 blume-mermaid .edgeLabel p {
   color: var(--blume-foreground) !important;
-}
-
-.prose:has(> :is(#start-here, #find-and-share-context, #plan-a-deployment)) > h1 + p {
-  color: var(--blume-muted-foreground);
-  font-size: clamp(1rem, 1.8vw, 1.125rem);
 }
 
 /* Keep procedural steps legible without borrowing the site's yellow accent. */
