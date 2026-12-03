@@ -9,11 +9,14 @@ from pathlib import Path
 from typing import Any
 
 # Injected client wrapper blocks that may precede or wrap user prompts.
+_INJECTED_TAG_NAMES = (
+    "system-reminder|environment_context|command-name|command-message|"
+    "command-args|local-command-stdout|local-command-caveat|user_instructions|"
+    "turn_aborted|ide_opened_file|ide_selection|ide_context|task-notification|"
+    "user_shell_command|subagent_notification"
+)
 _INJECTED_TAG_RE = re.compile(
-    r"<(?:system-reminder|environment_context|command-name|command-message|"
-    r"command-args|local-command-stdout|user_instructions|turn_aborted)\b[^>]*>"
-    r"[\s\S]*?</(?:system-reminder|environment_context|command-name|command-message|"
-    r"command-args|local-command-stdout|user_instructions|turn_aborted)>",
+    rf"<({_INJECTED_TAG_NAMES})\b[^>]*>[\s\S]*?</\1>",
     re.IGNORECASE,
 )
 
