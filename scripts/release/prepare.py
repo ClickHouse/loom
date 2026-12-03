@@ -275,7 +275,8 @@ def refuse_tagged(version: str, root: Path = ROOT) -> None:
 _NEXT_PATCH = (
     "When v{final}'s run published nothing, add v{final} to UNRELEASED in"
     " scripts/release/prepare.py and release the next patch from the commit that should ship;"
-    " when it published part, the next patch ships the rest"
+    ' when it published part, "Re-run failed jobs" on that run finishes it without this check,'
+    " and once the run can no longer be re-run the next patch ships the rest"
 )
 
 

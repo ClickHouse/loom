@@ -288,6 +288,9 @@ def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> 
         ({"EVENT": "push", "REF": "refs/heads/release/1.4"}, True),
         ({"EVENT": "pull_request", "BASE": "release/1.4", "TITLE": "Fix a thing"}, True),
         ({"EVENT": "pull_request", "BASE": "main", "TITLE": "Release 1.5.0"}, True),
+        # Either form on either event: the number GitHub adds is optional.
+        ({"EVENT": "pull_request", "BASE": "main", "TITLE": "Release 1.5.0 (#2100)"}, True),
+        ({"EVENT": "push", "REF": "refs/heads/main", "TITLE": "Release 1.5.0"}, True),
         # The release pull request's squash commit on main: the commit the tag names.
         (
             {"EVENT": "push", "REF": "refs/heads/main", "TITLE": "Release 1.5.0 (#2100)\n\nnotes"},
