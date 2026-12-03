@@ -138,7 +138,7 @@ final's run reads it there.
    a dispatch; any other push run only warns on a scan finding.
    - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push
      the final tag once it passed. After a failed job other than the scan, use "Re-run failed jobs"
-     on that run: its gate job passed and is not run again, so the run still gates.
+     on that run: a re-run reads the same event and title, so the run still gates.
    - With another title, or after a scan fix merged to the target, name the target's commit and
      the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once a run
      dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
@@ -171,8 +171,9 @@ final's run reads it there.
 
 4. Follow the tag run. It publishes both images and the signed GitHub Release with the notes
    from the merged release pull request. After the outside installer and signature checks
-   pass, the same run publishes PyPI, npm, crates.io and the MCP Registry. Approve pending
-   deployments under the configured environments and watch the SDK install checks finish.
+   pass, the same run publishes PyPI, npm, crates.io and the MCP Registry, with no approval
+   step: each registry environment deploys only from a `v*` tag. Watch the SDK install checks
+   finish.
    The crate uses the independent version in `sdk/rust/Cargo.toml`. Change that version in
    the release pull request when the source has changed since the last published crate.
 
