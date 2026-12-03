@@ -1035,7 +1035,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mirrored sources' [procedure](document-sources.md#rolling-upgrades) says.
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
     gate does not check this rule.
-70. **An agent's usage label names its run and principal** (migration
+
+70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
+    `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
+    reference to a term the index holds no definition of apart from the file's `edges`,
+    and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
+    its target is a function. The delta stays `delta_version` 1. N-1 does not know the
+    list: Pydantic ignores it, so an N-1 apply of the same delta, in a code-only rollout
+    where the workers' leader is still N-1 or after a rollback, writes the edges it wrote
+    before and none of the held ones, and nothing fails. An edge N-1 left out stays out
+    until N applies the file again. A held edge is never an `edges` entry, so N-1 cannot
+    write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
+    the delta N-1 reads, and the mixed-version gate does not check this rule.
+
+71. **An agent's usage label names its run and principal** (migration
     `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at`
     (default `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and
     `actor` and a minmax index on `credited_at`, and stamps the run and principal on

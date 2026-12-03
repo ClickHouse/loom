@@ -846,6 +846,16 @@
           "type": "string",
           "description": "Comma-separated GitHub logins of autonomous agents that author pull requests or issues in the indexed repositories, beyond the generic bots (dependabot, github-actions, …). They are never suggested as owners, their names are not tracker entities, and bisect ignores the lines they sign."
         },
+        "code_calibration_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass."
+        },
+        "code_calibration_interval_seconds": {
+          "default": 3600,
+          "type": "integer",
+          "description": "Seconds between code calibration passes."
+        },
         "code_callers_candidate_min_confidence": {
           "default": 0.2,
           "type": "number",
