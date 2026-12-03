@@ -18,7 +18,6 @@ from server.erasure.app import saga
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
-from server.settings import settings
 from tests.unit.erasure_saga_stub import saga_runner
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -145,9 +144,7 @@ async def test_only_a_claim_another_erasure_holds_gives_the_attempt_back(
         raise leases.LeaseBusy(name, holder[failure])
 
     monkeypatch.setattr(leases, "take", claim)
-    # Old: past the request by four mutation waits and more.
-    old = timedelta(seconds=4 * settings.erasure_mutation_wait_s + 60)
-    requested_at = _now() - (old if age == "old" else timedelta(0))
+    requested_at = _now() - (timedelta(days=30) if age == "old" else timedelta(0))
     row = _ledger_row(attempts=4, requested_at=requested_at, done=[])
     result = recovery.RecoveryResult()
     cfg = recovery.RecoveryConfig(max_attempts=5)
