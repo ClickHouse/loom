@@ -51,13 +51,19 @@ class _FakeCH:
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch):
     """The handler with its collaborators scripted: the run row, the admin gate, the
-    caller's principal and the retraction itself (which records the scope it got)."""
+    caller's principal, the directory row that ties its spellings (`directory`, an
+    exception when the read fails) and the retraction itself (which records the scope
+    it got)."""
+    from server.auth import aliases
     from server.memory.app import provenance, run_feedback
-    from server.memory.app.search import trace
     from server.tasks.app import run as h
     from server.tasks.store import runs as runs_store
 
-    state: dict[str, Any] = {"run": {"run_id": "r1", "started_at": STARTED}, "admin": False}
+    state: dict[str, Any] = {
+        "run": {"run_id": "r1", "started_at": STARTED},
+        "admin": False,
+        "directory": [{"owner_email": "alice", "contact_email": "Alice@Example.test"}],
+    }
     calls: list[dict[str, Any]] = []
 
     async def fetch_run(ch, org, namespace, run_id):
@@ -66,8 +72,10 @@ def env(monkeypatch: pytest.MonkeyPatch):
     async def row_reach(org, namespace, role):
         return state["admin"]  # None: the grant read failed
 
-    async def reader_actors(org, me):
-        return [me, "user:alice@example.test"]
+    async def directory(org, subject, ch, *, verified=True):
+        if isinstance(state["directory"], Exception):
+            raise state["directory"]
+        return state["directory"]
 
     async def retract(org, namespace, **kw):
         calls.append({"org": org, "namespace": namespace, **kw})
@@ -75,8 +83,8 @@ def env(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(trace, "reader_actors", reader_actors)
-    monkeypatch.setattr(provenance, "label_actor", lambda: "user:alice")
+    monkeypatch.setattr(aliases, "_rows", directory)
+    monkeypatch.setattr(provenance, "label_actor", lambda: "human:alice")
     monkeypatch.setattr(run_feedback, "retract_credit", retract)
     monkeypatch.setattr(h, "_now", lambda: NOW)
     with patch.object(h, "get_client", return_value=_FakeCH()):
@@ -98,7 +106,7 @@ async def test_a_writer_retracts_its_own_labels_on_the_run(env) -> None:
     # From the epoch: a label can predate the run's ledger row.
     assert call["run_id"] == "r1" and call["ts_from"] == datetime(1970, 1, 1)
     # Every spelling of the caller's own principal, never another's.
-    assert call["actors"] == ["user:alice", "user:alice@example.test"]
+    assert call["actors"] == ["human:alice", "human:alice@example.test"]
     assert call["dry_run"] is False and call["limit"] == h.RETRACT_MAX_LABELS
 
 
@@ -151,6 +159,48 @@ async def test_an_admin_gate_whose_grant_read_failed_refuses_with_a_503(env, run
     assert calls == []
 
 
+@pytest.mark.parametrize("form", ["run", "window"])
+async def test_a_callers_spellings_that_could_not_be_read_refuse_with_a_503(env, form) -> None:
+    """A writer's run form and every window form cancel the caller's labels under each
+    spelling the directory ties to it. When that read fails, the call answers a retryable
+    503 and cancels nothing: read as the token's spelling alone, it left the person's
+    labels under their other spelling credited and answered 200."""
+    h, state, calls = env
+    state["directory"] = RuntimeError("Code: 210. Connection refused (ch-internal-7:9440)")
+    inp = (
+        RunRetractCreditInput(org="o", namespace="n", run_id="r1")
+        if form == "run"
+        else RunRetractCreditInput(org="o", namespace="n", since=NOW - timedelta(days=3))
+    )
+    with pytest.raises(BackendUnavailableError) as refused:
+        await h.handle_run_retract_credit(inp)
+    assert refused.value.message == "the caller's spellings could not be read; retry"
+    assert calls == []
+
+
+async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monkeypatch) -> None:
+    """A subject is one principal in any case. A label posted under a token for
+    `Alice@Example.test` is stamped lower-cased, and a token for `alice@example.test`
+    retracts it: its spellings, the directory's login handle among them, are matched
+    lower-cased."""
+    from server.auth import aliases
+    from server.memory.app.provenance import label_actor
+    from server.tasks.app import run as h
+    from tests.unit.principals import acting_as, principal
+
+    async def directory(org, subject, ch, *, verified=True):
+        return [{"owner_email": "Alice", "contact_email": "Alice@Example.test"}]
+
+    monkeypatch.setattr(aliases, "_rows", directory)
+    person = {"org": "o", "namespaces": ("n",), "service_account": False}
+    with acting_as(principal("writer", subject="Alice@Example.test", **person)):
+        posted = label_actor()
+    with acting_as(principal("writer", subject="alice@example.test", **person)):
+        actors = await h._caller_actors("o")
+    assert posted == "human:alice@example.test"
+    assert actors == ["human:alice@example.test", "human:alice"]
+
+
 @pytest.mark.parametrize("labelled", [False, True])
 async def test_an_admin_finds_a_run_with_no_row_missing_only_without_labels(
     env, monkeypatch, labelled
@@ -193,7 +243,7 @@ async def test_the_window_form_keeps_to_the_callers_labels_even_for_an_admin(env
     assert (call["since"], call["until"]) == (since, NOW)
     # A day of slack on `ts`, for a compensation another replica wrote with a clock behind.
     assert call["ts_from"] == since - timedelta(days=1)
-    assert call["actors"] == ["user:alice", "user:alice@example.test"]
+    assert call["actors"] == ["human:alice", "human:alice@example.test"]
     assert "run_id" not in call and call["dry_run"] is True
 
 

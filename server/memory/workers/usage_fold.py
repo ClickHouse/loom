@@ -30,9 +30,10 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     is weighted by LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT and subtracts; the
     floor at base means harm can cancel earned reinforcement but never
     pushes a row below its cosine rank.
-  - last_reinforced_at := the later of the last recall and the newest credit
-    that still counts, or the memory's own write once a retraction leaves no
-    credit: an absolute value, so a retraction moves it back.
+  - last_reinforced_at := the later of the last recall and the newest usage
+    event; for a memory with a compensation, the later of the last recall, the
+    newest credit that still counts, and the memory's own last write. An
+    absolute value, so a retraction moves it back.
   - last_recalled_at := greatest(existing, live max).
   - recall_count := greatest(existing, recall_total).
   - evidence_count := greatest(existing, 1 + evidence_total) — the +1 is
@@ -358,8 +359,9 @@ def _targets(
                 or retracted
             )
             # Neither a compensation nor the label it cancelled is activity: a retracted
-            # memory's clock is its newest credit that still counts, else its own write,
-            # so a retraction never lifts the boost it lowers.
+            # memory's clock is the later of its newest credit that still counts and its
+            # own last write (each memory.set restamps it), so a retraction never lifts
+            # the boost it lowers.
             bumped = (
                 max(_utc(ident.get("last_credited")), _utc(ident.get("written_at")))
                 if retracted
@@ -396,10 +398,11 @@ def _targets(
                         else None
                     ),
                     # Both recall AND positive-outcome (evidence) feed the
-                    # search-side reinforcement signal; last_reinforced_at is the
-                    # later of the last recall and the newest credit that still
-                    # counts (the memory's own write once a retraction leaves
-                    # none), which the rank's efficacy-decay term reads.
+                    # search-side reinforcement signal; last_reinforced_at, which
+                    # the rank's efficacy-decay term reads, is the later of the
+                    # last recall and `bumped`: for a retracted memory, the
+                    # later of the last recall, the newest credit that still
+                    # counts, and the memory's own last write.
                     last_activity=max(last_recalled, bumped),
                 )
             )

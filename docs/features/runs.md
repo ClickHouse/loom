@@ -114,8 +114,8 @@ run's verdict was wrong. It never deletes anything. Each label gets a compensati
 with the negated count, so the usage totals net to zero and the history keeps both events.
 The next `usage_fold` pass writes the memory's reinforcement back from what is left.
 Neither a compensation nor the label it cancels is activity: the memory's clock goes back
-to its newest credit or recall that still counts, or to its own write when none does, so
-the decay a boost fades by does not restart.
+to the later of the last recall, the newest credit that still counts, and the memory's own
+last write, so the decay a boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
   it, and needs the run's row in the namespace's run ledger: a run the writer cannot see
@@ -133,6 +133,11 @@ the decay a boost fades by does not restart.
   read runs under the caller-shaped caps (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its
   time and memory peers); one that needs more answers 422, and a later `since` or a
   shorter window narrows it.
+- The caller's own labels are those posted under any spelling of its principal: the
+  token's subject and each spelling the directory ties to it (the login handle and the
+  verified email), in any case, since a label stamps its principal lower-cased. When the
+  server cannot read those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the
+  caller's spellings could not be read; retry", writes nothing, and is safe to resend.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.

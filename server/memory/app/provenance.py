@@ -28,5 +28,7 @@ def writer_actor(fallback: str = "") -> str:
 def label_actor() -> str:
     """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
     with: the token's actor, '-' with no auth. Never '', which marks the server's own
-    usage events, so a caller's retraction never reaches them."""
-    return writer_actor() or "-"
+    usage events, so a caller's retraction never reaches them. Lower-cased: a subject is
+    one principal in any case (grants are read case-folded), so `run.retract_credit`
+    matches the caller's spellings, lower-cased, exactly and through the `actor` index."""
+    return (writer_actor() or "-").lower()
