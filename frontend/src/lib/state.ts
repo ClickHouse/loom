@@ -229,8 +229,9 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
       { key: s.inspectedMemoryKey, agent: s.inspectedAgent, owner: s.inspectedOwner, scope: s.inspectedScope },
       opts.focusKey,
     );
-  // A navigation's entry is made in the current namespace.
-  const namespace = s.identity?.namespace ?? null;
+  // A navigation's entry is made in the namespace it opens: the current one unless it names
+  // another (a thread the drawer opens in its own).
+  const namespace = opts.namespace ?? s.identity?.namespace ?? null;
   const state = {
     ...(opts.back ? { loomBack: opts.back } : {}),
     ...(namespace !== null ? { loomNamespace: namespace } : {}),

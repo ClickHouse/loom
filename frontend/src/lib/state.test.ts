@@ -269,6 +269,17 @@ describe("the object a page shows is in its URL", () => {
   });
 });
 
+describe("a thread opened in another namespace", () => {
+  it("makes its entry that namespace's, so Forward reopens nothing under the page's", () => {
+    const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
+    setLocation("/memories");
+    useStore.setState({ identity, view: "memories" });
+    useStore.getState().openConversationThread("t-1", "other");
+    expect(history.state).toMatchObject({ loomNamespace: "other" });
+    expect(window.location.search).toContain("namespace=other");
+  });
+});
+
 describe("a navigation leaves a place for Back to restore", () => {
   const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
   beforeEach(() => {
