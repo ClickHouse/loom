@@ -589,13 +589,8 @@ _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
 )
 
 
-class _Edges(NamedTuple):
-    edges: tuple[OverlayEdge, ...]
-    timed_out: bool  # parsing the file again ran past its limits
-
-
 # (path, content digest, digest of the name-table rows its names bind to) -> edges.
-_FILE_EDGES: TtlCache[tuple[str, str, str], _Edges] = TtlCache(
+_FILE_EDGES: TtlCache[tuple[str, str, str], tuple[OverlayEdge, ...]] = TtlCache(
     lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
 )
 # (org, ns, (index head, state generation), name) -> the index's definitions of that name.
@@ -635,11 +630,10 @@ async def _in_turn[T](
 ) -> T | None:
     """`fn(*args)` on the parse pool, `store`d when it finishes with a result; None when
     `deadline` passes before it can start, a parse deadline after that before it ends, or
-    `fn` returns None, which is not stored. Parsing
-    is CPU work: one overlay parse runs at a time per namespace in this process
-    (`scope`; every parse also waits for the others across the process,
-    `bounded_parse`), the event loop runs at each of the parser's reads, and a request
-    asking for the key already running awaits that one."""
+    `fn` returns None, which is not stored. Parsing is CPU work: one overlay parse runs at
+    a time per namespace in this process (`scope`; every parse also waits for the others
+    across the process, `bounded_parse`), the event loop runs at each of the parser's
+    reads, and a request asking for the key already running awaits that one."""
     while (current := _RUNNING.get(scope)) is not None and current[0] != key:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -733,23 +727,20 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
 
 def _parsed_edges(
     path: str, source: bytes, table: dict[str, list[tuple[str, str, str]]]
-) -> _Edges | None:
-    """`_file_edges` of a file this request holds no parse of; None when the parse could
-    not run here."""
-    from server.code.app.index.ingest_parse import parse_timed_out, parse_with_outcome
+) -> tuple[OverlayEdge, ...] | None:
+    """`_file_edges` of a file this request holds no parse of, whose cached facts hold
+    symbols: the same content parsed within its limits, so a parse of it that fails now
+    (past its limits, raised, or could not run) is the machine's, not the file's, and
+    None, which a later read may change."""
+    from server.code.app.index.ingest_parse import parse_for_ingest
 
-    pf, err, ran = parse_with_outcome(path, source)
-    if not ran:
-        return None
-    timed_out = parse_timed_out(err)
-    if pf is None or timed_out:
-        return _Edges((), timed_out)
-    return _file_edges(pf, path, source, table)
+    pf, err = parse_for_ingest(path, source)
+    return None if err or pf is None else _file_edges(pf, path, source, table)
 
 
 def _file_edges(
     pf: Any, path: str, source: bytes, table: dict[str, list[tuple[str, str, str]]]
-) -> _Edges:
+) -> tuple[OverlayEdge, ...]:
     """The calls and inherits edges of one post-image file, from its parse `pf`."""
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 
@@ -757,8 +748,8 @@ def _file_edges(
         edges, _misses = extract_edges_and_misses(pf, table, None)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
         logger.debug("pr_overlay: edges of %s failed: %s", path, e)
-        return _Edges((), False)
-    found = tuple(
+        return ()
+    return tuple(
         OverlayEdge(
             edge_kind=ed.edge_kind,
             from_symbol_id=ed.from_symbol_id,
@@ -772,7 +763,6 @@ def _file_edges(
         for ed in edges
         if ed.edge_kind in ("calls", "inherits")
     )
-    return _Edges(found, False)
 
 
 async def _parse_post_image(
@@ -848,8 +838,7 @@ async def _parse_post_image(
             if edges is None:
                 ov.unreached += 1
                 continue
-        timed_out += edges.timed_out
-        ov.edges.extend(edges.edges)
+        ov.edges.extend(edges)
     _note_left_out(ov, timed_out, failed)
 
 

@@ -106,12 +106,25 @@ class ParseTimeout(Exception):
 class LockGaveUp(ParseTimeout):
     """The caller's wait for the lock ran out (`LOCK_WAIT`): no parse ran."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, ran=False)
+
+
+def _child_failed(message: str) -> RuntimeError:
+    """A child that failed outside its parse of the source: every error inside the parse
+    aborts it (`parse_child`), so an exit status above 0 or an answer out of protocol is
+    the process's, not the source's (`ran` False). A `RuntimeError` still, so the text the
+    ingest stores names that class."""
+    e = RuntimeError(message)
+    e.ran = False  # type: ignore[attr-defined]
+    return e
+
 
 def ran_here(e: BaseException) -> bool:
     """Whether the parse that raised `e` ran, so the same source fails it the same way:
-    not one that could not run in its process (`ParseTimeout.ran`) or whose process did
-    not start (`OSError`)."""
-    return e.ran if isinstance(e, ParseTimeout) else not isinstance(e, OSError)
+    not one that could not run in its process (`ran` False on a `ParseTimeout` or a
+    child's failure outside the parse) or whose process did not start (`OSError`)."""
+    return bool(getattr(e, "ran", not isinstance(e, OSError)))
 
 
 @functools.cache
@@ -163,7 +176,7 @@ def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> 
                 f"the parse process did not answer within {_wall_bound(budget):g} s", ran=False
             )
         if outcome is _Outcome.GARBLED:
-            raise RuntimeError("the parse process answered out of protocol")
+            raise _child_failed("the parse process answered out of protocol")
         status = cast("int", child.returncode)
         if outcome is _Outcome.UNWRITTEN and not unwritten:
             unwritten = True
@@ -182,7 +195,7 @@ def _raise_for_status(status: int, budget: float, memory: int) -> NoReturn:
     """The error for a child that ended with `status` instead of answering."""
     if status > 0:
         logger.error("bounded_parse: the parse process failed with status %d", status)
-        raise RuntimeError(f"the parse process failed with status {status}")
+        raise _child_failed(f"the parse process failed with status {status}")
     if status == -signal.SIGKILL:
         raise ParseTimeout(
             "the parse process was killed (SIGKILL) twice, likely out of memory", ran=False
@@ -271,9 +284,9 @@ def _close(child: subprocess.Popen[bytes]) -> None:
 def parse(parser: Any, source: bytes) -> Any:
     """`parser.parse(source)`, raising `ParseTimeout` past the deadline or the memory
     limit, or when it could not run in its process or the caller's wait for the lock ran
-    out; `RuntimeError` or `OSError` when the child fails or cannot start, `LookupError`
-    for a grammar not in `_LOADERS`, or tree-sitter or a grammar loaded from outside the
-    interpreter's site-packages."""
+    out; `RuntimeError` or `OSError` when the child fails outside the parse or cannot
+    start (neither ran, `ran_here`), `LookupError` for a grammar not in `_LOADERS`, or
+    tree-sitter or a grammar loaded from outside the interpreter's site-packages."""
     from server.settings import settings
 
     budget = settings.code_parse_timeout_s
@@ -298,7 +311,7 @@ def parse(parser: Any, source: bytes) -> Any:
         _LOCK.acquire()
     elif (left := lock_wait.deadline - time.monotonic()) <= 0 or not _LOCK.acquire(timeout=left):
         lock_wait.gave_up = True  # past the deadline, a free lock is no reason to parse
-        raise LockGaveUp("gave up waiting for another parse in this process", ran=False)
+        raise LockGaveUp("gave up waiting for another parse in this process")
     try:
         _check_in_child(_grammar(parser.language), source, budget, memory)
         deadline = time.thread_time() + 2 * budget

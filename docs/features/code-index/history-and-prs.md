@@ -317,12 +317,12 @@ its lines too. A changed source file whose new side impact did not read is
 past the ingest's size cap, or its parse raised or ran past its limits, as every build
 of it leaves it. A read that failed and a later read may make (a git call that raised, a
 mirror not ready, a parse that did not run in the window or could not run here: no
-answer within its wall bound, a process killed twice, one that did not start) is
-`new_side_failed` too, a failed read, so the brief is served and not stored. Every line
-the diff adds there is in no function, and so is each line of a hunk sent with its
-header alone that replaces lines. In a language the call graph is not built for
-(TypeScript, Go, CMake), every changed line is a line in no function, and so is every
-line of a source file an open PR deletes.
+answer within its wall bound, a process killed twice, one that did not start or failed
+outside its parse) is `new_side_failed` too, a failed read, so the brief is served and
+not stored. Every line the diff adds there is in no function, and so is each line of a
+hunk sent with its header alone that replaces lines. In a language the call graph is not
+built for (TypeScript, Go, CMake), every changed line is a line in no function, and so
+is every line of a source file an open PR deletes.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A

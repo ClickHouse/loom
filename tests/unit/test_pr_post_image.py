@@ -570,7 +570,10 @@ def test_an_open_brief_is_unstored_only_while_its_overlay_may_read_more(
     brief is stored as it is, with the note that says so."""
     from server.code.app.index import review_brief_build as rbb
 
-    note = f"1 changed file(s) {po.NOT_REACHED}: the request's parse time was spent"
+    note = (
+        f"1 changed file(s) {po.NOT_REACHED}: the request's parse time was spent"
+        " or a parse could not run"
+    )
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
         return {"pr_number": inp.pr_number, "overlay_note": note}
@@ -786,34 +789,43 @@ def test_edges_not_reached_past_the_window_are_counted(monkeypatch: pytest.Monke
     assert again.symbols and again.edges == [] and again.unreached == 1
 
 
-def test_an_edge_parse_that_times_out_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("err", "ran"),
+    [("parse: ParseTimeout", True), ("parse: ValueError", True), ("parse: OSError", False)],
+)
+def test_an_edge_parse_that_fails_is_not_reached_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, err: str, ran: bool
+) -> None:
+    """A file whose facts are cached needs its parse again for its edges. The same content
+    parsed within its limits, so a parse that fails now, past its limits, raised or could
+    not run, is the machine's: the file is not reached, no edges are kept, and a later
+    read parses it."""
     from server.code.app.index import ingest_parse
 
     source = POST.encode()
-    ov = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
 
     async def read(path: str) -> bytes:
         return source
 
-    asyncio.run(
-        po._parse_post_image(
-            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+    def overlay() -> po.PrOverlay:
+        out = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
+        asyncio.run(
+            po._parse_post_image(
+                _Repo(), "acme", "code-ch", out, read=read, path_prefixes=(), table_at=None
+            )
         )
-    )
-    po._FILE_EDGES.clear()  # the facts stay cached: the edges need a parse again
-    from server.code.app.index.ingest_stats import error_text
-    from server.code.domain.extract.bounded_parse import ParseTimeout
+        return out
 
-    err = error_text("parse", ParseTimeout("stopped"))
-    monkeypatch.setattr(ingest_parse, "parse_with_outcome", lambda path, src: (None, err, True))
-    again = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
-    asyncio.run(
-        po._parse_post_image(
-            _Repo(), "acme", "code-ch", again, read=read, path_prefixes=(), table_at=None
-        )
-    )
-    assert again.symbols and again.edges == [] and again.unreached == 0
-    assert again.note == "1 changed file(s) whose parse ran past its limits"
+    ov = overlay()
+    assert ov.edges and ov.note == ""
+    po._FILE_EDGES.clear()  # the facts stay cached: the edges need a parse again
+    with monkeypatch.context() as m:
+        m.setattr(ingest_parse, "parse_with_outcome", lambda path, src: (None, err, ran))
+        again = overlay()
+    assert again.symbols and again.edges == [] and again.unreached == 1
+    assert po.NOT_REACHED in again.note and po.note_may_change(again.note)
+    assert len(po._FILE_EDGES) == 0
+    assert overlay().edges == ov.edges
 
 
 def test_a_started_parse_that_ends_within_one_deadline_is_returned(

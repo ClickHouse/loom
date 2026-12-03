@@ -85,7 +85,9 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
 
 
 _LIMITS = "1 changed file(s) whose parse ran past its limits"
-_UNREACHED = "2 changed file(s) not reached: the request's parse time was spent"
+_UNREACHED = (
+    "2 changed file(s) not reached: the request's parse time was spent or a parse could not run"
+)
 
 
 @pytest.mark.parametrize(
