@@ -29,7 +29,10 @@ import difflib
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
+    from server.code.domain.index.repos import RepoConfig
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
 
@@ -91,7 +94,7 @@ def match(name: str, known: dict[str, str], *, default_branch: set[str] | None =
     return sorted(main or code, key=lambda c: (len(c), c))[0]
 
 
-def _members(org: str, repo: str) -> list[Any]:
+def _members(org: str, repo: str) -> list[RepoConfig]:
     """The entries of `repo` and of every other spelling of it that `match` takes for
     the same repository (case, surrounding slashes), `repo`'s own spelling first."""
     from server.code.domain.index.repos import configured_repos, repo_members
