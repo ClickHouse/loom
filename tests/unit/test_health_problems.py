@@ -777,6 +777,7 @@ def test_participants_a_reconfiguration_would_wait_on_are_a_warn(
     )
     assert found.severity == "warn" and "p-1 (queries_running)" in found.message
     assert "loom participant retire" in found.fix
+    assert "Where a stopped participant can be retired" in found.fix
 
 
 def test_a_full_sign_in_table_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
