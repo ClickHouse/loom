@@ -72,6 +72,22 @@ Changes: scip.proto is unmodified; scip_pb2.py is generated from it.
 The Apache License 2.0 text is in the repository's LICENSE file. See
 scripts/scip_harness/vendor/README.md for checksums and regeneration details.
 
+SemanticDB schema
+-----------------
+
+Files:
+  scripts/scip_harness/vendor/semanticdb.proto
+  scripts/scip_harness/vendor/semanticdb_pb2.py
+Project: scalameta/scalameta, https://github.com/scalameta/scalameta
+Version: main, commit eb1ee293d8b6efecc74f71929c0aa887c4996bcb
+License: Apache License 2.0
+Changes: the `import "scalapb/scalapb.proto"` line and the file-level
+scalapb options are removed (they need the ScalaPB protoc plugin and change
+no field number); semanticdb_pb2.py is generated from the result.
+
+The Apache License 2.0 text is in the repository's LICENSE file. See
+scripts/scip_harness/vendor/README.md for checksums and regeneration details.
+
 Runtime packages and dashboard assets
 -------------------------------------
 

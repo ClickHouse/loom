@@ -95,6 +95,11 @@ _DESC_RE = re.compile(
 # getScoreById`), and reads merge the two tiers by qualified name.
 # --------------------------------------------------------------------------
 TS_SCHEME = "scip-typescript"
+# The JVM producers: scip-java writes `semanticdb maven <name> <version> …`,
+# the SemanticDB converter `scip maven <name> <version> …`. Both are one
+# maven scheme; the branch below recognises either spelling.
+JVM_SCHEMES = ("scip", "semanticdb")
+JVM_MANAGER = "maven"
 _TS_CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".d.ts")
 _TS_DESC_RE = re.compile(
     r"(?:`(?P<quoted>[^`]+)`|(?P<plain>[^`/#().:\[\]\s]+))"
@@ -227,6 +232,15 @@ class _GoContext:
 _GO_PACKAGE_RE = re.compile(r"(?m)^package\s+([A-Za-z_]\w*)")
 GO_SCHEME = "scip-go"
 _GO: _GoContext | None = None
+
+# The JVM definitions found index-wide, filled by `_jvm_prepass` before any
+# document converts. `_JVM_DEFS` keys the full symbol string (a definition's
+# own scope: two modules may define one chain, and each keeps its own); the
+# chain map serves a reference whose spelling differs from its target's
+# (a Scala reference to a Java definition), resolving to the chain's first
+# definer — the documented ambiguity of a split package.
+_JVM: dict[str, tuple[str, str]] | None = None
+_JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
 
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
@@ -427,6 +441,118 @@ _GO_SCIP_KINDS: dict[str, str] = {
     "EnumMember": "const",
 }
 
+# The JVM kinds, spelled the way the fast tier's Java lane spells them
+# (lang_java writes class/interface/enum/record for types, `function` for
+# methods and constructors). A Scala object has no fast-tier analogue; a
+# `class` row is the honest neighbour.
+_JVM_SCIP_KINDS: dict[str, str] = {
+    "Class": "class",
+    "Interface": "interface",
+    "Struct": "struct",
+    "Enum": "enum",
+    "Object": "class",
+    "Method": "function",
+    "Constructor": "function",
+    "Field": "field",
+    "Property": "field",
+    "Variable": "field",
+}
+
+
+def _jvm_module_scope(rel: str, path_prefix: str = "") -> str:
+    """A JVM document's scope: its path dotted with the extension dropped —
+    `src/main/java/example/App.java` → `src.main.java.example.App`, the fast
+    tier's Java lane spelling (`module_scope` on the server side). A module
+    converted with --path-prefix (scip-java runs inside the module dir, so
+    its paths are module-relative) carries the prefix in front: the fast tier
+    spells the file `<module>/src/main/java/…`, and a scope without the prefix
+    would never meet the fast tier's row."""
+    name = rel.rsplit("/", 1)[-1]
+    stem = rel[: rel.rfind(".")] if "." in name else rel
+    scope = stem.replace("/", ".")
+    prefix = path_prefix.strip("/").replace("/", ".")
+    return f"{prefix}.{scope}" if prefix else scope
+
+
+def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
+    """The descriptor chain of a maven symbol → (dotted type/member chain,
+    shape-kind) or None for skip-worthy symbols: locals aside (the caller
+    filters them), a parameter or type parameter, or a package-only chain.
+    Namespace descriptors carry no chain entry — the document's path scope
+    already holds the package."""
+    matches = list(_TS_DESC_RE.finditer(descriptor))
+    if not matches or "".join(match[0] for match in matches) != descriptor:
+        return None
+    if any(
+        match.group("param") is not None or match.group("tparam") is not None for match in matches
+    ):
+        return None
+    chain: list[str] = []
+    shape = ""
+    type_name = ""
+    for match in matches:
+        name = match.group("quoted") or match.group("plain")
+        if match.group("disamb") is not None:
+            # a constructor is named for its class: the fast tier's Java lane
+            # names constructor_declaration by the class, and the tiers fold
+            # by qualified name
+            if name == "<init>" and type_name:
+                name = type_name
+            chain.append(name)
+            shape = "function"
+        elif match.group("term") == "/":
+            continue
+        elif match.group("term") == "#":
+            chain.append(name)
+            type_name = name
+            shape = "class"
+        else:
+            chain.append(name)
+            shape = "field"
+    if not chain:
+        return None
+    return ".".join(chain), shape
+
+
+def _jvm_prepass(
+    data, scip_pb2, path_prefix: str = ""
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Every JVM definition's (qualified name, kind), index-wide, before any
+    document converts. The qualified name is scoped by the document that
+    defines the symbol — the fast tier's spelling — so a reference in another
+    file resolves to the same row; the kind prefers the document's own
+    SymbolInformation table (an interface is an interface, not the class its
+    `#` suggests) and falls back to the descriptor's shape."""
+    names: dict[int, str] = {}
+    try:
+        names = {
+            v.number: v.name
+            for v in scip_pb2.SymbolInformation.DESCRIPTOR.enum_types_by_name["Kind"].values
+        }
+    except (AttributeError, KeyError):
+        pass
+    out: dict[str, tuple[str, str]] = {}
+    exact: dict[str, tuple[str, str]] = {}
+    for doc in _stream_documents(data, scip_pb2):
+        scope = _jvm_module_scope(doc.relative_path, path_prefix)
+        table: dict[str, str] = {}
+        for si in doc.symbols:
+            kind = _JVM_SCIP_KINDS.get(names.get(int(getattr(si, "kind", 0)), ""), "")
+            if kind and si.symbol not in table:
+                table[si.symbol] = kind
+        for occ in doc.occurrences:
+            if not occ.symbol_roles & 0x1:  # SymbolRole.Definition
+                continue
+            parts = occ.symbol.split(" ", 4)
+            if len(parts) < 5 or parts[0] not in JVM_SCHEMES or parts[1] != JVM_MANAGER:
+                continue
+            chain = _parse_jvm_chain(parts[4])
+            if chain is None:
+                continue
+            out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+            exact.setdefault(occ.symbol, (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+    return out, exact
+
 
 def _go_prepass(data: bytes, scip_pb2, ctx: _GoContext) -> None:
     """Every definition's kind from the indexer's own
@@ -485,6 +611,31 @@ def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
     return "::".join(names), kind, signature
 
 
+def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
+    """A maven-scheme symbol through the maps the prepass built: (qualified
+    name, kind, signature). The exact map keys the full symbol string — a
+    definition's own scope; the chain map serves a reference whose spelling
+    differs from its target's (a Scala reference to a Java definition),
+    resolving to the chain's first definer. The signature IS the chain —
+    never the module's coordinate or version: symbol ids hash the qualified
+    name with the normalized signature, and an id embedding the version
+    would tombstone every unchanged file's row on a pom bump and drop its
+    edges from callers. None for a symbol the index defines nowhere (a JDK
+    target): not an edge target here."""
+    if _JVM is None or _JVM_DEFS is None:
+        return None
+    parts = symbol.split(" ", 4)
+    if len(parts) < 5:
+        return None  # a local or a truncated symbol: no chain to resolve
+    exact = _JVM_DEFS.get(symbol)
+    if exact is not None:
+        return exact[0], exact[1], parts[4]
+    entry = _JVM.get(parts[4])
+    if entry is None:
+        return None
+    return entry[0], entry[1], parts[4]
+
+
 def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
     """(qualified_name, kind, signature_hint) or None for skip-worthy
     symbols (namespaces, file pseudo-symbols, locals)."""
@@ -497,6 +648,8 @@ def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
         return None
     if parts[0] == "scip-python":
         return _parse_python_symbol(parts[4])
+    if parts[0] in JVM_SCHEMES and parts[1] == JVM_MANAGER:
+        return _parse_jvm_symbol(symbol)
     names: list[str] = []
     kind = ""
     sig = ""
@@ -562,6 +715,10 @@ def _go_kind(symbol: str, descriptor: str, parsed: str) -> str:
 
 def _line_of(rng) -> int:
     return int(rng[0]) + 1 if rng else 0
+
+
+def _col_of(rng) -> int:
+    return int(rng[1]) if rng and len(rng) > 1 else 0
 
 
 _INHERIT_KINDS = frozenset({"class", "struct", "interface", "type", "enum"})  # incl. struct
@@ -944,6 +1101,19 @@ def _index_scheme(data: bytes, scip_pb2) -> str:
     return ""
 
 
+def _index_manager(data: bytes, scip_pb2) -> str:
+    """The manager (the scheme's second token: `maven`, `gomod`, …) of the
+    first non-local symbol — the JVM producers are one maven scheme under
+    two spellings (`semanticdb maven` for scip-java, `scip maven` for the
+    SemanticDB converter)."""
+    for doc in _stream_documents(data, scip_pb2):
+        fields = [si.symbol for si in doc.symbols if not si.symbol.startswith("local ")]
+        fields += [occ.symbol for occ in doc.occurrences if not occ.symbol.startswith("local ")]
+        if fields:
+            return fields[0].split(" ")[1] if " " in fields[0] else ""
+    return ""
+
+
 def _project_root(data: bytes, scip_pb2) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
     a file:// URI), or None when the metadata record is absent. Metadata
@@ -1009,11 +1179,13 @@ class _Run:
         exclude_generated: bool,
         *,
         is_python: bool = False,
+        is_jvm: bool = False,
     ) -> None:
         self.src = src
         self.is_ts = is_ts
         self.is_cxx = is_cxx
         self.is_python = is_python
+        self.is_jvm = is_jvm
         self.ctors = ctors
         self.ancestors = ancestors
         self.exclude_generated = exclude_generated
@@ -1031,10 +1203,16 @@ def _prepare(
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
         src = _SourceLines(Path(source_root) if source_root else None)
-    global _TS, _GO
+    global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
+    _JVM_DEFS = None
     scheme = _index_scheme(data, scip_pb2)
     is_ts = scheme == TS_SCHEME
+    is_jvm = scheme in JVM_SCHEMES and _index_manager(data, scip_pb2) == JVM_MANAGER
+    # JVM definitions resolve through a map built index-wide: the qualified
+    # name is scoped by the defining document, so a cross-file reference
+    # lands on the row its target defines
+    _JVM, _JVM_DEFS = _jvm_prepass(data, scip_pb2, path_prefix) if is_jvm else (None, None)
     # Go symbols take the fast tier's package scope
     _GO = (
         _GoContext(src.root if src.available else None, path_prefix)
@@ -1057,7 +1235,14 @@ def _prepare(
         ctors = _ctor_overloads(_top_level_records(data), scip_pb2)
     ancestors = _implementation_targets(data, scip_pb2)
     return _Run(
-        src, is_ts, is_cxx, ctors, ancestors, exclude_generated, is_python=scheme == "scip-python"
+        src,
+        is_ts,
+        is_cxx,
+        ctors,
+        ancestors,
+        exclude_generated,
+        is_python=scheme == "scip-python",
+        is_jvm=is_jvm,
     )
 
 
@@ -1114,10 +1299,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #    nearest-preceding-definition (correct for sequential C++ TUs,
     #    noise only for globals between function bodies). Spans win when
     #    present: the fallback misattributes calls between nested defs.
-    fn_defs: list[tuple[int, str, str]] = []  # (line, qname, sig)
+    fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
+    all_def_lines: list[int] = []  # every definition, any kind — a barrier for the fallback
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
-    refs: list[tuple[int, str]] = []
-    type_refs: list[tuple[int, str]] = []  # TypeScript only
+    refs: list[tuple[int, int, str]] = []
+    type_refs: list[tuple[int, int, str]] = []  # TypeScript only
     factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, ctors)
@@ -1144,6 +1330,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 if f_ln is not None:
                     factory_refs.append((f_ln + 1, qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
+            all_def_lines.append(line)
             if occ.symbol in seen_defs:
                 continue
             seen_defs.add(occ.symbol)
@@ -1157,7 +1344,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
             symbols.append(
                 {
                     "qualified_name": qname,
-                    "name": qname.split("::")[-1],
+                    # The JVM chain is dotted inside the last `::` segment
+                    # (`…App::App.main`); the fast tier's Java lane names a
+                    # member bare, so the row's name is the chain's last dot
+                    # segment — the same spelling answers name lookups.
+                    "name": (
+                        qname.split("::")[-1].rsplit(".", 1)[-1]
+                        if run.is_jvm
+                        else qname.split("::")[-1]
+                    ),
                     "kind": kind,
                     "signature": sig,
                     "line_start": line,
@@ -1167,28 +1362,28 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 }
             )
             if kind == "function":
-                fn_defs.append((line, qname, sig))
+                fn_defs.append((line, _col_of(occ.range), qname, sig))
                 if span[0]:
                     fn_spans.append((span[0], span[1], qname, sig))
         elif kind == "function" and is_ts and _ts_typeof_ref(lines, occ.range):
             # `ComponentProps<typeof Button>` names the
             # value in a TYPE position — a uses_type, not a call
-            type_refs.append((line, occ.symbol))
+            type_refs.append((line, _col_of(occ.range), occ.symbol))
         elif kind == "function":
             # only function-shaped refs become call edges; type refs
             # (Widget#) and namespace refs are not calls
-            refs.append((line, occ.symbol))
+            refs.append((line, _col_of(occ.range), occ.symbol))
         elif is_ts and kind in _TS_TYPE_KINDS and not occ.symbol_roles & 0x2:
             # A TypeScript type reference from inside a
             # unit is a `uses_type` edge (the compiler resolved it)
-            type_refs.append((line, occ.symbol))
+            type_refs.append((line, _col_of(occ.range), occ.symbol))
 
     fn_defs.sort()
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
 
-    def _enclosing(line: int) -> tuple[str, str] | None:
+    def _enclosing(line: int, col: int) -> tuple[str, str] | None:
         encl = None
         for s_start, s_end, dq, dsig in fn_spans:
             if s_start <= line <= s_end:
@@ -1198,18 +1393,24 @@ def _convert_document(doc, run: _Run) -> dict | None:
         if encl is None and not is_ts and not run.is_python:
             # the nearest-preceding fallback is scip-clang's regime
             # (no enclosing_range); scip-typescript has spans, and an
-            # import line between two functions must bind to neither
-            for d_line, dq, dsig in fn_defs:
-                if d_line <= line:
-                    encl = (dq, dsig)
-                else:
+            # import line between two functions must bind to neither.
+            # For JVM a callable's body span is not in the index either,
+            # but an intervening definition of ANY kind (a field with an
+            # initializer, a nested type) means the reference is not inside
+            # the preceding callable — decline the edge rather than guess.
+            for d_line, d_col, dq, dsig in reversed(fn_defs):
+                if (d_line, d_col) > (line, col):
+                    continue
+                if run.is_jvm and any(d_line <= b <= line for b in all_def_lines if (b != d_line)):
                     break
+                encl = (dq, dsig)
+                break
         return encl
 
     edges = []
     for edge_kind, pending in (("calls", refs), ("uses_type", type_refs)):
-        for line, sym in pending:
-            encl = _enclosing(line)
+        for ref_line, ref_col, sym in pending:
+            encl = _enclosing(ref_line, ref_col)
             target = _parse_symbol(sym)
             if encl is None or target is None:
                 continue
@@ -1217,7 +1418,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # self-reference filter compares the OVERLOAD, not just the name:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
-                edges.append(_edge(edge_kind, encl, tq, tsig, line))
+                edges.append(_edge(edge_kind, encl, tq, tsig, ref_line))
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
     # overload the factory forwards to is not in the index (the hash carries
@@ -1225,7 +1426,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
     for line, cls in factory_refs:
-        encl = _enclosing(line)
+        encl = _enclosing(line, 2**31)
         if encl is None:
             continue
         sigs = ctors.get(cls, [])
@@ -1282,6 +1483,8 @@ class DeltaStream:
         full: bool = False,
         exclude_generated: bool = False,
         path_prefix: str = "",
+        delta_version: int = 1,
+        indexed_at: int = 0,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
@@ -1298,7 +1501,9 @@ class DeltaStream:
         self._claims_ctor_calls = (
             (changed is None or full) and self._run.src.available and self._run.is_cxx
         )
-        self.head = {"delta_version": 1, "commit": commit, "base": base}
+        self.head = {"delta_version": delta_version, "commit": commit, "base": base}
+        if indexed_at:
+            self.head["indexed_at"] = indexed_at
         self.files = self._files(data, scip_pb2, changed)
 
     def _files(self, data, scip_pb2, changed: set[str] | None):
@@ -1336,6 +1541,7 @@ def convert(
     full: bool = False,
     exclude_generated: bool = False,
     path_prefix: str = "",
+    delta_version: int = 1,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -1356,6 +1562,7 @@ def convert(
         full=full,
         exclude_generated=exclude_generated,
         path_prefix=path_prefix,
+        delta_version=delta_version,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -1484,6 +1691,12 @@ def main() -> int:
     ap.add_argument("--namespace", default="", help="override loom namespace (multi-repo)")
     ap.add_argument("--dry-run", help="write delta JSON here instead of uploading")
     ap.add_argument(
+        "--indexed-at",
+        type=int,
+        default=0,
+        help="unix seconds when the build that produced this delta started",
+    )
+    ap.add_argument(
         "--full",
         action="store_true",
         help="this delta is a full index of the namespace (claims producer features "
@@ -1508,6 +1721,13 @@ def main() -> int:
         default=None,
         help="checkout to read source lines from for factory constructor calls; "
         "default: the index's project_root; '' disables",
+    )
+    ap.add_argument(
+        "--delta-version",
+        type=int,
+        default=1,
+        help="1 for every tier but the JVM, whose version-2 batches an older "
+        "apply worker rejects during a rolling upgrade",
     )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():
@@ -1538,6 +1758,8 @@ def main() -> int:
         full=args.full,
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
+        delta_version=args.delta_version,
+        indexed_at=args.indexed_at,
     )
 
     if args.dry_run:

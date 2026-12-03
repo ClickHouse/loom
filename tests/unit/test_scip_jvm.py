@@ -1,0 +1,425 @@
+"""The maven-scheme branch of the delta converter: scip-java's `semanticdb
+maven` symbols and the Scala converter's `scip maven` symbols resolve to
+qualified names spelled like the fast tier's Java lane (the document's path
+dotted, extension dropped, then the type/member chain), signatures are the
+descriptor chain on rows and edge endpoints alike (the full symbol string
+rides in scip_symbol), definitions keep their own module's scope while a
+cross-spelling reference falls back to the chain's first definer, and only
+chains the index itself defines become edges."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py"
+_SPEC = importlib.util.spec_from_file_location("scip_jvm_test_converter", _PATH)
+assert _SPEC and _SPEC.loader
+c = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = c
+_SPEC.loader.exec_module(c)
+
+pb = c._ensure_scip_pb2()
+
+_JAVA = "semanticdb maven maven/com.example/demo 1.0 "  # scip-java's scheme
+_SCALA = "scip maven com.example:mini 0.1.0 "  # the SemanticDB converter's scheme
+
+# the definitions the prepass found: descriptor chain → (qualified name, kind),
+# each scoped by the document that defines it — either producer's spelling of
+# a chain resolves to one entry
+_DEFS = {
+    "example/App#": ("src.main.java.example.App::App", "class"),
+    "example/App#main().": ("src.main.java.example.App::App.main", "function"),
+    # a constructor is named for its class — the fast tier's Java lane names
+    # constructor_declaration by the class, and the tiers fold by qualified name
+    "example/App#`<init>`().": ("src.main.java.example.App::App.App", "function"),
+    "example/Greeter#greet().": (
+        "src.main.java.example.Greeter::Greeter.greet",
+        "function",
+    ),
+    "example/Greeter#prefix.": ("src.main.java.example.Greeter::Greeter.prefix", "field"),
+    "example/Greeter#greet(+2).": (
+        "src.main.java.example.Greeter::Greeter.greet",
+        "function",
+    ),
+    "example/User#greet().": ("src.main.scala.example.User::User.greet", "function"),
+}
+
+
+@pytest.fixture
+def jvm_map():
+    # the exact map carries the same entries keyed by a full symbol string
+    # for one spelling of each chain
+    c._JVM = dict(_DEFS)
+    c._JVM_DEFS = {_JAVA + k: v for k, v in _DEFS.items()}
+    yield c._JVM
+    c._JVM = None
+    c._JVM_DEFS = None
+
+
+@pytest.mark.parametrize(
+    ("symbol", "want"),
+    [
+        (
+            _JAVA + "example/App#",
+            ("src.main.java.example.App::App", "class", "example/App#"),
+        ),
+        (
+            _JAVA + "example/App#main().",
+            ("src.main.java.example.App::App.main", "function", "example/App#main()."),
+        ),
+        (
+            _JAVA + "example/App#`<init>`().",
+            (
+                "src.main.java.example.App::App.App",
+                "function",
+                "example/App#`<init>`().",
+            ),
+        ),
+        (
+            _JAVA + "example/Greeter#greet().",
+            (
+                "src.main.java.example.Greeter::Greeter.greet",
+                "function",
+                "example/Greeter#greet().",
+            ),
+        ),
+        (
+            _JAVA + "example/Greeter#greet(+2).",
+            (
+                "src.main.java.example.Greeter::Greeter.greet",
+                "function",
+                "example/Greeter#greet(+2).",
+            ),
+        ),
+        (
+            _JAVA + "example/Greeter#prefix.",
+            (
+                "src.main.java.example.Greeter::Greeter.prefix",
+                "field",
+                "example/Greeter#prefix.",
+            ),
+        ),
+        (
+            _SCALA + "example/User#greet().",
+            (
+                "src.main.scala.example.User::User.greet",
+                "function",
+                "example/User#greet().",
+            ),
+        ),
+    ],
+)
+def test_definitions_resolve_to_the_fast_tier_spelling(jvm_map, symbol, want):
+    assert c._parse_symbol(symbol) == want
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    [
+        _JAVA + "example/Greeter#greet().(name)",  # a parameter's own definition
+        _JAVA + "example/AttributeMap#[A]",  # a type parameter
+        _JAVA + "java/io/PrintStream#println(+8).",  # a JDK target: defined nowhere here
+        _JAVA + "java/util/Arrays#",  # same, a type
+        "semanticdb maven . . example/",  # an unbound package chain
+        "semanticdb maven . . java/util/",  # ditto, from an import
+        "local 0",  # scip-java's local spelling
+        "local0",  # the Scala converter's
+    ],
+)
+def test_skipworthy_symbols_resolve_to_none(jvm_map, symbol):
+    assert c._parse_symbol(symbol) is None
+
+
+def test_a_maven_symbol_without_a_definition_map_is_none():
+    c._JVM = None
+    assert c._parse_symbol(_JAVA + "example/App#") is None
+
+
+def _occ(symbol: str, line: int, start: int, end: int, roles: int):
+    o = pb.Occurrence()
+    o.symbol = symbol
+    o.symbol_roles = roles
+    o.range.extend([line, start, end])
+    return o
+
+
+def _document(rel: str, occurrences, symbols=()):
+    d = pb.Document()
+    d.relative_path = rel
+    d.occurrences.extend(occurrences)
+    for symbol, kind in symbols:
+        si = d.symbols.add()
+        si.symbol = symbol
+        si.kind = kind
+    return d
+
+
+def _index(*documents) -> bytes:
+    index = pb.Index()
+    index.documents.extend(documents)
+    return index.SerializeToString()
+
+
+app = [
+    _occ(_JAVA + "example/", 0, 8, 15, 0),
+    _occ(_JAVA + "example/App#", 4, 13, 16, 1),
+    _occ(_JAVA + "example/App#`<init>`().", 4, 13, 16, 1),
+    _occ(_JAVA + "example/App#main().", 6, 23, 27, 1),
+    _occ(_JAVA + "example/Greeter#", 7, 8, 15, 0),
+    _occ(_JAVA + "example/Greeter#greet().", 8, 29, 34, 0),
+    _occ("semanticdb maven jdk 17 java/lang/System#", 9, 8, 14, 0),
+    _occ("semanticdb maven jdk 17 java/io/PrintStream#println(+8).", 9, 19, 26, 0),
+]
+greeter = [
+    _occ(_JAVA + "example/Greeter#", 5, 13, 20, 1),
+    _occ(_JAVA + "example/Greeter#prefix.", 7, 25, 31, 1),
+    _occ(_JAVA + "example/Greeter#greet().", 13, 18, 23, 1),
+    _occ(_JAVA + "example/Greeter#greet().(name)", 13, 31, 35, 1),
+]
+
+
+_GREETER_TABLE = [(_JAVA + "example/Greeter#", pb.SymbolInformation.Kind.Interface)]
+
+
+def test_a_maven_index_prepares_as_jvm_and_converts():
+    data = _index(
+        _document("src/main/java/example/App.java", app),
+        _document("src/main/java/example/Greeter.java", greeter, _GREETER_TABLE),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert run.is_jvm
+    # the map is keyed by descriptor chain — either producer's spelling of a
+    # symbol lands on one entry
+    assert set(c._JVM) == {
+        "example/App#",
+        "example/App#`<init>`().",
+        "example/App#main().",
+        "example/Greeter#",
+        "example/Greeter#prefix.",
+        "example/Greeter#greet().",
+    }
+    # the indexer's own kind beats the descriptor's shape: an interface is an
+    # interface, not the class its `#` suggests
+    assert c._JVM["example/Greeter#"] == (
+        "src.main.java.example.Greeter::Greeter",
+        "interface",
+    )
+
+    out = c._convert_document(_document("src/main/java/example/App.java", app), run)
+    rows = {s["qualified_name"]: s for s in out["symbols"]}
+    assert "src.main.java.example.App::App" in rows
+    assert rows["src.main.java.example.App::App"]["kind"] == "class"
+    main = rows["src.main.java.example.App::App.main"]
+    assert main["kind"] == "function"
+    # the signature is the descriptor chain; the full symbol string rides
+    # along as scip_symbol
+    assert main["signature"] == "example/App#main()."
+    assert main["scip_symbol"] == _JAVA + "example/App#main()."
+    assert main["name"] == "main"
+
+    # one edge: main calls Greeter#greet(), with both signatures the same
+    # chain source the rows carry, so the ids match
+    (edge,) = out["edges"]
+    assert edge["edge_kind"] == "calls"
+    assert edge["from_qualified_name"] == "src.main.java.example.App::App.main"
+    assert edge["from_signature"] == "example/App#main()."
+    assert edge["to_qualified_name"] == "src.main.java.example.Greeter::Greeter.greet"
+    assert edge["to_signature"] == "example/Greeter#greet()."
+    assert edge["line"] == 9
+
+    other = c._convert_document(
+        _document("src/main/java/example/Greeter.java", greeter, _GREETER_TABLE), run
+    )
+    rows = {s["qualified_name"]: s for s in other["symbols"]}
+    assert set(rows) == {
+        "src.main.java.example.Greeter::Greeter",
+        "src.main.java.example.Greeter::Greeter.prefix",
+        "src.main.java.example.Greeter::Greeter.greet",
+    }
+    assert rows["src.main.java.example.Greeter::Greeter"]["kind"] == "interface"
+    assert rows["src.main.java.example.Greeter::Greeter.prefix"]["kind"] == "field"
+
+
+def test_the_converter_output_scheme_prepares_as_jvm_too():
+    scala = [
+        _occ(_SCALA + "example/User#", 2, 6, 10, 1),
+        _occ(_SCALA + "example/User#greet().", 3, 6, 11, 1),
+        _occ("local0", 4, 4, 8, 1),
+    ]
+    data = _index(_document("src/main/scala/example/User.scala", scala))
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert run.is_jvm
+    out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
+    rows = {s["qualified_name"]: s for s in out["symbols"]}
+    assert set(rows) == {
+        "src.main.scala.example.User::User",
+        "src.main.scala.example.User::User.greet",
+    }
+    assert out["edges"] == []
+
+
+def test_a_non_maven_index_leaves_no_jvm_map_behind():
+    data = _index(
+        _document(
+            "pkg/app.py",
+            [_occ("scip-python python project version `pkg.app`/helper().", 0, 0, 6, 1)],
+        )
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert not run.is_jvm
+    assert c._JVM is None
+
+
+def test_a_prefixed_index_scopes_qualified_names_under_the_module_dir():
+    """A module converted with --path-prefix (scip-java runs inside the module
+    dir, so its paths are module-relative) carries the prefix in its scope —
+    the fast tier spells the file `java-mod/src/...`, and a qname without the
+    prefix would never meet the fast tier's row."""
+    data = _index(
+        _document("src/main/java/example/App.java", app),
+        _document("src/main/java/example/Greeter.java", greeter),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="java-mod")
+    assert run.is_jvm
+    assert c._JVM["example/App#"] == ("java-mod.src.main.java.example.App::App", "class")
+    assert c._JVM["example/Greeter#greet()."] == (
+        "java-mod.src.main.java.example.Greeter::Greeter.greet",
+        "function",
+    )
+    out = c._convert_document(_document("src/main/java/example/App.java", app), run)
+    (edge,) = out["edges"]
+    assert edge["to_qualified_name"] == "java-mod.src.main.java.example.Greeter::Greeter.greet"
+
+
+def test_a_coordinate_or_version_change_keeps_the_symbol_id():
+    """The map is keyed by descriptor chain and the signature IS the chain:
+    a pom bump changes the symbol string but not the key or the signature, so
+    the rows re-key onto the same ids and the edges survive — an id embedding
+    the version would tombstone every unchanged file's row on a bump and drop
+    its edges from callers."""
+    c._JVM = {"example/App#main().": ("src.main.java.example.App::App.main", "function")}
+    c._JVM_DEFS = {}
+    try:
+        one = c._parse_symbol(_JAVA + "example/App#main().")
+        two = c._parse_symbol("semanticdb maven maven/com.example/demo 2.0.0 example/App#main().")
+        assert one == two
+    finally:
+        c._JVM = None
+        c._JVM_DEFS = None
+
+
+def test_a_scala_reference_resolves_a_java_definition_across_spellings():
+    """The two JVM producers spell one symbol differently — scip-java
+    `semanticdb maven <coordinate> example/Greeter#greet().`, the Scala
+    converter `scip maven <coordinate> example/Greeter#greet().` — and a
+    Scala reference to a Java definition carries the converter's spelling
+    while the definition carries scip-java's. The map resolves by descriptor
+    chain, so the edge lands either way."""
+    scala = [
+        _occ(_SCALA + "example/User#greet().", 3, 6, 11, 1),
+        _occ(_SCALA + "example/Greeter#greet().", 5, 8, 13, 0),
+    ]
+    java = [
+        _occ(_JAVA + "example/Greeter#greet().", 4, 18, 23, 1),
+    ]
+    data = _index(
+        _document("src/main/scala/example/User.scala", scala),
+        _document("src/main/java/example/Greeter.java", java),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert run.is_jvm
+    out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
+    (edge,) = out["edges"]
+    assert edge["from_qualified_name"] == "src.main.scala.example.User::User.greet"
+    assert edge["to_qualified_name"] == "src.main.java.example.Greeter::Greeter.greet"
+    assert edge["to_signature"] == "example/Greeter#greet()."
+
+
+def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
+    """Two modules may define the same package/type/member chain (a split
+    package, a duplicated name): each definition's row carries its OWN
+    document's scope — the exact map resolves the full symbol string — while
+    a bare cross-module reference falls back to the chain map's first
+    definer, the documented ambiguity."""
+    m1 = [
+        _occ("semanticdb maven maven/com.example/one 0.1.0 example/App#main().", 3, 6, 11, 1),
+    ]
+    m2_app = [
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 4, 6, 11, 1),
+    ]
+    # a caller in module two and its reference to the same chain, spelled
+    # with module two's coordinate: the exact map resolves both to module
+    # two — the edge lands on module two's own row
+    m2_driver = [
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/Driver#run().", 3, 6, 9, 1),
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 5, 2, 7, 0),
+    ]
+    data = _index(
+        _document("one/src/main/java/example/App.java", m1),
+        _document("two/src/main/java/example/App.java", m2_app),
+        _document("two/src/main/java/example/Driver.java", m2_driver),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
+    out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
+    rows = {s["qualified_name"]: s for s in out["symbols"]}
+    assert (
+        rows["two.src.main.java.example.Driver::Driver.run"]["signature"] == "example/Driver#run()."
+    )
+    (edge,) = out["edges"]  # module two's caller reaches module two's row
+    assert edge["from_qualified_name"] == "two.src.main.java.example.Driver::Driver.run"
+    assert edge["to_qualified_name"] == "two.src.main.java.example.App::App.main"
+
+
+def test_the_jvm_batch_carries_version_two():
+    """Version 2 is the marker that keeps JVM batches out of an older apply
+    worker's reach during a rolling upgrade: a v1-only worker rejects the
+    batch instead of advancing the C++ watermark on a producer it does not
+    know. Other producers stay on version 1."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"))
+    delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=2)
+    assert delta["delta_version"] == 2
+
+
+def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
+    """A reference in a field initializer has no enclosing callable. The
+    nearest-preceding-definition fallback must not attribute it to the method
+    defined above — a JVM call edge is compiler-exact only when the enclosing
+    callable is known."""
+    occs = [
+        _occ(_JAVA + "example/A#before().", 1, 6, 12, 1),
+        _occ(_JAVA + "example/A#prefix.", 4, 6, 12, 1),
+        _occ(_JAVA + "example/A#target().", 4, 20, 26, 0),
+        _occ(_JAVA + "example/A#target().", 8, 6, 12, 1),
+    ]
+    doc = _document("src/main/java/example/A.java", occs)
+    data = _index(doc)
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    out = c._convert_document(doc, run)
+    assert out["edges"] == []  # no enclosing callable for the initializer call
+
+
+def test_same_line_methods_attribute_calls_by_column():
+    """`class A { void a() { target(); } void z() {} void target() {} }` puts
+    every definition on one line. The fallback must attribute the call to
+    `a` (the callable whose body contains it) — by column, not by picking the
+    last callable on the line."""
+    occs = [
+        _occ(_JAVA + "example/A#a().", 3, 20, 21, 1),  # void a()
+        _occ(_JAVA + "example/A#target().", 3, 25, 31, 0),  # target() call inside a()
+        _occ(_JAVA + "example/A#z().", 3, 40, 41, 1),  # void z()
+        _occ(_JAVA + "example/A#target().", 3, 55, 61, 1),  # void target()
+    ]
+    doc = _document("src/main/java/example/A.java", occs)
+    data = _index(doc)
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    out = c._convert_document(doc, run)
+    (edge,) = out["edges"]
+    assert edge["from_qualified_name"].endswith("::A.a")
+    assert edge["to_qualified_name"].endswith("::A.target")

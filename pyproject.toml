@@ -149,7 +149,7 @@ code = [
   "tree-sitter-java>=0.23",
   "numpy>=1.26",
 ]
-# scripts/scip_harness only (protobuf parse of scip-clang output). Never a
+# scripts/scip_harness only (protobuf parse of scip-clang and SemanticDB output). Never a
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",

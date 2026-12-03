@@ -55,6 +55,8 @@ def test_watermark_key_is_producer_scoped() -> None:
     assert watermark_key_for("") == "scip_commit"
     assert watermark_key_for("scip-python") == "scip_commit_py"
     assert watermark_key_for("SCIP-Python 0.6") == "scip_commit_py"
+    assert watermark_key_for("scip-jvm") == "scip_commit_jvm"
+    assert watermark_key_for("jvm") == "scip_commit_jvm"
 
 
 @pytest.mark.asyncio
