@@ -327,3 +327,31 @@ async def test_a_page_whose_fan_out_cannot_be_read_serves_the_addressed_namespac
     )
     out = await h.handle_memory_search(page)
     assert [r.memory_key for r in out.results] == ["b"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_a_degraded_search_names_the_rankings_notes(monkeypatch) -> None:
+    """The parked tail is what the first call's fallbacks left: each page, served in its own
+    request, names them; a search that noted nothing parks no key."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+    from server.observability import degradations
+
+    assert "degraded" not in json.loads(_encode(1, 2, [_hit("b", 0.8, ns="n")]))
+    note = "memory.search: lexical_leg_dropped (DatabaseError)"
+    content = _encode(1, 2, [_hit("b", 0.8, ns="n")], degraded=[note])
+    _callers_namespaces(monkeypatch, ["n"])
+    patch_handler_name(monkeypatch, "get_client", lambda: _CH(content))
+    degradations.begin()  # another request
+    out = await h.handle_memory_search(
+        MemorySearchInput(
+            org="o",
+            namespace="n",
+            agent="*",
+            query="q",
+            top_k=1,
+            page=sp.make_handle(sp.page_blob_key(content), 0),
+        )
+    )
+    assert [r.memory_key for r in out.results] == ["b"]
+    assert out.degraded == [note]

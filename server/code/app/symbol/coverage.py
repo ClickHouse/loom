@@ -28,7 +28,7 @@ async def _declined_safe(
     """_declined_calls_for, fail-open: a disclosure lookup never fails the answer."""
     try:
         return await _declined_calls_for(repo, org, ns, seeds)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — a disclosure lookup never fails the answer
         logger.debug("declined-call lookup skipped: %s", e)
         degradations.partial("code_index", "declined_calls_uncounted", e)
         return 0, 0
@@ -75,7 +75,7 @@ async def _scip_coverage(
     if remaining:
         try:
             covered |= await repo.scip_covered_paths(org, ns, remaining)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the answer stays a lower bound
             logger.debug("scip coverage read skipped: %s", e)
             degradations.partial("code_index", "compiler_coverage_unread", e)
     return covered
@@ -125,7 +125,7 @@ async def _unindexed_paths(repo: CodeRepo, org: str, ns: str, bare: list[str]) -
         return set()
     try:
         return set(bare) - await repo.live_paths_present(org, ns, bare)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — a failed read only lowers the verdict
         logger.debug("indexed-paths read skipped: %s", e)
         degradations.partial("code_index", "indexed_paths_unread", e)
         return set(bare)

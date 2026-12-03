@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -122,9 +123,10 @@ def encode_page(
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
     replay: bool = False,
+    degraded: Sequence[str] = (),
 ) -> str:
     """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`)."""
+    not check (`pg_validation`). `degraded`: the ranking's notes, which each page names."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -137,6 +139,8 @@ def encode_page(
     }
     if replay:
         page["replay"] = True
+    if degraded:
+        page["degraded"] = list(degraded)
     return json.dumps(
         page,
         ensure_ascii=False,

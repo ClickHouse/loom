@@ -22,13 +22,22 @@ def _cfgs(deps: tuple[str, ...]) -> list[Any]:
     ]
 
 
-def _run(name: str, *, deps=("code-weave",), rows=None, fail=False, symbol_id="", refused=()):
+def _run(
+    name: str,
+    *,
+    deps=("code-weave",),
+    rows=None,
+    fail=False,
+    symbol_id="",
+    refused=(),
+    unverified=(),
+):
     calls: list[Any] = []
 
-    async def fake_readable(org, namespaces):
-        return [n for n in namespaces if n not in refused], [
-            {"namespace": n, "reason": "not_readable"} for n in namespaces if n in refused
-        ]
+    async def fake_reach(org, namespace, role):
+        if namespace in unverified:
+            return None
+        return namespace not in refused
 
     async def fake_run(inp, namespaces, sub_for, single, *, row_of, op):
         calls.append((list(namespaces), op, sub_for(namespaces[0]).namespace))
@@ -59,7 +68,7 @@ def _run(name: str, *, deps=("code-weave",), rows=None, fail=False, symbol_id=""
         patch("server.code.domain.index.repos.configured_repos", return_value=_cfgs(deps)),
         patch("server.code.app.presence.run", new=fake_run),
         patch("server.code.app.presence.summarize", new=fake_summarize),
-        patch("server.code.app.search_fanout.readable_subset", new=fake_readable),
+        patch("server.auth.authz.row_reach", new=fake_reach),
     ):
         degradations.begin()
         out = asyncio.run(h._dependency_presence(inp, "clickhouse", "code-lumen"))
@@ -98,3 +107,11 @@ def test_a_dependency_the_caller_cannot_read_is_a_miss_that_names_nothing() -> N
     out, calls = _run("weave::x", deps=("code-weave", "code-secret"), refused=("code-secret",))
     assert calls[0][0] == ["code-weave"]
     assert not any("code-secret" in n for n in degradations.current())
+
+
+def test_a_dependency_whose_grant_could_not_be_read_is_noted_unnamed() -> None:
+    """An unverified refusal may hide a dependency the caller can read: the answer says it
+    may be short, and names no namespace."""
+    out, calls = _run("weave::x", deps=("code-weave", "code-secret"), unverified=("code-secret",))
+    assert calls[0][0] == ["code-weave"]
+    assert degradations.current() == ["identity: dependency_unverified"]

@@ -163,7 +163,6 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
         top_similarity=0.5,
         score_explanation="",
     )
-    degradations.partial("code_index", "vector_leg_dropped", "DatabaseError")
     cursor = handler._issue_search_cursor(
         request,
         "o",
@@ -173,6 +172,7 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
         embedding_model=model,
         indexed_commit="c" * 40,
         scope=build_scope(),
+        degraded=["code_index: vector_leg_dropped (DatabaseError)"],
     )
 
     async def page_two() -> tuple[Any, list[str]]:
@@ -183,6 +183,189 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
     out, notes = asyncio.run(page_two())
     assert [u.unit_id for u in out.results] == ["L2"]
     assert notes == ["code_index: vector_leg_dropped (DatabaseError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_grep_page_names_its_scans_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The grep pool is what the scan's fallbacks left: page 2, served from it in another
+    request, names them."""
+    from server.code.api.models_grep import CodeGrepInput
+    from server.code.app import grep, search_cursor
+    from server.code.domain.search_scope import SearchScope
+
+    stored: dict[str, Any] = {}
+
+    async def pool(org: str, ns: str, key: str, fields: Any) -> dict[str, Any]:
+        return {"payload": stored[key]}
+
+    async def empty(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(search_cursor, "enabled", lambda: True)
+    monkeypatch.setattr(
+        search_cursor, "put_pool", lambda org, ns, key, payload, **_: stored.update({key: payload})
+    )
+    monkeypatch.setattr(grep, "_read_pool_settling", pool)
+    monkeypatch.setattr(grep, "definitions_for", empty)
+    monkeypatch.setattr(grep, "index_as_of", empty)
+    monkeypatch.setattr(grep, "schedule_code_trace", lambda **_: None)
+    query = CodeGrepInput(pattern="target", include_body=False, limit=1)
+    hits = [{"path": "a.py", "line": 1}, {"path": "b.py", "line": 2}]
+    scope = SearchScope()
+    cursor = grep._issue_grep_cursor(
+        query,
+        "org",
+        "ns",
+        hits,
+        served=1,
+        run_id="pool",
+        chunks_matched=2,
+        truncated=False,
+        match_commits={},
+        scope=scope,
+        degraded=["code_index: pattern_scan_dropped (DatabaseError)"],
+    )
+    degradations.begin()  # another request
+    second, _, _ = await grep._serve_grep_page(
+        query.model_copy(update={"cursor": cursor}),
+        "org",
+        "ns",
+        None,
+        "grep",
+        0,
+        scope=scope,  # type: ignore[arg-type]
+    )
+    assert second is not None and second.matches == hits[1:]
+    assert degradations.current() == ["code_index: pattern_scan_dropped (DatabaseError)"]
+
+
+def test_a_later_page_reads_its_own_risk_block_and_names_only_its_own_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The risk block is each page's own read: page 1's failed annotation is no part of
+    the pool, so page 2, whose annotation answers, names none of it."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app import risk as code_risk
+    from server.code.app import search, search_cursor
+    from server.code.app.search import handler
+    from server.code.app.search.state import CodeSearchResult
+    from server.code.domain.units import CodeUnit
+    from server.settings import settings
+    from tests.unit.test_code_missing_vector_routes import _ModelFilteringRepo
+
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_org": "o",
+        "code_namespace": "n",
+        "code_trace_log_enabled": False,
+        "code_risk_annotations": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    repo = _ModelFilteringRepo(handler._embedding_model_name())
+    stored: dict[str, Any] = {}
+    pool = [CodeUnit(unit_id="L1", path="src/a.cpp"), CodeUnit(unit_id="L2", path="src/b.cpp")]
+
+    def put_pool(org: str, ns: str, key: str, payload: dict[str, Any], **_: Any) -> None:
+        stored["payload"] = payload
+
+    async def get_pool(*_: Any) -> dict[str, Any]:
+        return {"payload": stored["payload"], "indexed_commit": "c" * 40}
+
+    async def as_of(*_: Any) -> dict[str, Any]:
+        return {"commit": "c" * 40}
+
+    async def thresholds(*_: Any) -> tuple[float, float, float]:
+        return 0.30, 0.22, 0.62
+
+    async def ranked(*_: Any, **__: Any) -> CodeSearchResult:
+        return CodeSearchResult(units=pool[:1], pool=list(pool))
+
+    async def annotate_failed(*_: Any, **__: Any) -> int:
+        degradations.partial("code_index", "risk_unannotated", TimeoutError())
+        return 0
+
+    async def annotated(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(search_cursor, "enabled", lambda: True)
+    monkeypatch.setattr(search_cursor, "encode", lambda **k: "cursor")
+    monkeypatch.setattr(search_cursor, "decode", lambda *a, **k: {"r": "run.x", "o": 1, "t": 0})
+    monkeypatch.setattr(search_cursor, "expired", lambda *a, **k: False)
+    monkeypatch.setattr(search_cursor, "search_scope_digest", lambda *_: "x")
+    monkeypatch.setattr(search_cursor, "put_pool", put_pool)
+    monkeypatch.setattr(search_cursor, "get_pool", get_pool)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(handler, "_annotate_served", annotate_failed)
+    monkeypatch.setattr(search, "search", ranked)
+    monkeypatch.setattr(code_risk, "annotate_units", annotated)
+    request = CodeSearchInput(query="q", top_k=1, bodies="none")
+
+    async def page(cursor: str) -> list[str]:
+        degradations.begin()  # each page is its own request
+        await handler.handle_code_search(request.model_copy(update={"cursor": cursor}))
+        return degradations.current()
+
+    first = asyncio.run(page(""))
+    assert "code_index: risk_unannotated (TimeoutError)" in first
+    assert not any("risk_unannotated" in n for n in stored["payload"]["degraded"])
+    assert not any("risk_unannotated" in n for n in asyncio.run(page("cursor")))
+
+
+def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lexical-only answer, ranked so because the embedder would not build, is the
+    fallback's: it is noted and the memo does not replay it once the embedder is back."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app import search, search_memo
+    from server.code.app.search import handler
+    from server.code.app.search.state import CodeSearchResult
+    from server.code.domain.units import CodeUnit
+    from server.embedding import embedder
+    from server.settings import settings
+    from tests.unit.test_code_missing_vector_routes import _ModelFilteringRepo
+
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_org": "o",
+        "code_namespace": "n",
+        "code_trace_log_enabled": False,
+        "code_risk_annotations": False,
+        "code_search_memo_enabled": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    repo = _ModelFilteringRepo(handler._embedding_model_name())
+    kept: list[str] = []
+
+    def no_embedder() -> Any:
+        raise RuntimeError("no provider")
+
+    async def as_of(*_: Any) -> dict[str, Any]:
+        return {"commit": "c" * 40}
+
+    async def thresholds(*_: Any) -> tuple[float, float, float]:
+        return 0.30, 0.22, 0.62
+
+    async def ranked(*_: Any, **k: Any) -> CodeSearchResult:
+        assert k["embedder"] is None
+        return CodeSearchResult(units=[CodeUnit(unit_id="L1", path="src/a.cpp")])
+
+    async def miss(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(embedder, "get_embedder", no_embedder)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(search, "search", ranked)
+    monkeypatch.setattr(search_memo, "get", miss)
+    monkeypatch.setattr(search_memo, "put", lambda org, ns, key, *_a, **_k: kept.append(key))
+
+    asyncio.run(handler.handle_code_search(CodeSearchInput(query="q", top_k=1, bodies="none")))
+    assert "embedder: query_vector_dropped (RuntimeError)" in degradations.current()
+    assert kept == []
 
 
 @pytest.mark.asyncio
@@ -213,6 +396,42 @@ async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
         "code_index: most_called_dropped (ConnectionError)",
     ]
     assert context._MAP_CACHE.get(("o", "n", "", 2000, "head")) is None
+
+
+@pytest.mark.asyncio
+async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first render's hub read fails, the head moves, and the second render answers
+    whole: the served map is the second's, so the response names none of the first's."""
+    from server.code.app import context, fan_in
+
+    class _Repo:
+        heads = iter(["h1", "h2", "h2", "h2"])
+
+        async def get_state(self, *_: Any) -> str:
+            return next(self.heads)
+
+        async def top_summaries(self, *_: Any, **__: Any) -> list[Any]:
+            return []
+
+        async def top_files_by_callers(self, *_: Any, **__: Any) -> list[Any]:
+            return []
+
+    calls: list[int] = []
+
+    async def _first_fails(*_: Any, **__: Any) -> list[Any]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("replica gone")
+        return []
+
+    monkeypatch.setattr(fan_in, "top_under", _first_fails)
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0))
+    artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
+    assert artifact.commit_sha == "h2" and len(calls) == 2
+    assert degradations.current() == []
+    assert context._MAP_CACHE.get(("o", "n", "", 2000, "h2")) is artifact
 
 
 @pytest.mark.asyncio

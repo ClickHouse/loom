@@ -336,7 +336,7 @@ async def overrides_of(
             edge_kinds=["overrides"],
             limit=OVERRIDE_FANOUT_CAP + 1,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the direct callers are served without them
         degradations.partial("code_index", "override_callers_dropped", e)
         logger.debug("overrides read skipped: %s", e)
         return [], False

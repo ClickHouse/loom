@@ -100,14 +100,15 @@ async def ask(
     writes."""
     from server.llm.cache import exact_cache_scope
 
-    try:
-        qvec = await embedder.embed(question)
-    except customer.HOLDS:
-        raise
-    except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without embeddings
-        degradations.partial("embedder", "question_vector_dropped", exc)
-        logger.warning("code.ask question embedding unavailable: %s", error_kind(exc))
-        qvec = []
+    qvec: list[float] = []
+    if embedder is not None:  # None: the caller noted why it has no embedder
+        try:
+            qvec = await embedder.embed(question)
+        except customer.HOLDS:
+            raise
+        except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without embeddings
+            degradations.partial("embedder", "question_vector_dropped", exc)
+            logger.warning("code.ask question embedding unavailable: %s", error_kind(exc))
     ctx = _AskCtx(
         repo=repo,
         org=org,

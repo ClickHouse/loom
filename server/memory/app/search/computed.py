@@ -91,7 +91,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         return out or None
                     except VectorInputTooLargeError:
                         raise
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
                         degradations.partial("memory.search", "aggregate_unexpanded", e)
                         log.warning("derived canonical expand failed (non-fatal): %s", e)
                         return None

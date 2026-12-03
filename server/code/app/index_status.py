@@ -550,6 +550,11 @@ def _adhoc_repo(org: str, ns: str) -> Any:
     )
 
 
+# the passes, and the notes the read made
+_LedgerRead = tuple[dict[str, dict[str, Any]], list[str]]
+_ledger_passes_inflight: dict[str, asyncio.Future[_LedgerRead]] = {}
+
+
 async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]]:
     """The newest recorded pass per `code_*` worker from `loom.worker_status`, in the registry
     snapshot's shape, so `code.index_status` reads the same facts whichever container answers.
@@ -582,11 +587,6 @@ async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]
         raise
     finally:
         _ledger_passes_inflight.pop(cache_key, None)
-
-
-# the passes, and the notes the read made
-_LedgerRead = tuple[dict[str, dict[str, Any]], list[str]]
-_ledger_passes_inflight: dict[str, asyncio.Future[_LedgerRead]] = {}
 
 
 async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any]]:

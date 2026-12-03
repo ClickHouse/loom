@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
@@ -212,6 +213,9 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         budget=budget,
     )
 
+    # The pool's notes: what ranked it. The risk block, the whole-file expansion and the
+    # index head are each page's own, so a later page reads them again and notes its own.
+    pool_noted = degradations.current()
     if expand_calls:
         # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
@@ -240,6 +244,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         embedding_model=embedding_model,
         memo_key=memo_key if memo_on else None,
         scope=scope,
+        pool_noted=pool_noted,
     )
 
 
@@ -282,6 +287,7 @@ def _search_embedder(input: CodeSearchInput) -> tuple[Any, str]:
     except customer.HOLDS:
         raise
     except Exception as e:  # noqa: BLE001 — lexical-only degrade
+        degradations.partial("embedder", "query_vector_dropped", e)
         logger.warning("code.search: embedder unavailable (%s)", e)
 
     embedding_model = input.embedding_model or _served_model_name(embedder)
@@ -309,9 +315,11 @@ async def _finish_search(
     embedding_model: str,
     memo_key: str | None,
     scope: SearchScope,
+    pool_noted: list[str],
 ) -> CodeSearchOutput:
     """The trace row, the span, the cursor and the output of a searched answer; memoized
-    under `memo_key` unless it is transient."""
+    under `memo_key` unless it is transient. `pool_noted`: the notes the ranked pool
+    carries to its later pages."""
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
@@ -360,6 +368,7 @@ async def _finish_search(
         embedding_model=embedding_model,
         indexed_commit=str(as_of.get("commit") or ""),
         scope=scope,
+        degraded=pool_noted,
     )
     out = CodeSearchOutput(
         results=res.units,
@@ -537,6 +546,7 @@ def _issue_search_cursor(
     embedding_model: str,
     indexed_commit: str,
     scope: SearchScope,
+    degraded: Sequence[str] = (),
 ) -> str:
     """Store the ranked pool (fire-and-forget) and return the cursor for
     the page after the served one; "" when nothing remains, the search
@@ -566,7 +576,7 @@ def _issue_search_cursor(
             "top_similarity": res.top_similarity,
             "score_explanation": res.score_explanation,
         },
-        degraded=degradations.current(),
+        degraded=list(degraded),
     )
     paging.put_pool(
         org,
@@ -808,7 +818,8 @@ async def _escalate_top_to_file(
             res.tokens_returned += await _expand_top_to_file(
                 repo, org, ns, res.units, leftover, embedder, model=model
             )
-    except Exception:
+    except Exception as e:  # the top hit keeps its chunk body
+        degradations.partial("code_index", "file_expansion_skipped", e)
         logger.debug("code.search: whole-file expansion skipped", exc_info=True)
 
 

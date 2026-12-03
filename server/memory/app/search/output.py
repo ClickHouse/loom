@@ -87,6 +87,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         )
     if payload is None:
         return empty
+    _degradations.restore(payload.get("degraded"))  # what the ranking's fallbacks left
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     hits, nxt, stale_dropped = await _parked_slice(input, payload, offset, readable)
     # Hits from a namespace the caller lost are neither served nor counted; the
@@ -439,6 +440,7 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 replay=input.as_of is not None,
+                degraded=ctx.pool_degraded,
             )
             _blob_key = await _pages.store_page(
                 get_client(),

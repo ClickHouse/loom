@@ -275,14 +275,14 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
 async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     monkeypatch,
 ) -> None:
-    """The rollup keeps no namespace or user: a member's `*` token, a delegated `*`
-    token, an org admin narrowed to some namespaces or pinned to one user, an org-wide
-    token that names no org, and no token where one is required read no counts."""
+    """The rollup keeps no namespace or user: a member's `*` token, an org admin narrowed
+    to some namespaces or pinned to one user, an org-wide token that names no org, and no
+    token where one is required read no counts. A delegated org admin's `*` token reads
+    them, as the org-wide rollups' rule has it."""
     ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
     admin = (Role.ORG_ADMIN,)
 
     member = await _incidents(auth=_token())
-    delegated = await _incidents(auth=_token(creator="ada", parents=("tok-1",)))
     narrowed = await _incidents(auth=_token(namespaces=("team",), roles=admin))
     pinned = await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada"))
     await _incidents(org="*", auth=_token(org="*", roles=admin))
@@ -290,9 +290,11 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     await _incidents(auth=None)
 
     assert ch.statements("sli_minute") == []
-    assert member.incidents == delegated.incidents == narrowed.incidents == pinned.incidents == []
+    assert member.incidents == narrowed.incidents == pinned.incidents == []
     whole = await _incidents()
     assert [i.subject for i in whole.incidents] == ["code"]
+    delegated = await _incidents(auth=_token(roles=admin, creator="ada", parents=("tok-1",)))
+    assert [i.subject for i in delegated.incidents] == ["code"]
 
 
 @pytest.mark.asyncio

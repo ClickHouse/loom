@@ -115,7 +115,8 @@ async def _dependency_presence(
     """When the namespace defines no such symbol and its entry names `depends_on`
     namespaces, the definition's presence per dependency the caller may read (the shared
     presence run, one deadline). Loom added those namespaces, so one the caller cannot
-    read is left out unnamed, as `search_fanout.readable_subset` does. A location, a
+    read is left out unnamed, as `search_fanout.readable_subset` does; one whose grant
+    could not be read is noted, unnamed, as a possibly short answer. A location, a
     symbol_id or an entry without dependencies asks nothing."""
     if input.symbol_id or not input.name or _parse_location(input.name):
         return [], {}
@@ -125,8 +126,9 @@ async def _dependency_presence(
     deps = tuple(d for d in cfg.depends_on if d != ns) if cfg is not None else ()
     if not deps:
         return [], {}
+    from server.auth.authz import row_reach
     from server.code.app import presence as code_presence
-    from server.code.app import search_fanout as fanout
+    from server.operations.base import Role
 
     def sub_for(dep: str) -> CodeSymbolInput:
         return input.model_copy(
@@ -143,7 +145,10 @@ async def _dependency_presence(
         )
 
     try:
-        readable, _ = await fanout.readable_subset(org, list(deps))
+        verdicts = await asyncio.gather(*(row_reach(org, d, Role.VIEWER) for d in deps))
+        if None in verdicts:  # a grant read failed: a dependency may be missing, unnamed
+            degradations.partial("identity", "dependency_unverified")
+        readable = [d for d, ok in zip(deps, verdicts, strict=True) if ok]
         if not readable:
             return [], {}
         with code_span("symbol.dependency", seeds=len(readable)):
