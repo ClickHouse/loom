@@ -157,7 +157,7 @@ async def synthetic_server(
         document = {
             "id": state.get("return_id", IDENTITY),
             "uri": state.get("citation", IDENTITY),
-            "title": "One",
+            "title": state.get("document_title", "One"),
             "text": state["text"],
         }
         result = {"documents": [document]} if params.name == "find" else document
@@ -1619,3 +1619,25 @@ def test_a_cursor_a_closed_object_leaves_out_is_refused_at_setup() -> None:
     assert conf.search is not None
     assert conf.search.output_schema["additionalProperties"] is False
     _setup_refused(replace(conf, search=replace(conf.search, next_cursor_path=("next",))))
+
+
+@pytest.mark.asyncio
+async def test_a_search_hit_title_loom_cannot_show_reads_under_the_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with (
+        synthetic_server(monkeypatch, tools=True) as state,
+        client(config(tools=True)) as remote,
+    ):
+        state["document_title"] = ""
+        page = await remote.search("alpha")
+        assert [(item.resource_id, item.title) for item in page.items] == [(IDENTITY, IDENTITY)]
+        # The session stays open for the next call.
+        assert (await remote.search("beta")).items[0].title == IDENTITY
+
+
+def test_a_selected_id_the_read_input_schema_refuses_is_refused_at_setup() -> None:
+    conf = config(tools=True, approved_resource_ids=(IDENTITY,))
+    assert conf.read is not None
+    conf.read.input_schema["properties"]["value"] = {"type": "string", "maxLength": 8}
+    _setup_refused(conf)

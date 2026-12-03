@@ -737,13 +737,18 @@ def _checked_configuration(
         if len(config.approved_resource_ids) > config.limits.max_results:
             raise MCPSourceError("config")
         selected = frozenset(_string(identity) for identity in config.approved_resource_ids)
-        if config.read is None:
+        if read is None:
             # Resource reads send each selected id as a URI, so it must keep its spelling.
             for identity in selected:
                 try:
                     _resource_uri(identity)
                 except ValueError:
                     raise MCPSourceError("config") from None
+        else:
+            # A mapped read sends each selected id as its argument, as `_tool` builds it.
+            for identity in selected:
+                arguments = {**read.fixed_arguments, read.argument_name: _string(identity, 4096)}
+                _validate(read.input_schema, arguments, 32_768)
         # Every part of the configuration is bounded above, so its hash needs no cap.
         fingerprint = hashlib.sha256(_canonical_json(asdict(config))).hexdigest()
     except MCPSourceError:
@@ -1222,7 +1227,11 @@ class MCPSourceClient:
 
     def _evidence(self, value: Any, mapping: MCPToolMapping) -> MCPEvidence:
         identity = _string(_path(value, mapping.id_path))
-        title = _string(_path(value, mapping.title_path, identity))
+        try:
+            title = _string(_path(value, mapping.title_path, identity))
+        except MCPSourceError:
+            # A title Loom cannot show reads under the identity, as in a listing.
+            title = identity
         text = _path(value, mapping.text_path)
         if not isinstance(text, str):
             raise MCPSourceError("schema")
