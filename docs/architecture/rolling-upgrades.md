@@ -1113,8 +1113,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     commit keeps that mark. A rollback and a roll
     forward do the same. A marked file that N-1 deletes is never applied by N again, so N's
     next apply of the tier empties its mark when the entry's mirror holds the delta's commit
-    and the commit has no blob at that path; a mirror that cannot be read, or lacks the
-    commit, keeps the mark.
+    and the commit holds no file at that path, its names read as the keys the store writes
+    them by — so a name that is not UTF-8 matches its `replace` spelling and an existing
+    file is never read as gone; a mirror that cannot be read, or lacks the commit, keeps
+    the mark.
     `tests/integration/test_code_scip_stale_mark.py` applies these orders. A kept delta
     file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's CLI
     applies a retained version-2 file as version 1, so a skipped file's partial entry

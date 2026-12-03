@@ -324,7 +324,9 @@ async def apply_delta(
 async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
     """The marked `paths` with no file at `commit` in the entry's mirror. Empty when the
     mirror cannot say (no entry, no mirror, a commit it lacks, a failed or short read),
-    so a failed read keeps every mark."""
+    so a failed read keeps every mark. A mark is keyed by the `replace` decoding of its
+    path, which no byte-exact lookup can match when the name is not UTF-8, so a path
+    `cat-file` does not find is asked of the tree, whose names decode to the same keys."""
     if not paths or not commit:
         return set()
     try:
@@ -335,7 +337,10 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
         if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
             return set()
         asked = {p for p in paths if "\n" not in p and "\r" not in p}
-        return asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
+        missing = set(paths) - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
+        if not missing:
+            return set()
+        return missing - set(await gitrepo.ls_tree(cfg.git_dir, commit))
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
         return set()
 
@@ -352,10 +357,10 @@ async def _mark_stale(
 ) -> None:
     """One write of `tier`'s rows only (`SCIP_STALE_PREFIX`, `SCIP_APPLIED_PREFIX`): each
     skipped file marked at `commit`, and the mark of each file this delta applied or
-    deleted emptied, as is the mark of a file with no blob at `commit` (one the previous
-    build deleted, which no apply of this build names again) and the applied record of
-    each of those. A mark and the record that answers it end in the same insert, so no
-    retirement reads a record against a mark it was not written for. `marked` is the
+    deleted emptied, as is the mark of a file the commit holds no file at (one the
+    previous build deleted, which no apply of this build names again) and the applied
+    record of each of those. A mark and the record that answers it end in the same insert,
+    so no retirement reads a record against a mark it was not written for. `marked` is the
     tier's marks read once by the caller (`apply_delta`), before the rounds ran. Another
     tier's marks are never read or written, so tiers applying side by side keep both."""
     refreshed -= skipped
