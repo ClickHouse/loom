@@ -197,8 +197,12 @@ function imports(file, target, spelling) {
  *  there is none. The CLAUDE.md of the client's own configuration folder
  *  (`~/.claude`, or the one CLAUDE_CONFIG_DIR names) is not one, also above
  *  the checkout: the client reads it in every checkout, and AGENTS.md
- *  beside it. Checked on Claude Code 2.1.333, whose listing of loaded files
- *  shows the rule. */
+ *  beside it (Claude Code 2.1.333, whose listing of loaded files shows the
+ *  rule). The client knows that file by the spelling of HOME (USERPROFILE on
+ *  Windows) or of CLAUDE_CONFIG_DIR as written: in another letter case or
+ *  through a symbolic link, it is one above the checkout. It follows an
+ *  import line under any letter case the file system ignores. Both checked
+ *  on Claude Code 2.1.335 on macOS. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const files = [join(root, "CLAUDE.local.md")];
@@ -207,16 +211,9 @@ function agentsUnreadFor(root, agents) {
     dir = dirname(dir);
     files.push(...names.map((name) => join(dir, name)));
   }
-  // The client knows its own CLAUDE.md by the spelling of the home folder (HOME, USERPROFILE on
-  // Windows) or of CLAUDE_CONFIG_DIR, as written: in another letter case than the file system's,
-  // the file is one above the checkout (checked on Claude Code 2.1.335 on macOS). Setup follows a
-  // symbolic link in that spelling.
-  const user = asWritten(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  const own = files.filter((file) => hasText(file) && asWritten(file) !== user);
-  // An import line in these files is compared as this machine's file system names its path: the
-  // client follows one under any letter case where the file system ignores it (checked on Claude
-  // Code 2.1.335, `~/` under another case of HOME).
-  return own.some((file) => imports(file, agents, realPath)) ? undefined : own[0];
+  const user = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md");
+  const own = files.filter((file) => hasText(file) && file !== user); // the spelling as written
+  return own.some((file) => imports(file, agents, realPath)) ? undefined : own[0]; // as the disk names it
 }
 
 /** The file the block belongs in, the same one on every machine: no file

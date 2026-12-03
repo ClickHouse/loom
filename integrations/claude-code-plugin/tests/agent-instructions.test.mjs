@@ -941,9 +941,11 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
 
 test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by any", () => {
   const home = scratch();
-  // Other spellings of the same folder: letter case, where the file system ignores it (macOS, Windows; a
-  // lowercase drive letter there). A Linux file system usually tells letter case apart, leaving `home` alone.
-  const spellings = [...new Set([home, home.toUpperCase(), home.toLowerCase()])].filter((at) => fs.existsSync(at));
+  // Other spellings of the same folder: a symbolic link to it (a junction on Windows), and letter case where the
+  // file system ignores it (macOS, Windows; a lowercase drive letter there).
+  const link = path.join(scratch(), "home");
+  fs.symlinkSync(home, link, "junction");
+  const spellings = [...new Set([home, link, home.toUpperCase(), home.toLowerCase()])].filter((at) => fs.existsSync(at));
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine, above] = [
     path.join(root, "AGENTS.md"),
@@ -955,7 +957,7 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   execFileSync("git", ["init", "-q"], { cwd: root });
   for (const at of spellings) {
     // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR. Claude Code knows it as
-    // its own only by the spelling it is given: under another one it reads the file as one above the checkout
+    // its own only by the spelling it is given: under another, a link included, it reads the file as one above the checkout
     // and leaves AGENTS.md unread, so setup adds the import.
     fs.mkdirSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(mine, "Mine.\n");
