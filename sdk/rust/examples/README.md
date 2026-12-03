@@ -6,12 +6,11 @@ package. Cargo includes these examples in the distributable crate.
 The three basic examples below write, read and delete their own memory keys and knowledge URIs. Installation
 and client configuration are covered in the [SDK README](../README.md#install).
 
-| Example                          | Client   | Demonstrates                                                                           |
-| -------------------------------- | -------- | -------------------------------------------------------------------------------------- |
-| [memory.rs](memory.rs)           | Async    | Memory save, key lookup, lexical search, deletion and absence check                    |
-| [operations.rs](operations.rs)   | Async    | Capabilities, memory and knowledge calls, request options, metadata and request `send` |
-| [blocking.rs](blocking.rs)       | Blocking | The same memory, knowledge and context flow from a synchronous `main`                  |
-| [renew_login.rs](renew_login.rs) | Async    | Stored login credentials and automatic renewal                                         |
+| Example                        | Client   | Demonstrates                                                                           |
+| ------------------------------ | -------- | -------------------------------------------------------------------------------------- |
+| [memory.rs](memory.rs)         | Async    | Memory save, key lookup, lexical search, deletion and absence check                    |
+| [operations.rs](operations.rs) | Async    | Capabilities, memory and knowledge calls, request options, metadata and request `send` |
+| [blocking.rs](blocking.rs)     | Blocking | The same memory, knowledge and context flow from a synchronous `main`                  |
 
 ## Configure and run
 
@@ -128,26 +127,6 @@ context: truncated=<bool> request=<request-id>
 
 A health-enabled run also prints `health: <overall>` after the schema version.
 Successful memory and knowledge lookups and cleanup do not print separate lines.
-
-## renew_login.rs
-
-The [renew_login.rs](renew_login.rs) example reads the `preference` memory using
-a stored login. Sign in through the Loom CLI first:
-
-```bash
-loom login --profile team
-cargo run --manifest-path sdk/rust/Cargo.toml --example renew_login -- team
-```
-
-The example passes `StoredLogin::profile("team")` to `.credential_provider(...)`.
-That profile supplies the server and rotating tokens; environment tokens do not
-override it. Omitting the example's profile argument selects `default`.
-The server resolves the org and namespace from the token. The example prints
-`found: false` when the memory is absent.
-
-Stored login renews expiring tokens and can replace a token rejected with HTTP 401. It does not start a login itself. A missing or revoked login must be
-restored with `loom login`; temporary renewal failures follow the
-[authentication contract](../README.md#authentication).
 
 ## blocking.rs
 

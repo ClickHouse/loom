@@ -169,8 +169,6 @@ only if it changed. An unchanged token or a second rejection ends authentication
 retries. Fixed API keys are not refreshed. These rules apply to the async and
 blocking clients and to routes outside the op registry.
 
-See the [stored login example](examples/README.md#renew_loginrs).
-
 ### Identity and request defaults
 
 Builder identity values apply to declared caller and authorship fields.
@@ -569,9 +567,10 @@ a route takes the org, namespace and other fields it needs from them.
 `request` returns the whole response of a status below 400 with its status and
 headers; a redirect is returned, not followed. `request_json` decodes the body
 as the requested type; an empty body decodes as an empty object and an invalid
-one is `Error::Protocol`. A status of 400 or higher is `Error::Api`. The SDK
-resends only on a 429, after the server's hint and within the client's pacing
-budget. The HTTP transport does not retry requests. A refused HTTP/2 stream
+one is `Error::Protocol`. A status of 400 or higher is `Error::Api`. On a 429,
+the SDK resends after the server's hint and within the client's pacing budget.
+On a 401, it can resend once with a changed token as described in
+[Authentication](#authentication). The HTTP transport does not retry requests. A refused HTTP/2 stream
 returns `Error::Transport`.
 
 `request_with_options` and `request_json_with_options` accept `CallOptions`
