@@ -1368,18 +1368,24 @@ lower bounds.
 
 **Compute.** Mean over three runs, the range in brackets:
 
-| Measure (8 CPUs)   | GLiNER2 base   | GLiNER2 large    | Chat                     |
-| ------------------ | -------------- | ---------------- | ------------------------ |
-| Notes a second     | 2.53 (2.3–3.0) | 0.77 (0.7–0.9)   | 0.123 (one run)          |
-| CPU seconds a note | 3.2 (2.7–3.5)  | 10.7 (9.4–11.4)  | not measured             |
-| Cold start, s      | 7.5 (7.1–8.1)  | 16.2 (13.5–20.0) | 26.6 (19.6–30.5, 4 runs) |
-| Peak memory, MB    | 2,079          | 4,200            | not measured             |
+| Measure (8 CPUs)   | GLiNER2 base   | GLiNER2 large    | Chat                                     |
+| ------------------ | -------------- | ---------------- | ---------------------------------------- |
+| Notes a second     | 2.53 (2.3–3.0) | 0.77 (0.7–0.9)   | 0.123 (one run)                          |
+| CPU seconds a note | 3.2 (2.7–3.5)  | 10.7 (9.4–11.4)  | not measured                             |
+| Cold start, s      | 7.5 (7.1–8.1)  | 16.2 (13.5–20.0) | 26.6 (19.6–30.5, 4 runs), with the probe |
+| Peak memory, MB    | 2,079          | 4,200            | not measured                             |
 
 On the same CPUs GLiNER2 large reads about 6 times as many notes a second as the chat
 model, and base about 20 times. The GLiNER2 run files and the first three chat runs record
 throughput rounded to 0.1, so these ratios carry that rounding. The chat arm's CPU and
-memory are the model server's, which the harness does not measure. Loom
-stated ran at 0.29 notes a second with a 71 s cold start, on a machine shared with the
+memory are the model server's, which the harness does not measure.
+
+Cold start is an arm's load plus its first note. A GLiNER2 arm's load reads the weights, so
+its cold start holds one inference. The chat arm's load sends a one-sentence probe, which
+makes the server load the model and answer, so its cold start holds two inferences, the
+probe and the first note, and is not the same measure as the span arms'.
+
+Loom stated ran at 0.29 notes a second with a 71 s cold start, on a machine shared with the
 ClickHouse and server containers; its time is GLiNER2 large's plus a `memory.set` and a
 `facts.list` a note.
 
