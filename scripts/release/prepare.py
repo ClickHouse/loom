@@ -212,10 +212,18 @@ def _version_of(tag: str) -> str:
     return tag.removeprefix("v")
 
 
+# Final tags whose tag run published nothing (no image, GitHub Release or package).
+# A v* tag is never moved or deleted, so it stays, and no release starts its notes
+# from one or rehearses an upgrade over it.
+UNRELEASED = frozenset({"v1.4.0"})
+
+
 def previous_release(version: str, root: Path = ROOT) -> str:
-    """The highest final v* tag below `version`."""
+    """The highest final v* tag below `version` that was released (not UNRELEASED)."""
     listed = _git(root, "tag", "--list", "v*")
-    finals = [t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t))]
+    finals = [
+        t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t)) and t not in UNRELEASED
+    ]
     older = [t for t in finals if parse(_version_of(t)) < parse(version)]
     if not older:
         raise ValueError(f"no final release tag below {version} (are the tags fetched?)")

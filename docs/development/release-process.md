@@ -107,7 +107,10 @@ final's run reads it there.
 
    Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and read
    it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as the
-   release does, and a scheduled run's failure notifies only the last editor of its schedule. A red
+   release does, and a scheduled run's failure notifies only the last editor of its schedule. The
+   scan also fails a pull request whose title starts with `Release ` (as the release pull request's
+   does), a pull request into a `release/X.Y` line and a push there; on other pull requests and on
+   `main` it warns. A red
    scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
    or a lock file) on `main` first. The base image's own packages move only with a new base-image
    digest; a package an `apt-get install` layer adds moves with any uncached build.
@@ -337,6 +340,12 @@ move the version's tags onto other bytes.
 
 Never move a published `X.Y.Z` tag: `published_images.sh` fails when a published image was built
 from another commit than the run's, and a fix needs a new version.
+
+A tag run that fails before `docker-tag` (a scan, a build) publishes nothing, and its `vX.Y.Z` tag
+stays, since the repository's tag rules refuse moving or deleting one. Release the fix as the next
+patch from the line's `release/X.Y` branch, cut from that tag, and add the tag to `UNRELEASED` in
+`scripts/release/prepare.py`, so that no release's notes start from it and no upgrade rehearsal
+installs it.
 
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or
