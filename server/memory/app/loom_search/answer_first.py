@@ -203,9 +203,14 @@ def answer_first(
     similarity, home rows within `home_margin`. The rows kept are the same dict objects
     (`search_sections` maps each back to its search model by id); a `withheld` dict is
     added only when something was withheld. Returns the home fact that leads the memory
-    section (one of its row dicts), whether or not anything was withheld, else None."""
+    section (one of its row dicts), whether or not anything was withheld, else None. Under
+    `explain` nothing is withheld or moved, and the lead is the one the same rows give."""
     if explain:
-        return None
+        mem = payload.get("memory")
+        if (payload.get("tracker") or {}).get("verdict") or not isinstance(mem, dict):
+            return None
+        rows = [h for h in mem.get("results") or [] if isinstance(h, dict) and not _governed(h)]
+        return leading_home_fact(rows, home_ns, moved=moved)
     # No floor or rule below reads a governed definition: it leads the memory section.
     governed = _take_governed(payload)
     lead = _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
@@ -287,7 +292,7 @@ def _answer_first(
     withheld: dict[str, int] = {}
     if len(kept) != len(hits):
         withheld["memory"] = len(hits) - len(kept)
-        mem["results"] = kept
+    mem["results"] = kept
     know = payload.get("knowledge")
     if isinstance(know, dict) and isinstance(know.get("results"), list):
         krows = [k for k in know["results"] if isinstance(k, dict)]

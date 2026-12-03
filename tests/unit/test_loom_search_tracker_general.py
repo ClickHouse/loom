@@ -238,6 +238,6 @@ def test_recorded_sections_are_neutral_with_general_tracker_matches(
             }
         ],
     }
-    answer_first(treatment := payload, namespace, explain=explain)
+    answer_first(payload, namespace, explain=explain)
     for section in ("memory", "knowledge", "profile", "conversations", "withheld"):
-        assert treatment.get(section) == baseline.get(section)
+        assert payload.get(section) == baseline.get(section)

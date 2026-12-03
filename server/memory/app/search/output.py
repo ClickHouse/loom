@@ -290,11 +290,11 @@ def _kinds_first(
     """`hits` with the rows of the request's `kinds_first` ahead of the others. Last of
     the steps that order rows: the window, the floors, the verdict and the stale-code move
     all read rank order. `work["kinds_first_served"]` counts the rows of those kinds."""
-    lead = kind_tags(getattr(input, "kinds_first", None) or ())
-    if not lead:
+    tags = kind_tags(getattr(input, "kinds_first", None) or ())
+    if not tags:
         return hits
-    work["kinds_first_served"] = sum(of_kind(h, lead) for h in hits)
-    return serve_kinds_first(hits, lead, keeps_served_place)
+    work["kinds_first_served"] = sum(of_kind(h, tags) for h in hits)
+    return serve_kinds_first(hits, tags, keeps_served_place)
 
 
 async def _shape_final_hits(

@@ -499,7 +499,7 @@ def _kinds_first(
     tags = kind_tags(kinds_first)
     if not tags or not served:
         return served
-    home = models[id(lead)][1] if lead is not None and id(lead) in models else None
+    home = models[id(lead)][1] if lead is not None else None
     dump_of = {id(m): d for d, m in models.values()}
     served = serve_kinds_first(served, tags, lambda m: m is home or keeps_served_place(m))
     memory["results"] = [dump_of[id(m)] for m in served]

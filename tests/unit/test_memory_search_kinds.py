@@ -550,10 +550,13 @@ def test_loom_search_keeps_the_home_fact_that_leads_first(monkeypatch):
     assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
 
 
-def test_loom_search_keeps_the_home_fact_that_leads_first_with_nothing_withheld(monkeypatch):
+@pytest.mark.parametrize("explain", [False, True])
+def test_loom_search_keeps_the_home_fact_that_leads_first_with_nothing_withheld(
+    monkeypatch, explain: bool
+):
     rows = [_hit("home/fact", 0.50, ns="ns"), _hit("fp", 0.49, "kind:false_positive", ns="ns")]
     _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
-    payload = _sections(["false_positive"])
+    payload = _sections(["false_positive"], explain=explain)
     assert "withheld" not in payload
     assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
 
@@ -561,7 +564,9 @@ def test_loom_search_keeps_the_home_fact_that_leads_first_with_nothing_withheld(
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):
     from server.memory.app import search_pages as sp
 
-    tail = [_hit("older", 0.50, ns="ns"), _hit("fp", 0.45, "kind:false_positive", ns="ns")]
+    # a chunk, so no home fact leads and holds its place
+    older = _hit("older", 0.50, source="chunk", ns="ns")
+    tail = [older, _hit("fp", 0.45, "kind:false_positive", ns="ns")]
     content = sp.encode_page(
         query="q",
         top_k=2,

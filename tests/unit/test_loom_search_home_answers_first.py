@@ -145,14 +145,14 @@ def test_a_foreign_row_within_the_margin_and_home_rows_stay() -> None:
     p["knowledge"]["results"].append(
         {"source_uri": "loom://clickhouse/jdoe/doc", "namespace": "jdoe", "similarity": 0.31}
     )
-    answer_first(out := p, "jdoe")
-    assert [h["memory_key"] for h in out["memory"]["results"]] == [
+    answer_first(p, "jdoe")
+    assert [h["memory_key"] for h in p["memory"]["results"]] == [
         "what_i_test",
         "chunk:memory.set:sre/a:1",
         "user_test_focus",
     ]
-    assert [k["source_uri"] for k in out["knowledge"]["results"]] == ["loom://clickhouse/jdoe/doc"]
-    assert out["withheld"]["memory"] == 3 and out["withheld"]["knowledge"] == 3
+    assert [k["source_uri"] for k in p["knowledge"]["results"]] == ["loom://clickhouse/jdoe/doc"]
+    assert p["withheld"]["memory"] == 3 and p["withheld"]["knowledge"] == 3
 
 
 def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
@@ -181,7 +181,9 @@ def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
 
 def test_explain_keeps_everything() -> None:
     full = _laptop_payload()
-    assert answer_first(p := copy.deepcopy(full), "jdoe", explain=True) is None and p == full
+    p = copy.deepcopy(full)
+    # the lead is named, and nothing is withheld or moved
+    assert answer_first(p, "jdoe", explain=True) is p["memory"]["results"][0] and p == full
 
 
 def test_the_handler_applies_the_rule_before_it_counts_the_sections() -> None:
@@ -243,13 +245,13 @@ def test_home_rows_far_below_the_lead_are_withheld_too() -> None:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer_first(out := p, "jdoe")
-    assert [h["memory_key"] for h in out["memory"]["results"]] == [
+    answer_first(p, "jdoe")
+    assert [h["memory_key"] for h in p["memory"]["results"]] == [
         "coffee_type",
         "chunk:df59:0",
         "coffee_notes",
     ]
-    assert out["withheld"] == {"memory": 3, "reason": "home_fact_leads", "lead": "coffee_type"}
+    assert p["withheld"] == {"memory": 3, "reason": "home_fact_leads", "lead": "coffee_type"}
     # The lead itself is never withheld, whatever its similarity field says.
     lead_only = {
         "memory": {"results": [{"memory_key": "k", "source": "fact", "namespace": "jdoe"}]},
@@ -356,9 +358,22 @@ def test_a_home_fact_within_the_lead_margin_takes_the_lead_and_recall_chunks_are
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer_first(out2 := coffee, "jdoe")
-    assert [h["memory_key"] for h in out2["memory"]["results"]] == ["coffee_type"]
-    assert out2["withheld"]["memory"] == 2
+    answer_first(coffee, "jdoe")
+    assert [h["memory_key"] for h in coffee["memory"]["results"]] == ["coffee_type"]
+    assert coffee["withheld"]["memory"] == 2
+
+
+def test_a_home_fact_that_leads_from_below_the_top_row_goes_first_with_nothing_withheld() -> None:
+    foreign = {"memory_key": "f", "source": "fact", "namespace": "core", "similarity": 0.45}
+    home = {"memory_key": "h", "source": "fact", "namespace": "jdoe", "similarity": 0.44}
+    p: dict[str, Any] = {
+        "memory": {"results": [foreign, home]},
+        "knowledge": {"results": []},
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+    assert answer_first(p, "jdoe") is home
+    assert "withheld" not in p and p["memory"]["results"] == [home, foreign]
 
 
 def test_the_lead_margin_does_not_promote_a_fact_far_below_a_leading_chunk() -> None:

@@ -213,13 +213,13 @@ async def _fill_hit_tags(
     *,
     work: dict[str, int] | None = None,
 ) -> int:
-    """Under `include_tags`, every served hit carries `tags`.
-    Fact hits from the dense leg already have them (the leg selects `e.tags`);
-    the hits another leg produced (lexical, key-match, anchor) are point-read
-    here in one statement over the served keys only, and chunk / digest /
-    derived hits read as []. Off (the default) this touches nothing, so a
-    client that never asked sees its payload unchanged. Fail-open: a failed
-    read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
+    """Under `include_tags`, every served hit carries `tags`. Every leg that serves a fact
+    or anchor row (dense, lexical, key-match, anchor, digest descent, tiers) selects the
+    row's tags and stamps them on the hit (`_row_tags`). A fact hit without them, a row on
+    a page parked without its tags, is point-read here in one statement over the served
+    keys only, and chunk / digest / derived hits read as []. Off (the default) this
+    touches nothing, so a client that never asked sees its payload unchanged. Fail-open:
+    a failed read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
     counts the fact hits whose tags were not read (a failed read, or a key it missed);
     a parked page, which reports no work, passes no `work`."""
     if not bool(getattr(input, "include_tags", False)) or not hits:
