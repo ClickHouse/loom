@@ -71,7 +71,6 @@ use clickhouse_loom::{Client, SearchRequest, SetRequest};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bot = Client::builder("dev", "local", "my-agent")
         .base_url("http://localhost:7777")
-        .api_key("")
         .build()?;
     let mut write = SetRequest::new("deploy_window", "Deploy Tue/Thu, never Friday");
     write.memory_type = Some("semantic".into());
@@ -109,13 +108,70 @@ Server setup is covered in the
 ## Configuration
 
 `Client::builder(org, namespace, agent)` accepts `base_url`, `api_key`, `timeout`,
-`user_id`, `session_id`, `run_id`, `retry`, `pacing` and `ratelimit_max_wait`.
+`user_id`, `session_id`, `run_id`, `retry`, `pacing`, `ratelimit_max_wait`,
+`profile`, `credential_provider` and `consumer`.
 The default timeout is 60 seconds per attempt. It covers the whole HTTP request
-and response body. The server address comes from `LOOM_BASE_URL`, defaulting to
-`http://localhost:7777`. The token comes from `LOOM_API_KEY`; without a token,
-requests carry no Authorization header.
-Explicit settings override the environment. `.api_key("")` disables authorization.
-Empty environment values are treated as unset.
+and response body. An explicit `.base_url(...)` selects the server. Otherwise,
+the SDK uses the profile or provider's server when it has one, then
+`LOOM_BASE_URL`, then `http://localhost:7777`. An explicit server must match a
+profile or provider's server binding.
+
+### Authentication
+
+A nonempty `.api_key(...)` uses that token. Alternatively, select
+`.profile(...)` or `.credential_provider(...)`; configure only one of these
+credential sources. An explicit profile or provider takes precedence over
+`LOOM_API_KEY`.
+
+Without an explicit credential source, the SDK checks:
+
+1. A nonempty `LOOM_API_KEY`.
+2. The profile selected by `LOOM_PROFILE` (default `default`) in
+   `.loom/credentials` in the user's home directory, if its server matches the
+   selected server.
+3. The first line of `.loom/token` in the user's home directory.
+
+`.api_key("")` and empty environment values are treated as unset; they do not
+disable credential discovery. Requests carry no Authorization header only when
+no credential is found, or an explicit provider returns an empty token. For an
+unauthenticated local connection, check that no matching stored login or legacy
+token is present.
+
+Sign in with the Loom CLI, then select that profile:
+
+```bash
+loom login --profile team
+```
+
+```rust
+use clickhouse_loom::Client;
+
+let bot = Client::builder("my-org", "my-namespace", "rust-agent")
+    .profile("team")
+    .build()?;
+let memory = bot.get("preference").await?;
+```
+
+The profile supplies its server and tokens. `StoredLogin::from_file(path, profile)`
+reads a profile from an application-selected credentials file; pass it to
+`.credential_provider(...)`. Applications can also implement
+`CredentialProvider` to supply and replace tokens themselves.
+
+Stored login refreshes an access token when it has at most 60 seconds left.
+Concurrent refreshes share a credentials-file lock and save rotated tokens before
+returning them. If renewal is temporarily unavailable, an unexpired token that
+has not been rejected can still be used. Otherwise, the call returns a
+retryable `Error::Credentials`. A revoked refresh token requires `loom login`
+again.
+
+On HTTP 401, the SDK asks the provider to replace the rejected token and resends
+only if it changed. An unchanged token or a second rejection ends authentication
+retries. Fixed API keys are not refreshed. These rules apply to the async and
+blocking clients and to routes outside the op registry.
+
+See the [stored login example](examples/README.md#renew_loginrs).
+
+### Identity and request defaults
 
 Builder identity values apply to declared caller and authorship fields.
 `knowledge_add` and `knowledge_upsert` receive agent and session identity;

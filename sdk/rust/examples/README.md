@@ -6,11 +6,12 @@ package. Cargo includes these examples in the distributable crate.
 The three basic examples below write, read and delete their own memory keys and knowledge URIs. Installation
 and client configuration are covered in the [SDK README](../README.md#install).
 
-| Example                        | Client   | Demonstrates                                                                           |
-| ------------------------------ | -------- | -------------------------------------------------------------------------------------- |
-| [memory.rs](memory.rs)         | Async    | Memory save, key lookup, lexical search, deletion and absence check                    |
-| [operations.rs](operations.rs) | Async    | Capabilities, memory and knowledge calls, request options, metadata and request `send` |
-| [blocking.rs](blocking.rs)     | Blocking | The same memory, knowledge and context flow from a synchronous `main`                  |
+| Example                          | Client   | Demonstrates                                                                           |
+| -------------------------------- | -------- | -------------------------------------------------------------------------------------- |
+| [memory.rs](memory.rs)           | Async    | Memory save, key lookup, lexical search, deletion and absence check                    |
+| [operations.rs](operations.rs)   | Async    | Capabilities, memory and knowledge calls, request options, metadata and request `send` |
+| [blocking.rs](blocking.rs)       | Blocking | The same memory, knowledge and context flow from a synchronous `main`                  |
+| [renew_login.rs](renew_login.rs) | Async    | Stored login credentials and automatic renewal                                         |
 
 ## Configure and run
 
@@ -33,13 +34,17 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example operations
 cargo run --manifest-path sdk/rust/Cargo.toml --features blocking --example blocking
 ```
 
-The empty token is for a local server that permits unauthenticated requests.
-For a team deployment, set `LOOM_API_KEY` to your token before running Cargo.
+An empty `LOOM_API_KEY` leaves credential discovery enabled. For unauthenticated
+local requests, no matching stored login or legacy token may be present.
+For a team deployment, set `LOOM_API_KEY` to your token or sign in with
+`loom login` and select a matching profile through `LOOM_PROFILE`.
+See the [authentication contract](../README.md#authentication).
 
 | Variable            | Default                 | Purpose                                                            |
 | ------------------- | ----------------------- | ------------------------------------------------------------------ |
 | `LOOM_BASE_URL`     | `http://localhost:7777` | Server address, read by the SDK                                    |
-| `LOOM_API_KEY`      | Unset                   | Bearer token; empty means no Authorization header                  |
+| `LOOM_API_KEY`      | Unset                   | Bearer token; empty continues stored credential discovery          |
+| `LOOM_PROFILE`      | `default`               | Stored login profile, used when its server matches `LOOM_BASE_URL` |
 | `LOOM_ORG`          | `dev`                   | Organization, read by each example                                 |
 | `LOOM_NAMESPACE`    | `local`                 | Namespace, read by each example                                    |
 | `LOOM_CHECK_HEALTH` | Unset                   | `1` adds an `ops.health` call in `operations.rs` and `blocking.rs` |
@@ -123,6 +128,26 @@ context: truncated=<bool> request=<request-id>
 
 A health-enabled run also prints `health: <overall>` after the schema version.
 Successful memory and knowledge lookups and cleanup do not print separate lines.
+
+## renew_login.rs
+
+The [renew_login.rs](renew_login.rs) example reads the `preference` memory using
+a stored login. Sign in through the Loom CLI first:
+
+```bash
+loom login --profile team
+cargo run --manifest-path sdk/rust/Cargo.toml --example renew_login -- team
+```
+
+The example passes `StoredLogin::profile("team")` to `.credential_provider(...)`.
+That profile supplies the server and rotating tokens; environment tokens do not
+override it. Omitting the example's profile argument selects `default`.
+The server resolves the org and namespace from the token. The example prints
+`found: false` when the memory is absent.
+
+Stored login renews expiring tokens and can replace a token rejected with HTTP 401. It does not start a login itself. A missing or revoked login must be
+restored with `loom login`; temporary renewal failures follow the
+[authentication contract](../README.md#authentication).
 
 ## blocking.rs
 
