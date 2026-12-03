@@ -39,8 +39,9 @@ function linkFile(target, at) {
   try {
     fs.symlinkSync(target, at);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if (e.code === "EPERM") return false;
+    throw e;
   }
 }
 // Setup reads the folders above a checkout for a CLAUDE.md of the person's
@@ -930,7 +931,7 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
   assert.equal(fs.readFileSync(agents, "utf8"), RULES);
 });
 
-test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", () => {
+test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", (t) => {
   const home = scratch();
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine] = [
@@ -963,7 +964,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   // AGENTS.md read.
   fs.rmSync(claude);
   const linked = path.join(home, "CLAUDE.md");
-  if (!linkFile(mine, linked)) return;
+  if (!linkFile(mine, linked)) return t.skip("the system refuses a file symlink");
   const expectRead = (label) => {
     fs.writeFileSync(agents, RULES);
     const run = setup(root, [], { LOOM_MODE: "code" }, home);
@@ -975,7 +976,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   const dotfile = path.join(home, "dotfiles", "CLAUDE.md");
   fs.mkdirSync(path.dirname(dotfile));
   fs.renameSync(mine, dotfile);
-  fs.symlinkSync(dotfile, mine);
+  linkFile(dotfile, mine);
   expectRead("the client's own CLAUDE.md a link to a dotfiles checkout");
   // With the client's own a dotfiles link, a CLAUDE.md above the checkout that links to it is one above the
   // checkout (Claude Code 2.1.335 on macOS); HOME as written, the line adds nothing on its spelling.
@@ -1073,6 +1074,17 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       fs.writeFileSync(agents, RULES);
       expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), false, linked, note, `${at} linked`);
       fs.rmSync(linked);
+      // With the client's own a dotfiles link, one linked to that dotfiles file is a file above the checkout
+      // under every spelling: the line adds nothing on the spelling.
+      const dotfile = path.join(home, "dotfiles", "CLAUDE.md");
+      fs.mkdirSync(path.dirname(dotfile), { recursive: true });
+      fs.renameSync(mine, dotfile);
+      linkFile(dotfile, mine);
+      linkFile(dotfile, linked);
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), false, linked, "", `${at} dotfiles`);
+      for (const file of [linked, mine]) fs.rmSync(file);
+      fs.renameSync(dotfile, mine);
     }
     // The checkout entered under that spelling: only HOME's spelling counts, as for the client, which read
     // AGENTS.md from a checkout entered in other letter case or through the link and none with HOME through it.

@@ -119,8 +119,8 @@ in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a 
 of your own in a folder above the repository or a `CLAUDE.local.md` holds text and does not
 import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. The `CLAUDE.md`
 of Claude Code's configuration folder (the one `CLAUDE_CONFIG_DIR` names, or else
-`~/.claude`) is not such a file where that variable or `HOME` spells the folder as the file
-system does (checked on Claude Code 2.1.335 on macOS; see
+`~/.claude`) is not such a file where Claude Code takes it for its own, which depends on how
+`HOME` or that variable spells the folder (checked on Claude Code 2.1.335 on macOS; see
 [the instruction block](claude-code.md#the-instruction-block)). Claude Code has the rule
 from 2.1.277 (2.1.281 on every model provider), as the default of its **Project
 instructions** setting in `/config`: on an older client, or where that setting reads

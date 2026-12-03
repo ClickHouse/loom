@@ -292,8 +292,10 @@ function missingImport(root, client) {
   if (client === "codex" || !agents || files.some(hasText)) return undefined;
   const because = agentsUnreadFor(root, agents);
   if (!because) return undefined;
+  // The client's own file in its folder as the file system names that folder.
   const user = clientFile();
-  const respelled = realPath(dirname(user)) !== dirname(user) && realPath(because) === realPath(user);
+  const known = join(realPath(dirname(user)), "CLAUDE.md");
+  const respelled = known !== user && (because === known || linksResolved(because) === known);
   return { importer: files[0], because, ...(respelled ? { spelled: user } : {}) };
 }
 
