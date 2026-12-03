@@ -318,13 +318,13 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
         logger.info("bisect: ledger merge commits unread (%s)", e)
         stored = {}
     cfg, _siblings = cb.repo_siblings(org, ns)
-    git_dir = ref = ""  # no entry: the ledger's shas alone
-    if cfg is not None:
-        # no mirror here yet: the ledger's shas alone (history_dir starts the clone)
-        git_dir = (await history_dir(cfg))[0]
-        branch = cfg.git_branch
+    # no entry or no mirror yet: the ledger's shas alone (history_dir starts the clone)
+    git_dir, ref = (await history_dir(cfg))[0], ""
+    if git_dir:
         try:
-            ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
+            ref = await cb.indexed_head(repo, org, ns) or (
+                f"refs/heads/{cfg.git_branch}" if cfg.git_branch else ""
+            )
         except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
             logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
     since = min((br.unix_of(c.merged_at) for c in ranked), default=0)
@@ -948,12 +948,7 @@ async def _time_window(input: Any, org: str, ns: str) -> tuple[datetime | None, 
         from server.code.domain.index.repos import repo_for_namespace
         from server.core.errors import ValidationError
 
-        cfg = repo_for_namespace(org, ns)
-        if cfg is None:
-            raise ValidationError(
-                f"{ns} has no repository mirror to resolve {sha!r}", code="BAD_SHA"
-            )
-        git_dir, gap = await history_dir(cfg)
+        git_dir, gap = await history_dir(repo_for_namespace(org, ns))
         if gap:
             raise ValidationError(f"{gap}; pass `before` as a time instead", code="BAD_SHA")
         try:
