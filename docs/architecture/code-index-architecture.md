@@ -103,13 +103,14 @@ remote, and any host can rebuild the mirror from it.
   `git blame` runs, which makes a history read a network read and would reach the
   remote outside the repository-job sandbox.
 - **The gate.** Every history read goes through `mirrors.history_dir`, which returns
-  the mirror of the namespace's own repository entry or why there is none. A namespace
-  no entry indexes reads no mirror, the scalar entry's (`LOOM_CODE_*`) included, and
-  answers `no_git_mirror: the namespace has no repository entry`. Until the mirror
-  is there the read answers `no_git_mirror: cloning <entry>` (or why it will not be
-  cloned here) instead of a git error, and starts the clone if none is running.
-  `LOOM_GIT_HISTORY=none` turns history off on a host: those reads answer
-  `no_git_history`.
+  the mirror of the namespace's own repository entry or why there is none. For a
+  namespace no entry indexes, `history_dir` answers
+  `no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
+  entry's (`LOOM_CODE_*`) included. The PR overlay checks the entry before that and
+  answers `overlay_note: no_repo_entry`. Until the mirror is there the read answers
+  `no_git_mirror: cloning <entry>` (or why it will not be cloned here) instead of a git
+  error, and starts the clone if none is running. `LOOM_GIT_HISTORY=none` turns history
+  off on a host: those reads answer `no_git_history`.
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and

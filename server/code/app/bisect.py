@@ -319,7 +319,8 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
         stored = {}
     cfg, _siblings = cb.repo_siblings(org, ns)
     # no entry or no mirror yet: the ledger's shas alone (history_dir starts the clone)
-    git_dir, ref = (await history_dir(cfg))[0], ""
+    git_dir = (await history_dir(cfg))[0]
+    ref = ""
     if git_dir:
         try:
             ref = await cb.indexed_head(repo, org, ns) or (

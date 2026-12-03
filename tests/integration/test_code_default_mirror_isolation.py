@@ -4,7 +4,8 @@ another org, and from another namespace of that org. The deployment's code names
 reads the same mirror and finds the canary, so an empty answer cannot pass by accident.
 
 The test builds that mirror at its entry's clone path under this checkout, so the server
-under test must run from this checkout on this host (as in CI)."""
+under test must run from this checkout on this host (as in CI). When that namespace's read
+answers `no_git_mirror:`, the server does not see the mirror and the test skips."""
 
 from __future__ import annotations
 
@@ -92,6 +93,13 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(
     control_plane_url: str, mint_test_token: Any, entry_mirror: Any, where: str
 ) -> None:
     org, ns, base, to, nonce = entry_mirror
+    # Positive control first: the deployment's code namespace reads its entry's mirror.
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
+    r = _blame(control_plane_url, owner, org, ns, base, to)
+    if str((r.json().get("window") or {}).get("error") or "").startswith("no_git_mirror:"):
+        pytest.skip("the server does not see this checkout's mirror: it runs elsewhere")
+    assert [c["pr_number"] for c in r.json()["candidates"]] == [7] and nonce in r.text, r.text[:300]
+
     if where == "other_org":
         caller_org, caller_ns = unique_org("mirror"), ns
     else:
@@ -101,8 +109,3 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(
     out = r.json()
     assert out["window"]["error"] == NO_ENTRY, out["window"]
     assert out["candidates"] == [] and nonce not in r.text
-
-    # Positive control: the deployment's code namespace reads its entry's mirror.
-    owner = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
-    r = _blame(control_plane_url, owner, org, ns, base, to)
-    assert [c["pr_number"] for c in r.json()["candidates"]] == [7] and nonce in r.text, r.text[:300]
