@@ -466,12 +466,10 @@ in.
   symbol, or, where loom-prompt-pack brings the index's pointers with the
   prompt, for a task they miss, and the pre-edit read for two or more
   definitions the agent can name), so the
-  server marks one tool schema to load up front, `loom_code_edit_context`,
-  on a connection that carries the checkout's scope and none on any other,
-  and its startup instructions
+  server marks no tool schema to load up front and its startup instructions
   say nothing about the code tools (in code mode there are none); every tool
-  stays listed for the client's tool search, and a call to any other Loom
-  tool costs one tool-search request first. The header needs a server that
+  stays listed for the client's tool search, and a Loom call costs one
+  tool-search request first. The header needs a server that
   reads it: an older one keeps its own loading and its own startup
   instructions. An entry in memory mode sends none, and binds no checkout.
   The tag is one short instruction to save memory about the repository with
@@ -831,11 +829,13 @@ in.
   letter case), and a `.txt` file of a `doc`, `docs` or `documentation`
   directory that is not a requirements, constraints or CMake file. A unit of
   another file a fix is not made in is a place only when the prompt names the
-  file: a Python migration file named by its number under `migrations`, and
-  at the top of the repository the `extern` and `release` directories, their
-  documents too, and `setup.py`, `fabfile.py` and `noxfile.py`. A migration
-  written by hand in SQL or another language is source. Generated and
-  vendored files are kept out of the index by its denylist. A file is named,
+  file: a Python migration file named by its number under `migrations`, a C
+  or C++ file in a directory below a directory named `external`, at any depth
+  (`lib/external/zlib/inflate.h`), and at the top of the repository the
+  `extern` and `release` directories, their documents too, and `setup.py`,
+  `fabfile.py`, `noxfile.py` and `pyproject.toml`. Any other file under an
+  `external` directory is source. A migration written by hand in SQL or
+  another language is source. A file is named,
   spelled as its path spells it, by the path or a tail of two or more of its
   segments under any directory, by its base name after `./`, or by a bare
   base name that has an extension and no directory before it: `CHANGES` as a
@@ -857,7 +857,7 @@ in.
   which the search ranking lifts its penalty on documents. A request to
   change a page that holds none of them gets no pointer to a document it
   does not name. A
-  test is a file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a
+  test is a file under a `test`, `tests`, `__tests__`, `spec`, `specs`, `test-data`, `testdata` or `test_data` directory or with a test-style name, so source a
   framework keeps in a directory named `test` and design documents in a
   directory named `specs` count only for such a request or by name.
   **One pointer per place.** No pointer's range lies inside another's. A
