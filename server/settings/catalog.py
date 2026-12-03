@@ -2001,8 +2001,9 @@ class CodeSettings(BaseModel):
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
-    # Seconds one enrichment of a code result may take before it is left empty. code.grep
-    # holds it back from its `lead` budget (1 s), so a value near that serves no `lead` block.
+    # Seconds one enrichment of a code result may take before it is left empty. A code.grep
+    # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
+    # serves such a call no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.

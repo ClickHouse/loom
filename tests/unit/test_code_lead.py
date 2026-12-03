@@ -266,7 +266,7 @@ class _Ops:
 
 def _run_leads(monkeypatch, ops: _Ops, *, wall: float = 5.0, **kw: Any) -> tuple[Any, list[str]]:
     monkeypatch.setattr(lead, "_ops", ops)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: wall)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: wall)
 
     async def go() -> tuple[list[dict[str, Any]], list[str]]:
         degradations.begin()
@@ -352,7 +352,7 @@ def test_the_ops_stage_table_holds_each_leg_once_under_its_name(monkeypatch):
         return CodeCoverageClaimOutput(verdict="unknown")
 
     monkeypatch.setattr(lead, "_ops", _Ops(**{"code.coverage_claim": coverage}))
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 5.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 5.0)
 
     async def go() -> dict[str, int]:
         start_stage_wall()
@@ -467,7 +467,7 @@ def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
 
     monkeypatch.setattr(policy_gate, "gate", gate)
     monkeypatch.setattr(lead, "_ops", _Ops())
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 0.1)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 0.1)
 
     async def go() -> list[dict[str, Any]]:
         out = await lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
@@ -503,7 +503,7 @@ def test_a_deny_is_the_gates_answer_so_one_after_the_wall_is_never_left_unretrie
 
     monkeypatch.setattr(policy_gate, "gate", gate)
     monkeypatch.setattr(lead, "_ops", _Ops())
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 0.1)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 0.1)
     logged: list[dict[str, Any]] = []
 
     async def go() -> list[dict[str, Any]]:
@@ -554,7 +554,7 @@ def test_a_cancelled_block_retrieves_a_leg_that_raised(monkeypatch):
         }
     )
     monkeypatch.setattr(lead, "_ops", ops)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     lost: list[dict[str, Any]] = []
 
     async def go() -> None:
@@ -581,13 +581,13 @@ def test_a_caller_deadline_caps_the_wall(monkeypatch):
 
 
 def test_the_wall_is_the_lead_budget_less_the_time_spent_and_the_reserve(monkeypatch):
-    """code.grep reserves its lessons read's bound, which runs after its handler."""
+    """`RESERVE_S` unless the caller names its own, as code.grep does for its lessons read."""
     monkeypatch.setattr(lead.time, "monotonic", lambda: 100.2)
     monkeypatch.setattr(lead.request_work, "age_s", lambda: 0.0)
     monkeypatch.setattr(lead, "effective_budget_ms", lambda op, declared: declared)
-    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.4)
     assert lead.wall_s("code.symbol", 100.0) == pytest.approx(0.6 - 0.2 - 0.1)
-    assert lead.wall_s("code.grep", 100.0) == pytest.approx(1.0 - 0.2 - 0.4)
+    assert lead.wall_s("code.grep", 100.0) == pytest.approx(1.0 - 0.2 - 0.1)
+    assert lead.wall_s("code.grep", 100.0, reserve=0.4) == pytest.approx(1.0 - 0.2 - 0.4)
     assert lead.wall_s("code.symbol", 99.0) == 0.0
 
 
@@ -760,6 +760,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
         started,
         cap_s=math.inf,
         shape=lead.LEAD_SHAPE,
+        reserve=lead.RESERVE_S,
     ):
         seen.append(
             {
@@ -768,6 +769,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
                 "who": (agent, user_id),
                 "cap_s": cap_s,
                 "shape": shape,
+                "reserve": reserve,
             }
         )
         first = rows[0]
@@ -990,7 +992,7 @@ def test_a_block_whose_definition_min_fan_in_leaves_out_is_neither_waited_for_no
     served: the block, whose legs hang, is cancelled rather than run to its wall, and the
     call keeps the base price."""
     monkeypatch.setattr(lead, "_ops", _Ops(**_HANG))
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 2.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 2.0)
     leads = lead.definition_leads
     ended: list[str] = []
 
@@ -1017,7 +1019,9 @@ def test_a_lookup_whose_legs_did_not_run_is_priced_as_without_the_block(monkeypa
     the op does without the block: `ranked` by the change at hand, `uses_brief` only when
     the brief is served, the base budget for a brief `token_budget` withholds."""
     monkeypatch.setattr(lead, "_ops", _Ops())
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: lead.MIN_LEG_WALL_S - 0.01)
+    monkeypatch.setattr(
+        lead, "wall_s", lambda op, started, shape, reserve: lead.MIN_LEG_WALL_S - 0.01
+    )
     for fields, expected in (
         ({}, ""),
         ({"near_paths": ["src/Foo.cpp"]}, "ranked"),
@@ -1119,7 +1123,7 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
     wait for their own call's slots, and two calls at once both answer: `busy` means other
     calls hold the lane."""
     driver = real_client(_resolved_only)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     assert _unread_of_calls(1) == [""]
     assert driver.peak == lead.call_slots() == 4
     driver.peak = 0
@@ -1220,7 +1224,7 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
 
     driver = real_client(rows)
     driver.delay = 0.0
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     monkeypatch.setattr(settings, "code_coverage_control_symbol", _DEF["qualified_name"])
     monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
     refuse = {"at": 0, "count": 0}
@@ -1360,7 +1364,7 @@ def test_the_tested_leg_counts_the_tests_code_coverage_claim_counts(monkeypatch,
         return out
 
     driver.query = limited  # the statement's LIMIT, as ClickHouse applies it
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     (leg,) = _unread_of_calls(1, keep=True)
     claim = asyncio.run(
         handle_code_coverage_claim(
@@ -1427,7 +1431,7 @@ def test_through_code_symbol_the_history_leg_reads_a_restricted_tracker_only_as_
     from server.tracker.app import source as tracker_app_source
 
     real_client(lambda sql: _PRS if "FROM loom.code_pr_history" in sql else _resolved_only(sql))
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     _bind_restricted_tracker(monkeypatch)
     asked: list[tuple[str, str]] = []
 
@@ -1495,7 +1499,7 @@ def test_through_code_symbol_a_narrowed_token_gets_from_no_leg_what_its_op_refus
     from server.transport import gates
 
     driver = real_client(_resolved_only)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     handlers = lead._ops()
     sent: dict[str, Any] = {}
 
@@ -1606,7 +1610,9 @@ def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
 
 def test_code_grep_caps_the_lead_at_the_callers_deadline_less_the_reserve(monkeypatch):
     out, seen, _ = _grep(monkeypatch, deadline_ms=5000, neighbours=True)
-    assert 0 < seen[0]["cap_s"] <= 5.0 - lead.reserve_s("code.grep") < 5.0 - lead.RESERVE_S
+    reserve = settings.code_enrich_timeout_s
+    assert seen[0]["reserve"] == reserve > lead.RESERVE_S
+    assert 0 < seen[0]["cap_s"] <= 5.0 - reserve
 
 
 _GREP_DEF = {
@@ -1620,14 +1626,24 @@ _GREP_DEF = {
 
 
 def _grep_then_lessons(
-    monkeypatch, ops: _Ops, *, multiplier: float, lessons_s: float, after_legs_s: float = 0.0
+    monkeypatch,
+    ops: _Ops,
+    *,
+    multiplier: float,
+    lessons_s: float,
+    before_legs_s: float = 0.0,
+    after_legs_s: float = 0.0,
+    auth: Any = None,
+    **fields: Any,
 ) -> tuple[Any, str, float]:
-    """A default code.grep whose handler runs `_grep_lead` over the legs of `ops`, then
-    `after_legs_s` of other work, and whose lessons read answers one lesson after
-    `lessons_s`: (the answer, the shape it is priced by, its seconds). It runs on a manual
-    clock that moves only while every task waits, so the seconds are exact."""
+    """A code.grep with `fields`, as `auth`, whose handler runs `before_legs_s` of other
+    reads, `_grep_lead` over the legs of `ops`, then `after_legs_s` of other work, and whose
+    lessons read answers one lesson after `lessons_s`: (the answer, the shape it is priced
+    by, its seconds). It runs on a manual clock that moves only while every task waits, so
+    the seconds are exact."""
     import time
 
+    from server.auth.context import set_current_auth
     from server.code.app import grep, result_lessons
     from server.core import request_work
     from server.observability.budget_shape import current_budget_shape
@@ -1653,6 +1669,7 @@ def _grep_then_lessons(
     monkeypatch.setattr(result_lessons.path_lessons, "lessons_for_paths", lessons)
 
     async def handler(input: CodeGrepInput) -> CodeGrepOutput:
+        await asyncio.sleep(before_legs_s)
         block = await grep._grep_lead(
             "o", "n", input, {"definitions": [_GREP_DEF]}, clock(), None, 0, ""
         )
@@ -1662,9 +1679,11 @@ def _grep_then_lessons(
     wrapped = result_lessons.WithLessons(handler, lambda input, out: ["src/a.py"])
 
     async def go() -> tuple[Any, str, float]:
+        set_current_auth(auth)  # in the runner's context, so it ends with the run
         bag = request_work.begin()
         bag.began = bag.last_mark = clock()  # its field defaults read the real clock
-        out = await wrapped(CodeGrepInput(org="o", namespace="n", pattern="parseInput("))
+        query = CodeGrepInput(org="o", namespace="n", pattern="parseInput(", **fields)
+        out = await wrapped(query)
         return out, current_budget_shape(), clock() - bag.began
 
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
@@ -1674,7 +1693,9 @@ def _grep_then_lessons(
 def test_a_grep_wall_under_the_floor_keeps_the_base_price_and_the_lessons_bound(monkeypatch):
     """Priced by `lead` (200 ms here), the lessons read would have what is left of 200 ms and
     its 0.3 s answer would be cut; at the base price it keeps `code_enrich_timeout_s`."""
-    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: lead.MIN_LEG_WALL_S - 0.01)
+    monkeypatch.setattr(
+        lead, "wall_s", lambda op, started, shape, reserve: lead.MIN_LEG_WALL_S - 0.01
+    )
     ops = _Ops()
     out, shape, took = _grep_then_lessons(monkeypatch, ops, multiplier=0.2, lessons_s=0.3)
     assert ops.queries == {} and out.lead == [] and shape == ""
@@ -1688,6 +1709,42 @@ def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(
     assert shape == lead.LEAD_SHAPE
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
     assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3 + 0.3)
+
+
+@pytest.mark.parametrize("caller", ["include_lessons: false", "a narrowed token"])
+def test_a_grep_that_reads_no_lessons_gives_its_legs_the_whole_wall(monkeypatch, caller):
+    """A grep whose lessons read will not run holds back `RESERVE_S`, not that read's
+    bound: after 0.1 s of other reads, a 0.5 s callers leg answers inside the 0.8 s wall of
+    the 1.0 s `lead` budget. A 0.5 s reserve would leave it 0.4 s."""
+    from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import request_read_narrowed
+
+    async def callers(query: Any) -> Any:
+        await asyncio.sleep(0.5)
+        return CodeCallersOutput(edges=[], seed_symbols=[])
+
+    fields: dict[str, Any] = {}
+    if caller == "include_lessons: false":
+        fields["include_lessons"] = False
+    else:
+        pinned = AuthInfo(
+            subject="alice@x",
+            org="o",
+            namespaces=("n",),
+            roles=("viewer",),
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id="u1",
+        )
+        assert request_read_narrowed(pinned)
+        fields["auth"] = pinned
+    ops = _Ops(**{**_HANG, "code.callers": callers})
+    out, shape, took = _grep_then_lessons(
+        monkeypatch, ops, multiplier=1.0, lessons_s=0.0, before_legs_s=0.1, **fields
+    )
+    assert shape == lead.LEAD_SHAPE and "unread" not in out.lead[0]["callers"]
+    assert {out.lead[0][leg]["unread"] for leg in ("tested", "changed_by")} == {"deadline"}
+    assert out.lessons == [] and took == pytest.approx(0.1 + 0.8)
 
 
 def test_a_default_grep_whose_legs_run_to_the_wall_finishes_inside_its_priced_budget(

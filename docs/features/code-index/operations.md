@@ -124,12 +124,12 @@ to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
 
 The answers share what the latency budget of the call's shape leaves after the
 time already spent, less a reserve for the rest of the answer, and at most what
-`deadline_ms` leaves. In `code.grep` the reserve is the lessons read's own bound
-(`LOOM_CODE_ENRICH_TIMEOUT_S`, 0.5 s): the answers leave it its whole bound; it
-still ends where the `lead` budget does. A value near that budget leaves the
-answers no time, and `code.grep` serves no block. The shape is `lead`, 600 ms for
-`code.symbol` and 1000 ms for `code.grep`; a `code.symbol` lookup ranked by
-`near_paths` or `pr_number` keeps its `ranked` budget (3000 ms) and one that
+`deadline_ms` leaves. In a `code.grep` that reads lessons the reserve is the
+lessons read's own bound (`LOOM_CODE_ENRICH_TIMEOUT_S`, 0.5 s): the answers leave
+it its whole bound; it still ends where the `lead` budget does. A value near that
+budget leaves the answers no time, and such a call serves no block. The shape is
+`lead`, 600 ms for `code.symbol` and 1000 ms for `code.grep`; a `code.symbol`
+lookup ranked by `near_paths` or `pr_number` keeps its `ranked` budget (3000 ms) and one that
 reads the uses brief its `uses_brief` budget (1500 ms). These budgets are not
 measured in production. Raise them with a multiplier in
 `LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A

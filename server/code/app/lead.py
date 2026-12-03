@@ -26,7 +26,7 @@ The block is best effort, and its share of the request's resources is bounded:
   after the time already spent, less a reserve for the rest of the answer (the `lead`
   shape, or for a code.symbol lookup ranked by the change at hand or with the uses brief,
   that shape, whose budget covers its legs). code.grep reserves its lessons read's own
-  bound. No leg starts on a wall under `MIN_LEG_WALL_S`. Each statement is
+  bound when that read runs. No leg starts on a wall under `MIN_LEG_WALL_S`. Each statement is
   bounded on the server and in the client by what is left of the wall and a margin, so a
   leg cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
   `unread: deadline`, one that raised `unread: failed`. The history leg's tracker reads
@@ -89,7 +89,7 @@ LEAD_ROWS = 3
 _CALLER_NODES = 50
 _TITLE_CHARS = 80
 # Left of the budget for the answer after the wall: the trims and serialization. code.grep
-# leaves `code_enrich_timeout_s` instead (`reserve_s`), the bound of its lessons read.
+# leaves `code_enrich_timeout_s` instead when its lessons read runs, that read's bound.
 # not a setting: part of the wall each `lead` budget is declared for; raise the budget
 RESERVE_S = 0.1
 # The least wall the legs start on: under it they would read `deadline` and still price
@@ -174,22 +174,18 @@ def named_first(rows: list[dict[str, Any]], patterns: list[str]) -> list[dict[st
     return sorted(rows, key=lambda r: not named(r))
 
 
-def reserve_s(op_name: str) -> float:
-    """What the wall leaves of `op_name`'s budget for the answer after it: code.grep's
-    lessons read runs after its handler, so the legs leave it its whole bound, as on a call
-    without them."""
-    return settings.code_enrich_timeout_s if op_name == "code.grep" else RESERVE_S
-
-
-def wall_s(op_name: str, started: float, shape: str = LEAD_SHAPE) -> float:
+def wall_s(
+    op_name: str, started: float, shape: str = LEAD_SHAPE, reserve: float = RESERVE_S
+) -> float:
     """Seconds the legs may run: the op's effective budget for `shape`, the one the call is
     priced by (runtime and per-consumer overrides and the deployment multiplier applied),
-    less the time the request has spent and `reserve_s`. `started` is the handler's
-    monotonic start, the clock when no transport bound the request."""
+    less the time the request has spent and `reserve`, what the answer after the legs needs.
+    `started` is the handler's monotonic start, the clock when no transport bound the
+    request."""
     declared = OP_SHAPE_BUDGETS_P99_MS[op_name][shape]
     budget_s = effective_budget_ms(op_name, declared) / 1000.0
     spent = max(request_work.age_s(), time.monotonic() - started)
-    return max(0.0, budget_s - spent - reserve_s(op_name))
+    return max(0.0, budget_s - spent - reserve)
 
 
 def callers_entry(out: Any) -> dict[str, Any]:
@@ -469,14 +465,16 @@ async def definition_leads(
     started: float,
     cap_s: float = math.inf,
     shape: str = LEAD_SHAPE,
+    reserve: float = RESERVE_S,
 ) -> list[dict[str, Any]]:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
     answer; [] when no leg starts, as on a wall under `MIN_LEG_WALL_S`, so the call keeps
-    its base price. The legs carry the op's `agent` and `user_id`; `cap_s` is a caller's
-    own deadline less `reserve_s`; `shape` is the budget shape the call is priced by.
-    Never raises but on cancellation, which cancels every leg."""
+    its base price. The legs carry the op's `agent` and `user_id`; `shape` is the budget
+    shape the call is priced by; `reserve` is what the answer after the legs needs, and
+    `cap_s` a caller's own deadline less it. Never raises but on cancellation, which
+    cancels every leg."""
     picked = lead_definition(rows)
-    wall = min(wall_s(op_name, started, shape), cap_s)
+    wall = min(wall_s(op_name, started, shape, reserve), cap_s)
     if picked is None or wall < MIN_LEG_WALL_S:
         return []
     base = {

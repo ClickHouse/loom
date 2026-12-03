@@ -98,6 +98,14 @@ def _bound_s(input: Any, started: float) -> float:
     return bound
 
 
+def lessons_read(input: Any) -> bool:
+    """Whether a call's lessons read runs when its answer names a file: asked for, on,
+    and for a token that may read every user's memories (the memory rows are not filtered
+    by user)."""
+    asked = bool(input.include_lessons and settings.code_result_lessons)
+    return asked and not request_scope.request_narrowed()
+
+
 async def lessons_for(
     input: Any,
     paths: Iterable[str],
@@ -111,10 +119,8 @@ async def lessons_for(
     past the call's deadline, or unable to read the scope. `started` is the call's
     monotonic start."""
     offered_paths = _result_paths(paths)
-    if not (input.include_lessons and settings.code_result_lessons and offered_paths):
+    if not (offered_paths and lessons_read(input)):
         return path_lessons.Lessons([])
-    if request_scope.request_narrowed():
-        return path_lessons.Lessons([])  # a token that may not read every user's memories
 
     async def scope() -> tuple[str, list[str], str, bool]:
         org, ns = common.resolve_code_identity(input.org, _searched_namespace(input))

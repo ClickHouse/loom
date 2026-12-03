@@ -734,8 +734,8 @@ async def _grep_lead(
 ) -> list[dict[str, Any]]:
     """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
     read once the page's other reads are done, within what the op's `lead` budget and the
-    caller's `deadline_ms` leave less the lessons read's bound, which runs after the
-    handler.
+    caller's `deadline_ms` leave less the lessons read's bound when that read runs after
+    the handler (`result_lessons.lessons_read`), else less `RESERVE_S`.
     A definition the pattern names leads before one that only holds a match. [] on a
     continuation page (`offset`), a related answer (`related_pattern`), a page without
     bodies, `lead: false`, or when no leg started."""
@@ -743,11 +743,13 @@ async def _grep_lead(
     if not (input.lead and definitions) or offset or related_pattern:
         return []
     from server.code.app import lead as code_lead
+    from server.code.app import result_lessons
     from server.observability.budget_shape import note_budget_shape
 
     patterns = [input.pattern] if isinstance(input.pattern, str) else input.pattern
     rows = code_lead.named_first(definitions, patterns)
-    reserve = code_lead.reserve_s("code.grep")
+    lessons = result_lessons.lessons_read(input)
+    reserve = settings.code_enrich_timeout_s if lessons else code_lead.RESERVE_S
     cap_s = budget.left_ms() / 1000.0 - reserve if budget is not None else math.inf
     with code_span("grep.lead", results=len(definitions)):
         lead = await code_lead.definition_leads(
@@ -759,6 +761,7 @@ async def _grep_lead(
             user_id=input.user_id,
             started=started,
             cap_s=cap_s,
+            reserve=reserve,
         )
     if lead:
         note_budget_shape(code_lead.LEAD_SHAPE)
