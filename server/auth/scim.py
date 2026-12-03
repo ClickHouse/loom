@@ -432,8 +432,8 @@ async def _repair_failed_connections(row: dict[str, Any], *, erase_owner: bool) 
     async def repair() -> None:
         async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
             subjects = sorted(set(row["subjects"]) | set(await _subjects(row["email"])))
-        # The stop and the owner erasure after it each have their own bound there, so an
-        # outer one here could spend the erasure's time on the stop.
+        # stop_subjects bounds the stop and the owner erasure in a window each; an outer
+        # bound here could spend the erasure's time on the stop.
         await stop_connections(subjects, revoke=False, erase_owner=erase_owner, respect_cutoff=True)
 
     try:

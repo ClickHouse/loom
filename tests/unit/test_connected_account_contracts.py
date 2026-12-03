@@ -477,3 +477,22 @@ async def test_owner_deletion_reads_no_worker_owner_without_the_postgres_authori
     monkeypatch.setattr(worker_accounts, "owners", unexpected)
     monkeypatch.setattr(accounts.pg, "enabled", lambda: False)
     await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+
+
+async def test_a_hanging_owner_erasure_ends_in_its_own_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    async def none(*args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    async def hanging(*args: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(accounts.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(accounts.store, "owned", none)
+    monkeypatch.setattr(accounts, "_erase_worker_owners", hanging)
+    async with asyncio.timeout(2):
+        with pytest.raises(TimeoutError):
+            await accounts.stop_subjects(["owner"], revoke=False, erase_owner=True)
