@@ -1,13 +1,15 @@
 :root {
   --loom-docs-gutter: clamp(1rem, 3.2vw, 4rem);
+  --loom-docs-header-height: 4rem;
   --loom-docs-navigation: clamp(14rem, 16vw, 17rem);
   --loom-docs-outline: clamp(13.5rem, 14vw, 16rem);
   --loom-docs-column-gutter: clamp(1.75rem, 3.2vw, 4rem);
   --loom-docs-top: clamp(1.5rem, 2vw, 2.5rem);
+  scroll-padding-block-start: calc(var(--loom-docs-header-height) + 0.75rem);
 }
 
 :root:not([data-theme="light"], [data-cui-theme="light"]) {
-  --blume-background: var(--click-global-color-background-default, #1f1f1c);
+  --blume-background: color-mix(in srgb, var(--click-global-color-background-default, #1f1f1c) 68%, black);
   --blume-foreground: var(--click-global-color-text-default, #ffffff);
   --blume-muted: var(--click-global-color-background-muted, #282828);
   --blume-muted-foreground: var(--click-global-color-text-muted, #b3b6bd);
@@ -19,6 +21,8 @@
   --blume-code-background: var(--click-global-color-background-muted, #282828);
   --blume-radius: 0.5rem;
   --blume-content-width: 100%;
+  --loom-docs-header-surface: color-mix(in srgb, var(--click-global-color-background-default, #1f1f1c) 79%, black);
+  color-scheme: dark;
 }
 
 :root:not([data-theme="light"], [data-cui-theme="light"]) .loom-logo-background,
@@ -32,7 +36,25 @@
 }
 
 [data-blume-header] {
-  border-block-end: 1px solid var(--blume-border);
+  block-size: var(--loom-docs-header-height);
+  background: var(--loom-docs-header-surface, var(--blume-background));
+  border-block-end: 1px solid var(--click-global-color-stroke-default, var(--blume-border));
+}
+
+@media (max-width: 58rem) {
+  [data-blume-header] > nav {
+    display: none;
+  }
+
+  [data-blume-nav-drawer] > nav.md\:hidden {
+    display: block;
+  }
+}
+
+:root:not([data-theme="light"], [data-cui-theme="light"])
+  [data-blume-header]
+  :is(.loom-logo-background, .loom-logo-cutout) {
+  fill: var(--loom-docs-header-surface, var(--blume-background));
 }
 
 [data-blume-header],
@@ -41,6 +63,11 @@
 }
 
 @media (min-width: 64rem) {
+  [data-blume-header] {
+    grid-template-columns: max-content minmax(0, 1fr) auto;
+    column-gap: clamp(0.75rem, 1.8vw, 2rem);
+  }
+
   [data-blume-doc-grid] {
     padding-inline: var(--loom-docs-gutter);
   }
@@ -50,6 +77,8 @@
   }
 
   [data-blume-nav-drawer] {
+    inset-block-start: var(--loom-docs-header-height);
+    block-size: calc(100dvh - var(--loom-docs-header-height));
     padding-block-start: var(--loom-docs-top);
     padding-inline: 0 1rem;
     border-inline-end: 1px solid var(--blume-border);
@@ -64,17 +93,36 @@
 
   [data-blume-toc] {
     --blume-rail-inset: 0px;
+    inset-block-start: var(--loom-docs-header-height);
+    block-size: calc(100dvh - var(--loom-docs-header-height));
     padding-block-start: var(--loom-docs-top);
     overscroll-behavior-block: contain;
   }
 }
 
-[data-blume-header] nav a {
-  min-block-size: 2.25rem;
-  border-radius: var(--blume-radius);
+[data-blume-header] > nav {
+  justify-self: start;
+  align-items: center;
+  gap: clamp(0.125rem, 0.55vw, 0.5rem);
 }
 
-[data-blume-header] nav a[aria-current="page"],
+[data-blume-header] > nav a {
+  min-block-size: 2.75rem;
+  padding-inline: clamp(0.375rem, 0.75vw, 0.75rem);
+  border-radius: var(--blume-radius);
+  font-size: clamp(0.875rem, 1.1vw, 0.975rem);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+[data-blume-header] > nav a[aria-current="page"] {
+  color: var(--blume-foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--blume-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.45rem;
+}
+
 [data-blume-nav-tree] a[aria-current]:not([aria-current="false"]) {
   background: color-mix(in srgb, var(--blume-accent) 8%, var(--blume-background));
   color: var(--blume-accent);
@@ -95,8 +143,9 @@
   border-inline-start: 1px solid var(--blume-border);
 }
 
-[data-blume-search-open] {
-  border: 1px solid var(--blume-border);
+[data-blume-header] :is([data-blume-nav-toggle], [data-blume-dropdown]:has([data-blume-locale-choice]) > summary) {
+  min-block-size: 2.75rem;
+  min-inline-size: 2.75rem;
   border-radius: var(--blume-radius);
 }
 
@@ -143,7 +192,6 @@
 
 .docs-fragment-anchors > a {
   display: block;
-  scroll-margin-block-start: 5rem;
 }
 
 .prose :where(h1) {
@@ -151,6 +199,89 @@
   font-weight: 600;
   letter-spacing: -0.045em;
   text-wrap: balance;
+}
+
+:root:has([data-docs-index]) .prose > h1 {
+  font-size: clamp(2.125rem, 4vw, 3.75rem);
+  font-weight: 660;
+  letter-spacing: -0.052em;
+  text-align: center;
+}
+
+:root:has([data-docs-index]) #blume-content {
+  inline-size: 100%;
+  max-inline-size: 72rem;
+  margin-inline: auto;
+  padding-block-start: clamp(3rem, 6vw, 5rem);
+}
+
+:root:has([data-docs-index]) #blume-content .prose {
+  max-inline-size: none;
+}
+
+:root:has([data-docs-index]) .prose > h1 + p {
+  max-inline-size: 58ch;
+  margin-inline: auto;
+  color: var(--blume-muted-foreground);
+  font-size: clamp(1rem, 1.8vw, 1.125rem);
+  text-align: center;
+}
+
+:root:has([data-docs-index]) :is([data-blume-toc], .docs-outline) {
+  display: none;
+}
+
+:root:not(:has([data-docs-index])) #blume-content .prose > h1 + p {
+  color: var(--blume-muted-foreground);
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+
+#blume-content .docs-landing-search {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.625rem;
+  inline-size: min(100%, 30rem);
+  min-block-size: 3rem;
+  margin-block-start: 1.75rem;
+  padding: 0.65rem 1rem;
+  border: 1px solid var(--blume-border);
+  border-radius: var(--click-button-radii-all, 0.25rem);
+  background: var(--blume-muted);
+  color: var(--blume-muted-foreground);
+  text-align: start;
+  cursor: pointer;
+}
+
+:root:has([data-docs-index]) #blume-content .docs-landing-search {
+  margin-inline: auto;
+}
+
+#blume-content .docs-landing-search:is(:hover, :focus-visible) {
+  border-color: var(--blume-accent);
+  color: var(--blume-foreground);
+}
+
+:root:has([data-docs-index])
+  .prose
+  > p:has(> a[href$="/getting-started/quickstart"] + a[href$="/playground/source-change"]) {
+  justify-content: center;
+  margin-block-end: clamp(2.5rem, 5vw, 4.5rem);
+}
+
+@media (min-width: 64rem) {
+  :root:has([data-docs-index]) [data-blume-doc-grid] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root:has([data-docs-index]) [data-blume-nav-drawer] {
+    display: none;
+  }
+
+  :root:has([data-docs-index]) #blume-content {
+    --loom-docs-card-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .prose :where(h2) {
@@ -227,7 +358,7 @@
   )
   + ul {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: var(--loom-docs-card-columns, repeat(2, minmax(0, 1fr)));
   gap: 0.75rem;
   padding: 0;
   list-style: none;
@@ -274,12 +405,6 @@
   }
 }
 
-@media (min-width: 92rem) {
-  .prose > :is(h2#start-here:has(~ h2#browse-the-docs), h2#browse-the-docs) + ul {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
 [data-blume-nav-tree] .truncate {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -304,30 +429,6 @@
 
 blume-mermaid .edgeLabel p {
   color: var(--blume-foreground) !important;
-}
-
-.prose:has(> :is(#start-here, #find-and-share-context, #plan-a-deployment)) > h1 + p {
-  color: var(--blume-muted-foreground);
-  font-size: clamp(1rem, 1.8vw, 1.125rem);
-}
-
-@media (min-width: 80rem) {
-  [data-blume-search-open] {
-    width: auto;
-    gap: 0.5rem;
-    padding-inline: 0.75rem;
-    font-size: 0.875rem;
-  }
-
-  [data-blume-header] [data-blume-search-open]::after {
-    position: static;
-    padding: 0;
-    background: none;
-    color: inherit;
-    font-size: inherit;
-    opacity: 1;
-    visibility: visible;
-  }
 }
 
 /* Keep procedural steps legible without borrowing the site's yellow accent. */
