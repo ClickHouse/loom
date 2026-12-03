@@ -274,10 +274,10 @@ def _get_call(h: Any, input: Any) -> str:
     """The `memory.get` call that reads `h`'s row, or "" for a shared row, which no call
     reads: its copy is in loom.shared, which no client read reaches by key, and memory.get
     of its key reads another row of the key (it reads loom.memory). The row then ends with
-    the mark alone (`memory_kinds.cut_mark`); it carries no tags, so only `bodies="unit"`
-    serves one short. memory.get reads the addressed namespace as the caller's agent, user
-    '-' and session '-' unless the call names others, and its first read is of that
-    identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
+    the mark alone (`memory_kinds.cut_mark`); it carries no tags, so only `bodies` "unit"
+    or "source" serves one short. memory.get reads the addressed namespace as the caller's
+    agent, user '-' and session '-' unless the call names others, and its first read is of
+    that identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
     which one key's other writers and sessions can hold. So the call names the row's
     namespace, its agent, and its user and session where they are not '-'. The namespace
     is named even when it is the addressed one: the client that follows the call (an MCP
@@ -318,7 +318,7 @@ def _call_value(value: str) -> str:
 async def _expand_unit_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int, int]:
-    """bodies="unit": replace each hit's clip with
+    """bodies="unit", and "source" before its passages: replace each hit's clip with
     the STORED VALUE, in rank order, until `body_budget_tokens` (len/4) is
     spent; hits past the budget keep the clip, get body_truncated=True and a
     `next` naming the memory.get that reads that row (`_get_call`; none for a shared

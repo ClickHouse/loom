@@ -857,6 +857,41 @@ def test_a_shared_row_left_out_for_the_body_budget_is_marked_with_no_call(
     assert block.endswith(" [cut here]") and "memory.get" not in block
 
 
+def test_under_source_a_row_over_the_body_budget_is_served_short_as_under_unit(
+    search_state, monkeypatch
+):
+    """`bodies="source"` reads the stored values as `unit` does before it serves the linked
+    passages, so a row over the budget is served short the same way: its `next` names the
+    memory.get that reads its row, its reader paragraph ends with that call, and a shared
+    row, which no call reads, has an empty `next` and the mark alone."""
+    import server.memory.store as repo
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    own = _svc("release/checklist", 0.61, text="The release checklist. " + "step " * 300)
+    shared = _svc("release/shared", 0.60, text="The checklist the team shares. " + "step " * 300)
+    search_state.hits_by_ns["ns"] = [
+        replace(own, identity=("release-bot", "-", "s1")),
+        replace(shared, identity=(SHARED_AGENT, "-", "-")),
+    ]
+    out = _search(top_k=2, bodies="source", body_budget_tokens=200, render="reader")
+    rows = {r.memory_key: r.model_dump() for r in out.results}
+    mine, theirs = rows["release/checklist"], rows["release/shared"]
+    assert mine["body_truncated"] is True and mine["next"] == (
+        'memory.get(namespace="ns", memory_key="release/checklist", agent="release-bot", '
+        'session_id="s1")'
+    )
+    assert theirs["body_truncated"] is True and theirs["next"] == ""
+    paragraphs = out.reader_block.split("\n\n")
+    assert (
+        sum(p.endswith(f" [cut here: {mine['next']} reads the whole record]") for p in paragraphs)
+        == 1
+    )
+    assert sum(p.endswith(" [cut here]") for p in paragraphs) == 1
+
+
 # Rows whose call the text around it would break: context.pack cites a row with a source
 # resource `memory:<ns>/<key>#<resource>`, `escape_data` writes `<` and `>` as entities, and
 # `one_item` breaks a line at U+2028.

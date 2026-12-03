@@ -514,8 +514,8 @@ that serves it, and give it a `viewer` token in any case. On it:
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for the
-  missing `agent` until the call names the writer: a search hit's `agent`, `user_id` and
-  `session_id`. The listing offers those arguments on every memory read, and `agent` on
+  missing `agent` until the call names the writer, with its user and session, as a search
+  hit's `next` names them. The listing offers those arguments on every memory read, and `agent` on
   `mentor.brief`. `memory.get` falls back to the row under any agent.
 - **Reads do not record usage.** `memory.search` runs with `auto_touch: false` and
   `memory.ask` with `reinforce: false`, whatever the call sends, so an investigation does

@@ -155,29 +155,29 @@ from the tags the search legs already read with each hit:
   memory section) reads its rows in `memory.ask`'s evidence order, rank order or by date
   for a question about time. A `tags` filter serves only the named kinds instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
-  request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
-  `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
-  `next`. The call names the row's `namespace`, `memory_key` and `agent`, and its `user_id`
-  and `session_id` where they are not `-`, so it reads that row: one key holds a row per
-  writer and session, and a client that follows the call fills a missing namespace with its
-  own default. A shared row carries no tags, so only `bodies="unit"` serves one short, and
-  then no call reads the rest: its copy is in `loom.shared`, which no op reads by key, and
-  `memory.get` of its key reads another row. Its `next` is empty. Each value in a call is a
-  JSON string, with `<`, `>`, U+0085, U+2028 and U+2029 written as `\uXXXX`, so the text
-  around the call (a block that escapes `<`, a line that ends at a line separator) leaves
-  it whole. Every MCP toolset and profile lists `agent`, `user_id` and `session_id` on
-  `loom_memory_get`, each with its description, so a model passes what the call names.
-  Every other row keeps `bodies`, a decision or constraint is served as stored, and `unit`
-  and `source` serve whole values as asked. The stored row is not changed.
-  `loom_search` and `context.pack` (the coding plugins' per-prompt recall) turn it on;
-  `memory.search` and `memory.ask` leave it off, so a reader that answers from whole bodies
-  keeps them.
-- A row served short, a summary served by its head or a `bodies="unit"` value over the
-  body budget, ends with `[cut here: <its next> reads the whole record]` in its paragraph
-  of `reader_block` (`render="reader"`), its excerpt cut so the two fit the block's
-  2,000 characters a row, and in its `loom_search` line. For a governed definition over the
-  budget, `next` is the same `memory.search` with a larger `body_budget_tokens`. A shared
-  row, which no call reads, ends with `[cut here]` alone.
+  request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters when
+  it is longer, under `bodies` `full` and `excerpt`, with `body_truncated: true` and its
+  `memory.get` in `next`. The call names the row's `namespace`, `memory_key` and `agent`,
+  and its `user_id` and `session_id` where they are not `-`, so it reads that row: one key
+  holds a row per writer and session, and a client that follows the call fills a missing
+  namespace with its own default. A shared row carries no tags, so only `bodies` `unit` or
+  `source` serves one short, and then no call reads the rest: its copy is in `loom.shared`,
+  which no op reads by key, and `memory.get` of its key reads another row. Its `next` is
+  empty. Each value in a call is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029
+  written as `\uXXXX`, so the text around the call (a block that escapes `<`, a line that
+  ends at a line separator) leaves it whole. Every MCP toolset and profile lists `agent`,
+  `user_id` and `session_id` on `loom_memory_get`, each with its description, so a model
+  passes what the call names. Every other row keeps `bodies`, a decision or constraint is
+  served as stored, and `unit` and `source` serve whole values as asked. The stored row is
+  not changed. `loom_search` and `context.pack` (the coding plugins' per-prompt recall)
+  turn it on; `memory.search` and `memory.ask` leave it off, so a reader that answers from
+  whole bodies keeps them.
+- A row served short, a summary served by its head or a `bodies` `unit` or `source` value
+  over the body budget, ends with `[cut here: <its next> reads the whole record]` in its
+  paragraph of `reader_block` (`render="reader"`), its excerpt cut so the two fit the
+  block's 2,000 characters a row, and in its `loom_search` line. For a governed definition
+  over the budget, `next` is the same `memory.search` with a larger `body_budget_tokens`. A
+  shared row, which no call reads, ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance
 

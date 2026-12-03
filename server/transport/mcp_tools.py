@@ -342,11 +342,14 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
 # The identity arguments `_with_identity` lists again, each with its description. The
 # listing hides them elsewhere, since the caller's own identity fills in. The assistant
 # writes nothing and reads other writers' rows, so its memory and mentor reads list them;
-# every toolset lists them on `memory.get`, the call a search hit's `next` names.
+# every toolset lists them on `memory.get`, the call a search hit's `next` names. Each
+# names only what `next` carries: a lean result drops a hit's `session_id`, a hit's
+# `user_id` is empty unless the pool's point read fills it, and a shared hit's `agent` is
+# `_shared`, which memory.get does not read.
 _IDENTITY_ARG_DESCRIPTIONS: dict[str, str] = {
-    "agent": "The agent the read is about: a search hit's `agent`, the writer its `next` names.",
+    "agent": "The agent the read is about, as a search hit's `next` names it.",
     "user_id": "The row's user, as a search hit's `next` names it.",
-    "session_id": "The row's session, as a search hit's `next` names it, or its `session_id`.",
+    "session_id": "The row's session, as a search hit's `next` names it.",
 }
 
 

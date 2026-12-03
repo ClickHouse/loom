@@ -6,8 +6,8 @@ A writer files what a row is (`kind:false_positive`, `kind:maintainer_preference
 retrieves it, so two rows of one type differ by kind only there. A search reads the tags
 its legs selected with each hit (`_row_tags`); a hit no leg read tags for has no kind.
 
-A row served short (`body_truncated`: a summary served by its head, or a `bodies="unit"`
-body left out) ends a reader's text with `cut_mark` of the call in its `next`
+A row served short (`body_truncated`: a summary served by its head, or a `bodies` `unit`
+or `source` body left out) ends a reader's text with `cut_mark` of the call in its `next`
 (`rest_mark`, `marked`).
 """
 

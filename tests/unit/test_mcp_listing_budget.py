@@ -655,30 +655,32 @@ def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
 
 
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
-def test_memory_get_names_what_a_row_served_whole_carries(toolset: str):
-    """A row served whole has no `next`: its hit carries its writer's `agent`, which the lean
-    result keeps, and its `session_id`, which an assistant result keeps (it is not lean), so
-    those descriptions name the hit's fields as well as `next`."""
+def test_memory_get_takes_the_identity_from_next_alone(toolset: str):
+    """A hit's own fields do not read its row: the lean result drops its `session_id`, and a
+    shared hit's `agent` is `_shared`, which memory.get does not read. So each description
+    names only the call in the hit's `next`."""
     from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.search_types import SHARED_AGENT
     from server.transport.lean_results import lean_result
 
     hit = _MemorySearchHit(
-        memory_key="fp/ttl",
+        memory_key="release/checklist",
         memory_type="semantic",
-        content_excerpt="A TTL warning on a view is not a bug.",
+        content_excerpt="The release checklist.",
         distance=0.2,
         similarity=0.8,
         session_id="s1",
     )
-    hit._row_identity = ("pr-bot", "-", "s1")
-    whole = hit.model_dump()
-    assert whole["next"] == "" and whole["session_id"] == "s1"
-    served = lean_result({"results": [whole]}, {"query": "ttl warning"})["results"][0]
-    assert served["agent"] == "pr-bot" and "next" not in served
+    hit._row_identity = ("release-bot", "-", "s1")
+    served = lean_result({"results": [hit.model_dump()]}, {"query": "release checklist"})
+    assert "session_id" not in served["results"][0]
+    hit._row_identity = (SHARED_AGENT, "-", "-")
+    assert hit.model_dump()["agent"] == SHARED_AGENT
     tool = next(t for t in _listing(toolset, False) if t["name"] == "loom_memory_get")
     props = tool["inputSchema"]["properties"]
-    assert "a search hit's `agent`" in props["agent"]["description"]
-    assert "its `session_id`" in props["session_id"]["description"]
+    for arg in ("agent", "user_id", "session_id"):
+        text = props[arg]["description"]
+        assert text.endswith(", as a search hit's `next` names it.") and text.count("`") == 2, text
 
 
 def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():
