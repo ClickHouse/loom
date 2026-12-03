@@ -1219,7 +1219,7 @@ def test_a_chart_unreadable_at_a_tag_names_the_tag(
     [("v1.2.0-rc.1", "v1.2.0-rc.2"), ("v1.2.0-rc.2", "v1.2.0-rc.1")],
     ids=["soaked before the final", "pushed after the final"],
 )
-def test_a_candidate_below_the_finals_is_not_told_to_delete_itself(
+def test_a_candidate_below_the_finals_has_nothing_to_run(
     tmp_path: Path, first: str, second: str
 ) -> None:
     """rc.1 on another commit than rc.2 and the final: git cannot tell an older
@@ -1290,7 +1290,7 @@ def test_either_candidate_on_the_finals_commit_is_told_to_run_the_final(tmp_path
     assert prepare.check_tag("1.2.0", tmp_path) is None  # they leave the final's runs alone
 
 
-def test_a_soaked_candidate_run_again_after_its_final_is_not_told_to_delete_itself(
+def test_a_soaked_candidate_run_again_after_its_final_is_told_to_run_the_final(
     tmp_path: Path,
 ) -> None:
     git_repo.git(tmp_path, "init", "-q")

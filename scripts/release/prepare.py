@@ -286,7 +286,7 @@ def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
 
     Once `vX.Y.Z` is out, a candidate of it is refused three ways: on the
     final's commit (run the final), numbered below the highest-numbered
-    candidate on that commit (nothing to run, and its tag stays), or any other
+    candidate on that commit (nothing to run), or any other
     (a stray). A final `vX.Y.Z` is refused on another commit than its
     highest-numbered candidate. A `v*` tag is never moved or deleted, so a
     refused tag stays, and a fix ships as the next version."""
@@ -301,8 +301,7 @@ def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
             )
         on_final = candidates_at(final, final_sha, root)
         if on_final and _candidate_number(tag_version) < _candidate_number(on_final[0]):
-            # Most likely soaked before on_final[0]; git cannot tell when a tag
-            # was pushed, so its tag is kept.
+            # Most likely soaked before on_final[0].
             return (
                 f"v{tag_version} is numbered below {on_final[0]}, the highest-numbered candidate"
                 f" on v{final}'s commit: nothing to run"

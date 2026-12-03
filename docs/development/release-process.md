@@ -136,26 +136,25 @@ final's run reads it there.
    `vX.Y.Z` tag is never moved or deleted. A gating run (`scripts/gates/docker_smoke_gate.sh`) is a
    push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
    a dispatch; any other push run only warns on a scan finding.
-   - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push
-     the final tag once it passed. After a failed job other than the scan, use "Re-run failed jobs"
-     on that run: a re-run reads the same event and title, so the run still gates.
-   - With another title, or after a scan fix merged to the target, name the target's commit and
-     the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once a run
+   - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push the
+     final tag once it passed. After a failure in a step other than the two scans, use "Re-run
+     failed jobs" on that run: a re-run reads the same event and title, so the run still gates.
+   - With another title, or after a scan fix merged to the target, name the target's commit and the
+     time first, dispatch `docker-smoke.yml` on the target, and tag that commit once a run
      dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
-     listing without both filters can show an older dispatch. When no such run appears, the
-     target moved: name its new head and dispatch again. After a failed job other than the scan,
-     dispatch again. When that commit is past the release pull request, refresh
-     the [release notes](#release-notes) there first.
+     listing without both filters can show an older dispatch. When no such run appears after a
+     minute, the target moved: name its new head and dispatch again. After a failure in a step other than the two
+     scans, dispatch again. When that commit is past the release pull request, refresh the [release
+     notes](#release-notes) there first.
    - For a requested candidate soak, push `vX.Y.Z-rc.1` on the merge commit instead, without
      waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
      candidate fix is tagged on its merge commit the same way.
    - After the soak, publish the final on the highest candidate's commit once a dispatch on that
      candidate's tag passed, listed by the tag's commit as the code block does: the final's images
      are built again, uncached, so a CVE fixed during the soak can fail its scan. After a failed
-     scan, tag its fix as the next candidate, and the soak restarts; after another failed job,
-     dispatch again. When the highest
-     candidate's commit is past the release pull request, refresh the
-     [release notes](#release-notes) there first.
+     scan, tag its fix as the next candidate, and the soak restarts; after a failure in another
+     step, dispatch again. When the highest candidate's commit is past the release pull request,
+     refresh the [release notes](#release-notes) there first.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
@@ -187,7 +186,7 @@ from the same commit, uncached, so an OS package may be newer than in the soaked
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its tag
 stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
-dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's own run
+dispatch of the final or a "Re-run all jobs" on the final's run. "Re-run failed jobs" on the final's own run
 does not repeat that check; what such a re-run cannot publish ships as the next patch: a refused
 ClickHouse downgrade fails it again, a run older than 30 days cannot be re-run, and once a "Re-run
 all jobs" has run that check again no later re-run gets past it. The chart's `appVersion` names
@@ -230,8 +229,8 @@ in seconds, before any build, and names the fix for each one it finds missing:
 | The repository is public                                                                                                                                                                                          | `preflight`                                          |
 | `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access                                                                                                                                  | `preflight` (an upload session it opens and cancels) |
 | Both packages are public, since an install pulls without signing in                                                                                                                                               | `preflight` (an anonymous pull token)                |
-| A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                                                                               | the `pypi` job                                       |
-| An `npm` environment and an npm trusted publisher for `release.yml`                                                                                                                                               | the `npm` job                                        |
+| A `pypi` environment that deploys only from `v*` tags, and a PyPI trusted publisher for `release.yml`                                                                                                             | the `pypi` job                                       |
+| An `npm` environment that deploys only from `v*` tags, and an npm trusted publisher for `release.yml`                                                                                                             | the `npm` job                                        |
 | A `crates-io` environment with the same protection rules as `pypi` and `npm`, and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
 | An `mcp-registry` environment with the same protection rules as `pypi` and `npm`                                                                                                                                  | the `mcp-registry` job                               |
 | The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                                                                      | nothing                                              |
