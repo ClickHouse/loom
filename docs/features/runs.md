@@ -200,12 +200,14 @@ reach. It leaves:
   totals to zero;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
-- a label still in another server process's write buffer, which lands within a second. The
-  process that serves the retraction lands its own buffer first; when one of its labels
-  cannot land, or has not landed within what is left of the op's latency budget (never less
-  than `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` plus 0.1 seconds, what an insert
-  already sending takes to answer), the call answers `503 BACKEND_UNAVAILABLE` before it reads or
-  writes, and is safe to resend;
+- a label still in another server process's write buffer, which lands within a second, and
+  a label posted while the call runs, unless it lands before the call reads; a later call
+  cancels either. The process that serves the retraction lands its own buffer first, so it
+  covers every label of an op that answered there before the call arrived; when one of its
+  labels cannot land, or has not landed within what is left of the op's latency budget
+  (never less than `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` plus 0.1 seconds, what
+  an insert already sending takes to answer), the call answers `503 BACKEND_UNAVAILABLE`
+  before it reads or writes, and is safe to resend;
 - the labels posted with a token narrowed to one user, such as an end user's token: such a
   token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,
   and a token of the same principal that is not narrowed cancels them in either form. A
