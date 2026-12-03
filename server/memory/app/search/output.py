@@ -41,7 +41,7 @@ from server.memory.app.search.tiers import (
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
-from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
+from server.memory.domain.memory_kinds import kind_tags, marked, of_kind, serve_kinds_first
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -436,7 +436,8 @@ def _build_search_output(
     if getattr(input, "render", "") == "reader":
         from server.memory.app.ask.reader_render import reader_instructions, render_reader_block
 
-        _output.reader_block = render_reader_block(final_hits, input.query)
+        # a row served short ends with the call that reads the rest
+        _output.reader_block = render_reader_block([marked(h) for h in final_hits], input.query)
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output

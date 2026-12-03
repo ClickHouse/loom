@@ -421,6 +421,30 @@ def test_the_search_serves_a_summary_by_its_head(search_state):
     assert out.retrieval_work["summaries_short"] == 1
 
 
+def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_state):
+    """Two rows of one summary key, under two sessions: under `render="reader"` each
+    paragraph of the block ends with the call that reads its own row."""
+    from dataclasses import replace
+
+    search_state.hits_by_ns["ns"] = [
+        replace(
+            _svc("pr/7", sim, "kind:summary", text=f"PR#7 as told in {s}: " + "changes " * 120),
+            identity=("pr-bot", "-", s),
+            session_id=s,
+        )
+        for s, sim in (("s1", 0.60), ("s2", 0.58))
+    ]
+    out = _search(render="reader", bodies="full", short_summaries=True)
+    assert {r.session_id: r.next for r in out.results} == {
+        s: f'memory.get(memory_key="pr/7", agent="pr-bot", session_id="{s}")' for s in ("s1", "s2")
+    }
+    for r in out.results:
+        assert r.body_truncated is True
+        assert f"{r.content_excerpt} [cut here: {r.next} reads the whole record]" in (
+            out.reader_block
+        )
+
+
 # ---------------------------------------------------------------- loom_search and context.pack
 
 

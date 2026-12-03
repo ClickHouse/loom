@@ -157,7 +157,8 @@ from the tags the search legs already read with each hit:
   `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
   `next`. The call names the row's `agent`, its `namespace` where it is not the addressed
   one, and its `user_id` and `session_id` where they are not `-`, so it reads that row:
-  one key holds a row per writer and session. Every other row keeps
+  one key holds a row per writer and session. Under `render="reader"` the row's paragraph
+  of `reader_block` ends with `[cut here: <call> reads the whole record]`. Every other row keeps
   `bodies`, a decision or constraint is served as stored, and `unit` and `source` serve
   whole values as asked. The stored row is not changed. `loom_search` and `context.pack`
   (the coding plugins' per-prompt recall) turn it on; `memory.search` and `memory.ask`

@@ -33,6 +33,16 @@ def cut_mark(call: str) -> str:
     return f" [cut here: {call} reads the whole record]"
 
 
+def marked(hit: Any) -> Any:
+    """`hit` as a reader block reads it: a row served short (`body_truncated`, its call in
+    `next`) ends with `cut_mark`, on a copy; any other row as it is."""
+    call = getattr(hit, "next", None)
+    if not (getattr(hit, "body_truncated", False) and call):
+        return hit
+    excerpt = str(getattr(hit, "content_excerpt", "") or "")
+    return hit.model_copy(update={"content_excerpt": excerpt + cut_mark(call)})
+
+
 def kind_tags(kinds: Iterable[str]) -> frozenset[str]:
     """The `kind:<name>` tags of `kinds`, each named with or without its prefix."""
     names = (str(k).strip().removeprefix(KIND_TAG_PREFIX).strip() for k in kinds)
