@@ -50,9 +50,9 @@ from server.memory.store.rows import MemoryRow, build_memory_version_row, versio
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
-# Not a setting: a write of 16 rows holds about 13 of the 32 stripes each of its org,
-# namespace and user share with every other writer, about 55 fences; one of hundreds
-# would need nearly all of them at once and retry while any is busy.
+# A write of 16 rows holds about 13 of the 32 stripes each of its org, namespace and
+# user share with every other writer, about 55 fences; one of hundreds would need
+# nearly all of them at once and retry while any is busy.
 _ROWS_PER_WRITE = 16
 
 # Episodic rows are replay fodder for the extractor, not durable facts;
@@ -454,7 +454,7 @@ async def handle_observe_crystallize(
             )
             for some in itertools.batched(heads, _ROWS_PER_WRITE):
                 version_rows = [_ready_version(existing) for existing in some]
-                await memory_repo.insert_versions_over_heads(version_rows, list(some), ch=ch)
+                await memory_repo.insert_versions_over_heads(version_rows, some, ch=ch)
                 enqueued += len(version_rows)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)
