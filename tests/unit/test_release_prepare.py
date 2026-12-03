@@ -137,7 +137,7 @@ def test_a_bump_to_a_longer_version_keeps_every_later_pin_whole(tmp_path: Path) 
     chart = prepare.read(prepare.CHART)
     prepare.bump(target, prepare.planned_chart(target, current, chart, root), root)
     counts = []
-    for pin in (pin for pin in prepare.PINS if pin.every):
+    for pin in [p for p in prepare.PINS if p.every]:
         before = prepare._matches(pin, (ROOT / pin.path).read_text())
         after = prepare._matches(pin, (root / pin.path).read_text())
         assert len(after) == len(before), pin.path
