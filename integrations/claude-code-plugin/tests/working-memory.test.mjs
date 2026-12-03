@@ -75,6 +75,11 @@ test("firstUserPrompt skips the local-command caveat and the echo of a command r
   assert.equal(firstUserPrompt([caveat, echo, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([echo, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([caveat, echo, stdout, request]), "fix the failing search test");
+  const messageFirst = {
+    type: "user",
+    message: { role: "user", content: "<command-message>model</command-message>\n<command-name>/model</command-name>" },
+  };
+  assert.equal(firstUserPrompt([messageFirst, request]), "fix the failing search test");
   // Only client rows: no typed request, so no goal (the caller falls back to the journal).
   assert.equal(firstUserPrompt([caveat, echo, stdout]), "");
 });

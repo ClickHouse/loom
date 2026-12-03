@@ -41,7 +41,8 @@ export function blockKeyFor(project) {
  *  output. A command with arguments (`/<skill> <args>`) is a request. */
 function isLocalCommandEcho(text) {
   if (/^<local-command-(?:stdout|stderr|caveat)>/.test(text)) return true;
-  if (!text.startsWith("<command-name>")) return false;
+  // The echo starts with either tag, depending on the client version.
+  if (!/^<command-(?:name|message)>/.test(text)) return false;
   const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text);
   return !args || !args[1].trim();
 }
