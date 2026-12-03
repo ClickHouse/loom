@@ -683,9 +683,10 @@ An answer at a commit older than the head is `lower_bound`, with `head_links` in
 when the change has a source file (a change of test files only reads nothing of the head),
 and `by_hop_counts` counts the nodes kept. At such a commit the test map's read (200 rows)
 and the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`, 200 by default) each take one
-row past their cap. When that row comes back and `at_commit` leaves some of the rows within the
-cap out, the rows past the cap were never checked: `tests_capped` is true and `truncated`
-is in `causes`. `at_commit` set to the head answers as the gate does without it.
+row past their cap. When that row comes back and `at_commit` leaves some of the rows
+within the cap out, the rows past the cap were never checked: `tests_capped` is true and
+`truncated` is in `causes`. `at_commit` set to the head answers as the gate does without
+it.
 
 `code.tests_for` takes the same `at_commit`. It reads up to 500 of the head's matching
 tests (with `closest`, its candidates: 400, or `limit` when larger) and every CMake list

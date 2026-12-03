@@ -129,13 +129,7 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
 
 
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
-    """The commit `at` names, None for ''. The indexed head's full sha needs no mirror.
-    A 422 when the namespace has no indexed head or no mirror, the mirror places the
-    commit outside the head, reads `at` as a ref to a commit it does not abbreviate or
-    matches the abbreviation to several objects and no single commit, or it lacks the head
-    and this host fetches nothing into it; a 503 while an entry's mirror clones, retries a
-    clone or fetches the head, and when a git call fails, as an ancestry walk that fails on
-    two commits the mirror holds does."""
+    """The commit `at_commit` names, None for ''; the module docstring lists its 422s and 503s."""
     at = at.lower()
     if not at:
         return None

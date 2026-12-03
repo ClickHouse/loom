@@ -52,10 +52,9 @@ class CodeTestGateInput(_CodeIdentity):
     # does not contain; '' = the indexed head. A test it held that the head no longer links
     # (deleted, renamed, its call removed) is not listed, and a call added after it to a
     # test file it holds still links. `files` and `diff` are read as sent, the hunks against
-    # the head's definitions. A commit the mirror places outside the indexed head, an
-    # abbreviation that matches more than one object on the mirror and no single commit, or
-    # no mirror to read, is refused (422); an entry's mirror this host is still cloning or
-    # fetching into, or a git call that fails, answers 503.
+    # the head's definitions. A commit the mirror cannot place inside the indexed head is
+    # refused (422), and a mirror not ready yet answers 503 (the code index's operations
+    # page lists each case).
     at_commit: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
 
 
@@ -326,10 +325,8 @@ class CodeTestsForInput(_CodeIdentity):
     # PR: the head's tests less the files it does not hold; '' = the indexed head. A test it
     # held that the head no longer matches (deleted, renamed, the statement removed) is not
     # listed, and a statement added after it to a file it holds still matches. A commit the
-    # mirror places outside the indexed head, an abbreviation that matches more than one
-    # object on the mirror and no single commit, or no mirror to read, is refused (422); an
-    # entry's mirror this host is still cloning or fetching into, or a git call that fails,
-    # answers 503.
+    # mirror cannot place inside the indexed head is refused (422), and a mirror not ready
+    # yet answers 503 (the code index's operations page lists each case).
     at_commit: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
 
 
@@ -343,7 +340,8 @@ class CodeTestsForOutput(BaseModel):
     tests: list[dict[str, Any]] = Field(default_factory=list)
     # Matching tests before `limit` (with `closest`, the candidates read). With `at_commit`
     # older than the head, less the files the commit does not hold among the rows read: the
-    # first 500 matches (an upper bound when more match), or with `closest` every candidate.
+    # first 500 matches (an upper bound when more match), or with `closest` the candidates
+    # read (at most 400, or `limit` when larger).
     total: int = 0
     # True when `total` exceeds the rows returned, or with `closest` at an older commit
     # when more candidates share a facet than were read.
