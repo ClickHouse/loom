@@ -92,8 +92,6 @@ class KnowledgeReport(BaseModel):
     # The same version as a decimal string, exact for a JavaScript caller (a memory
     # version is above 2^53, which JSON.parse rounds). Set from `target_version`.
     target_version_text: str = ""
-    # True when the target changed or was deleted since the report was filed.
-    target_changed: bool = False
     reporter: str
     assignee: str = ""
     created_at: datetime
@@ -106,6 +104,8 @@ class KnowledgeReport(BaseModel):
 
 
 class KnowledgeReportDetail(KnowledgeReport):
+    # True when the target changed or was deleted since the report was filed.
+    target_changed: bool = False
     problem: str
     suggested_correction: str = ""
     run_id: str = ""
@@ -125,7 +125,7 @@ class KnowledgeReportsGetOutput(BaseModel):
 
 class KnowledgeReportsListInput(BaseModel):
     """The namespace's report queue for maintainers, newest change first. Rows carry no
-    problem text or correction: open one with knowledge.reports.get."""
+    problem text, correction or target state: open one with knowledge.reports.get."""
 
     org: str
     namespace: str

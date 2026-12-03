@@ -4,7 +4,7 @@ A reporter says a memory claim or a document is incorrect or outdated, or that k
 is missing. Maintainers (namespace admins) take a report, ask for evidence, resolve it
 with the revision that corrected the target, or dismiss it with a reason. A report never
 edits its target. The reporter is the person the token stands for (`token_person`),
-never a body field, so a user erasure finds their reports. Every read checks that the
+never a body field, so a user erasure finds their reports. Every get checks that the
 caller can read the target now; a report whose target the caller cannot read hides the
 words written about it. Rules live in `server.knowledge.domain.reports`, statements in
 `server.knowledge.store.reports` (docs/architecture/knowledge-reports.md).
@@ -200,7 +200,7 @@ def _is_reporter(row: dict[str, Any], person: str) -> bool:
     return not person or row["reporter"] == person
 
 
-def _summary(row: dict[str, Any], *, changed: bool = False) -> KnowledgeReport:
+def _summary(row: dict[str, Any]) -> KnowledgeReport:
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
@@ -209,7 +209,6 @@ def _summary(row: dict[str, Any], *, changed: bool = False) -> KnowledgeReport:
         target_kind=row["target_kind"],
         target_key=row["target_key"],
         target_version=int(row["target_version"]),
-        target_changed=changed,
         reporter=row["reporter"],
         assignee=row["assignee"],
         created_at=row["created_at"],
@@ -425,7 +424,8 @@ async def handle_knowledge_reports_get(
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read the target.
     detail = KnowledgeReportDetail(
-        **_summary(row, changed=_changed(row, target)).model_dump(),
+        **_summary(row).model_dump(),
+        target_changed=_changed(row, target),
         problem=row["problem"] if mine or readable else "",
         suggested_correction=row["suggested_correction"] if mine or readable else "",
         run_id=row["run_id"] if f"run:{row['run_id']}" in cited else "",

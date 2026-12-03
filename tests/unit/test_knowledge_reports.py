@@ -560,6 +560,8 @@ def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.Mon
         set(KnowledgeReport.model_fields) & {"problem", "suggested_correction", "reason"} == set()
     )
     assert "price" not in out.model_dump_json()
+    # A row reads no target, so it says nothing of whether the target changed.
+    assert "target_changed" not in out.reports[0].model_dump()
 
 
 def test_a_maintainer_takes_asks_and_resolves(

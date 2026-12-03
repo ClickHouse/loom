@@ -4441,11 +4441,11 @@ export interface KnowledgeReportDetail {
   target_key?: string;
   target_version?: number;
   target_version_text?: string;
-  target_changed?: boolean;
   reporter: string;
   assignee?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
+  target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
   run_id?: string;
@@ -4482,7 +4482,6 @@ export interface KnowledgeReport {
   target_key?: string;
   target_version?: number;
   target_version_text?: string;
-  target_changed?: boolean;
   reporter: string;
   assignee?: string;
   created_at: string; // date-time

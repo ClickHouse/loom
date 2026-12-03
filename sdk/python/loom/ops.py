@@ -12011,11 +12011,11 @@ class KnowledgeReportDetail(TypedDict, total=False):
     target_key: NotRequired[str]
     target_version: NotRequired[int]
     target_version_text: NotRequired[str]
-    target_changed: NotRequired[bool]
     reporter: Required[str]
     assignee: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
+    target_changed: NotRequired[bool]
     problem: Required[str]
     suggested_correction: NotRequired[str]
     run_id: NotRequired[str]
@@ -12067,7 +12067,6 @@ class KnowledgeReport(TypedDict, total=False):
     target_key: NotRequired[str]
     target_version: NotRequired[int]
     target_version_text: NotRequired[str]
-    target_changed: NotRequired[bool]
     reporter: Required[str]
     assignee: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
