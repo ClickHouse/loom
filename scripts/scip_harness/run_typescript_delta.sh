@@ -28,10 +28,9 @@
 #      one without gets an untracked tsconfig.scip.json that reads its JavaScript,
 #      and a package.json stub when it has none, so its symbols are named
 #      relative to it instead of to the filesystem root. Both are removed on exit.)
-# The checkout needs node_modules (`pnpm install --frozen-lockfile
-# --ignore-scripts` is enough), and `pnpm` on PATH for a pnpm workspace, `yarn`
-# for any other `workspaces` root, or `yarn-modern`
-# (scripts/install-code-toolchains.sh) for a modern-Yarn one.
+# The checkout needs node_modules (`pnpm install --frozen-lockfile --ignore-scripts` is
+# enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other `workspaces` root,
+# or `yarn-modern` (scripts/install-code-toolchains.sh) for a modern-Yarn one.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -196,7 +195,7 @@ JSONEOF
     export YARN_IGNORE_PATH=1
     if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
       modern_yarn=$(command -v yarn-modern) || {
-        echo ">> yarn-modern is missing; run sh scripts/install-code-toolchains.sh" >&2
+        echo ">> yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh and put its bin directory on PATH" >&2
         exit 1
       }
       mkdir -p "$WORK/modern-yarn"

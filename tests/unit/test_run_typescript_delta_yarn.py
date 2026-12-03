@@ -123,7 +123,10 @@ def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_
     repo, head, env = _workspace(tmp_path, MODERN, modern_yarn=False)
     result = _run(repo, "--full", head, env)
     assert result.returncode == 1
-    assert "yarn-modern is missing; run sh scripts/install-code-toolchains.sh" in result.stderr
+    assert (
+        "yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh"
+        in result.stderr
+    )
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
 
 
@@ -134,5 +137,5 @@ def test_a_delta_with_no_typescript_change_needs_no_modern_yarn(tmp_path: Path) 
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs")
     result = _run(repo, base, _git(repo, "rev-parse", "HEAD"), env)
     assert result.returncode == 0, result.stderr
-    assert "yarn-modern is missing" not in result.stderr
+    assert "yarn-modern is not on PATH" not in result.stderr
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
