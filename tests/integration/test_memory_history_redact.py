@@ -28,9 +28,13 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
 from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._publisher_wait import publisher_wait_s  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("history-redact")
+# A redaction soon after a write waits out that write's publishers under the Postgres
+# authority, past the SDK's 60 s default.
+_REDACT_TIMEOUT_S = 60.0 + publisher_wait_s()
 _SECRET = {"note": "the vault code is 4417"}
 
 # No flaky-rerun marker. CH Cloud's default async_insert can buffer rows for ~1s
@@ -140,7 +144,12 @@ async def test_redact_scrubs_historical_row(
     ns = f"redact-historical-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
     async with Agent(
-        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+        org=ORG,
+        namespace=ns,
+        agent="t",
+        base_url=control_plane_url,
+        api_key=tok,
+        timeout_s=_REDACT_TIMEOUT_S,
     ) as a:
         r1 = await a.memory.set("k", {"v": 1, "secret": "leak"}, memory_type="semantic")
         await a.memory.set("k", {"v": 2}, memory_type="semantic")
@@ -203,7 +212,12 @@ async def test_a_restore_after_delete_and_redact_brings_back_no_redacted_text(
     ns = f"redact-deleted-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
     async with Agent(
-        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+        org=ORG,
+        namespace=ns,
+        agent="t",
+        base_url=control_plane_url,
+        api_key=tok,
+        timeout_s=_REDACT_TIMEOUT_S,
     ) as a:
         written = await a.memory.set("k", {"secret": "leak"}, memory_type="semantic")
         # A copy writer before the delete (a touch, as an entity pass or a lock would)
@@ -251,7 +265,12 @@ async def _promote_then_redact(
     ns = f"redact-shared-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
     async with Agent(
-        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+        org=ORG,
+        namespace=ns,
+        agent="t",
+        base_url=control_plane_url,
+        api_key=tok,
+        timeout_s=_REDACT_TIMEOUT_S,
     ) as a:
         versions_written = 3 if reverted else 2
 

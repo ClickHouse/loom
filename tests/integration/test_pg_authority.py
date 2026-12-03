@@ -193,8 +193,10 @@ def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
     async def _call(op: str, body: dict[str, Any], **headers: str) -> httpx.Response:
         # Erasure waits out publishers before waiting for ClickHouse mutations; a
         # redaction waits them out before it scrubs ClickHouse.
-        read_s = 120 + (publisher_wait_s() if op == "memory.redact" else 0)
-        timeout = httpx.Timeout(120, read=600 if op == "erasure.request" else read_s)
+        read_s = {"erasure.request": 600.0, "memory.redact": 120 + publisher_wait_s()}.get(
+            op, 120.0
+        )
+        timeout = httpx.Timeout(120, read=read_s)
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=timeout) as c:
             return await c.post(
                 f"/v1/{op}",
