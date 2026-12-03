@@ -128,6 +128,27 @@ def test_only_repos_reads_the_default_code_namespace_setting() -> None:
     assert _reads_code_namespace_setting(probe)
 
 
+def _reads_raw_configuration(tree: ast.Module) -> bool:
+    """The settings that locate the operator's repositories and the scalar entry's mirror,
+    branch and repository, read raw: one of those names or `_scalar_repo`, an attribute
+    read of `code_repo` (which also names local variables), or a getattr of any of them
+    by a literal name."""
+    raw = {"code_repos_json", "code_git_dir", "code_git_branch", "code_git_remote", "_scalar_repo"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and n.attr == "code_repo":
+            return True
+        if (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "getattr"
+            and len(n.args) >= 2
+            and isinstance(n.args[1], ast.Constant)
+            and n.args[1].value in raw | {"code_repo"}
+        ):
+            return True
+    return bool(raw & _names(tree))
+
+
 def test_no_module_reads_the_snapshot_or_the_raw_configuration_around_the_accessors() -> None:
     bypass = {
         path: sorted(INTERNALS & _names(tree))
@@ -135,14 +156,21 @@ def test_no_module_reads_the_snapshot_or_the_raw_configuration_around_the_access
         if path != "code/domain/index/repos.py" and INTERNALS & _names(tree)
     }
     assert bypass == {}
-    # The operator's repositories and the scalar clone, read raw, skip nothing.
     raw = {
         path
         for path, tree in _modules()
-        if {"code_repos_json", "code_git_dir", "_scalar_repo"} & _names(tree)
+        if _reads_raw_configuration(tree)
         and not path.startswith(("settings/", "code/domain/index/repos.py"))
     }
     assert raw == set()
+    for read in (
+        "settings.code_git_branch",
+        "settings.code_repo",
+        "getattr(settings, 'code_git_remote')",
+        "getattr(settings, 'code_repo', '')",
+    ):
+        assert _reads_raw_configuration(ast.parse(f"x = {read}\n")), read
+    assert not _reads_raw_configuration(ast.parse("code_repo = CodeRepo()\nf(code_repo)\n"))
 
 
 def test_the_accessors_refuse_until_the_registry_is_read(monkeypatch) -> None:

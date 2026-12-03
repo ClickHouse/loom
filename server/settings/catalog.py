@@ -3031,6 +3031,11 @@ class MemorySettings(BaseModel):
     recalibration_enabled: bool = True
     # Seconds between embedder calibration probes.
     recalibration_interval_seconds: int = 7 * 24 * 3600
+    # Calibrate a code namespace once it is embedded and has no calibration under the
+    # served embedder (a first embed, or an embedder change); one namespace a pass.
+    code_calibration_enabled: bool = False
+    # Seconds between code calibration passes.
+    code_calibration_interval_seconds: int = 3600
 
     # Seconds between the entity extractor's mirror divergence heal, a
     # FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day
@@ -4625,6 +4630,22 @@ class ObservabilitySettings(BaseModel):
     # reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of
     # agent_events.
     insights_agents_connected_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
+    # Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At
+    # least 180: the rollup's watermark trails by 70 to 130 s plus the refresh's run time.
+    capacity_rollup_max_lag_s: float = Field(default=300.0, ge=180.0, allow_inf_nan=False)
+    # Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown.
+    capacity_observation_timeout_s: float = Field(default=3.0, gt=0, allow_inf_nan=False)
+    # Rows a capacity count reads before it reports at_least; 1..1M, not a write quota.
+    capacity_scope_max_rows: int = Field(default=1_000_000, ge=1, le=1_000_000)
+    # Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h,
+    # capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S.
+    capacity_read_max_execution_s: float = Field(
+        default=2.0, ge=0.001, le=3600.0, allow_inf_nan=False
+    )
+    # Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte.
+    capacity_read_max_bytes: int = Field(default=67_108_864, ge=1)
+    # MiB of Postgres working memory for capacity statements; at least 1 MiB.
+    capacity_pg_work_mem_mib: int = Field(default=4, ge=1)
     # Most audit rows one verifier pass checks; past it the newest go unchecked and the
     # pass says so.
     audit_verify_max_rows_per_pass: Annotated[int, LIVE] = Field(default=500000, ge=1)

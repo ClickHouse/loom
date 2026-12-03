@@ -65,7 +65,7 @@ module ClickHouse
       CODE = "BACKEND_TIMEOUT"
     end
 
-    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, or a cell's tenancy read or placement failed; the router's lookup and operator API send the code when their directory fails.
+    # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer.
     class BackendUnavailable < Error
       CODE = "BACKEND_UNAVAILABLE"
     end

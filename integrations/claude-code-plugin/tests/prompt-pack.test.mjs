@@ -370,6 +370,9 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     "src/RetryTest.java",
     "src/gtest_retry.cpp",
     "src/retry-test.cpp",
+    "pkg/test-data/cases/retry_case.py",
+    "pkg/test_data/retry_case.py",
+    "internal/store/testdata/retry_golden.go",
   ];
   for (const path of tests) {
     assert.equal(speaks([unit("function", path)]), false, path);
