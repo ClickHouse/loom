@@ -396,21 +396,65 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     )
 
 
-async def known_documents(org: str, namespace: str, source_uris: list[str]) -> set[str]:
-    """The source URIs among `source_uris` whose documents the caller may know of: the
-    namespace's own, deleted ones included, as `knowledge.get` serves them to every reader,
-    and mirrored copies the caller's access list admits now, read once for all of them
-    (`source_documents.admitted_uris`). No text is read or served."""
+async def document_copy(
+    org: str, namespace: str, source_uri: str, copy: str | None = None
+) -> tuple[DocumentRow, str] | None:
+    """The document at `source_uri` as `knowledge.get` reads it, and the copy it was read
+    in: '' for the namespace's own, else a mirrored copy's `<mirror>/<source id>`. With
+    `copy`, that copy alone is read, so another document that later appears at the same
+    address never stands in for it. A mirrored copy's proof is retained, as by a get."""
+    from server.knowledge.app import source_access, source_documents
+
+    plan = await source_access.prepare(org, [namespace])
+    if not copy:
+        row = await _ordinary_get_row(
+            KnowledgeGetInput(org=org, namespace=namespace, source_uri=source_uri)
+        )
+        if row is not None:
+            return row, ""
+        if copy == "":
+            return None
+    if not plan.marked:
+        return None
+    pair = _copy_pair(source_uri, copy) if copy else None
+    checked = await source_documents.get(plan, namespace, source_uri, copy=pair)
+    if checked is None:
+        return None
+    source_publication.retain_document(plan, checked)
+    mirror, uri = checked.row.namespace, checked.row.source_uri
+    return checked.row, f"{mirror}/{uri.rpartition('#')[2]}"
+
+
+def _copy_pair(source_uri: str, copy: str) -> tuple[str, str]:
+    """A mirrored copy's (mirror, source URI) pair from the name `document_copy` gives it."""
+    mirror, _, source = copy.partition("/")
+    return mirror, f"{source_uri}#{source}"
+
+
+async def known_documents(
+    org: str, namespace: str, targets: list[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The (source URI, copy) pairs among `targets`, copies named as `document_copy` names
+    them, that the caller may know of: the namespace's own document, deleted ones included,
+    as `knowledge.get` serves them to every reader, and a mirrored copy the caller's access
+    list admits now, read once for all of them (`source_documents.admitted_copies`). No
+    text is read or served."""
     from server.knowledge.app import source_access, source_documents
     from server.knowledge.store import documents as documents_repo
 
-    uris = list(dict.fromkeys(source_uris))
+    wanted = list(dict.fromkeys(targets))
     plan = await source_access.prepare(org, [namespace])
-    rows = await documents_repo.get_many_by_uris(org, namespace, uris, include_superseded=True)
-    known = {row.source_uri for row in rows}
-    rest = [uri for uri in uris if uri not in known]
-    if plan.marked and rest:
-        known |= await source_documents.admitted_uris(plan, namespace, rest)
+    own = [uri for uri, copy in wanted if not copy]
+    rows = (
+        await documents_repo.get_many_by_uris(org, namespace, own, include_superseded=True)
+        if own
+        else []
+    )
+    known = {(row.source_uri, "") for row in rows}
+    pairs = {_copy_pair(uri, copy): (uri, copy) for uri, copy in wanted if copy}
+    if plan.marked and pairs:
+        admitted = await source_documents.admitted_copies(plan, namespace, list(pairs))
+        known |= {pairs[(i.candidate["namespace"], i.candidate["source_uri"])] for i in admitted}
     return known
 
 

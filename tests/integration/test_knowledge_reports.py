@@ -63,6 +63,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "target_key": "docs/pricing.md",
         "target_version": 3,
         "target_sha256": "a" * 64,
+        "target_copy": "acl-0123456789abcdef01234567/11111111-1111-4111-8111-111111111111",
         "problem": "The price changed.",
         "suggested_correction": "It is $20.",
         "run_id": "r1",

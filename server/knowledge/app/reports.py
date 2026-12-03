@@ -135,12 +135,14 @@ async def _maintainer(org: str, namespace: str) -> bool:
 
 
 class _Target(NamedTuple):
-    """A target as the caller can read it: its version or revision, its content hash and,
-    for a memory target, the identity tuple of the row it is in."""
+    """A target as the caller can read it: its version or revision, its content hash, for a
+    memory target the identity tuple of the row it is in, and for a document the copy it
+    was read in (`document_copy`)."""
 
     version: int
     sha256: str
     identity: tuple[str, str, str] | None = None
+    copy: str = ""
 
 
 async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | None:
@@ -148,7 +150,9 @@ async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | N
     target, None when the caller cannot read it or it is gone. A memory target is read
     under the report's identity tuple: `exact` reads only the row stored under it, the one
     the report is about; otherwise as `memory.get` reads it, which may find another agent's
-    or session's row of the same user, never another user's."""
+    or session's row of the same user, never another user's. A document target is read in
+    the report's copy alone, so another document at its address never stands in for it;
+    otherwise as `knowledge.get` reads it."""
     if not row["target_kind"]:
         return _Target(0, "")
     if row["target_kind"] == "memory":
@@ -172,15 +176,15 @@ async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | N
         return _Target(
             found.version, found.content_sha256, (found.agent, found.user_id, found.session_id)
         )
-    from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import handle_knowledge_get
+    from server.knowledge.app.document_reads import document_copy
 
-    doc = await handle_knowledge_get(
-        KnowledgeGetInput(org=row["org"], namespace=row["namespace"], source_uri=row["target_key"])
+    read = await document_copy(
+        row["org"], row["namespace"], row["target_key"], row["target_copy"] if exact else None
     )
-    if not doc.found:
+    if read is None:
         return None
-    return _Target(int(doc.revision or 0), hashlib.sha256((doc.content or "").encode()).hexdigest())
+    doc, copy = read
+    return _Target(doc.revision, hashlib.sha256(doc.content.encode()).hexdigest(), copy=copy)
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:
@@ -194,19 +198,21 @@ def _changed(row: dict[str, Any], now: _Target | None) -> bool:
     )
 
 
-async def _known_documents(org: str, namespace: str, rows: list[dict[str, Any]]) -> set[str]:
-    """The addresses of the documents `rows` are about that the caller may know of: a
-    mirrored document's address belongs to its readers alone."""
+async def _known_documents(
+    org: str, namespace: str, rows: list[dict[str, Any]]
+) -> set[tuple[str, str]]:
+    """The documents `rows` are about, as (address, copy) pairs, that the caller may know
+    of: a mirrored copy's address belongs to its readers alone."""
     from server.knowledge.app.document_reads import known_documents
 
-    uris = [r["target_key"] for r in rows if r["target_kind"] == "document"]
-    return await known_documents(org, namespace, uris) if uris else set()
+    targets = [(r["target_key"], r["target_copy"]) for r in rows if r["target_kind"] == "document"]
+    return await known_documents(org, namespace, targets) if targets else set()
 
 
-def _addressed(row: dict[str, Any], known: set[str]) -> bool:
+def _addressed(row: dict[str, Any], known: set[tuple[str, str]]) -> bool:
     """Whether the caller may read the report's target address: any memory key (the
-    namespace's readers read every one) or a document in `known`."""
-    return row["target_kind"] != "document" or row["target_key"] in known
+    namespace's readers read every one) or a document whose copy is in `known`."""
+    return row["target_kind"] != "document" or (row["target_key"], row["target_copy"]) in known
 
 
 def _is_reporter(row: dict[str, Any], person: str) -> bool:
@@ -237,7 +243,8 @@ def _report_id(row: dict[str, Any]) -> str:
     """The same reporter filing the same problem about the same target gets the same id, so
     a retry without an Idempotency-Key still files one report. A memory target is the row
     its key was read in, named by that row's identity tuple: two reads that find one row
-    file one report, and the same key in two users' rows is two targets."""
+    file one report, and the same key in two users' rows is two targets. A document target
+    is the copy its address was read in."""
     basis = [
         row["org"],
         row["namespace"],
@@ -249,6 +256,8 @@ def _report_id(row: dict[str, Any]) -> str:
     ]
     if row["target_kind"] == "memory":
         basis += [row["agent"], row["user_id"], row["session_id"]]
+    elif row["target_kind"] == "document":
+        basis.append(row["target_copy"])
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
@@ -336,6 +345,7 @@ def _first_version(
         "target_key": input.target_key,
         "target_version": int(input.target_version),  # the validator made it an int
         "target_sha256": input.target_sha256,
+        "target_copy": "",
         "problem": problem,
         "suggested_correction": input.suggested_correction.strip(),
         "run_id": input.run_id,
@@ -374,10 +384,12 @@ async def handle_knowledge_reports_submit(
     person = await _person(input.org)
     row = _first_version(input, person or input.agent, problem, evidence)
     # Read before the id: a memory key binds the report to the row memory.get finds it in,
-    # which may be another agent's or session's row of the same user.
+    # which may be another agent's or session's row of the same user, a document to its copy.
     target = await _target_now(row, exact=False)
-    if target is not None and target.identity is not None:
-        row["agent"], row["user_id"], row["session_id"] = target.identity
+    if target is not None:
+        row["target_copy"] = target.copy
+        if target.identity is not None:
+            row["agent"], row["user_id"], row["session_id"] = target.identity
     report_id = row["report_id"] = _report_id(row)
     # A repeat is answered before the checks that could have changed since the first filing.
     existing = await reports_store.latest(input.org, input.namespace, report_id)

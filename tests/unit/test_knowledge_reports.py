@@ -8,6 +8,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -39,6 +40,7 @@ from server.knowledge.app import document_reads, source_access, source_documents
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
+from server.knowledge.store import documents
 from server.knowledge.store import reports as reports_store
 from server.operations.base import Role, grant_rank
 
@@ -189,8 +191,10 @@ def _list(**kw: Any) -> list[Any]:
 def _known(monkeypatch: pytest.MonkeyPatch, known: set[str]) -> None:
     """The document addresses the caller may know of are those in `known`."""
 
-    async def known_documents(org: str, namespace: str, uris: list[str]) -> set[str]:
-        return {u for u in uris if u in known}
+    async def known_documents(
+        org: str, namespace: str, targets: list[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        return {t for t in targets if t[0] in known}
 
     monkeypatch.setattr(document_reads, "known_documents", known_documents)
 
@@ -592,6 +596,72 @@ def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
     assert _get(rid).report.target_key == uri
 
 
+MIRROR = "acl-" + "1" * 24
+SID_A, SID_B = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+
+
+class _Copies:
+    """The documents at an address as the document reads find them: the namespace's own
+    and mirrored copies, each admitted to the readers its access list names."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.reader = ""
+        self.ordinary: dict[str, documents.DocumentRow] = {}
+        self.mirrored: dict[tuple[str, str], tuple[documents.DocumentRow, set[str]]] = {}
+        self.plan = source_access.ReadPlan(ORG, marked=True)
+        self.plan._bindings = ((MIRROR, SID_A, NS), (MIRROR, SID_B, NS))
+        monkeypatch.setattr(self.plan, "check", self.check)
+        monkeypatch.setattr(self.plan, "current", lambda item: True)
+        monkeypatch.setattr(self.plan, "current_evidence", lambda item: True)
+        monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=self.plan))
+        monkeypatch.setattr(source_documents, "_discover", self.discover)
+        monkeypatch.setattr(source_documents.store, "contents", self.contents)
+        monkeypatch.setattr(documents, "get_one", self.get_one)
+        monkeypatch.setattr(documents, "get_many_by_uris", self.get_many)
+
+    def _row(self, namespace: str, uri: str, content: str, revision: int) -> Any:
+        return documents.DocumentRow(
+            org=ORG,
+            namespace=namespace,
+            source_uri=uri,
+            doc_id=uri,
+            content=content,
+            tags=[f"source-id:{uri.rpartition('#')[2]}"] if namespace == MIRROR else [],
+            version=10,
+            revision=revision,
+            ingested_at=datetime(2026, 1, revision, tzinfo=UTC),
+        )
+
+    def mirror(self, uri: str, sid: str, content: str, revision: int, readers: set[str]) -> None:
+        copy = f"{uri}#{sid}"
+        self.mirrored[(MIRROR, copy)] = (self._row(MIRROR, copy, content, revision), readers)
+
+    def own(self, uri: str, content: str, revision: int) -> None:
+        self.ordinary[uri] = self._row(NS, uri, content, revision)
+
+    async def discover(self, plan: Any, pairs: list[tuple[str, str]]) -> list[dict[str, str]]:
+        return [{"namespace": m, "source_uri": u} for m, u in pairs if (m, u) in self.mirrored]
+
+    async def check(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> Any:
+        out = []
+        for c in candidates:
+            row, readers = self.mirrored.get((c["namespace"], c["source_uri"]), (None, set()))
+            if row is not None and self.reader in readers:
+                doc = {**row.model_dump(), "namespace": row.namespace}
+                out.append(source_access.Admitted(namespace=NS, candidate=c, document=doc))
+        return out
+
+    async def contents(self, org: str, ns: str, uri: str, version: int, revision: int) -> Any:
+        row = self.mirrored.get((ns, uri), (None, set()))[0]
+        return row if row is not None and row.revision == revision else None
+
+    async def get_one(self, org: str, ns: str, uri: str, **_: Any) -> Any:
+        return self.ordinary.get(uri)
+
+    async def get_many(self, org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        return [self.ordinary[u] for u in uris if u in self.ordinary]
+
+
 def test_a_document_is_known_by_its_namespace_or_its_access_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -601,36 +671,41 @@ def test_a_document_is_known_by_its_namespace_or_its_access_list(
 
     async def documents(org: str, ns: str, uris: list[str], *, include_superseded: bool) -> Any:
         reads.append(include_superseded)
-        return [type("Row", (), {"source_uri": u})() for u in uris if u.startswith("kb://")]
+        return [type("Row", (), {"source_uri": u})() for u in uris]
 
     monkeypatch.setattr("server.knowledge.store.documents.get_many_by_uris", documents)
 
-    asked: list[list[str]] = []
+    asked: list[list[tuple[str, str]]] = []
 
-    async def mirrored(plan: Any, namespace: str, uris: list[str]) -> set[str]:
-        asked.append(uris)
-        return {"drive://mine"} & set(uris)
+    async def mirrored(plan: Any, namespace: str, pairs: list[tuple[str, str]]) -> Any:
+        asked.append(pairs)
+        return [
+            source_access.Admitted(NS, {"namespace": m, "source_uri": u}, {})
+            for m, u in pairs
+            if u.startswith("drive://mine")
+        ]
 
-    monkeypatch.setattr(source_documents, "admitted_uris", mirrored)
-    uris = ["kb://deleted", "drive://mine", "drive://theirs", "kb://deleted"]
-    # A namespace's own document, deleted ones included, is known to its every reader.
-    assert asyncio.run(document_reads.known_documents(ORG, NS, uris)) == {"kb://deleted"}
+    monkeypatch.setattr(source_documents, "admitted_copies", mirrored)
+    mine, theirs = (f"{MIRROR}/{SID_A}", f"{MIRROR}/{SID_B}")
+    targets = [("kb://deleted", ""), ("drive://mine", mine), ("drive://theirs", theirs)]
+    # The namespace's own document, deleted ones included, is known to its every reader.
+    assert asyncio.run(document_reads.known_documents(ORG, NS, targets)) == {("kb://deleted", "")}
     assert reads == [True] and asked == []
-    # A mirrored copy is known only where the caller's access list admits it, asked once
-    # for every address the namespace's documents leave.
+    # A mirrored copy is known only where the caller's access list admits that copy, asked
+    # once for every copy on the page.
     plan.marked = True
-    assert asyncio.run(document_reads.known_documents(ORG, NS, uris)) == {
-        "kb://deleted",
-        "drive://mine",
+    assert asyncio.run(document_reads.known_documents(ORG, NS, [*targets, targets[1]])) == {
+        ("kb://deleted", ""),
+        ("drive://mine", mine),
     }
-    assert asked == [["drive://mine", "drive://theirs"]]
+    assert asked == [[(MIRROR, f"drive://mine#{SID_A}"), (MIRROR, f"drive://theirs#{SID_B}")]]
 
 
-def test_a_mirrored_address_is_admitted_from_metadata_alone(
+def test_a_mirrored_copy_is_admitted_from_metadata_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan = source_access.ReadPlan(ORG)
-    plan._bindings = (("mirror-a", "src", NS), ("mirror-b", "src", "elsewhere"))
+    plan._bindings = ((MIRROR, SID_A, NS), ("acl-" + "2" * 24, SID_A, "elsewhere"))
     discovered: list[list[tuple[str, str]]] = []
 
     async def discover(plan: Any, pairs: list[tuple[str, str]]) -> list[dict[str, str]]:
@@ -638,7 +713,7 @@ def test_a_mirrored_address_is_admitted_from_metadata_alone(
         return [{"namespace": m, "source_uri": s} for m, s in pairs]
 
     monkeypatch.setattr(source_documents, "_discover", discover)
-    listed = {"drive://mine#src", "drive://stale#src"}
+    listed = {f"drive://mine#{SID_A}", f"drive://stale#{SID_A}"}
 
     async def check(candidates: list[dict[str, str]], *, chunks: bool = False) -> Any:
         return [
@@ -654,14 +729,53 @@ def test_a_mirrored_address_is_admitted_from_metadata_alone(
         raise AssertionError("an address check reads no document text")
 
     monkeypatch.setattr(source_documents.store, "contents", no_text)
-    uris = ["drive://mine", "drive://stale", "drive://theirs"]
-    # Admitted, with a current proof, and only through this namespace's mirrors: one read
-    # for the whole page, however many addresses it holds.
-    assert asyncio.run(source_documents.admitted_uris(plan, NS, uris)) == {"drive://mine"}
-    assert discovered == [[("mirror-a", f"{u}#src") for u in uris]]
+    pairs = [(MIRROR, f"drive://{name}#{SID_A}") for name in ("mine", "stale", "theirs")]
+    # Admitted, with a current proof, and only in this namespace's mirrors: one read for
+    # the whole page, however many copies it holds.
+    other = ("acl-" + "2" * 24, f"drive://mine#{SID_A}")
+    admitted = asyncio.run(source_documents.admitted_copies(plan, NS, [*pairs, other]))
+    assert [item.candidate["source_uri"] for item in admitted] == [f"drive://mine#{SID_A}"]
+    assert discovered == [pairs]
     # A failed check admits nothing, as every mirror leg fails closed.
     plan.failed = True
-    assert asyncio.run(source_documents.admitted_uris(plan, NS, uris)) == set()
+    assert asyncio.run(source_documents.admitted_copies(plan, NS, pairs)) == []
+
+
+def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    rid = _submit(target_kind="document", target_key=uri, problem="The $10 is wrong.").report_id
+    # Other documents appear at the same address, which maria reads: another mirrored copy,
+    # then the namespace's own document. Neither stands in for the copy alice reported.
+    for replace in (
+        lambda: copies.mirror(uri, SID_B, "x", 5, {"maria"}),
+        lambda: copies.own(uri, "y", 5),
+    ):
+        replace()
+        copies.reader = "maria"
+        _as(monkeypatch, "maria", Role.ADMIN)
+        hidden = _get(rid).report
+        assert not hidden.target_readable
+        assert (hidden.problem, hidden.target_key, hidden.target_version) == ("", "", 0)
+        assert [r.target_key for r in _list()] == [""] and _list(target_key=uri) == []
+        with pytest.raises(ValidationError, match="target is gone"):
+            _update(report_id=rid, action="resolve", resolution_revision="5")
+        # The reporter still reads the copy they reported, unchanged.
+        copies.reader = "alice"
+        _as(monkeypatch, "alice")
+        own = _get(rid).report
+        assert own.target_readable and not own.target_changed and own.problem != ""
+    # Once maria's access list admits alice's copy, she reads the report.
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
+    copies.reader = "maria"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    report = _get(rid).report
+    assert report.target_readable and report.problem != "" and report.target_key == uri
 
 
 def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

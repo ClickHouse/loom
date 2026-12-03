@@ -27,6 +27,7 @@ COLUMNS: tuple[str, ...] = (
     "target_key",
     "target_version",
     "target_sha256",
+    "target_copy",
     "problem",
     "suggested_correction",
     "run_id",

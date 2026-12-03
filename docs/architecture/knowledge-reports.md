@@ -63,13 +63,22 @@ the row the key was found in, and every later read of its target reads that row 
 another user's row answers 404, as the fallback never finds one. Any other report keeps
 the body's `agent`, `user_id` and `session_id`. Neither tuple is the reporter.
 
+`knowledge.get` answers an address with the namespace's own document, else the newest
+mirrored copy the caller may see, so the document at an address can change without any
+write to it. A document report keeps the copy it was read in, `target_copy`: empty for the
+namespace's own document, else the mirrored copy's `<mirror>/<source id>`
+(`document_copy` in `server/knowledge/app/document_reads.py`). Every later read of its
+target reads that copy alone, so a document that appears at the same address later is
+never taken for it.
+
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
-(whitespace folded), and for a memory target the found row's identity tuple. The same
-reporter filing the same problem about the same target gets the same report back, with or
-without an Idempotency-Key, and two agents whose reads find one row file one report. A
-repeat returns the report as it stands, resolved or dismissed included: a maintainer
-reopens it. A repeat after its memory target is gone finds the report only when the key was
-in the row of the body's own tuple, since no read then says which row it was.
+(whitespace folded), for a memory target the found row's identity tuple and for a document
+its copy. The same reporter filing the same problem about the same target gets the same
+report back, with or without an Idempotency-Key, and two agents whose reads find one row
+file one report. A repeat returns the report as it stands, resolved or dismissed included:
+a maintainer reopens it. A repeat after its memory target is gone finds the report only
+when the key was in the row of the body's own tuple, since no read then says which row it
+was.
 
 ## Reading reports
 
@@ -84,10 +93,11 @@ Evidence and related reports are served only while the caller reads what they po
 A mirrored document's address belongs to its readers ([document sources](document-sources.md)).
 An admin who may not know of a report's document sees no `target_key`, revision or
 resolution for it: `known_documents` (`server/knowledge/app/document_reads.py`) knows a
-document of the namespace, deleted ones included, and a mirrored copy the caller's
-access list admits now. A page's mirrored copies are checked together from their
-metadata, without reading their text, and a failed check admits none. The reporter wrote
-the address, so always reads it.
+report's copy when it is the namespace's own document, deleted ones included, or a
+mirrored copy the caller's access list admits now. Another document at the same address
+does not count. A page's mirrored copies are checked together from their metadata,
+without reading their text, and a failed check admits none. The reporter wrote the
+address, so always reads it.
 
 `knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
 kind, target, assignee or reporter. Its rows carry no one's words and read no target, so

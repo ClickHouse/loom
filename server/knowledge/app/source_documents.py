@@ -74,13 +74,18 @@ async def refresh(plan: ReadPlan, document: CheckedDocument) -> CheckedDocument 
     return None
 
 
-async def get(plan: ReadPlan, namespace: str, source_uri: str) -> CheckedDocument | None:
-    """Admit metadata before text, then retain only an unchanged, freshly admitted copy."""
+async def get(
+    plan: ReadPlan, namespace: str, source_uri: str, *, copy: tuple[str, str] | None = None
+) -> CheckedDocument | None:
+    """Admit metadata before text, then retain only an unchanged, freshly admitted copy.
+    `copy`, a (mirror, source URI) pair, reads that copy alone."""
     pairs = sorted(
         (mirror, source_uri + "#" + source)
         for (mirror, source), original in plan.discovery_sources.items()
         if original == namespace
     )
+    if copy is not None:
+        pairs = [pair for pair in pairs if pair == copy]
     set_query_tag("knowledge.mirror.document")
     with private_work(), sequential_reads():
         candidates = await _discover(plan, pairs)
@@ -122,29 +127,28 @@ async def get(plan: ReadPlan, namespace: str, source_uri: str) -> CheckedDocumen
     return None
 
 
-async def admitted_uris(plan: ReadPlan, namespace: str, source_uris: list[str]) -> set[str]:
-    """The URIs among `source_uris` with a mirrored copy the reader's access list admits
-    now, decided from metadata in bounded batches: no text is read. A failed read admits
-    none, as every mirror leg fails closed."""
-    by_pair = {
-        (mirror, uri + "#" + source): uri
-        for uri in source_uris
-        for (mirror, source), original in plan.discovery_sources.items()
-        if original == namespace
-    }
+async def admitted_copies(
+    plan: ReadPlan, namespace: str, copies: list[tuple[str, str]]
+) -> list[Admitted]:
+    """The copies among `copies`, (mirror, source URI) pairs of this namespace's mirrors,
+    that the reader's access list admits now, decided from metadata in bounded batches: no
+    text is read. A failed read admits none, as every mirror leg fails closed."""
+    pairs = sorted(
+        {
+            (mirror, uri)
+            for mirror, uri in copies
+            if plan.discovery_sources.get((mirror, uri.rpartition("#")[2])) == namespace
+        }
+    )
     set_query_tag("knowledge.mirror.document_admission")
     with private_work(), sequential_reads():
-        candidates = await _discover(plan, sorted(by_pair))
+        candidates = await _discover(plan, pairs)
         admitted: list[Admitted] = []
         for start in range(0, len(candidates), 64):
             admitted.extend(await plan.check(candidates[start : start + 64]))
     if plan.failed or plan.unread:
-        return set()
-    return {
-        by_pair[(item.candidate["namespace"], item.candidate["source_uri"])]
-        for item in admitted
-        if plan.current(item)
-    }
+        return []
+    return [item for item in admitted if plan.current(item)]
 
 
 async def _chunk_batch(plan: ReadPlan, batch: list[dict[str, Any]], model: str) -> list[Hydrated]:

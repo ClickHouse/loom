@@ -2274,6 +2274,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `target_key` String DEFAULT '',
     `target_version` UInt64 DEFAULT 0,
     `target_sha256` String DEFAULT '',
+    `target_copy` String DEFAULT '',
     `problem` String,
     `suggested_correction` String DEFAULT '',
     `run_id` String DEFAULT '',
