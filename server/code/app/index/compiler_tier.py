@@ -659,19 +659,30 @@ async def update_submodules(
     was first initialized with, so the URLs are synced from the checked-out .gitmodules:
     the top level's first, then, once it is at its pins, the nested ones' from their
     parents' new trees. A submodule three levels down that moved syncs a pass later."""
-    network: dict[str, Any] = {
-        "network": True,
-        "token": cfg.github_token,
-        "remote": cfg.git_remote,
-        "proxy_identity": cfg.git_proxy_identity,
-        "timeout_s": timeout_s,
-        "retries": retries,
-    }
-    local: dict[str, Any] = {"timeout_s": timeout_s, "retries": retries}
-    await git(checkout, "submodule", "sync", "--quiet", **local)
-    await git(checkout, "submodule", "update", "--init", "--quiet", **network)
-    await git(checkout, "submodule", "sync", "--recursive", "--quiet", **local)
-    await git(checkout, "submodule", "update", "--init", "--recursive", "--quiet", **network)
+    for recursive in ((), ("--recursive",)):
+        await git(
+            checkout,
+            "submodule",
+            "sync",
+            *recursive,
+            "--quiet",
+            timeout_s=timeout_s,
+            retries=retries,
+        )
+        await git(
+            checkout,
+            "submodule",
+            "update",
+            "--init",
+            *recursive,
+            "--quiet",
+            network=True,
+            token=cfg.github_token,
+            remote=cfg.git_remote,
+            proxy_identity=cfg.git_proxy_identity,
+            timeout_s=timeout_s,
+            retries=retries,
+        )
 
 
 async def git(
