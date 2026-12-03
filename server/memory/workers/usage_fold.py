@@ -30,7 +30,10 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     is weighted by LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT and subtracts; the
     floor at base means harm can cancel earned reinforcement but never
     pushes a row below its cosine rank.
-  - last_reinforced_at, last_recalled_at := greatest(existing, live max).
+  - last_reinforced_at := the later of the last recall and the newest credit
+    that still counts, or the memory's own write once a retraction leaves no
+    credit: an absolute value, so a retraction moves it back.
+  - last_recalled_at := greatest(existing, live max).
   - recall_count := greatest(existing, recall_total).
   - evidence_count := greatest(existing, 1 + evidence_total) — the +1 is
     the schema DEFAULT write-time credit.
@@ -393,9 +396,10 @@ def _targets(
                         else None
                     ),
                     # Both recall AND positive-outcome (evidence) feed the
-                    # search-side reinforcement signal; last_reinforced_at tracks
-                    # the most recent reinforcing activity of either kind, which
-                    # the rank's efficacy-decay term reads.
+                    # search-side reinforcement signal; last_reinforced_at is the
+                    # later of the last recall and the newest credit that still
+                    # counts (the memory's own write once a retraction leaves
+                    # none), which the rank's efficacy-decay term reads.
                     last_activity=max(last_recalled, bumped),
                 )
             )
