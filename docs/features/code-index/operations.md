@@ -720,21 +720,20 @@ statement removed after it) is not listed. So when nothing matches at an older c
 never wrote.
 
 The commit must be one the indexed head contains
-([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
-namespace's mirror; `at_commit` equal to the indexed head's full sha reads no mirror. A
-namespace with no indexed head, a commit the mirror places outside the indexed head, an
-abbreviation that matches more than one object on the mirror and no single commit, or
-hex that git reads as a branch or tag name whose commit's sha does not start with it, is
-refused with a validation error that names why: the last one asks for the full sha, which
-git always reads as the commit. An entry's mirror that is still cloning, retrying a
-failed clone or has not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE`
-with a retry hint when this host clones or fetches it (the entry names a remote this host
-may reach): the read starts that clone or fetch. Otherwise what the mirror lacks is
-refused. A git call that fails or times out answers 503 too. A namespace no entry indexes
-reads the scalar entry's mirror when it is in the scalar entry's org (`LOOM_CODE_ORG`),
-and is refused otherwise. Nothing fetches into its mirror for such a read, so a host that
-keeps no mirrors or holds none of it, or a mirror that does not hold the indexed head, is
-refused too. No refusal falls back to an answer at the head.
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the mirror
+of the namespace's repository entry; `at_commit` equal to the indexed head's full sha
+reads no mirror. A namespace no entry indexes is refused for any other commit with
+`no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
+entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror
+lacks or places outside the indexed head, an abbreviation that matches more than one
+object on the mirror and no single commit, or hex that git reads as a branch or tag name
+whose commit's sha does not start with it, is refused with a validation error that names
+why: the last one asks for the full sha, which git always reads as the commit. An
+entry's mirror that is still cloning, retrying a failed clone or has not fetched the
+indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when this host
+clones or fetches it (the entry names a remote this host may reach): the read starts
+that clone or fetch. Otherwise what the mirror lacks is refused. A git call that fails
+or times out answers 503 too. No refusal falls back to an answer at the head.
 
 ## History, PRs and releases
 
@@ -785,7 +784,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
 | `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                           |
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
-| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                                         |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                      |
 | `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
 
 `code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.

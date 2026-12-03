@@ -14,34 +14,32 @@ its hunks against the head's definitions: its test files are never left out, and
 source files are compared in the same batch, so a touched definition in one that differs
 at the head carries the flag too.
 
-The commit must be one the indexed head contains, on the namespace's mirror; the indexed
-head's full sha needs no mirror. A namespace no entry indexes reads the scalar entry's
-mirror (`LOOM_CODE_*`) when it is in the scalar entry's org. A namespace with no indexed
-head is refused before any mirror read, and one no entry indexes outside the scalar entry's
-org is refused as naming no repository. A commit the mirror places outside the head, an
-abbreviation that matches more than one object on it and no single commit, or hex git reads
-as a ref to a commit whose sha does not start with it, is refused with a validation error.
-An entry's mirror still cloning, retrying a failed clone or not yet holding the indexed
-head answers `BackendUnavailableError`, a retry, when this host clones or fetches it: the
-read starts that clone or fetch. A read whose mirror nothing fetches into for it (the
-scalar entry's, or an entry's whose remote this host may not reach) is refused (422) when
-it lacks the mirror or the indexed head. A git call that fails or times out is a retry. No
-refusal falls back to an answer at the head.
+The commit must be one the indexed head contains, on the mirror of the namespace's
+repository entry; the indexed head's full sha needs no mirror. A namespace with no indexed
+head is refused before any mirror read, and one no entry indexes is refused with
+`mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
+commit the mirror lacks or places outside the head, an abbreviation that matches more than
+one object on it and no single commit, or hex git reads as a ref to a commit whose sha does
+not start with it, is refused with a validation error. An entry's mirror still cloning,
+retrying a failed clone or not yet holding the indexed head answers
+`BackendUnavailableError`, a retry, when this host clones or fetches it: the read starts
+that clone or fetch. Otherwise (this host neither clones nor fetches it) what the mirror
+lacks is refused (422). A git call that fails or times out is a retry. No refusal falls
+back to an answer at the head.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.app.index import commit_coverage, gitrepo, mirrors
-from server.code.app.index.bootstrap import fetches_into, history_enabled
+from server.code.app.index.bootstrap import fetches_into
 from server.code.app.spans import code_span
 from server.code.app.symbol.test_links import Links
-from server.code.domain.index.repos import default_git_dir, repo_for_namespace
+from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
@@ -111,25 +109,6 @@ def _refused(op: str, why: str) -> ValidationError:
     return ValidationError(f"{op}: `at_commit` reads the namespace's git mirror: {why}")
 
 
-async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
-    """The mirror an `at_commit` read uses: the entry's, which `history_dir` clones when it
-    is missing and this host may, so those gaps are retried; else the scalar entry's mirror,
-    for a namespace of the scalar entry's org only, when this host holds it."""
-    if cfg is not None:
-        git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
-        if not git_dir:
-            raise _retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
-        return git_dir
-    if not history_enabled():
-        raise _refused(op, mirrors.NO_GIT_HISTORY)
-    git_dir = default_git_dir() if org == settings.code_org else ""
-    if not git_dir:
-        raise _refused(op, "the namespace names no repository")
-    if not await asyncio.to_thread(os.path.isdir, git_dir):
-        raise _refused(op, "this host holds no mirror of the scalar entry's repository")
-    return git_dir
-
-
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
     """The commit `at_commit` names, None for ''; the module docstring lists its 422s and 503s."""
     at = at.lower()
@@ -142,15 +121,19 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         if at == head.lower():
             return AtCommit(sha=head, head=head, git_dir="")
         cfg = repo_for_namespace(org, ns)
-        git_dir = await _mirror(cfg, org, head, op=op)
+        if cfg is None:
+            raise _refused(op, mirrors.NO_ENTRY_MIRROR)
+        # A gap `history_dir` closes on this host (a clone, a fetch of the head) is a retry.
+        git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
+        if not git_dir:
+            raise _retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
         try:
             named, ambiguous = await gitrepo.commit_ids(git_dir, (at, head))
         except gitrepo.GitError as e:
             raise _retry(op, "git did not answer") from e
         if head not in named:
             why = f"it does not hold the indexed head {head[:12]}"
-            fetched = cfg is not None and fetches_into(cfg)
-            raise _retry(op, f"{why} yet") if fetched else _refused(op, why)
+            raise _retry(op, f"{why} yet") if fetches_into(cfg) else _refused(op, why)
         if at in ambiguous:
             raise ValidationError(
                 f"{op}: at_commit {at} is ambiguous on the mirror; give more characters"
