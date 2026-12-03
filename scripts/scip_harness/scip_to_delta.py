@@ -387,6 +387,33 @@ def _ts_def_kind(symbol: str, occ, lines: list[str] | None) -> str:
     return ""
 
 
+def _ts_definition_unseen(symbol: str) -> bool:
+    """Is `symbol` a workspace term whose definition the converted index does not
+    hold? `_parse_ts_symbol` reads such a term as a const, and so as no edge; a term
+    the prepass saw keeps the kind it found."""
+    return _TS is not None and symbol not in _TS.def_kinds
+
+
+def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
+    """The edges a reference to an unseen term would be if the term is a function. They
+    go in the file's `held_edges`, apart from `edges`: the apply moves one into `edges`
+    when the stored compiler-tier row of the target is a function, and drops it otherwise."""
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for edge_kind, line, sym in held:
+        encl = enclosing(line)
+        target = _parse_symbol(sym)
+        if encl is None or target is None:
+            continue
+        tq, _tkind, tsig = target
+        if (tq, tsig) != encl:
+            key = (edge_kind, encl, tq, tsig, line)
+            if key not in seen:
+                seen.add(key)
+                out.append(_edge(edge_kind, encl, tq, tsig, line))
+    return out
+
+
 def _ts_prepass(data: bytes, scip_pb2, ctx: _TsContext, skips: _Skips) -> None:
     """Every definition's kind, index-wide, so a reference to a term in
     another document knows whether its target is a function (a `calls`
@@ -1190,6 +1217,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
     refs: list[tuple[int, str]] = []
     type_refs: list[tuple[int, str]] = []  # TypeScript only
+    held_refs: list[tuple[str, int, str]] = []  # TypeScript only: (edge kind, line, symbol)
     factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
@@ -1254,6 +1282,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # A TypeScript type reference from inside a
             # unit is a `uses_type` edge (the compiler resolved it)
             type_refs.append((line, occ.symbol))
+        elif is_ts and kind == "const" and _ts_definition_unseen(occ.symbol):
+            # A term this index holds no definition of (a member the pass did not
+            # index): whether it is a function is the store's to say
+            edge_kind = "uses_type" if _ts_typeof_ref(lines, occ.range) else "calls"
+            held_refs.append((edge_kind, line, occ.symbol))
 
     if factory_refs and not run.ctors_complete:
         # converted without the type's constructors, the call would have no edge and the
@@ -1294,6 +1327,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
                 edges.append(_edge(edge_kind, encl, tq, tsig, line))
+    held_edges = _held_edges(held_refs, _enclosing)
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
     # overload the factory forwards to is not in the index (the hash carries
@@ -1337,7 +1371,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
         if k not in seen:
             seen.add(k)
             uniq_edges.append(e)
-    return {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    if held_edges:
+        entry["held_edges"] = held_edges
+    return entry
 
 
 class DeltaStream:
@@ -1560,12 +1597,17 @@ def _strip_prefix(path: str, prefix: str) -> str:
 def _path_list(path: str | None) -> list[str]:
     """A `git_paths` list: NUL-separated names, each decoded as UTF-8 with `replace` —
     the policy `_document_path` keys a document by, so a deleted path names the row the
-    store holds even when its bytes are not UTF-8. A name may hold a newline, so the
-    list is split on NUL only, and nothing is stripped off its ends."""
+    store holds even when its bytes are not UTF-8. A name may hold a newline, so a list
+    that holds a NUL is split on NUL only and nothing is stripped off its ends; a list
+    with no NUL is a newline list (`git diff --name-only` without `-z`), which cannot
+    name such a file, and is split on its lines."""
     if not path:
         return []
     raw = Path(path).read_bytes()
-    return [name.decode("utf-8", "replace") for name in raw.split(b"\0") if name]
+    if b"\0" in raw:
+        return [name.decode("utf-8", "replace") for name in raw.split(b"\0") if name]
+    text = raw.decode("utf-8", "replace")
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def _summary(counts: dict) -> str:

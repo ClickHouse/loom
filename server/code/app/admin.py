@@ -48,13 +48,20 @@ async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutpu
     query/positive/hard-distractor triples over the indexed repo. Cosine
     distributions for code differ from prose — the namespace must not inherit
     prose-derived gates."""
+    require_code_intel()
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    return await calibrate_namespace(org, ns)
+
+
+async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
+    """Derive and persist one code namespace's calibration, for the handler (after its
+    auth and identity) and the `code_calibration` worker (under the namespace's own
+    customer). Raises `ValidationError` when the probe corpus is too small or the
+    embedder cannot be probed; the stored row stays."""
     from server.memory.app.embedder_calibration import (
         calibrate_embedder,
         persist_namespace_calibration,
     )
-
-    require_code_intel()
-    org, ns = resolve_code_identity(input.org, input.namespace)
 
     if not _PROBES_PATH.exists():
         raise ValidationError(f"probe corpus missing: {_PROBES_PATH}")

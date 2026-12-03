@@ -101,6 +101,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && sha256sum -c /tmp/node.txz.sha256 \
     && mkdir -p /usr/local/node && tar -C /usr/local/node --strip-components=1 -xJf /tmp/node.txz && rm /tmp/node.txz /tmp/node.txz.sha256
 ENV PATH=/usr/local/node/bin:$PATH
+# The npm the Node tarball bundles carries cross-spawn 7.0.6, which has a critical
+# fixed CVE the release scan refuses, so a pinned npm replaces it: this one bundles no
+# cross-spawn. The server still runs `npm ci` (the TypeScript tier). A new NPM_VERSION
+# needs the sha256 of its registry tarball too.
+ARG NPM_VERSION=11.21.3
+ARG NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
+RUN curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors --retry-delay 3 "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" -o /tmp/npm.tgz \
+    && printf '%s  /tmp/npm.tgz\n' "${NPM_SHA256}" | sha256sum -c - \
+    && npm install -g --no-fund --no-audit /tmp/npm.tgz && rm /tmp/npm.tgz \
+    && npm --version
 COPY scripts/install-code-toolchains.sh /tmp/install-code-toolchains.sh
 COPY scripts/code-toolchains /tmp/code-toolchains
 RUN LOOM_CODE_TOOLCHAIN_PREFIX=/usr/local/node sh /tmp/install-code-toolchains.sh \
