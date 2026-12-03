@@ -949,8 +949,9 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
     elsewhere.stderr,
   );
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
-  // A CLAUDE.md above the checkout that links to the client's own is a file above the checkout under any spelling
-  // of HOME: the line names it alone.
+  // The client knows its own file through a link too (Claude Code 2.1.335 on macOS): a CLAUDE.md above the
+  // checkout that links to it, and the file itself a link to one outside its folder (a dotfiles checkout), leave
+  // AGENTS.md read.
   fs.rmSync(claude);
   const linked = path.join(home, "CLAUDE.md");
   try {
@@ -958,14 +959,19 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   } catch {
     return; // Windows without the right to make a link to a file
   }
-  fs.writeFileSync(agents, RULES);
-  const above = setup(root, [], { LOOM_MODE: "code" }, home);
-  assert.equal(
-    above.stdout,
-    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
-      `while ${linked} holds text; the block is in ${agents}\n`,
-    above.stderr,
-  );
+  const expectRead = (label) => {
+    fs.writeFileSync(agents, RULES);
+    const run = setup(root, [], { LOOM_MODE: "code" }, home);
+    assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);
+    assert.equal(fs.existsSync(claude), false, label);
+  };
+  expectRead("a CLAUDE.md above the checkout that links to the client's own");
+  fs.rmSync(linked);
+  const dotfile = path.join(home, "dotfiles", "CLAUDE.md");
+  fs.mkdirSync(path.dirname(dotfile));
+  fs.renameSync(mine, dotfile);
+  fs.symlinkSync(dotfile, mine);
+  expectRead("the client's own CLAUDE.md a link to a dotfiles checkout");
 });
 
 test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by its letter case", () => {
@@ -1267,10 +1273,12 @@ test("a root CLAUDE.local.md that imports AGENTS.md through a symbolic link insi
   assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "current", client: "claude-code" });
   assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file: agents, action: "unchanged" });
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
-  // Another letter case reads the file only where the file system ignores letter case.
-  fs.writeFileSync(local, "Mine.\n@.claude/agents.md\n");
+  // Another letter case reads the file only where the file system ignores letter case, through the link too.
   const folds = fs.existsSync(path.join(root, ".claude", "agents.md"));
-  assert.equal(instructionStatus(root, "claude-code").state, folds ? "current" : "unread");
+  for (const line of ["@.claude/agents.md", "@CONFIG/AGENTS.md"]) {
+    fs.writeFileSync(local, `Mine.\n${line}\n`);
+    assert.equal(instructionStatus(root, "claude-code").state, folds ? "current" : "unread", line);
+  }
 });
 
 test("the repository's own import picks the block's file by its spelling, on every file system", () => {

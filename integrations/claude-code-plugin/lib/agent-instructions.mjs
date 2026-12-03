@@ -13,7 +13,7 @@
 // when the prompt hook brings one, that results need checking).
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { planeEnabled, pluginMode, promptPointersSetting, realPath } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
@@ -214,9 +214,11 @@ function imports(file, target, spelling) {
  *  (`~/.claude`, or the one CLAUDE_CONFIG_DIR names) is not one, also above
  *  the checkout: the client reads it in every checkout, and AGENTS.md
  *  beside it (Claude Code 2.1.333, whose listing of loaded files shows the
- *  rule). The client knows that file only as `clientFile` spells it: in
- *  another letter case or through a symbolic link, it is one above the
- *  checkout. From a file above the checkout it follows an import line under
+ *  rule). The client knows that file only as `clientFile` spells it: a file
+ *  above the checkout is that one where its path, or the path its links
+ *  resolve to, is that spelling (a dotfiles link counts, and so does another
+ *  file that links to it); under another letter case or through a linked
+ *  folder, it is one above the checkout. From a file above the checkout it follows an import line under
  *  another letter case the file system ignores, but none through a linked
  *  home folder, external imports approved or not. From the root's
  *  CLAUDE.local.md it follows an import of a path inside the checkout
@@ -234,7 +236,7 @@ function agentsUnreadFor(root, agents) {
     files.push(...names.map((name) => join(dir, name)));
   }
   const user = clientFile();
-  const own = files.filter((file) => hasText(file) && file !== user); // the spelling as written
+  const own = files.filter((file) => hasText(file) && file !== user && linksResolved(file) !== user);
   return own.some((file) => imports(file, agents, file === local ? localSpelling : diskCase)) ? undefined : own[0];
 }
 
@@ -278,8 +280,8 @@ function blockOnlyClaude(root, client) {
  *  root's, where no CLAUDE.md holds text and a file of the person's own
  *  (`because`, `agentsUnreadFor`) keeps AGENTS.md unread; undefined where the
  *  client reads that file already or the repository has none. `spelled`, set
- *  where `because` is the client's own CLAUDE.md under another spelling, is
- *  the one it knows. With the import every machine reads both files, so the
+ *  where `because` is, or links to, the client's own CLAUDE.md under another
+ *  spelling, is the one it knows. With the import every machine reads both files, so the
  *  layout is one to commit. */
 function missingImport(root, client) {
   const files = claudeFiles(root);
@@ -288,9 +290,7 @@ function missingImport(root, client) {
   const because = agentsUnreadFor(root, agents);
   if (!because) return undefined;
   const user = clientFile();
-  // The same file under another spelling of its folder, not another file that links to it.
-  const own = basename(because) === basename(user) && realPath(dirname(because)) === realPath(dirname(user));
-  return { importer: files[0], because, ...(own ? { spelled: user } : {}) };
+  return { importer: files[0], because, ...(realPath(because) === realPath(user) ? { spelled: user } : {}) };
 }
 
 /** The install's mode as a script in the agent's shell knows it. Claude Code
