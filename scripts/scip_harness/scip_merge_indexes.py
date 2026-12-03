@@ -148,38 +148,6 @@ def _write_record(out: BinaryIO, field: int, payload: Any) -> None:
     out.write(payload)
 
 
-def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
-    # Keep documents this member owns. Documents followed through
-    # TypeScript project references into another package are
-    # dropped even when that package is not in this merge, so a
-    # subset rebuild cannot overwrite the other package's rows.
-    # owners is the full discovered set: a root-level tsconfig owns
-    # every path, so ownership still prefers a longer member that
-    # was not indexed in this run.
-    if not project_owns(project, relpath):
-        return False
-    owner = _preferred_owner(owners, relpath)
-    # Compare scopes, not raw project strings: a generated member
-    # target is dir/tsconfig.scip.json, while --known-project still
-    # names dir.
-    return owner is None or project_scope(owner) == project_scope(project)
-
-
-def _encode_varint(value: int) -> bytes:
-    out = bytearray()
-    while value > 0x7F:
-        out.append(value & 0x7F | 0x80)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
-
-
-def _write_record(out: BinaryIO, field: int, payload: Any) -> None:
-    out.write(_encode_varint(field << 3 | 2))  # wire type 2, length-delimited
-    out.write(_encode_varint(len(payload)))
-    out.write(payload)
-
-
 def merge_indexes(
     paths: list[Path],
     output: Path,
