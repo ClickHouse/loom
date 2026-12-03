@@ -76,8 +76,8 @@ async def _require_rollout() -> None:
 
 def _stamped(row: dict[str, Any], writer: str) -> dict[str, Any]:
     """The version with its writer stamped from the token, never the body: `actor` is the
-    token's principal and `written_by` the person it stands for (`writer`, from `_caller`),
-    whom a user erasure matches. With auth off `writer` is the actor too."""
+    token's principal and `written_by` the person it stands for (`writer`, from `_person`),
+    whom a user erasure matches. With auth off `writer` is the identity's agent or '-'."""
     return {
         **row,
         "actor": writer_actor(writer),
@@ -123,11 +123,6 @@ async def _person(org: str) -> str:
                 "the directory ties the token to two accounts; a report needs one person"
             ) from e
         raise BackendUnavailableError("the directory could not be read; retry") from e
-
-
-async def _caller(org: str, agent: str) -> str:
-    """`_person`, or the identity's agent with auth off."""
-    return await _person(org) or agent
 
 
 async def _maintainer(org: str, namespace: str) -> bool:
@@ -242,16 +237,21 @@ def _report_id(row: dict[str, Any]) -> str:
 
 
 async def _linked(
-    org: str, namespace: str, own: str, linked: list[str], adding: list[str]
+    org: str, namespace: str, own: str, linked: list[str], adding: list[str], person: str
 ) -> list[str]:
-    """`linked` followed by the ids in `adding` it lacks, each of which must be an existing
-    report of the namespace. A link already held stays even if its report was erased."""
+    """`linked` followed by the ids in `adding` it lacks, each a report the caller reads as
+    `get` decides it (their own, or any for a maintainer); a missing and an unreadable one
+    get the same refusal. A link already held stays even if its report was erased."""
     new = [i for i in dict.fromkeys(adding) if i and i not in linked]
     if own in new:
         raise ValidationError("a report cannot be related to itself")
     if len(linked) + len(new) > rules.MAX_RELATED:
         raise ValidationError(f"at most {rules.MAX_RELATED} related reports")
-    found = {r["report_id"] for r in await reports_store.latest_many(org, namespace, new)}
+    rows = await reports_store.latest_many(org, namespace, new)
+    found = {r["report_id"] for r in rows if _is_reporter(r, person)}
+    # The admin check reads grants: it is asked only where the answer depends on it.
+    if len(found) < len(rows) and await _maintainer(org, namespace):
+        found = {r["report_id"] for r in rows}
     missing = [i for i in new if i not in found]
     if missing:
         raise ValidationError(f"related report {missing[0][:64]!r} was not found")
@@ -344,7 +344,8 @@ async def handle_knowledge_reports_submit(
         evidence = rules.check_evidence(input.evidence)
     except rules.ReportRefused as e:
         raise _refusal(e) from e
-    row = _first_version(input, await _caller(input.org, input.agent), problem, evidence)
+    person = await _person(input.org)
+    row = _first_version(input, person or input.agent, problem, evidence)
     # Read before the id: a memory key binds the report to the row memory.get finds it in,
     # which may be another agent's or session's row of the same user.
     target = await _target_now(row, exact=False)
@@ -359,7 +360,7 @@ async def handle_knowledge_reports_submit(
         )
     if target is None:
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
-    row["related"] = await _linked(input.org, input.namespace, report_id, [], input.related)
+    row["related"] = await _linked(input.org, input.namespace, report_id, [], input.related, person)
     # What the reporter read, else what is there now.
     row["target_version"] = int(input.target_version) or target.version
     row["target_sha256"] = input.target_sha256 or target.sha256
@@ -459,7 +460,8 @@ async def handle_knowledge_reports_update(
             raise rules.ReportRefused("reason and resolution_revision go with an action")
     except rules.ReportRefused as e:
         raise _refusal(e) from e
-    maintainer = await _caller(input.org, "-")
+    person = await _person(input.org)
+    maintainer = person or "-"
     async with _claim(input.org, input.namespace, input.report_id) as held:
         if not held:
             raise _busy()
@@ -498,7 +500,12 @@ async def handle_knowledge_reports_update(
             next_row["reason_by"] = maintainer if words else ""
         if input.related:
             next_row["related"] = await _linked(
-                input.org, input.namespace, row["report_id"], list(row["related"]), input.related
+                input.org,
+                input.namespace,
+                row["report_id"],
+                list(row["related"]),
+                input.related,
+                person,
             )
         next_row["version"] = int(row["version"]) + 1
         next_row["updated_at"] = naive_utc_now()

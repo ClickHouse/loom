@@ -446,6 +446,30 @@ def test_related_reports_must_exist_and_not_be_the_report(
         _update(report_id=first.report_id, related=[first.report_id])
 
 
+def test_a_report_links_only_reports_its_caller_can_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    alices = _submit().report_id
+    _as(monkeypatch, "carol")
+    # Another reporter's report is refused as a missing one is, so a link cannot probe ids.
+    refusals = []
+    for rid in (alices, "nope"):
+        with pytest.raises(ValidationError, match="was not found") as refused:
+            _submit(problem="Also the currency.", related=[rid])
+        refusals.append(str(refused.value).replace(rid, "<id>"))
+    assert refusals[0] == refusals[1]
+    assert store.inserts and all(r["reporter"] == "alice" for r in store.inserts)
+    carols = _submit(problem="Also the currency.").report_id
+    linked = _submit(problem="And the tax.", related=[carols]).report_id
+    assert store.rows[linked]["related"] == [carols]
+    # A maintainer reads every report, so links any.
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=carols, related=[alices])
+    assert store.rows[carols]["related"] == [alices]
+
+
 def test_only_the_reporter_and_maintainers_read_a_report(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -578,6 +602,8 @@ def test_a_service_account_s_version_names_the_person_behind_it(
         creator="maria",
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: bot)
+    # The bot links alice's report as a maintainer; its live grant is the gate's to check.
+    monkeypatch.setattr(reports_app, "_maintainer", AsyncMock(return_value=True))
     # A link names maria nowhere else: the version's writer is what a user erasure matches.
     _update(report_id=rid, related=[linked])
     row = store.rows[rid]
