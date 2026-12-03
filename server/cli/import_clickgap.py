@@ -926,7 +926,11 @@ def _add_clickgap_import_parser(sub: Any) -> None:
         "Idempotent via deterministic keys + per-run version.",
     )
     p_clickgap.add_argument("--sqlite", required=True, help="Path to the ClickGap memory.db file")
-    p_clickgap.add_argument("--org", required=True)
+    p_clickgap.add_argument(
+        "--org",
+        required=True,
+        help="Org of the destination namespace.",
+    )
     p_clickgap.add_argument(
         "--namespace",
         required=True,

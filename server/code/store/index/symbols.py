@@ -240,6 +240,27 @@ class SymbolsMixin(CodeRepoBase):
                     out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def scip_kinds_for_keys(
+        self, org: str, ns: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        """The compiler tier's live kind of each (qualified_name, symbol_id) key that has
+        a row. The key is the table's sort key under the tier, so the primary index serves
+        the read; a key with no live compiler-tier row is absent."""
+        out: dict[tuple[str, str], str] = {}
+        for batch in _batched(keys, 1000):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT qualified_name, symbol_id, kind FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = 'scip' AND {key_match} AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            for r in rows:
+                out[(str(r["qualified_name"]), str(r["symbol_id"]))] = str(r["kind"])
+        return out
+
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:
         """Live name candidates across both tiers, including kind for fixture resolution."""
         merged, _ = await self.name_candidate_views(org, ns, names)

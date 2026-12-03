@@ -9370,6 +9370,11 @@ fn code_test_gate() {
         "code.test_gate:by_hop_counts"
     );
     assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.test_gate:at_commit"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.test_gate:trace_run_id"
@@ -10646,6 +10651,11 @@ fn code_tests_for() {
         encoded["as_of"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.tests_for:as_of"
+    );
+    assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.tests_for:at_commit"
     );
     assert_eq!(
         encoded["tokens_returned"],

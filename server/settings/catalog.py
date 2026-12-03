@@ -3042,6 +3042,11 @@ class MemorySettings(BaseModel):
     recalibration_enabled: bool = True
     # Seconds between embedder calibration probes.
     recalibration_interval_seconds: int = 7 * 24 * 3600
+    # Calibrate a code namespace once it is embedded and has no calibration under the
+    # served embedder (a first embed, or an embedder change); one namespace a pass.
+    code_calibration_enabled: bool = False
+    # Seconds between code calibration passes.
+    code_calibration_interval_seconds: int = 3600
 
     # Seconds between the entity extractor's mirror divergence heal, a
     # FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day

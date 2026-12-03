@@ -147,10 +147,11 @@ def test_release_gate_installs_browser_dependencies_before_running_provider_flow
     assert matrix["arch"] == ["amd64", "arm64"]
     runners = {i["arch"]: i["runner"] for i in matrix["include"] if "runner" in i}
     assert runners == {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}
-    # Tagged together after both scans, so a version never names one image alone.
+    # Tag both scanned images after the crate passes verification.
     assert "docker-tag" in job["needs"] and workflow["jobs"]["docker-tag"]["needs"] == [
         "version",
         "preflight",
+        "rust-package",
         "docker",
     ]
     assert steps[browser]["working-directory"] == "frontend"

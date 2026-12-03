@@ -588,11 +588,13 @@ README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,
 `release notes` and `readme` in any letter case), and a `.txt` file of a `doc`, `docs`
 or `documentation` directory that is not a requirements, constraints or CMake file. A
 unit of another file a fix is not made in is a place only when the prompt names the
-file: a Python migration file named by its number under `migrations`, and at the top of
-the repository the `extern` and `release` directories, their documents too, and
-`setup.py`, `fabfile.py` and `noxfile.py`. A migration written by hand in SQL or another
-language is source. Generated and vendored files are kept out of the index by its
-denylist. A file is named, spelled as its path spells it, by the path or a tail of two
+file: a Python migration file named by its number under `migrations`, a C or C++ file
+in a directory below a directory named `external`, at any depth
+(`lib/external/zlib/inflate.h`), and at the top of the repository the `extern` and
+`release` directories, their documents too, and `setup.py`, `fabfile.py`, `noxfile.py`
+and `pyproject.toml`. Any other file under an `external` directory is source. A
+migration written by hand in SQL or another language is source. A file is
+named, spelled as its path spells it, by the path or a tail of two
 or more of its segments under any directory, by its base name after `./`, or by a bare
 base name that has an extension and no directory before it: `CHANGES` as a word names no
 file. A mention anywhere in the prompt counts, also in a sentence that tells the agent
@@ -611,7 +613,7 @@ request asks for documentation is read from the same terms: one of `doc`, `docs`
 `tutorial` and `manual`, the words for which the search ranking lifts its penalty on
 documents. A request to change a page that holds none of them gets no pointer to a
 document it does not name. A test is a
-file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a framework keeps in a directory named
+file under a `test`, `tests`, `__tests__`, `spec`, `specs`, `test-data`, `testdata` or `test_data` directory or with a test-style name, so source a framework keeps in a directory named
 `test` and design documents in a directory named `specs` count only for such a request
 or by name.
 No pointer's range lies inside another's. A range and the ranges the answer holds inside
@@ -1092,7 +1094,7 @@ and set the variable.
     origin. A server that does not send it is taken at its word only for an entry added
     by its remote, which is named `owner/name` on GitHub and `host/owner/name` on any
     other host. An entry the operator configured is named freely, so on such a server it
-    is not searched under `auto` (this needs the next server release); `prompt_pack` `on`
+    is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
     alias of the SSH configuration (`git@work:owner/name`) is not recognised;
     `/loom:loom-status` shows the host it read.

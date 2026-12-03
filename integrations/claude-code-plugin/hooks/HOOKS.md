@@ -829,11 +829,13 @@ in.
   letter case), and a `.txt` file of a `doc`, `docs` or `documentation`
   directory that is not a requirements, constraints or CMake file. A unit of
   another file a fix is not made in is a place only when the prompt names the
-  file: a Python migration file named by its number under `migrations`, and
-  at the top of the repository the `extern` and `release` directories, their
-  documents too, and `setup.py`, `fabfile.py` and `noxfile.py`. A migration
-  written by hand in SQL or another language is source. Generated and
-  vendored files are kept out of the index by its denylist. A file is named,
+  file: a Python migration file named by its number under `migrations`, a C
+  or C++ file in a directory below a directory named `external`, at any depth
+  (`lib/external/zlib/inflate.h`), and at the top of the repository the
+  `extern` and `release` directories, their documents too, and `setup.py`,
+  `fabfile.py`, `noxfile.py` and `pyproject.toml`. Any other file under an
+  `external` directory is source. A migration written by hand in SQL or
+  another language is source. A file is named,
   spelled as its path spells it, by the path or a tail of two or more of its
   segments under any directory, by its base name after `./`, or by a bare
   base name that has an extension and no directory before it: `CHANGES` as a
@@ -855,7 +857,7 @@ in.
   which the search ranking lifts its penalty on documents. A request to
   change a page that holds none of them gets no pointer to a document it
   does not name. A
-  test is a file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a
+  test is a file under a `test`, `tests`, `__tests__`, `spec`, `specs`, `test-data`, `testdata` or `test_data` directory or with a test-style name, so source a
   framework keeps in a directory named `test` and design documents in a
   directory named `specs` count only for such a request or by name.
   **One pointer per place.** No pointer's range lies inside another's. A
@@ -1321,8 +1323,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   session, or an edit tool wrote a file the list would leave out: one outside
   the checkout, one git ignores, one of another repository inside it. The
   edit-tool calls are read from a Claude Code transcript; a Codex session's
-  list is sent without that check. The field needs the next server release;
-  an older server ignores it. The
+  list is sent without that check. A server before 1.4.0 ignores the field.
+  The
   hook removes the session's recalled-key stash, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;

@@ -39,11 +39,9 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 ## Build the block
 
-Loom 1.3.0 does not include these SDK methods or the `loom pointers` command.
-To run the examples from a source checkout, build the
-[Python SDK](../reference/python-sdk.md#install) for Python and
-`python -m loom pointers`, or the
-[TypeScript SDK](../reference/typescript-sdk.md#install) for TypeScript.
+These SDK methods and the `loom pointers` command need Loom 1.4.0 or later: install the
+[Python SDK](../reference/python-sdk.md#install) (`python -m loom pointers`) or the
+[TypeScript SDK](../reference/typescript-sdk.md#install).
 
 In Python:
 
@@ -154,10 +152,12 @@ lists the answer's places to edit:
   imports and its module-level code are left out.
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
-- A test is a place when the request asks for tests or the prompt names its file. A
-  document is one when the request asks for documentation or the prompt names its file.
-  A numbered Python migration, a top-level `extern` or `release` directory and a
-  packaging script are places only when the prompt names the file.
+- A test, or a file of a test data directory, is a place when the request asks for tests
+  or the prompt names its file. A document is one when the request asks for
+  documentation or the prompt names its file. A numbered Python migration, a C or C++
+  file in a directory below a directory named `external`, a top-level `extern` or
+  `release` directory, a packaging script and the top-level `pyproject.toml` are places
+  only when the prompt names the file.
 - A class and its own methods send one pointer: the method the prompt names, else the
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
