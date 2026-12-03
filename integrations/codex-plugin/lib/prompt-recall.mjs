@@ -486,9 +486,10 @@ const partText = (parts) =>
 // Where a sentence, a procedure's step or a line of a record's text ends.
 const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
 
-// What the server ends a record served short with: the call that reads the rest of that
-// row (`memory.get_by_id`), where its key alone can read another row of the key. The last
-// mark on the line: the record's own text can quote one.
+// The server's mark: a line that ends with it ends with the server's call that reads the
+// rest of that row, naming the row's writer, user and session where its key alone can read
+// another row of the key. The last mark on the line is the server's: the record's own text
+// can quote one.
 const SERVER_REST = /^(.*) \[cut here: (.+?) reads the whole record\]$/;
 
 /** `text`, one record's line, in at most `max` characters, as a record that is

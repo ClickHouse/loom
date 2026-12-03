@@ -144,17 +144,9 @@ def _moved_hits() -> list[Any]:
     ]
 
 
-# The ids of the two rows of one summary key, by session.
-_SUMMARY_IDS = {
-    "s1": "7d0b6a2e-1c4f-4e8a-9b3d-2f5e6a7c8d91",
-    "s2": "3f9e2c1b-8a7d-4b6e-a5c4-d3e2f1a0b9c8",
-}
-
-
 def _summary_hits() -> list[Any]:
     """Two rows of one summary key, under two sessions, served by their heads as the
-    memory search serves them (`_apply_bodies`, each row's id read), and a lesson served
-    whole."""
+    memory search serves them (`_apply_bodies`), and a lesson served whole."""
     from types import SimpleNamespace
 
     from server.memory.api.models_search import _MemorySearchHit
@@ -172,7 +164,6 @@ def _summary_hits() -> list[Any]:
             namespace="alice",
         )
         h._row_tags, h._row_identity = tags, ("pr-bot", "-", session)
-        h._row_memory_id = _SUMMARY_IDS.get(session, "")
         return h
 
     hits = [
@@ -575,49 +566,43 @@ if __name__ == "__main__" and "--write" in sys.argv:
     print(f"wrote {FIXTURE}")
 
 
-def test_each_summary_hint_followed_through_loom_op_reads_its_own_row(
-    harness: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
+def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, toolset: str
 ) -> None:
-    """One key holds the summaries' rows under sessions s1 and s2, and the connection's
-    default namespace is `team`. Each hint names its row's id; `loom_op` called with the op
-    and exactly the arguments the hint names reads that row, in the namespace that holds it,
-    whatever identity the connection fills."""
+    """The connection's default namespace is `team` and the summaries' rows are in `alice`,
+    the namespace their search addressed. On each toolset `loom_memory_get` lists every
+    argument a hint names, and called with exactly those arguments it reads that row's
+    namespace, agent and session: s1's hint reads s1's row and s2's reads s2's."""
     import re
 
-    import server.memory.store as memory_repo
     import server.transport.mcp_call as mcp_call
-    from server.memory.app import id_namespace
-    from server.transport import mcp_op
+    from server.memory.app import handlers
+    from server.transport import mcp_tools
 
     call, _ = harness
     result = call("s-hint", {"query": "q", "bodies": "full"}, "summaries")
-    rows = [h for h in result["structuredContent"]["memory"]["results"] if "next" in h]
-    read: list[tuple[str, str]] = []
+    hints = [h["next"] for h in result["structuredContent"]["memory"]["results"] if "next" in h]
+    listing = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
+    listed = next(t for t in listing if t["name"] == "loom_memory_get")["inputSchema"]
+    read: list[Any] = []
 
-    async def namespace_for_id(org: str, memory_id: str, *a: Any, **k: Any) -> str:
-        return "alice"
+    async def point_lookup(identity: Any, _input: Any) -> None:
+        read.append((identity.namespace, identity.agent, identity.session_id))
 
-    async def get_by_id(memory_id: str, *, namespace: str, **_: Any) -> None:
-        read.append((namespace, memory_id))
-
-    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
-    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
-    for row in rows:
-        op, args = re.fullmatch(r"([a-z_.]+)\((.*)\)", row["next"]).groups()  # type: ignore[union-attr]
-        named = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', args)}
-        assert op == "memory.get_by_id" and list(named) == ["memory_id"], row["next"]
-        params = {"name": "loom_op", "arguments": {"op": op, "arguments": named}}
-        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-        # the coding plugins' connection, whose `loom_op` routes the op to its own tool
-        routed, answered = mcp_op.route(req, toolset="coding", auth=_principal())
-        assert answered is None, answered
+    monkeypatch.setattr(handlers, "_point_lookup", point_lookup)
+    for hint in hints:
+        args = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', hint)}
+        assert set(args) <= set(listed["properties"]), (toolset, hint)
+        params = {"name": "loom_memory_get", "arguments": args}
         asyncio.run(
             mcp_call._call_tool(
                 1,
-                routed["params"],
+                params,
                 auth=_principal(),
                 client_name="claude-code",
                 mcp_session_id="s-hint",
+                toolset=toolset,
             )
         )
-    assert read == [("alice", _SUMMARY_IDS["s1"]), ("alice", _SUMMARY_IDS["s2"])]
+    assert read == [("alice", "pr-bot", "s1"), ("alice", "pr-bot", "s2")]

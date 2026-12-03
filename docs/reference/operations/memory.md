@@ -1933,7 +1933,7 @@ Semantic search over the agent's own memory.
 | `key_axis` | `bool \| None` | `None` | Key-embedding axis. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back. |
 | `body_budget_tokens` | `int` | `4000` | Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that cites three earlier steps needs three whole traces plus the base; a 12,000 cap clips the third to 1,200 chars without its result. |
-| `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first 200 characters (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming its memory.get; a decision or constraint stays whole. |
+| `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first 200 characters (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the memory.get that reads that row; a decision or constraint stays whole. |
 | `source_span_chars` | `int` | `0` | bodies="source": 0 serves the whole linked passage; N serves an N-character window centred on the span the fact was extracted from (memory_belief_sources.char_start/char_end): an evidence capsule at a fraction of the trace-sized window. |
 | `paging` | `bool \| None` | `None` | Paging. |
 | `page` | `str` | `''` | A `next_page` handle from an earlier call; serves that list's next slice with no retrieval. |
@@ -2066,7 +2066,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `key_axis` | `bool \| None` | `None` | Key-embedding axis. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back. |
 | `body_budget_tokens` | `int` | `4000` | Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that cites three earlier steps needs three whole traces plus the base; a 12,000 cap clips the third to 1,200 chars without its result. |
-| `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first 200 characters (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming its memory.get; a decision or constraint stays whole. |
+| `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first 200 characters (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the memory.get that reads that row; a decision or constraint stays whole. |
 | `source_span_chars` | `int` | `0` | bodies="source": 0 serves the whole linked passage; N serves an N-character window centred on the span the fact was extracted from (memory_belief_sources.char_start/char_end): an evidence capsule at a fraction of the trace-sized window. |
 | `paging` | `bool \| None` | `None` | Paging. |
 | `page` | `str` | `''` | A `next_page` handle from an earlier call; serves that list's next slice with no retrieval. |

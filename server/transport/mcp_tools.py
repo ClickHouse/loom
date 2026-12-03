@@ -341,7 +341,8 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
 
 # The identity arguments an assistant read lists: the other toolsets hide them, since the
 # caller's own identity fills in, but the assistant writes nothing and reads other writers'
-# rows, so it names the row a search hit showed it.
+# rows, so it names the row a search hit showed it. Every toolset lists them on
+# `memory.get`, the call a hit's `next` names.
 _ASSISTANT_IDENTITY_ARGS: dict[str, str] = {
     "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
     "user_id": "The user the row belongs to: a search hit's `user_id`.",
@@ -718,6 +719,10 @@ async def _tools_descriptor(
             input_schema = _without(
                 input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
             )
+            input_schema = _with_identity(input_schema, op)
+        elif op.name == "memory.get":
+            # A search hit's `next` names the row's agent, user and session: one key holds a
+            # row per writer and session, and the key alone reads the newest.
             input_schema = _with_identity(input_schema, op)
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(

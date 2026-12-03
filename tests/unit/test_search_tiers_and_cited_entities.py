@@ -33,8 +33,7 @@ async def test_unit_budget_buys_one_body_per_cited_entity_first(
         identity: Any, keys: list[str], *, scope: Any, exclude_high_sensitivity: bool
     ) -> list[Any]:
         assert exclude_high_sensitivity
-        row = {"value": "v" * 4000, "sensitivity": ""}
-        return [SimpleNamespace(memory_key=k, memory_id=f"id-{k}", **row) for k in keys]
+        return [SimpleNamespace(memory_key=k, value="v" * 4000, sensitivity="") for k in keys]
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     inp = SimpleNamespace(

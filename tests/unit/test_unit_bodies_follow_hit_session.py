@@ -71,21 +71,22 @@ async def test_body_is_read_under_the_hit_session_and_missing_bodies_are_flagged
 
 
 @pytest.mark.asyncio
-async def test_a_body_over_the_budget_names_its_row_by_id(monkeypatch):
-    """A body read and left out for the budget names the row it read by its id; a body no
-    read answered names its namespace and key."""
-
+async def test_a_body_from_another_namespace_names_it_in_next(monkeypatch):
     async def fake_get_many(identity, keys, **_):
-        row = {"value": "y" * 4000, "sensitivity": "", "memory_id": "id-big"}
-        return [SimpleNamespace(memory_key="big", **row)]
+        return [SimpleNamespace(memory_key="big", value="y" * 4000, sensitivity="")]
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     unread, over = _hit("gone", session_id="s1"), _hit("big", session_id="s2")
     unread.namespace = over.namespace = "other"
     unread._row_identity, over._row_identity = ("writer", "u2", "s1"), ("writer", "-", "s2")
     assert await _expand_unit_bodies([unread, over], _input(body_budget_tokens=200)) == (0, 2, 0)
-    assert unread.next == 'memory.get(namespace="other", memory_key="gone")'
-    assert over.next == 'memory.get_by_id(memory_id="id-big")'
+    assert unread.next == (
+        'memory.get(namespace="other", memory_key="gone", agent="writer", user_id="u2",'
+        ' session_id="s1")'
+    )
+    assert over.next == (
+        'memory.get(namespace="other", memory_key="big", agent="writer", session_id="s2")'
+    )
 
 
 @pytest.mark.asyncio

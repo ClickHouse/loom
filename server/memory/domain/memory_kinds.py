@@ -15,7 +15,7 @@ from server.memory.domain.decision_schema import is_whole_row
 
 KIND_TAG_PREFIX = "kind:"
 # A row that summarizes something longer, such as a pull request or a report: a reader
-# takes its head and fetches the rest with memory.get.
+# takes its head and fetches the rest with the memory.get its hit's `next` names.
 SUMMARY_TAG = "kind:summary"
 
 

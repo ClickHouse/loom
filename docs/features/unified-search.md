@@ -117,9 +117,8 @@ for a decision: a decision lands after it only when a hit below it that the sear
 similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit
 served by its head or a `bodies="unit"` value over the body budget, ends with
 `[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
-is `memory.get_by_id(memory_id="<id>")`, called through `loom_op`, or `memory.get` by namespace and key for a shared
-row or under a token whose read scope only a request body completes ([kinds](./memory/search-and-ask.md#kinds)); for
-a governed definition over the budget it is the same
+is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
+not `-` ([kinds](./memory/search-and-ask.md#kinds)); for a governed definition over the budget it is the same
 `memory.search` with a larger `body_budget_tokens`.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
@@ -229,8 +228,10 @@ guide change.
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
 - Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
-  ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it. Its
-  line ends with `[cut here: <call> reads the whole record]`, naming that `memory.get` call.
+  ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it, and
+  the block charges and judges that summary by its head. Its line ends with
+  `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
+  key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones

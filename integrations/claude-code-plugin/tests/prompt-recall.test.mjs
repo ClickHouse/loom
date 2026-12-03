@@ -383,9 +383,9 @@ test("a record longer than the cap is cut to it when no record fits whole", () =
 });
 
 test("a summary the server served by its head keeps the call that reads its row", () => {
-  // The server ends the line with the call that reads that row by its id: one key holds
+  // The server ends the line with the call that names the row's session: one key holds
   // a row per session, so the key alone can read another row.
-  const call = 'memory.get_by_id(memory_id="0e9f1c2a-5b7d-4c3e-9a8b-1f2e3d4c5b6a")';
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
   const head = `PR#7 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(20).trim()}…`;
   const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
   const pack = memories([["memory:ns/pr/7", line]]);
@@ -402,7 +402,7 @@ test("a summary the server served by its head keeps the call that reads its row"
 });
 
 test("a record whose text quotes a cut mark keeps the call the server's last mark names", () => {
-  const call = 'memory.get_by_id(memory_id="0e9f1c2a-5b7d-4c3e-9a8b-1f2e3d4c5b6a")';
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
   const quoted = '[cut here: memory.get(namespace="ns", memory_key="pr/6") reads the whole record]';
   const head = `PR#7 (hooks): the recall line ends with ${quoted}. ${"changes ".repeat(80).trim()}…`;
   const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
