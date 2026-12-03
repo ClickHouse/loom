@@ -180,7 +180,13 @@ async def _diff_seeds(
     # Classes are read so that a line of a class body is not taken for the method below it;
     # the radius is seeded by functions only.
     touched_rows, _, _ = _touched_rows_for_diff(definitions, changes)
-    unmapped = unmapped_changes(definitions, changes)
+    added_rows = _overlay_added_rows(overlay)
+    # A run an open PR inserts is in the function it adds there, at its head's lines
+    extents: dict[str, list[tuple[int, int]]] = {}
+    for r in added_rows:
+        span = (int(r.get("start_line") or 0), int(r.get("end_line") or 0))
+        extents.setdefault(str(r["path"]), []).append(span)
+    unmapped = unmapped_changes(definitions, changes, added=extents)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (
@@ -190,7 +196,6 @@ async def _diff_seeds(
     touched_rows = [r for r in touched_rows if str(r.get("kind")) != "class"]
     seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
-    added_rows = _overlay_added_rows(overlay)
     if added_rows:
         touched_rows = [*touched_rows, *added_rows]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))

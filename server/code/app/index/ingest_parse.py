@@ -344,6 +344,14 @@ def _code_sql_units(pf: ParsedFile) -> Any:
     return java_sql_units(pf)
 
 
+def lane_parses(path: str) -> bool:
+    """Whether a lane parser reads the file at `path` for its symbols, by the path alone
+    (the detection `parse_for_ingest` runs before it reads the source); a document is not
+    one. What the review brief counts as source."""
+    lang = _lane_language(lang_for_path(path), path, b"") or detect_by_extension(path)
+    return lang in _PARSERS and lang != "doc"
+
+
 def _lane_language(lang: str, path: str, source: bytes) -> str:
     """The languages `lang_for_path` misfiles — a CMake file reads `config` there, and a
     TLC model config is a `.cfg` only its text identifies. Both detected here so

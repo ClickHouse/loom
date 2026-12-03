@@ -373,6 +373,25 @@ async def test_impact_names_a_changed_source_line_no_function_holds(intel) -> No
     assert unmapped_changes([cls, seed], changes)
 
 
+def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:
+    """A file only the compiler tier holds: `f`'s row has its start line alone. The hunk
+    git's header credits to `void f()` touches `f` for its claim, but no line number puts
+    the `static` it changes in `f`, so the line is a change in no function."""
+    from server.code.app.symbol.diff import (
+        _parse_unified_diff_full,
+        _touched_rows_for_diff,
+        unmapped_lines,
+    )
+
+    f = {**_sym("DB::f", "sf", "src/R.cpp"), "kind": "function", "start_line": 10, "end_line": 10}
+    diff = "diff --git a/src/R.cpp b/src/R.cpp\n--- a/src/R.cpp\n+++ b/src/R.cpp\n"
+    diff += "@@ -20 +20 @@ void f()\n-static int retries = 3;\n+static int retries = 5;\n"
+    _, _, changes = _parse_unified_diff_full(diff)
+    touched, _, _ = _touched_rows_for_diff([f], changes)
+    assert [(t["qualified_name"], t["via"]) for t in touched] == [("DB::f", "header")]
+    assert unmapped_lines([f], changes) == {"src/R.cpp": [(20, 20, False)]}
+
+
 async def test_callers_carries_envelope_and_hop_counts(intel) -> None:
     from server.code.api.models_symbol import CodeCallersInput
 

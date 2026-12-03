@@ -492,6 +492,36 @@ async def test_impact_added_function_alone_is_a_seed_the_index_lacks(intel) -> N
     assert out.overlay and out.overlay_added == 1
 
 
+async def test_impact_maps_a_run_the_pr_inserts_to_the_function_its_overlay_adds(intel) -> None:
+    """`fresh` is new at the PR's head, lines 50-60, below every function of the base: the
+    run the diff inserts there is `fresh`'s, no change in no function. A run outside the
+    extent stays `unmapped_changes`."""
+    from server.code.api.models_symbol import CodeImpactInput
+
+    head = "diff --git a/src/A.cpp b/src/A.cpp\n--- a/src/A.cpp\n+++ b/src/A.cpp\n"
+    body = "".join(f"+  line{i};\n" for i in range(11))
+    for hunk, unmapped in (
+        (f"@@ -45,0 +50,11 @@\n{body}", False),
+        (f"@@ -45,0 +50,11 @@\n{body}@@ -60,0 +72 @@\n+int counter = 0;\n", True),
+    ):
+        ov = po.PrOverlay(
+            pr_number=77,
+            head_sha=HEAD,
+            base_sha=BASE,
+            changed_paths=["src/A.cpp"],
+            diff=head + hunk,
+            hunks={"src/A.cpp": [(50, 60)]},
+            symbols=[FRESH],
+            edges=[],
+        )
+        with patch.object(intel, "CodeRepo", return_value=_Repo()), _patch_overlay(intel, ov):
+            out = await intel.handle_code_impact(
+                CodeImpactInput(org=ORG, namespace=NS, pr_number=77)
+            )
+        assert [t.get("via") for t in out.touched_symbols] == ["added"]
+        assert ("unmapped_changes" in out.causes) is unmapped, hunk
+
+
 async def test_impact_without_pr_number_is_byte_for_byte_what_it_was(intel) -> None:
     from server.code.api.models_symbol import CodeImpactInput
 
@@ -777,7 +807,7 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
         "causes": [],
         "by_hop_counts": {},
     }
-    sec = asyncio.run(
+    sec, _ = asyncio.run(
         review_brief_build._symbols_section(
             impact,
             impact["touched_symbols"],

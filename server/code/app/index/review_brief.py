@@ -61,6 +61,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import string
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
@@ -605,6 +606,13 @@ BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 # `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
+# Symbols causes for lines mapped onto no row at their commit: changed source files that
+# differ between the commit the diff's old side is and the one the index rows are at
+# (`drifted:<n>`), and source files the index holds no row of (`ungraphed:<n>`)
+DRIFTED = "drifted"
+UNGRAPHED = "ungraphed"
+# A history or settings row that did not decide (`unknown:<n>`)
+UNDECIDED = "unknown"
 # Section verdicts that leave nothing open.
 _SETTLED_HISTORY = frozenset({"clean", "file_fixes", "no_symbols"})
 _SETTLED_SETTINGS = frozenset({"none", "known", "not_a_setting"})
@@ -630,7 +638,9 @@ def brief_verdict(
       (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
       could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
       or was cut (`symbols:not_read:<n>`), a changed source line in no function it
-      holds (`symbols:unmapped_changes`), an open PR's overlay that was off
+      holds (`symbols:unmapped_changes`), a changed source file whose lines are mapped
+      onto rows of another commit (`symbols:drifted:<n>`) or that has no row
+      (`symbols:ungraphed:<n>`), an open PR's overlay that was off
       (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
       payload `version`, which records no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
@@ -639,9 +649,8 @@ def brief_verdict(
       `settings` that raised or was cut (`<section>:<cause>`), `rationale` unread on
       this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
       that did not decide (`<section>:<verdict>`);
-    - `nothing_to_check`: the PR touches only the wiring the symbols section collapses,
-      or its source lines are all in no function and leave no cause
-      (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
+    - `nothing_to_check`: the PR's source lines are all in no function and leave no
+      cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
       language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
     - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
       or file-level, every setting is known and the rationale clear.
@@ -665,13 +674,13 @@ def brief_verdict(
         unread.append("paths:no_paths")
     if v["symbols"] in _UNREAD_SYMBOLS:
         unread.append(f"symbols:{v['symbols']}")
-    # a read that raised, a cap, and lines impact mapped to no function (outside every
-    # definition, in a class body or in a source file with none)
+    # a read that raised, a cap, lines mapped to no function (outside every definition, in
+    # a class body or in a source file with none) or onto rows of another commit
     failed = set(symbols.get("failed") or [])
     unread += [
         f"symbols:{c}"
         for c in symbols.get("causes") or []
-        if c.startswith(NOT_READ) or c == CAUSE_UNMAPPED or c in failed
+        if c.startswith((NOT_READ, DRIFTED, UNGRAPHED)) or c == CAUSE_UNMAPPED or c in failed
     ]
     if overlay_note:
         from server.code.app.index.pr_overlay import overlay_off
@@ -701,8 +710,7 @@ def brief_verdict(
     if checks:
         return "unsettled", list(dict.fromkeys(checks))  # each failed read named once
     if v["tests"] == "no_subjects":
-        wiring = symbols.get("collapsed") and not symbols.get("rows")
-        if wiring or v["symbols"] == VERDICT_NO_SEEDS_IN_HUNKS:
+        if v["symbols"] == VERDICT_NO_SEEDS_IN_HUNKS:
             return "nothing_to_check", []
         return "unsettled", [f"symbols:{v['symbols']}"]
     return "covered_no_gaps", []
@@ -711,7 +719,7 @@ def brief_verdict(
 # Touched functions that wire a class into a registry rather than carry what a review
 # checks. The symbols section counts the ones the PR adds in `collapsed` instead of a row
 # each, when nothing reaches them but a registration (a factory and a constructor: or a
-# method of their own class), and no other section fans out over them
+# method of their own class); the claims and records are read for them all the same
 # (`review_brief_build._collapse`).
 WIRING_REGISTRATION = "registration"  # `REGISTER_FUNCTION(X)`, `registerStorageFoo`
 WIRING_FACTORY = "factory"  # `create`, the method a registry builds its class through
@@ -748,77 +756,84 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     return WIRING_ONE_LINE if lines == 1 else ""
 
 
-# An include or import line, by the file's language: what it brings in is read where it
-# is used.
-# ponytail: an import that rebinds a name already in scope (`from orjson import loads`
-# beside `json`'s), or whose module runs code on import, still reads as inert; parse the
-# imports when a PR's verdict turns on one.
-_IMPORTS = {"cpp": ("#include",), "python": ("import ", "from ")}
-# A namespace opener (`namespace X {`, `namespace X`, `namespace {`) or closer
-# (`}  // namespace X`), or an access specifier: they scope declarations and do nothing
-_SCOPE_LINE = re.compile(  # fullmatch only
-    r"\A(?:namespace(\s+[A-Za-z_][\w:]*)?\s*\{?|\}\s*//.*|(public|private|protected)\s*:)"
+# The languages whose whole-line `//` is a comment: C++ and the C-family lanes.
+_SLASH_COMMENTS = frozenset(
+    {"cpp", "typescript", "javascript", "go", "rust", "java", "proto", "thrift", "prisma"}
 )
-# A C-family declaration that carries no value: a member, variable, `extern` or forward
-# declaration with no initializer (`Access access;`, `extern const int ACCESS_DENIED;`,
-# `int values[8];`), or a prototype whose only `=` makes it pure, defaulted or deleted
-# (`void check(const String & table) const;`, `virtual void f() = 0;`). A statement
-# keyword, `using`, `typedef` or `#` starts none. A type is words, `::`, `*`, `&` and one
-# level of template arguments.
-_DECLARATION = re.compile(  # fullmatch only
-    r"\A(?!(?:using|typedef|return|throw|delete|goto|case|else|co_\w+)\b)(?:\[\[[^\]]*\]\]\s*)*"
-    r"(?P<type>(?:[\w:]++(?:<(?:[^;=(){}<>]|<[^;=(){}<>]*>)*>)?[\s*&]++)*)"
-    r"(?P<name>~?[A-Za-z_]\w*)\s*"
-    r"(?:\[\w*\]\s*|(?P<params>\([^=(){}]*\))[\w\s&]*(?P<tail>=\s*(?:0|default|delete)\s*)?)?;"
+_HASH_COMMENTS = frozenset({"python", "shell"})
+# A literal, or the `=` of a default, in a prototype's parameters
+_PARAM_LITERAL = re.compile(r"[='\"]|(?<!\w)\d|\b(?:true|false|nullptr)\b")
+_QUALIFIERS = frozenset({"const", "override", "final", "noexcept", "volatile", "&", "&&"})
+_STATEMENTS = frozenset(
+    {"return", "throw", "delete", "goto", "case", "else", "new", "using", "typedef", "if"}
+    | {"while", "for", "switch", "co_return", "co_yield", "co_await", "operator"}
 )
+_HEAD_CHARS = frozenset(string.ascii_letters + string.digits + "_:<>,*& []~")
 
 
-def block_names(
-    path: str, lines: Sequence[str], *, inserted: bool
-) -> tuple[set[str], set[str]] | None:
-    """What a block of changed lines in no function leaves to check: None when a line of it
-    may change behaviour, else (the functions its prototypes declare, the names its other
-    declarations declare). A line has no behaviour of its own when it is blank, a comment
-    or punctuation in the file's language (`blame_range.is_noise_line`); in a block the PR
-    only inserts (`inserted`), also when it is an include or import, a C-family namespace
-    opener or closer, access specifier or declaration that carries no value
-    (`_DECLARATION`). The block's braces close what they open, in order (`_balanced`), so a
-    namespace line or brace never moves lines the PR does not add into another scope."""
+# ponytail: a line inside a multi-line string, raw string or heredoc reads as a blank or a
+# comment; read the file's tokens when a verdict turns on one.
+def explained_by(path: str, text: str) -> str | None:
+    """What a changed source line in no function leaves to check: '' when it has no
+    behaviour of its own, a blank line or a whole-line comment (`//` in a C-family file,
+    unless a trailing `\\` splices the next line into it; `#` in Python or shell, not a
+    `#!` line or a coding cookie); the name a one-line C++ function prototype declares
+    (`void check(const String & table) const;`), which explains the line only as a touched
+    function of the class that holds it; None for every other line, which keeps
+    `unmapped_changes`."""
+    from server.code.domain.extract.lang_detect import detect_by_extension
     from server.code.domain.extract.treesitter import lang_for_path
-    from server.code.domain.index.blame_range import is_noise_line
 
-    lang = lang_for_path(path)
-    functions: set[str] = set()
-    names: set[str] = set()
-    for text in lines:
-        s = text.strip()
-        if is_noise_line(text, path):
-            continue
-        if not inserted:
-            return None
-        if s.startswith(_IMPORTS.get(lang, ())):
-            continue
-        if lang == "cpp" and _SCOPE_LINE.fullmatch(s):
-            continue
-        m = _DECLARATION.fullmatch(s) if lang == "cpp" else None
-        # a declarator with no type is a call (`f(x);`) unless its `=` says otherwise
-        if m is None or not (m["type"] or m["tail"]):
-            return None
-        (functions if m["params"] is not None else names).add(m["name"])
-    return (functions, names) if _balanced(lines) else None
+    s = text.strip()
+    if not s:
+        return ""
+    lang = lang_for_path(path) or detect_by_extension(path)
+    if lang in _SLASH_COMMENTS and s.startswith("//") and not s.endswith("\\"):
+        return ""
+    if lang in _HASH_COMMENTS and s.startswith("#") and not s.startswith("#!"):
+        return None if "coding:" in s or "coding=" in s else ""
+    return _prototype(s) or None if lang == "cpp" else None
 
 
-def _balanced(lines: Sequence[str]) -> bool:
-    """Whether the braces of `lines`, comments left out, close what they open, in order."""
-    depth = 0
-    for text in lines:
-        s = text.strip().split("//", 1)[0]
-        if s.startswith(("/*", "*", "#")):
-            continue
-        depth += s.count("{") - s.count("}")
-        if depth < 0:
-            return False
-    return depth == 0
+def _prototype(s: str) -> str:
+    """The name a one-line C++ function prototype declares, '' for any other line: a head
+    of words, `::`, templates, `*`, `&` and attributes ending in the name, one parameter
+    list with no literal or default, qualifiers, `;`."""
+    if not s.endswith(";") or s.count("(") != 1 or s.count(")") != 1:
+        return ""
+    head, rest = s[:-1].split("(", 1)
+    params, tail = rest.split(")", 1)
+    if _PARAM_LITERAL.search(params) or not set(tail.split()) <= _QUALIFIERS:
+        return ""
+    if not set(head) <= _HEAD_CHARS:
+        return ""
+    words = head.replace("*", " ").replace("&", " ").split()
+    name = words[-1] if words else ""
+    if not name.lstrip("~").isidentifier() or _STATEMENTS & set(words):
+        return ""
+    return name
+
+
+def deleted_files(diff: str) -> dict[str, list[str]]:
+    """The lines of each file the diff deletes (`+++ /dev/null`), by its old path."""
+    out: dict[str, list[str]] = {}
+    old = ""
+    lines: list[str] = []
+    left = 0  # lines left in a deleted file's hunk, read by its count: `-- x` is one
+    for line in diff.splitlines():
+        if left:
+            if not line.startswith("\\"):  # `\ No newline at end of file` counts none
+                left -= 1
+                lines.append(line[1:])
+        elif line.startswith("--- "):
+            old = _side_path(line, "a/")
+        elif line.startswith("+++ "):
+            deleted = bool(old) and not _side_path(line, "b/")
+            lines = out.setdefault(old, []) if deleted else []
+            old = old if deleted else ""
+        elif old and (m := _HUNK_HEADER.match(line)):
+            left = int(m.group(2) or 1)
+    return out
 
 
 def class_member(qualified_name: str) -> tuple[str, str]:
@@ -1097,6 +1112,10 @@ class BriefInputs:
     author: str = ""  # The PR author's login, for the revert prior
     # An open PR: its diff is the head's, which the index does not hold
     open: bool = False
+    # The changed source files that differ between the commit the diff's old side is and
+    # the one the index rows are at, and the read of them that raised (`failure_cause`)
+    drifted: int = 0
+    drift_failed: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -1131,6 +1150,9 @@ __all__ = [
     "NOT_BUILT",
     "NOT_CLAIMED",
     "NOT_READ",
+    "DRIFTED",
+    "UNDECIDED",
+    "UNGRAPHED",
     "OPTIONAL_SECTIONS",
     "RATIONALE",
     "RESTRICTED",
@@ -1143,7 +1165,8 @@ __all__ = [
     "DiffFacts",
     "added_text",
     "apply_budget",
-    "block_names",
+    "deleted_files",
+    "explained_by",
     "brief_verdict",
     "canonical",
     "checked_names",

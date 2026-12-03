@@ -118,9 +118,9 @@ class CodeReviewBriefOutput(BaseModel):
         return _drop_unset_overlay(handler(self))
 
     # The brief's answer, read off its sections before any of them: gaps (act on
-    # `verdict_causes`) | no_source_change | nothing_to_check (the PR touches only
-    # collapsed wiring) | covered_no_gaps, each only when every check it rests on ran in
-    # full | unsettled; '' when no brief was found.
+    # `verdict_causes`) | no_source_change | nothing_to_check (its source lines are all
+    # blank lines or comments in no function) | covered_no_gaps, each only when every
+    # check it rests on ran in full | unsettled; '' when no brief was found.
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""

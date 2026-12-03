@@ -399,24 +399,35 @@ def _touched_rows_for_diff(
     return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
 
 
-def unmapped_changes(definitions: list[dict[str, Any]], changes: dict[str, list[Hunk]]) -> bool:
+def unmapped_changes(
+    definitions: list[dict[str, Any]],
+    changes: dict[str, list[Hunk]],
+    *,
+    added: dict[str, list[tuple[int, int]]] | None = None,
+) -> bool:
     """Whether a changed line of a source file sits in no function the index holds
     (`unmapped_lines`): code.impact's `unmapped_changes`. The touched functions are then a
     floor. code.test_gate counts its own from `_touched_rows_for_diff`, where a line of a
     class body touches the class."""
-    return bool(unmapped_lines(definitions, changes))
+    return bool(unmapped_lines(definitions, changes, added=added))
 
 
 def unmapped_lines(
-    definitions: list[dict[str, Any]], changes: dict[str, list[Hunk]]
+    definitions: list[dict[str, Any]],
+    changes: dict[str, list[Hunk]],
+    *,
+    added: dict[str, list[tuple[int, int]]] | None = None,
 ) -> dict[str, list[tuple[int, int, bool]]]:
     """Per source file, the changed lines that sit in no function the index holds:
     outside every definition, in a class body, or in a file with no definition row. Each
     is a range `(first, last, False)` of old-side lines the diff removes or replaces, or
-    `(after, after, True)` for a run it inserts after old line `after`. A test file's
-    lines are not counted: its functions are leaves of the graph. Lines outside every
-    definition are walked as ranges, so the cost follows the file's extent and not what
-    the hunk headers claim."""
+    `(after, after, True)` for a run it inserts after old line `after`. A hunk its header
+    credits to a definition the index holds no body extent for counts too: no line number
+    says the definition holds it. A run an open PR inserts whose new-side lines all fall in
+    the extent of a function its post-image adds (`added`, per path) is that function's.
+    A test file's lines are not counted: its functions are leaves of the graph. Lines
+    outside every definition are walked as ranges, so the cost follows the file's extent
+    and not what the hunk headers claim."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         by_path.setdefault(str(r["path"]), []).append(r)
@@ -429,9 +440,8 @@ def unmapped_lines(
         for hunk in hunks:
             named = spans.header_row(hunk) if hunk.name and not spans.holds(hunk) else None
             if named is not None:
-                if str(named.get("kind")) == "class":
-                    missed += [(a, b, False) for a, b in hunk.removed]
-                    missed += [(i.after, i.after, True) for i in hunk.inserted]
+                missed += [(a, b, False) for a, b in hunk.removed]
+                missed += [(i.after, i.after, True) for i in hunk.inserted]
                 continue
             removed = cr.merge_ranges(hunk.removed)
             inside = _clip(removed, spans.covered)
@@ -442,10 +452,21 @@ def unmapped_lines(
             for ins in hunk.inserted:
                 row = spans.inserted_in(ins)
                 if row is None or str(row.get("kind")) == "class":
-                    missed.append((ins.after, ins.after, True))
+                    if not _in_added(hunk, ins, (added or {}).get(p) or []):
+                        missed.append((ins.after, ins.after, True))
         if missed:
             out[p] = missed
     return out
+
+
+def _in_added(hunk: Hunk, ins: Insertion, extents: list[tuple[int, int]]) -> bool:
+    """Whether every new-side line of the run `ins` inserts lies in one of `extents`; a
+    hunk sent without its lines says no."""
+    for b in hunk.blocks:
+        if b.after == ins.after and not b.removed and b.added:
+            last = b.new + len(b.added) - 1
+            return any(a <= b.new and last <= e for a, e in extents)
+    return False
 
 
 def _outside(ranges: list[cr.Range], inside: list[cr.Range]) -> list[cr.Range]:

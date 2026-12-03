@@ -142,8 +142,14 @@ async def handle_code_setting_facts(input: Any) -> Any:
     facts.randomization = sf.parse_randomization(cast(list[dict[str, Any]], rand_rows), name)
     facts.tests_total = int(cast(tuple[Any, int], grep_res)[1] or 0)
     verdict, causes = sf.verdict_of(facts, control_ok=control_ok)
+    if isinstance(gathered[1], BaseException):
+        # an unread declaration is no absent one: the name may be a setting
+        verdict = "unknown" if verdict == "not_a_setting" else verdict
+        causes = [c for c in causes if c != "no_declaration"] + ["declaration_unread"]
     if isinstance(gathered[2], BaseException):
         causes = [*causes, "history_unread"]
+    if isinstance(gathered[3], BaseException):
+        causes = [*causes, "randomizer_unread"]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
