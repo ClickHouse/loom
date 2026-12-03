@@ -116,8 +116,8 @@ async def _dependency_presence(
     namespaces, the definition's presence per dependency the caller may read (the shared
     presence run, one deadline). Loom added those namespaces, so one the caller cannot
     read is left out unnamed; one whose grant could not be read is noted, unnamed, as a
-    possibly short answer. A location, a
-    symbol_id or an entry without dependencies asks nothing."""
+    possibly short answer. A location, a symbol_id or an entry without dependencies asks
+    nothing."""
     if input.symbol_id or not input.name or _parse_location(input.name):
         return [], {}
     from server.code.domain.index.repos import repo_for_namespace

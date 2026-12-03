@@ -45,6 +45,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -233,13 +234,16 @@ async def _register(
 
 async def _indexed_branches(org: str, repo: str, git_remote: str) -> list[dict[str, str]]:
     """The branches of the repository already indexed in `org` (config + registry). The
-    namespace is named only where the caller may read it; elsewhere it is ''."""
+    namespace is named only where the caller may read it; elsewhere it is ''. One whose
+    grant could not be read is '' too and noted (`identity: branch_namespace_unverified`)."""
     want = repo_key(repo, git_remote)
     out = []
     for c in code_repos.configured_repos():
         if c.org != org or repo_key(c.repo, c.git_remote) != want:
             continue
-        readable = await authz.row_in_scope(org, c.namespace, hides_answer=False)
+        readable = await authz.row_reach(org, c.namespace)
+        if readable is None:
+            degradations.partial("identity", "branch_namespace_unverified")
         out.append({"branch": c.git_branch, "namespace": c.namespace if readable else ""})
     return sorted(out, key=lambda x: x["branch"])
 

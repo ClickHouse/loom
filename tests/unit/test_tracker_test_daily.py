@@ -894,7 +894,7 @@ def wired(monkeypatch):
     async def _ok(org, ns, role=None, *, hides_answer=True):
         return True
 
-    monkeypatch.setattr(authz, "row_in_scope", _ok)
+    monkeypatch.setattr(authz, "row_reach", _ok)
     return repo
 
 

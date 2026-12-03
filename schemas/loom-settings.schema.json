@@ -6047,13 +6047,13 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "Share (0-1) of the org's requests of one SLO class that failed on the server's side, over the window, at which ops.incidents lists a `requests` incident."
+          "description": "Share (0-1) of the org's requests of one SLO class, other than ops.incidents' own, that failed on the server's side over the window, at which ops.incidents lists a `requests` incident."
         },
         "ops_incidents_min_requests": {
           "default": 20,
           "minimum": 1,
           "type": "integer",
-          "description": "Requests of one SLO class in the window before ops.incidents judges its share."
+          "description": "Requests of one SLO class in the window, other than ops.incidents' own, before ops.incidents judges its share."
         },
         "ops_incidents_window_minutes": {
           "default": 15,

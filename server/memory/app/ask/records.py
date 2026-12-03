@@ -34,7 +34,8 @@ async def _append_tracker_facts(
             if line:
                 lines.append(line)
                 keys.append(f"tracker_item:{tracker_ns}:{num}")
-    except Exception as e:  # noqa: BLE001 — additive
+    except Exception as e:  # noqa: BLE001 — additive: the answer stands without the facts
+        degradations.partial("memory.ask", "tracker_facts_dropped", e)
         logger.debug("memory.ask qa facts skipped: %s", e)
 
 

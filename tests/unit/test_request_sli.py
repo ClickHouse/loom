@@ -1254,20 +1254,16 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
+        # (a remote's indexed branches, naming only namespaces the caller reads)
+        ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
-        # An id's holder or an in-use name: an unverified verdict marks.
-        ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
-        ("server/identity/app/registration.py", "refused_as_in_use", cond),
-        # The wording of a refusal another check decided.
-        ("server/memory/app/decision_extract.py", "_readable_names", never),
+        # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
+        # unless the caller named the tracker's item or the namespace, which marks.
+        ("server/tracker/app/binding.py", "_gated", cond),
+        ("server/tracker/app/dupcheck_fanout.py", "_may_read_tracker", cond),
         ("server/tracker/app/dupcheck_fanout.py", "readable_tracker_namespaces", never),
         ("server/tracker/app/common.py", "linked_trackers", never),
-        # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
-        ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
-        # (the inbox is taken either way; this picks whether its owner is named)
-        ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
-        # A code answer the linked tracker only enriches.
         ("server/code/app/bisect_scan.py", "_linked_scan", never),
         ("server/code/app/blame.py", "_tracker_side", never),
         ("server/code/app/history.py", "_tracker_facts", never),
@@ -1275,15 +1271,22 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/ask/records.py", "_append_tracker_facts", never),
         ("server/tracker/app/ask_route.py", "_searched_everywhere", never),
         ("server/tracker/app/ask_route.py", "qa_route_answer", never),
-        # ...unless the caller named the tracker's item or the namespace.
         ("server/code/app/bisect.py", "_handle_bisect", cond),
+        # (the default code namespace a test's churn reads: `identity: churn_unverified`)
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
+        # An id's holder or an in-use name: an unverified verdict marks.
+        ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
+        ("server/identity/app/registration.py", "refused_as_in_use", cond),
+        # The wording of a refusal another check decided.
+        ("server/memory/app/decision_extract.py", "_readable_names", never),
+        # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
+        ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
+        # (the inbox is taken either way; this picks whether its owner is named)
+        ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
         # A task's owner side, which marks only where it alone refused.
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
-        # (a remote's indexed branches, naming only namespaces the caller reads)
-        ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
     }

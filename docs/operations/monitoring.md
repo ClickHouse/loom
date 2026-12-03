@@ -150,20 +150,21 @@ first, at most 20:
 | `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one                                                                                                                     | error when required, else warn |
 | `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                           | warn                           |
 | `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's) | warn                           |
-| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                                                       | error                          |
+| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                     | error                          |
 
 Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
-minutes and keeps no namespace or user. They are read for the org the call acts in, and
-only by a caller that reads that org whole, as the org-wide rollups have it: a platform
-admin, or an org admin of the org whose claim is `*`, reading whole namespaces, with no
-restricted namespace of the org hidden from it. The counts include calls to collections
-the caller cannot read: they name no collection. A member's token, an admin narrowed to
-some namespaces or pinned to one user, a delegated token (never an org admin) and a `*`
-token that names no org read none. The other kinds are deployment state, the same for every org: a readiness or
-provider incident names the check or provider and an error's kind, as `/v1/health` does,
-and a worker incident names a worker of any of the deployment's processes with its streak
-and error kind, where `/v1/health?include=workers` shows only the answering process's
-workers. Each ClickHouse source is read at most once every 5 seconds per process,
+minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
+client polling it through an outage does not dilute the failures it asks about. They are
+read for the org the call acts in, and only by a caller that reads that org whole, as the
+org-wide rollups have it: a platform admin, or an org admin of the org whose claim is
+`*`, reading whole namespaces, with no restricted namespace of the org hidden from it. The
+counts include calls to collections the caller cannot read: they name no collection. A
+member's token, an admin narrowed to some namespaces or pinned to one user, a delegated
+token (never an org admin) and a `*` token that names no org read none. The other kinds
+are deployment state, the same for every org: a readiness or provider incident names the
+check or provider and an error's kind, as `/v1/health` does, and a worker incident names
+a worker of any of the deployment's processes with its streak and error kind, where
+`/v1/health?include=workers` shows only the answering process's workers. Each ClickHouse source is read at most once every 5 seconds per process,
 however many clients poll during an outage, and each read is cut at
 `LOOM_READINESS_CHECK_TIMEOUT_S`. A source that failed is named in the response's
 `degraded` while its failure is cached, and the other sources still answer.

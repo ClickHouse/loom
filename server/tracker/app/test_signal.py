@@ -57,16 +57,26 @@ async def _code_namespace_authorized(org: str, code_namespace: str) -> tuple[str
         return code_org, "", caller_text(e)
     if not ns:
         return code_org, "", "no code namespace configured"
+    from server.observability import degradations
+
     try:
-        from server.auth.authz import row_in_scope
+        from server.auth.authz import row_reach
+        from server.auth.fail_closed import note_answered_unverified
         from server.operations.base import Role
 
-        # A code namespace the caller named holds part of the answer; the
-        # deployment's default only enriches it.
+        # A code namespace the caller named holds part of the answer, so an unverified
+        # refusal marks the request; the deployment's default only enriches it, so one
+        # is noted, unnamed.
         named = bool(code_namespace)
-        if not await row_in_scope(code_org, ns, Role.VIEWER, hides_answer=named):
+        verdict = await row_reach(code_org, ns, Role.VIEWER)
+        if verdict is None and named:
+            note_answered_unverified()
+        elif verdict is None:
+            degradations.partial("identity", "churn_unverified")
+        if not verdict:
             return code_org, ns, "unauthorized"
     except Exception as e:  # noqa: BLE001 — closed
+        degradations.partial("identity", "churn_gate_unchecked", e)
         return code_org, ns, f"authorization failed: {type(e).__name__}"
     return code_org, ns, ""
 

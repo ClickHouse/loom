@@ -48,7 +48,7 @@ def _wire_namespaces(
     async def _scope(org, n, role=None, *, hides_answer=True):
         return n in readable or n in code_readable
 
-    monkeypatch.setattr("server.auth.authz.row_in_scope", _scope)
+    monkeypatch.setattr("server.auth.authz.row_reach", _scope)
 
     async def _kinds(org):
         return {"code-clickhouse": "code", "code-example-private": "code", "alice": "memory"}
@@ -509,3 +509,30 @@ async def test_prepared_duplicate_targets_do_not_discover_new_bindings(monkeypat
     monkeypatch.setattr(hd, "_with_links", links)
     await hd.execute_duplicate_check(plan)
     assert [i.namespace for i in checked.await_args.args[0]] == [PUB]
+
+
+@pytest.mark.asyncio
+async def test_a_record_whose_grant_could_not_be_read_is_left_out_and_noted(monkeypatch) -> None:
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.observability import degradations
+
+    _wire_namespaces(monkeypatch, readable=set(), code_readable={"code-clickhouse"})
+    priv: list[bool | None] = [None]
+
+    async def _reach(org, n, role=None):
+        if n in (PRIV, PUB):
+            return priv[0] if n == PRIV else None
+        return n == "code-clickhouse"
+
+    monkeypatch.setattr("server.auth.authz.row_reach", _reach)
+    request_work.begin()
+    degradations.begin()
+    # the public record still opens through its repository; the restricted one is noted
+    assert await fo.readable_tracker_namespaces(ORG, "", [], 4) == [PUB]
+    assert degradations.current() == ["identity: tracker_unverified"]
+    assert not fail_closed.answered_unverified()
+    priv[0] = False  # a plain refusal is no note
+    degradations.begin()
+    assert await fo.readable_tracker_namespaces(ORG, "", [], 4) == [PUB]
+    assert degradations.current() == []

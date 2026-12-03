@@ -50,7 +50,7 @@ def wired(monkeypatch):
     async def _scope(org, ns, role=None, *, hides_answer=True):
         return ns in readable
 
-    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    monkeypatch.setattr(authz, "row_reach", _scope)
     yield readable
     b.reset_overrides_for_tests({})
 
@@ -318,7 +318,7 @@ async def test_set_source_writes_the_ordered_list(wired, monkeypatch) -> None:
     async def _scope(org, ns, role=None, *, hides_answer=True):
         return ns in admin_of if role is Role.ADMIN else ns in admin_of | readers
 
-    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    monkeypatch.setattr(authz, "row_reach", _scope)
     try:
         out = await adm.handle_code_repo_set_source(
             CodeRepoSetSourceInput(org=ORG, namespace=CODE, tracker_namespaces=[DESK, QA])
@@ -485,7 +485,7 @@ async def test_set_source_reads_its_own_stored_links_fail_closed(monkeypatch) ->
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.tracker_namespace", lambda org, n: NAMESPACES.get(n)
     )
-    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    monkeypatch.setattr(authz, "row_reach", _scope)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: SimpleNamespace(repo="Acme/widgets"),
@@ -540,7 +540,7 @@ async def test_set_source_says_which_branches_read_the_links_too(wired, monkeypa
         lambda org, ns: SimpleNamespace(repo="Acme/widgets"),
     )
     monkeypatch.setattr(b, "branches_following", lambda org, ns: [f"{CODE}-26-8"])
-    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    monkeypatch.setattr(authz, "row_reach", _scope)
     out = await adm.handle_code_repo_set_source(
         CodeRepoSetSourceInput(org=ORG, namespace=CODE, tracker_namespaces=[QA])
     )

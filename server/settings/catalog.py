@@ -4465,10 +4465,12 @@ class ObservabilitySettings(BaseModel):
     # Minutes of history ops.incidents reads: a provider failure seen within them, and
     # the caller's org's request failures over them.
     ops_incidents_window_minutes: int = Field(default=15, ge=1, le=1440)
-    # Share (0-1) of the org's requests of one SLO class that failed on the server's
-    # side, over the window, at which ops.incidents lists a `requests` incident.
+    # Share (0-1) of the org's requests of one SLO class, other than ops.incidents'
+    # own, that failed on the server's side over the window, at which ops.incidents
+    # lists a `requests` incident.
     ops_incidents_error_share: float = Field(default=0.1, gt=0, le=1)
-    # Requests of one SLO class in the window before ops.incidents judges its share.
+    # Requests of one SLO class in the window, other than ops.incidents' own, before
+    # ops.incidents judges its share.
     ops_incidents_min_requests: int = Field(default=20, ge=1)
     # Periodic re-hash of audit rows; a mismatch writes `audit.tamper_detected`.
     # Per-row detection, not a hash chain (see server/observability/audit.py).

@@ -269,20 +269,28 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
     """The binding gate for one linked tracker, as the current principal:
     a STANDARD one by whoever may read the code namespace, a RESTRICTED one
     (or one the tracker plane does not know) by its own two-factor gate.
-    Closed on any error."""
+    Closed on any error. A refusal that could not be verified marks the request when
+    `hides_answer`, else is noted (`identity: tracker_unverified`), since the answer
+    lacks a tracker the caller may read; a gate that raised is noted too. Neither note
+    names the namespace."""
+    from server.observability import degradations
+
     try:
-        from server.auth.authz import row_in_scope
+        from server.auth.authz import row_reach
+        from server.auth.fail_closed import note_answered_unverified
         from server.operations.base import Role
         from server.tracker.domain.namespaces import tracker_namespace
 
         target = tracker_namespace(org, ns)
         standard = target is not None and not target.restricted
-        return bool(
-            await row_in_scope(
-                org, code_namespace if standard else ns, Role.VIEWER, hides_answer=hides_answer
-            )
-        )
+        verdict = await row_reach(org, code_namespace if standard else ns, Role.VIEWER)
+        if verdict is None and hides_answer:
+            note_answered_unverified()
+        elif verdict is None:
+            degradations.partial("identity", "tracker_unverified")
+        return bool(verdict)
     except Exception as e:  # noqa: BLE001 — the binding gate fails closed on any error
+        degradations.partial("identity", "tracker_gate_unchecked", e)
         log.debug("qa binding authorization failed (closed): %s", e)
         return False
 
