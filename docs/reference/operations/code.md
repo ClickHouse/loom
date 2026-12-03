@@ -1631,7 +1631,7 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 | `history` | `list[dict[str, Any]]` | [{version, old, new, reason, line}], newest release first |
 | `randomized_in_ci` | `dict[str, Any]` | {randomized, file, line, sampler, randomizer} |
 | `tests_total` | `int` | test files under tests/ whose chunks name the setting (a floor) |
-| `control` | `dict[str, Any]` | {setting, ok}: the positive control this call ran; ok=False ⇒ unknown |
+| `control` | `dict[str, Any]` | {setting, ok}: the positive control this call ran; ok=False ⇒ a name with no declaration is unknown |
 | `trace_run_id` | `str` | Id of this call's trace row ('' for an invalid name); pass it to `code.outcome`. |
 
 ## `code.symbol`

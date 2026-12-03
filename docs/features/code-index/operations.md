@@ -568,7 +568,9 @@ touches only the definitions it edits. Added lines that replace nothing touch th
 definition that holds the lines on both sides of them. When the diff carries its lines
 and not only its hunk headers, the added text decides two more cases: lines that are all
 decorators touch the definition below them, and in Python a run indented as deep as the
-line above it touches the definition that line ends. Text added directly above a
+line above it touches the definition that line ends. A Python decorator the diff removes
+or replaces directly above a `def` or `class` is a line of that definition as well, so
+it touches the function and not the class around it. Text added directly above a
 definition is otherwise a new definition, which the index does not hold. A run added after
 a definition's last line and indented less than that line is not placed: the index holds
 no column for a definition, so the run may sit in that definition or in one around it (a

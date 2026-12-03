@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index.ingest_chunks import _chunks_for
-from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_parse import parse_for_ingest, parse_with_outcome
 from server.settings import settings
 
 _SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
@@ -62,10 +62,10 @@ def test_a_slow_parse_stops_at_the_deadline_and_the_file_is_chunked(
 
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.2)
     start = time.monotonic()
-    pf, err = parse_for_ingest(path, source)
+    pf, err, ran = parse_with_outcome(path, source)
     assert time.monotonic() - start < 5
     assert pf is not None and pf.symbols == [] and pf.source == source
-    assert "ParseTimeout" in err
+    assert "ParseTimeout" in err and ran  # the same source stops the same way
     child = bounded_parse._idle  # kept: it answered
     assert child is not None
     pf, err = parse_for_ingest("ok.go", b"package x\nfunc f() {}\n")
@@ -580,8 +580,9 @@ def test_a_child_that_does_not_answer_is_ended(monkeypatch: pytest.MonkeyPatch) 
     child.send_signal(signal.SIGSTOP)
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.05)
     start = time.monotonic()
-    pf, err = parse_for_ingest("b.go", source)
+    pf, err, ran = parse_with_outcome("b.go", source)
     assert "ParseTimeout" in err and time.monotonic() - start < 15
+    assert not ran  # a stopped process, not the source: a later parse may run
     pf, err = parse_for_ingest("c.go", source)  # a fresh child
     assert err == "" and pf is not None and len(pf.symbols) == 1
 
@@ -738,8 +739,35 @@ def test_a_parse_whose_children_the_kernel_killed_twice_is_refused(
 
     monkeypatch.setattr(bounded_parse, "_start", start)
     monkeypatch.setattr(settings, "code_parse_timeout_s", 10.0)
-    pf, err = parse_for_ingest("a.sh", _SECONDS)
-    assert "ParseTimeout" in err and len(started) == 2
+    pf, err, ran = parse_with_outcome("a.sh", _SECONDS)
+    # the text ingest stores is the class alone; the kills were the machine's, not the file's
+    assert err == "parse: ParseTimeout" and not ran and len(started) == 2
+
+
+def test_a_parse_whose_process_does_not_start_could_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.domain.extract import bounded_parse
+
+    def start() -> Any:
+        raise OSError("Resource temporarily unavailable")
+
+    monkeypatch.setattr(bounded_parse, "_idle", None)
+    monkeypatch.setattr(bounded_parse, "_start", start)
+    source = b"package x\nfunc f() {}\n"
+    pf, err, ran = parse_with_outcome("a.go", source)
+    assert err == "parse: OSError" and not ran
+    assert parse_for_ingest("a.go", source)[1] == "parse: OSError"  # what ingest stores
+
+
+def test_what_a_parse_could_not_run_is_told_from_a_failure_of_the_file() -> None:
+    from server.code.domain.extract import bounded_parse as bp
+
+    assert bp.ran_here(bp.ParseTimeout("past 3 CPU seconds"))
+    assert bp.ran_here(ValueError("grammar"))
+    assert not bp.ran_here(bp.ParseTimeout("did not answer", ran=False))
+    assert not bp.ran_here(bp.LockGaveUp("gave up", ran=False))
+    assert not bp.ran_here(OSError("no process"))
 
 
 def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused(

@@ -1966,9 +1966,8 @@ class CodeSettings(BaseModel):
     # Seconds a PR overlay (the PR's changed files over its base) is cached; one that
     # left changed files unreached is not.
     code_pr_overlay_cache_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
-    # Seconds one PR file's parse is kept (one that raised or ran past its limits is not),
-    # so a push that changes one file re-parses that file alone; a PR's next review
-    # follows its next push.
+    # Seconds one PR file's parse is kept, so a push that changes one file re-parses
+    # that file alone; a PR's next review follows its next push.
     code_pr_overlay_file_ttl_s: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Seconds after a PR overlay begins, or code.impact's parse of a diff's new side at
     # `new_side_sha`, past which it starts no parse; the files it did not reach are

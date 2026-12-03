@@ -135,7 +135,7 @@ async def handle_code_setting_facts(input: Any) -> Any:
     facts.randomization = sf.parse_randomization(cast(list[dict[str, Any]], rand_rows), name)
     facts.tests_total = int(cast(tuple[Any, int], grep_res)[1] or 0)
     verdict, causes = sf.verdict_of(facts, control_ok=control_ok)
-    if isinstance(gathered[0], BaseException):
+    if isinstance(gathered[0], BaseException) and "control_failed" in causes:
         # a control read that raised is no control that found nothing: a later read may run it
         causes = [c for c in causes if c != "control_failed"] + ["control_unread"]
     if isinstance(gathered[1], BaseException):

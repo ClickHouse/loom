@@ -121,6 +121,9 @@ def test_verdict_needs_the_control_before_a_negative() -> None:
     assert sf.verdict_of(facts, control_ok=True) == ("not_a_setting", ["no_declaration"])
     facts.declaration = sf.Declaration(file="f", type="Bool")
     assert sf.verdict_of(facts, control_ok=True) == ("known", [])
+    # the control gates only the negative: no control configured (the default) or one not
+    # found leaves a declared setting known
+    assert sf.verdict_of(facts, control_ok=False) == ("known", [])
 
 
 # ---- handler -----------------------------------------------------------------
@@ -277,14 +280,19 @@ async def test_a_failed_declaration_or_randomizer_read_is_named(wired) -> None:
 @pytest.mark.asyncio
 async def test_a_control_read_that_raised_is_unread_not_failed(wired) -> None:
     """A control whose read raised says nothing of the index, where one that found no
-    declaration does: it is `control_unread`, the read a later call may make, and the
-    answer stays `unknown` with the control named."""
+    declaration does: for a name with no declaration it is `control_unread`, the read a
+    later call may make, and the answer stays `unknown`. A declared setting is known
+    whatever the control says, and names no control cause."""
     wired(_Repo(fails=frozenset({"control"})))
     out = await h.handle_code_setting_facts(
-        CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
+        CodeSettingFactsInput(org=ORG, namespace=NS, name="zz_not_declared")
     )
     assert (out.verdict, out.causes) == ("unknown", ["control_unread"])
     assert out.control == {"setting": "max_threads", "ok": False}
+    out = await h.handle_code_setting_facts(
+        CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
+    )
+    assert (out.verdict, out.causes) == ("known", [])
 
 
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:

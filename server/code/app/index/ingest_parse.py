@@ -9,7 +9,7 @@ from typing import Any
 
 from server.code.app.index.denylist import Denylist, default_denylist
 from server.code.app.index.ingest_stats import error_text
-from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, ran_here
 from server.code.domain.extract.lang_detect import detect_by_extension, detect_shell, is_bats_path
 from server.code.domain.extract.lang_hosts import HostUnits, detect_host, host_kind, host_units
 from server.code.domain.extract.lang_py_islands import py_sql_units
@@ -45,9 +45,16 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
     `code.coverage.files_errored` and the Health tile read them; without it a file
     indexed without symbols would look healthy.
     """
+    pf, err, _ = parse_with_outcome(path, source)
+    return pf, err
+
+
+def parse_with_outcome(path: str, source: bytes) -> tuple[ParsedFile | None, str, bool]:
+    """`parse_for_ingest` and whether the parse ran (`bounded_parse.ran_here`): False when
+    it could not run in its process, which a later parse of the same source may change."""
     lang = detect_lang(path, source)
     if not lang or (lang == REFERENCE_LANG and len(source) > REFERENCE_MAX_BYTES):
-        return None, ""  # no language, or a multi-megabyte answer set: not indexed at all
+        return None, "", True  # no language, or a multi-megabyte answer set: not indexed
     parser = _parser_for(path, lang)
     if parser is not None:
         try:
@@ -56,7 +63,8 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
             # a read that gave up waiting for another parse took its fallback: no warning
             log = logger.debug if isinstance(e, LockGaveUp) else logger.warning
             log("code ingest: parse failed for %s: %s", path, e)
-            return ParsedFile(path=path, lang=lang, source=source), error_text("parse", e)
+            failed = ParsedFile(path=path, lang=lang, source=source)
+            return failed, error_text("parse", e), ran_here(e)
         if lang == "shell":
             # A shell file's include targets are repository paths — resolved HERE, at
             # parse, so the full ingest and the edges-only dependents pass derive the
@@ -66,8 +74,8 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
             from server.code.domain.extract.error_codes import error_code_symbols
 
             pf.symbols.extend(error_code_symbols(path, source))
-        return pf, ""
-    return ParsedFile(path=path, lang=lang, source=source), ""
+        return pf, "", True
+    return ParsedFile(path=path, lang=lang, source=source), "", True
 
 
 def detect_lang(path: str, source: bytes) -> str:

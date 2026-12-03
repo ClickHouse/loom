@@ -1673,7 +1673,7 @@
           "default": 3600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one PR file's parse is kept (one that raised or ran past its limits is not), so a push that changes one file re-parses that file alone; a PR's next review follows its next push."
+          "description": "Seconds one PR file's parse is kept, so a push that changes one file re-parses that file alone; a PR's next review follows its next push."
         },
         "code_pr_overlay_parse_window_s": {
           "default": 10.0,

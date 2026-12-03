@@ -865,6 +865,25 @@ async def test_the_gate_counts_the_neighbours_it_does_not_name(intel, monkeypatc
     assert [u["qualified_name"] for u in out.unlinked] == ["pkg.w::Widget::render"]
 
 
+@pytest.mark.parametrize(
+    ("hunk", "touched"),
+    [
+        ("@@ -43 +42,0 @@\n-@functools.cache\n", "pkg.w::helper"),  # removed
+        ("@@ -43 +43 @@\n-@functools.cache\n+@functools.lru_cache\n", "pkg.w::helper"),
+        ("@@ -21 +20,0 @@\n-    @property\n", "pkg.w::Widget::render"),  # not its class
+    ],
+)
+async def test_a_python_decorator_the_diff_removes_is_a_line_of_the_definition_below_it(
+    intel, hunk: str, touched: str
+) -> None:
+    """A decorator removed or replaced directly above a `def` is a line of that function,
+    as one the diff adds is: it touches the function, a method rather than its class, and
+    leaves no line in no definition."""
+    out = await _gate(intel, _py_repo(), diff=f"--- a/pkg/w.py\n+++ b/pkg/w.py\n{hunk}")
+    assert [t["qualified_name"] for t in out.touched_symbols] == [touched]
+    assert "unmapped_changes" not in out.causes
+
+
 async def test_a_module_level_line_touches_nothing_and_says_so(intel) -> None:
     repo = _py_repo()
     repo.neighbors = [{"path": "tests/test_w.py", "callees": 3}]

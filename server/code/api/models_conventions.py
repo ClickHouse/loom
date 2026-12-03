@@ -47,7 +47,8 @@ class CodeSettingFactsOutput(BaseModel):
     randomized_in_ci: dict[str, Any] = Field(default_factory=dict)
     # test files under tests/ whose chunks name the setting (a floor)
     tests_total: int = 0
-    # {setting, ok}: the positive control this call ran; ok=False ⇒ unknown
+    # {setting, ok}: the positive control this call ran; ok=False ⇒ a name with no
+    # declaration is unknown
     control: dict[str, Any] = Field(default_factory=dict)
     # Id of this call's trace row ('' for an invalid name); pass it to `code.outcome`.
     trace_run_id: str = ""

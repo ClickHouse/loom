@@ -101,6 +101,7 @@ _UNREACHED = "2 changed file(s) not reached: the request's parse time was spent"
         (True, _LIMITS, True),
         (True, "1 changed file(s) whose parse failed", True),
         (True, f"{_LIMITS}; {_UNREACHED}", False),
+        (True, f"{_LIMITS}; head moved: bbbbbbbbbbbb", False),
         (True, "", True),
     ],
 )

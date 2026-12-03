@@ -192,9 +192,10 @@ def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, 
     head = str(impact.get("overlay_head_sha") or "")
     if impact.get("overlay"):
         out["overlay_added"] = int(impact.get("overlay_added") or 0)
-        # a push between the diff's read and the overlay's: it parsed another head
-        if not note and inp.head_sha and head != inp.head_sha:
-            note = f"{HEAD_MOVED}: {head[:12]}"
+        # a push between the diff's read and the overlay's: it parsed another head, which
+        # is named beside whatever else the overlay's note says
+        if inp.head_sha and head != inp.head_sha:
+            note = "; ".join(n for n in (note, f"{HEAD_MOVED}: {head[:12]}") if n)
     if note:
         out["overlay_note"] = note
     return out

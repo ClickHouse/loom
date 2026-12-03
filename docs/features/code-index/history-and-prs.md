@@ -231,10 +231,10 @@ values are tried in this order:
   - `symbols:not_read:<n>` for touched functions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
     `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
-    `overlay:partial` for one that did not read every changed file, whose parse of a
-    file raised or ran past its limits, or that parsed another head than the one the
-    brief's diff is read at (a push between the two reads, `head moved` in
-    `overlay_note`);
+    `overlay:partial` for one that did not read every changed file (its parse time was
+    spent, or a parse could not run here), whose parse of a file raised or ran past its
+    limits, or that parsed another head than the one the brief's diff is read at (a push
+    between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version.
 - `no_source_change`: every changed path is a test, a document, configuration, a file
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
@@ -269,8 +269,9 @@ without it) answers `gaps`, `unsettled` with `rationale:unread`, or `no_source_c
 A brief one of whose reads raised is served and not stored, and the next read builds it
 again (the test home is advice: a read of it that raised or was refused decides no
 verdict, though one that raised still keeps the brief unstored); so is an open PR's
-brief built without its diff, or from an overlay that was off, left a changed file
-unreached when its parse time was spent, or parsed another head. A parse of a file that
+brief built without its diff, or from an overlay that was off (`overlay:error` when git
+could not read its diff), left a changed file unreached when its parse time was spent
+or its parse could not run here, or parsed another head. A parse of a file that
 raised or ran past its limits does the same on every build of that file, at an open
 PR's head and at a merged PR's parent alike, so that brief is stored, `unsettled`:
 `code.impact` names `new_side_unread` for the file, and an open PR's `overlay_note`
@@ -309,19 +310,19 @@ it, so a function the compiler tier names otherwise (a C++ function in an anonym
 namespace) is found under either name. A name the file holds as often on both sides
 pairs in line order. A name held a different number of times (an overload added or
 deleted), or one the index does not hold in the file (code a merged PR deleted), pairs
-none of its functions, and their lines are in no function. A Python definition starts
-at its `def` or `class`, and the decorators the diff adds or removes directly above it
-are its lines too. A
-changed source file whose new side impact did not read is `new_side_unread`: the
-overlay did not parse it, the file is absent at the parent or past the ingest's size
-cap, or its parse raised or ran past its limits, as every build of it leaves it. A read
-that failed and a later read may make (a git call that raised, a mirror not ready, a
-parse that did not run in the window) is `new_side_failed` too, a failed read, so the
-brief is served and not stored. Every line the diff adds there is in
-no function, and so is each line of a hunk sent with its header alone that replaces
-lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
-changed line is a line in no function, and so is every line of a source file an open PR
-deletes.
+none of its functions, and their lines are in no function. A Python definition starts at
+its `def` or `class`, and the decorators the diff adds or removes directly above it are
+its lines too. A changed source file whose new side impact did not read is
+`new_side_unread`: the overlay did not parse it, the file is absent at the parent or
+past the ingest's size cap, or its parse raised or ran past its limits, as every build
+of it leaves it. A read that failed and a later read may make (a git call that raised, a
+mirror not ready, a parse that did not run in the window or could not run here: no
+answer within its wall bound, a process killed twice, one that did not start) is
+`new_side_failed` too, a failed read, so the brief is served and not stored. Every line
+the diff adds there is in no function, and so is each line of a hunk sent with its
+header alone that replaces lines. In a language the call graph is not built for
+(TypeScript, Go, CMake), every changed line is a line in no function, and so is every
+line of a source file an open PR deletes.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A

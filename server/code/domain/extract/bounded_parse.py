@@ -6,8 +6,9 @@ replica for hours or exhaust its memory. Every parse of repository text goes thr
 `parse`, which first parses the source in a child process (`parse_child`) held to
 `code_parse_memory_mb` of address space past its own and `code_parse_timeout_s` of
 CPU time, and raises `ParseTimeout` when that parse runs past a limit, ends the child,
-or could not run in its process; each caller takes its parse failure path (an indexed
-file is then chunks without symbols).
+or could not run in its process (`ran` False, `ran_here`: a later parse of the same
+source may run); each caller takes its parse failure path (an indexed file is then
+chunks without symbols).
 
 Only a source the child parsed in full within the deadline is parsed again here, where
 the same parse does the same work and so stays within the same limits (past twice the
@@ -93,11 +94,24 @@ _idle: subprocess.Popen[bytes] | None = None  # the child waiting for its next p
 
 class ParseTimeout(Exception):
     """The parse ran past `code_parse_timeout_s` or `code_parse_memory_mb`, or could not
-    run here; a caller reads it as the file's parse failing."""
+    run here (`ran` False: no answer within the wall bound, a process killed twice or
+    ended before it read the source, a wait for the lock that ran out), which depends on
+    the machine and not the source; a caller reads it as the file's parse failing."""
+
+    def __init__(self, message: str, *, ran: bool = True) -> None:
+        super().__init__(message)
+        self.ran = ran
 
 
 class LockGaveUp(ParseTimeout):
     """The caller's wait for the lock ran out (`LOCK_WAIT`): no parse ran."""
+
+
+def ran_here(e: BaseException) -> bool:
+    """Whether the parse that raised `e` ran, so the same source fails it the same way:
+    not one that could not run in its process (`ParseTimeout.ran`) or whose process did
+    not start (`OSError`)."""
+    return e.ran if isinstance(e, ParseTimeout) else not isinstance(e, OSError)
 
 
 @functools.cache
@@ -145,14 +159,18 @@ def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> 
                 f"parse ran past {budget:g} CPU seconds, or {budget / 10:g} s at a stretch"
             )
         if outcome is _Outcome.SILENT:
-            raise ParseTimeout(f"the parse process did not answer within {_wall_bound(budget):g} s")
+            raise ParseTimeout(
+                f"the parse process did not answer within {_wall_bound(budget):g} s", ran=False
+            )
         if outcome is _Outcome.GARBLED:
             raise RuntimeError("the parse process answered out of protocol")
         status = cast("int", child.returncode)
         if outcome is _Outcome.UNWRITTEN and not unwritten:
             unwritten = True
         elif outcome is _Outcome.UNWRITTEN and status <= 0:
-            raise ParseTimeout(f"the parse process ended before reading (status {status})")
+            raise ParseTimeout(
+                f"the parse process ended before reading (status {status})", ran=False
+            )
         elif status == -signal.SIGKILL and not killed:
             killed = True
         else:
@@ -166,7 +184,9 @@ def _raise_for_status(status: int, budget: float, memory: int) -> NoReturn:
         logger.error("bounded_parse: the parse process failed with status %d", status)
         raise RuntimeError(f"the parse process failed with status {status}")
     if status == -signal.SIGKILL:
-        raise ParseTimeout("the parse process was killed (SIGKILL) twice, likely out of memory")
+        raise ParseTimeout(
+            "the parse process was killed (SIGKILL) twice, likely out of memory", ran=False
+        )
     raise ParseTimeout(
         f"parse ran past {memory >> 20} MB or {budget:g} CPU seconds"
         f", or crashed (its process ended by signal {-status})"
@@ -278,7 +298,7 @@ def parse(parser: Any, source: bytes) -> Any:
         _LOCK.acquire()
     elif (left := lock_wait.deadline - time.monotonic()) <= 0 or not _LOCK.acquire(timeout=left):
         lock_wait.gave_up = True  # past the deadline, a free lock is no reason to parse
-        raise LockGaveUp("gave up waiting for another parse in this process")
+        raise LockGaveUp("gave up waiting for another parse in this process", ran=False)
     try:
         _check_in_child(_grammar(parser.language), source, budget, memory)
         deadline = time.thread_time() + 2 * budget

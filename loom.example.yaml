@@ -2389,9 +2389,8 @@ settings:
   # changed files unreached is not. [live]
   # code_pr_overlay_cache_ttl_s: 60.0
 
-  # Seconds one PR file's parse is kept (one that raised or ran past its limits is not),
-  # so a push that changes one file re-parses that file alone; a PR's next review
-  # follows its next push. [live]
+  # Seconds one PR file's parse is kept, so a push that changes one file re-parses that
+  # file alone; a PR's next review follows its next push. [live]
   # code_pr_overlay_file_ttl_s: 3600.0
 
   # Seconds after a PR overlay begins, or code.impact's parse of a diff's new side at

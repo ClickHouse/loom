@@ -352,32 +352,52 @@ async def test_a_parse_at_the_parent_that_failed_is_unread_not_failed(
     assert got == ({}, ["src/m.py"], False)
 
 
-async def test_a_parse_that_failed_is_parsed_again_by_the_next_read(
+async def test_a_parse_at_the_parent_that_could_not_run_is_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A parse process that did not answer, was killed twice or did not start says
+    nothing of the file: the file is unread and the read failed, so the brief is not
+    stored, and the per-file cache keeps nothing, so a later read parses it again."""
+    from server.code.domain.extract import bounded_parse
+
+    git_dir, parent, _, diff = _commits(tmp_path, "src/m.py", PY_LONG, PY_SHORT)
+    _mirror(monkeypatch, git_dir)
+    po.reset_cache_for_tests()
+
+    rows = _rows("src/m.py", PY_SHORT)
+
+    def silent(*args: Any) -> None:
+        raise bounded_parse.ParseTimeout("the parse process did not answer", ran=False)
+
+    monkeypatch.setattr(bounded_parse, "_check_in_child", silent)
+    _, _, changes = _parse_unified_diff_full(reversed_diff(diff))
+    got = await impact._new_side(_Repo(rows), ORG, NS, changes, rows, None, parent)
+    assert got == ({}, ["src/m.py"], True)
+    assert po._FILE_FACTS.get(("src/m.py", po._digest(PY_LONG.encode()))) is None
+
+
+async def test_a_parse_that_failed_is_kept_and_one_that_could_not_run_is_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A parse that raised or ran past its limits is not kept in the per-file cache: the
-    next read parses the file again, and a parse that succeeds is kept."""
+    """A parse that raised or ran past its limits fails the same way for the same content,
+    so the per-file cache keeps it and the next read parses nothing. A parse that could
+    not run here is no result: it is not kept, and the next read parses the file again."""
     import time
 
     po.reset_cache_for_tests()
     calls: list[str] = []
-    real = po._parsed_facts
 
     def parse(path: str, source: bytes) -> Any:
         calls.append(path)
-        return (
-            (None, po._Facts((), frozenset(), True, True))
-            if len(calls) == 1
-            else real(path, source)
-        )
+        # first the parse process could not run, then the parse runs past its limits
+        return None if len(calls) == 1 else (None, po._Facts((), frozenset(), True, True))
 
     monkeypatch.setattr(po, "_parsed_facts", parse)
     reads = [
         await po.parse_symbols(ORG, NS, "src/m.py", PY_SHORT.encode(), time.monotonic() + 5)
         for _ in range(3)
     ]
-    assert reads[0] == ((), True)
-    assert [(bool(r[0]), r[1]) for r in reads[1:]] == [(True, False), (True, False)]
+    assert reads == [None, ((), True), ((), True)]
     assert calls == ["src/m.py", "src/m.py"]
 
 

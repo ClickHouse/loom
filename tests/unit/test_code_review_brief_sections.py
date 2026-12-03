@@ -669,22 +669,35 @@ async def test_a_new_side_impact_failed_to_read_is_a_failed_read(
     assert ("symbols:code.impact:new_side_failed" in why) is bool(failed)
 
 
+_LIMITS = "1 changed file(s) whose parse ran past its limits"
+
+
 @pytest.mark.parametrize(
-    ("overlay_head", "note"),
-    [("a" * 40, ""), ("b" * 40, "head moved: bbbbbbbbbbbb")],
+    ("overlay_head", "overlay_note", "note"),
+    [
+        ("a" * 40, "", ""),
+        ("b" * 40, "", "head moved: bbbbbbbbbbbb"),
+        ("a" * 40, _LIMITS, _LIMITS),
+        # a note of a parse past its limits hides no push
+        ("b" * 40, _LIMITS, f"{_LIMITS}; head moved: bbbbbbbbbbbb"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_an_overlay_of_another_head_than_the_open_briefs_diff_is_partial(
-    overlay_head: str, note: str
+    overlay_head: str, overlay_note: str, note: str
 ) -> None:
     """The open brief reads its diff at its head and impact's overlay reads the PR's head
-    again: a push between the two is a partial overlay, which is not stored."""
+    again: a push between the two is a partial overlay, which is not stored, whatever
+    else the overlay's note says."""
+    from server.code.app.index.pr_overlay import note_may_change
+
     inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
-    calls = _ImpactCalls(overlay=True, overlay_head_sha=overlay_head, overlay_note="")
+    calls = _ImpactCalls(overlay=True, overlay_head_sha=overlay_head, overlay_note=overlay_note)
     payload = await review_brief_build.build_brief(
         inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
     )
     assert payload.get("overlay_note", "") == note
+    assert note_may_change(note) is (overlay_head != inp.head_sha)
     secs = {n: payload["sections"][n] for n in ("paths", "symbols")}  # its gaps aside
     _, why = rb.brief_verdict(secs, overlay_note=note)
     assert ("overlay:partial" in why) is bool(note)
