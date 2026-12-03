@@ -221,6 +221,18 @@ _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
 )
 
 
+async def _commit_missing(gitrepo: Any, git_dir: str, shas: tuple[str, ...]) -> bool:
+    """Whether the mirror, read, holds no commit for one of `shas`: a lag over history the
+    clone lacks is unknown, not a failed read. Not missing when git cannot read it."""
+    try:
+        for sha in shas:
+            if not await gitrepo.holds_commit(git_dir, sha):
+                return True
+    except Exception:  # noqa: BLE001 — git cannot read the mirror: the count's failure stands
+        return False
+    return False
+
+
 async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
     """`commit_count_between`, remembered: the pair is immutable history."""
     key = (git_dir, since, until)
@@ -229,8 +241,9 @@ async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> in
         return hit
     try:
         n = int(await gitrepo.commit_count_between(git_dir, since, until))
-    except Exception as e:  # noqa: BLE001 — non-ancestor / unknown sha
-        degradations.partial("git_mirror", "lag_unknown", e)
+    except Exception as e:  # noqa: BLE001 — the lag reads as unknown (-1)
+        if not await _commit_missing(gitrepo, git_dir, (since, until)):
+            degradations.partial("git_mirror", "lag_unknown", e)
         return -1
     if len(_lag_cache) >= _LAG_CACHE_MAX:
         _lag_cache.clear()

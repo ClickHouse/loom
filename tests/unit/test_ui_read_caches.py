@@ -183,3 +183,61 @@ async def test_statuses_that_share_a_failed_ledger_read_each_name_it_and_none_is
     assert [index_status._status_cache[("acme", ns)][2] for ns in names] == [[note], [note]]
     assert degradations.current() == [note]
     index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mirror", ["lacks_the_watermark", "unreadable"])
+async def test_a_lag_the_clone_cannot_count_is_noted_only_when_git_cannot_read_it(
+    tmp_path, monkeypatch, mirror: str
+) -> None:
+    """A watermark the clone does not hold is an unknown lag (-1), a miss: no `degraded`,
+    and the status is published. A mirror git cannot read is a failed read: noted, and
+    the status is not published."""
+    import asyncio
+    import subprocess
+
+    from server.observability import degradations
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (repo / "f").write_text("x")
+    git("add", "f")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+    head = git("rev-parse", "HEAD")
+    git_dir = repo / ".git"
+    if mirror == "unreadable":
+        git_dir = tmp_path / "not-a-repo"
+        git_dir.mkdir()
+    absent = "0123456789abcdef0123456789abcdef01234567"
+    cfg = SimpleNamespace(org="acme", namespace="code-x", git_dir=str(git_dir), git_branch="main")
+    published: list[str] = []
+
+    async def _status(c: Any) -> Any:
+        _, lags = await index_status._clone_lags(c, {}, {"git_head": -1}, lambda k: absent)
+        return SimpleNamespace(org=c.org, namespace=c.namespace, lags=lags)
+
+    async def _publish(c: Any, st: Any) -> None:
+        published.append(c.namespace)
+
+    monkeypatch.setattr(index_status, "published_clone_head", lambda state, branch: head)
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
+    index_status.reset_repo_status_cache()
+    index_status._lag_cache.clear()
+    degradations.begin()
+    st = await index_status._repo_status_cached(cfg)
+    await asyncio.sleep(0)
+    assert st.lags == {"git_head": -1}
+    if mirror == "unreadable":
+        assert [n.split(" (")[0] for n in degradations.current()] == ["git_mirror: lag_unknown"]
+        assert published == []
+    else:
+        assert degradations.current() == [] and published == ["code-x"]
+    index_status.reset_repo_status_cache()

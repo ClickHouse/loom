@@ -121,14 +121,8 @@ async def mirror_commit_facts(
     subject names no PR. A mirror git cannot read raises."""
     from server.code.app.index import gitrepo
 
-    try:
-        await gitrepo.run(
-            git_dir, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", timeout_s=timeout_s
-        )
-    except gitrepo.GitError as e:
-        if e.returncode == 1:  # read, and no such commit: a miss, not a failed mirror
-            return None
-        raise
+    if not await gitrepo.holds_commit(git_dir, sha, timeout_s=timeout_s):
+        return None  # read, and no such commit: a miss, not a failed mirror
     text = await gitrepo.run(
         git_dir,
         "log",

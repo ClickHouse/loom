@@ -921,6 +921,26 @@ async def commit_count_between(git_dir: str, since_sha: str, until_sha: str) -> 
     return int(out.strip() or "0")
 
 
+async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None) -> bool:
+    """Whether the mirror holds commit `sha`. False when git read the mirror and found no
+    such commit (exit 1), a miss; GitError when git cannot read the mirror (exit 128) or
+    `sha` is no object id."""
+    try:
+        await _git(
+            git_dir,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{_object_id(sha)}^{{commit}}",
+            timeout_s=timeout_s,
+        )
+    except GitError as e:
+        if e.returncode == 1:
+            return False
+        raise
+    return True
+
+
 @dataclass(frozen=True)
 class DiffEntry:
     status: str  # A | M | D | T (a rename or copy arrives as D+A or A)
