@@ -259,6 +259,10 @@ DENIED = (
     "git push origin --all",
     "git push --tags",
     "git push origin refs/tags/v1.2.3",
+    "git push origin --delete v1.2.3",
+    "git push --delete origin v1.2.3",
+    "git push origin -d v1.2.3",
+    "git push -d origin v1.2.3",
     "git push origin HEAD --follow-tags",
     "git push origin main -u",
     "git push origin 'HEAD:main'",
@@ -312,7 +316,8 @@ ASKED = (
     "python3 /w/bench/locomo_qa.py --repeats 3",
 )
 NOT_DENIED = (
-    # The release skill pushes the tag and dispatches the release itself.
+    # The owner's release request covers the tag, the line's branch, the dispatch and the
+    # GitHub Release; deleting a tag stays denied, since a v* tag is never deleted.
     "git push origin v1.2.3",
     "git push origin 'v1.2.3^{commit}:refs/heads/release/1.2'",
     "gh workflow run release.yml --ref v1.2.3",

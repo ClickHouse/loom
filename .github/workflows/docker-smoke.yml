@@ -107,7 +107,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       image: ${{ steps.resolve.outputs.image }}
-      release: ${{ steps.gate.outputs.release }}
+      gates_release: ${{ steps.gate.outputs.gates_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,7 +141,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # An uncached build (a run that gates a release) about doubles the build; the
     # installer rehearsal adds about a quarter of an hour.
-    timeout-minutes: ${{ needs.clickhouse.outputs.release == 'true' && 75 || 45 }}
+    timeout-minutes: ${{ needs.clickhouse.outputs.gates_release == 'true' && 75 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,7 +165,7 @@ jobs:
           load: true
           tags: loom:docker-smoke
           # A run that gates a release sees the packages the archives serve today, as the release does.
-          no-cache: ${{ needs.clickhouse.outputs.release == 'true' }}
+          no-cache: ${{ needs.clickhouse.outputs.gates_release == 'true' }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=docker-smoke-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-smoke-${{ matrix.arch }}
@@ -178,7 +178,7 @@ jobs:
           load: true
           tags: loom-extractor:docker-smoke
           # A run that gates a release sees the packages the archives serve today, as the release does.
-          no-cache: ${{ needs.clickhouse.outputs.release == 'true' }}
+          no-cache: ${{ needs.clickhouse.outputs.gates_release == 'true' }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=docker-smoke-extractor-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-smoke-extractor-${{ matrix.arch }}
@@ -224,7 +224,7 @@ jobs:
       - name: Scan the server image with the release's scan settings
         if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ needs.clickhouse.outputs.release == 'false' }}
+        continue-on-error: ${{ needs.clickhouse.outputs.gates_release == 'false' }}
         env:
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:
@@ -235,7 +235,7 @@ jobs:
       - name: Scan the extractor image with the release's scan settings
         if: ${{ !cancelled() && steps.extractor.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ needs.clickhouse.outputs.release == 'false' }}
+        continue-on-error: ${{ needs.clickhouse.outputs.gates_release == 'false' }}
         env:
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:

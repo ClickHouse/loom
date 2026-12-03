@@ -325,7 +325,7 @@ def test_a_run_that_gates_a_release_is_named_by_one_script(
         text=True,
         check=True,
     )
-    assert found.stdout == f"release={'true' if gates else 'false'}\n"
+    assert found.stdout == f"gates_release={'true' if gates else 'false'}\n"
 
 
 def test_docker_smoke_reads_the_gate_for_its_cache_timeout_and_scans() -> None:
@@ -340,9 +340,11 @@ def test_docker_smoke_reads_the_gate_for_its_cache_timeout_and_scans() -> None:
         "BASE": "${{ github.base_ref }}",
         "TITLE": "${{ github.event.pull_request.title || github.event.head_commit.message }}",
     }
-    assert jobs["clickhouse"]["outputs"]["release"] == "${{ steps.gate.outputs.release }}"
+    assert (
+        jobs["clickhouse"]["outputs"]["gates_release"] == "${{ steps.gate.outputs.gates_release }}"
+    )
     quickstart = jobs["quickstart"]
-    gated = "needs.clickhouse.outputs.release == 'true'"
+    gated = "needs.clickhouse.outputs.gates_release == 'true'"
     assert gated in str(quickstart["timeout-minutes"])
     steps = quickstart["steps"]
     builds = [s for s in steps if s.get("id") in ("server", "extractor")]
@@ -350,5 +352,5 @@ def test_docker_smoke_reads_the_gate_for_its_cache_timeout_and_scans() -> None:
     scans = [s for s in steps if str(s.get("name", "")).startswith("Scan the ")]
     # Only an explicit "false" relaxes a scan: a missing gate output keeps it strict.
     assert [s["continue-on-error"] for s in scans] == [
-        "${{ needs.clickhouse.outputs.release == 'false' }}"
+        "${{ needs.clickhouse.outputs.gates_release == 'false' }}"
     ] * 2
