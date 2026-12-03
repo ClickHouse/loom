@@ -1714,7 +1714,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OPS_PROCEDURE_PLANE_RETENTION_WARN` | `float` | `0.5` |  | Success retention (fraction) below which the `procedure_plane` check warns. |
 | `LOOM_OPS_PROCEDURE_PLANE_MIN_PAIRS` | `int` | `20` |  | Pairs the `procedure_plane` check measures success retention over before its warning can fire. |
 | `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` | `int` | `15` |  | Minutes of history ops.incidents reads: a provider failure seen within them, and the caller's org's request failures over them. |
-| `LOOM_OPS_INCIDENTS_ERROR_SHARE` | `float` | `0.1` |  | Share (0-1) of the org's requests of one SLO class, other than ops.incidents' own, that failed on the server's side over the window, at which ops.incidents lists a `requests` incident. |
+| `LOOM_OPS_INCIDENTS_ERROR_SHARE` | `float` | `0.1` |  | Share (0-1) of one SLO class's requests in the window, other than ops.incidents' own, failing on the server, at which ops.incidents lists a `requests` incident. |
 | `LOOM_OPS_INCIDENTS_MIN_REQUESTS` | `int` | `20` |  | Requests of one SLO class in the window, other than ops.incidents' own, before ops.incidents judges its share. |
 | `LOOM_AUDIT_VERIFIER_ENABLED` | `bool` | `True` |  | Periodic re-hash of audit rows; a mismatch writes `audit.tamper_detected`. Per-row detection, not a hash chain (see server/observability/audit.py). |
 | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between audit verifier passes (row re-hash and checkpoint sealing). |

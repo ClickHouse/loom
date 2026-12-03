@@ -1495,7 +1495,7 @@ WHAT: Save a standing fact and protect it.
 | `namespace` | `str` | Echoed so a tool-call response carries citable factual data. |
 | `memory_key` | `str` | The key the request named; on a `merge` see `merged_into_key`. |
 | `merged_into_key` | `str` | On a `merge` the store already held this content under ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of it finds no row. |
-| `degraded` | `list[str]` | Providers that fell back on this write and what the response did instead (`classify: caller_type_kept (ReadTimeout)`). |
+| `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`; left out of the response when empty. |
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
@@ -1985,7 +1985,7 @@ Semantic search over the agent's own memory.
 | `abstain` | `bool` | True when retrieval cannot honestly answer: no hit survived the noise floor, the top similarity or calibrated confidence was too low, or a named entity is absent. |
 | `abstain_reason` | `str` | Human-readable reason for `abstain`; empty when it is False. |
 | `abstain_code` | `Literal['', 'no_match', 'below_threshold', 'low_calibrated_confidence', 'entity_absent', 'page_expired']` | Bounded machine-readable companion to `abstain_reason`. |
-| `degraded` | `list[str]` | Providers that fell back on this read and what the response did instead (`rerank: input_order_kept (ReadTimeout)`). |
+| `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`; left out of the response when empty. |
 | `recipe` | `str` | Named recipe applied (if any) + a terse final scoring posture. |
 | `score_explanation` | `str` | Terse scoring posture: mode, recipe, hyde, rerank and tag filter, then the retrieval plan (`mode=rrf, hyde=on; plan=...`). |
 | `retrieval_confidence` | `float` | Calibrated confidence in the hit set, 0 to 1, from top similarity, top-two margin, route agreement and result count; 0 on no hits. |
@@ -2164,7 +2164,7 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `namespace` | `str` | Echoed so a tool-call response carries citable factual data. |
 | `memory_key` | `str` | The key the request named; on a `merge` see `merged_into_key`. |
 | `merged_into_key` | `str` | On a `merge` the store already held this content under ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of it finds no row. |
-| `degraded` | `list[str]` | Providers that fell back on this write and what the response did instead (`classify: caller_type_kept (ReadTimeout)`). |
+| `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`; left out of the response when empty. |
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |

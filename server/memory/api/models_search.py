@@ -829,9 +829,9 @@ class MemorySearchOutput(BaseModel):
         # `page=<handle>` named a parked list that is gone.
         "page_expired",
     ] = ""
-    # Providers that fell back on this read and what the response did instead
-    # (`rerank: input_order_kept (ReadTimeout)`). A degraded answer is not the
-    # normal answer, and this field is how an agent tells them apart.
+    # What this answer fell back on or left out (a provider, a store read or a gate),
+    # each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`;
+    # left out of the response when empty.
     degraded: list[str] = []
     # Named recipe applied (if any) + a terse final scoring posture.
     recipe: str = ""

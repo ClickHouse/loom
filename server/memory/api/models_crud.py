@@ -452,8 +452,9 @@ class MemorySetOutput(BaseModel):
     # ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of
     # it finds no row. This names the key that holds it ("" when it is this one).
     merged_into_key: str = ""
-    # Providers that fell back on this write and what the response did instead
-    # (`classify: caller_type_kept (ReadTimeout)`). Empty when nothing degraded.
+    # What this answer fell back on or left out (a provider, a store read or a gate),
+    # each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`;
+    # left out of the response when empty.
     degraded: list[str] = []
     # Set when the declared memory_type did not fit the value and the row was
     # stored under another type (currently: 'procedural' on a value that is not

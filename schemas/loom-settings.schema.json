@@ -6085,7 +6085,7 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "Share (0-1) of the org's requests of one SLO class, other than ops.incidents' own, that failed on the server's side over the window, at which ops.incidents lists a `requests` incident."
+          "description": "Share (0-1) of one SLO class's requests in the window, other than ops.incidents' own, failing on the server, at which ops.incidents lists a `requests` incident."
         },
         "ops_incidents_min_requests": {
           "default": 20,

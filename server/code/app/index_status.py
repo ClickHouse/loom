@@ -697,8 +697,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     return st
 
 
-_SYMBOL_STATS_CACHE: dict[tuple[str, str], tuple[float, int, str]] = {}
-_UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str]] = {}
+# (when read, rows, stamp, the failed read's kind or "")
+_SYMBOL_STATS_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
+_UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
 # "the caller never looked for a published row" — distinct from None, "looked, none
 # there": only the latter computes AND publishes.
 _NOT_LOOKED_UP: Any = object()
@@ -739,8 +740,8 @@ async def symbol_stats_summary_cached(
     """`symbol_stats_rows` / `symbol_stats_at` for
     code.index_status. The table moves once a week, so the answer is held
     per namespace for ten minutes in the process (the read scans the
-    namespace's stats rows); the read failing open to (0, "") keeps status
-    whole."""
+    namespace's stats rows). A failed read answers (0, ""), named in `degraded` on
+    every answer served from it (`_table_summary_cached`)."""
     if max_age_s is None:
         max_age_s = settings.code_status_symbol_stats_ttl_s
     return await _table_summary_cached(
@@ -764,7 +765,7 @@ async def unit_risk_summary_cached(
 ) -> tuple[int, str]:
     """`unit_risk_rows` / `unit_risk_at` for code.index_status
     — the weekly unit-risk leg's progress, held ten minutes per namespace
-    like the stats fields; (0, "") when the read fails."""
+    like the stats fields; (0, "") when the read fails, named in `degraded`."""
     if max_age_s is None:
         max_age_s = settings.code_status_symbol_stats_ttl_s
     return await _table_summary_cached(
@@ -780,7 +781,7 @@ async def unit_risk_summary_cached(
 
 
 async def _table_summary_cached(
-    cache: dict[tuple[str, str], tuple[float, int, str]],
+    cache: dict[tuple[str, str], tuple[float, int, str, str]],
     org: str,
     ns: str,
     read: Callable[[Any], Awaitable[tuple[int, datetime | None]]],
@@ -791,34 +792,44 @@ async def _table_summary_cached(
     published: Any = _NOT_LOOKED_UP,
 ) -> tuple[int, str]:
     """The process memo, else the published state row, else one count — published for everyone
-    when the caller looked for a row and found none, so the next open anywhere reads the row."""
+    when the caller looked for a row and found none, so the next open anywhere reads the row.
+    A failed count answers (0, "") and is kept `PROBE_ERROR_TTL_S` with its kind, so pollers
+    do not rerun it on every call, and every answer served from it names it in `degraded`."""
+    from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
     from server.code.store.index import parse_published_summary, summary_stamp
+    from server.core.errors import caller_text
 
+    effect = f"{what.replace(' ', '_')}_summary_unread"
     cache_key = (org, ns)
     now = time.monotonic()
     hit = cache.get(cache_key)
-    if hit is not None and now - hit[0] < max_age_s:
+    if hit is not None and now - hit[0] < (
+        min(max_age_s, PROBE_ERROR_TTL_S) if hit[3] else max_age_s
+    ):
+        if hit[3]:
+            degradations.partial("code_index", effect, hit[3])
         return hit[1], hit[2]
     if len(cache) > 256:
         cache.clear()
     row = parse_published_summary(published) if published is not _NOT_LOOKED_UP else None
     if row is not None:
-        cache[cache_key] = (now, row[0], row[1])
+        cache[cache_key] = (now, row[0], row[1], "")
         return row
     rows, at = 0, ""
     try:
         n, stamp = await read(CodeRepo())
         rows, at = int(n), summary_stamp(stamp)
     except Exception as e:  # noqa: BLE001 — the status names the failure and is not published
-        degradations.partial("code_index", f"{what.replace(' ', '_')}_summary_unread", e)
+        degradations.partial("code_index", effect, e)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
-        return rows, at  # not kept: the status entry names the failure, the next one reads
+        cache[cache_key] = (now, rows, at, caller_text(e))
+        return rows, at
     if key and published is None:
         try:
             await CodeRepo().publish_summary(org, ns, key, rows, at)
         except Exception as e:  # noqa: BLE001 — a failed publish keeps the answer
             logger.debug("code status: %s summary not published for %s: %s", what, ns, e)
-    cache[cache_key] = (now, rows, at)
+    cache[cache_key] = (now, rows, at, "")
     return rows, at
 
 

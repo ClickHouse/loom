@@ -28,6 +28,8 @@ import logging
 import re
 from typing import Any
 
+from server.observability import degradations
+
 logger = logging.getLogger("loom.tracker.ask_route")
 
 _RELEASE_WORDS = re.compile(
@@ -147,6 +149,7 @@ async def _searched_everywhere(
             else:
                 got, k = await _catalogue(question, org, t, subject)
         except Exception as e:  # noqa: BLE001 — one tracker never blocks the others; named below
+            degradations.partial("memory.ask", "record_tracker_unread", e)
             logger.debug("memory.ask qa route on %s skipped: %s", t, e)
             unread.append(t)
             continue

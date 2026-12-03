@@ -443,9 +443,14 @@ async def test_memory_ask_names_a_tracker_it_could_not_read(wired, monkeypatch) 
     monkeypatch.setattr(
         "server.tracker.store.source.TrackerSource", lambda org, t: SimpleNamespace()
     )
+    from server.observability import degradations
+
+    degradations.begin()
     lines, key = await ar._searched_everywhere("component", "merges?", ORG, CODE, QA, "merges")
     assert lines == [f"{DESK}:", f"{DESK} line", f"Not read (tracker unavailable): {QA}"]
     assert key == f"key:{DESK}"
+    # `degraded` says so too, without the namespace the text names
+    assert degradations.current() == ["memory.ask: record_tracker_unread (RuntimeError)"]
 
 
 @pytest.mark.asyncio
