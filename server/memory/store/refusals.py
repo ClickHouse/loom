@@ -304,11 +304,23 @@ def _sizes(rows: Sequence[Mapping[str, Any]]) -> list[int]:
     return [int(r["units"]) for r in rows if int(r["units"]) >= 0]
 
 
-def _candidate_batch(inspected: list[Any], sizes: list[int]) -> list[refusals.Fingerprint]:
-    found: set[refusals.Fingerprint] = set()
-    for value in inspected:
-        found.update(refusals.candidates(value, sizes))
-    return sorted(found)
+def _scans(inspected: list[Any], sizes: list[int]) -> list[refusals.Scan]:
+    """One scan per inspected value: each literal length to look for at every position,
+    and the anchors when the scope holds one (size 0)."""
+    lengths = [n for n in sizes if n > 0]
+    return [refusals.Scan(value, lengths, anchored=0 in sizes) for value in inspected]
+
+
+def _candidates(scans: list[refusals.Scan]) -> list[refusals.Fingerprint]:
+    return sorted(set().union(*(scan.candidates for scan in scans)))
+
+
+def _anchors(scans: list[refusals.Scan]) -> list[str]:
+    return sorted({digest for scan in scans for digest in scan.anchors})
+
+
+def _passages(scans: list[refusals.Scan], hits: set[tuple[int, str]]) -> list[Any]:
+    return sorted(set().union(*(scan.passages(hits) for scan in scans)))
 
 
 def _max_units(inspected: list[Any]) -> int:
@@ -331,12 +343,28 @@ async def _matches_clickhouse(
     ch: _CHClient, key: tuple[str, str, str], inspected: list[Any], *, erasure_only: bool = False
 ) -> bool:
     scope = _CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE
-    params = {"org": key[0], "ns": key[1], "uid": key[2], "max": _max_units(inspected)}
+    params = {
+        "org": key[0],
+        "ns": key[1],
+        "uid": key[2],
+        "max": _max_units(inspected),
+        "anchor": refusals.ANCHOR,
+    }
+    in_scope = "FROM loom.memory_refusals WHERE org={org:String} AND " + scope
+    # A literal too long to look for everywhere is found through its anchor once it
+    # carries the `anchored` mark (`refusals.literal`). The filter names the table's
+    # `units`: the bare name is the Int64 output alias.
     lengths = await ch.query_all(
         # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
-        "SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, '' AS erasure_value "
-        "FROM loom.memory_refusals "
-        "WHERE org={org:String} AND " + scope + " AND kind='literal' AND units <= {max:UInt32} "
+        f"SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, '' AS erasure_value "
+        f"{in_scope} AND kind='literal' "
+        "AND memory_refusals.units <= {max:UInt32} AND (memory_refusals.units <= "
+        "{anchor:UInt32} OR (scope_kind, scope_value, user_id, memory_refusals.units, "
+        "digest) NOT IN (SELECT scope_kind, "
+        f"scope_value, user_id, units, digest {in_scope} AND kind='anchored' "
+        "AND units <= {max:UInt32})) "
+        "UNION ALL SELECT toInt64(0) AS units, '' AS erasure_type, '' AS erasure_value "
+        f"FROM (SELECT 1 {in_scope} AND kind='anchor' AND units <= {{max:UInt32}} LIMIT 1) "
         "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
         "FROM loom.erasure_requests FINAL "
         "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
@@ -345,12 +373,27 @@ async def _matches_clickhouse(
         params={**params, "erasures": _ERASURE_ROWS},
     )
     _wait_for_erasures(lengths, key[1])
-    candidates = _candidate_batch(inspected, _sizes(lengths))
+    scans = _scans(inspected, _sizes(lengths))
+    if await _found_clickhouse(ch, in_scope, params, _candidates(scans)):
+        return True
+    hits: set[tuple[int, str]] = set()
+    for batch in chunks(_anchors(scans)):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT units, toString(digest) AS anchor {in_scope} "
+            "AND kind='anchor' AND units <= {max:UInt32} "
+            "AND digest IN {anchors:Array(FixedString(64))}",
+            params={**params, "anchors": batch},
+        )
+        hits.update((int(r["units"]), str(r["anchor"])) for r in rows)
+    return await _found_clickhouse(ch, in_scope, params, _passages(scans, hits))
+
+
+async def _found_clickhouse(
+    ch: _CHClient, in_scope: str, params: dict[str, Any], candidates: list[Any]
+) -> bool:
     for batch in chunks(candidates):
         match = await ch.query_all(
-            "SELECT 1 FROM loom.memory_refusals WHERE org={org:String} AND "
-            + scope
-            + " AND (kind, units, digest) IN "
+            f"SELECT 1 {in_scope} AND (kind, units, digest) IN "
             "{candidates:Array(Tuple(String,UInt32,FixedString(64)))} LIMIT 1",
             params={**params, "candidates": batch},
         )
@@ -414,20 +457,49 @@ async def _matches_postgres(
     conn: Any, key: tuple[str, str, str], inspected: list[Any], *, erasure_only: bool = False
 ) -> bool:
     scope = _PG_ERASURE_SCOPE if erasure_only else _PG_SCOPE
+    longest = _max_units(inspected)
+    # A literal too long to look for everywhere is found through its anchor once it
+    # carries the `anchored` mark (`refusals.literal`).
     lengths = await conn.fetch(
         "SELECT DISTINCT units::bigint AS units, ''::text AS erasure_type, "
-        "''::text AS erasure_value "
-        "FROM loom.memory_refusals "
+        "''::text AS erasure_value FROM loom.memory_refusals l "
         "WHERE org=$1 AND " + scope + " AND kind='literal' AND units<=$4 "
+        "AND (units<=$5 OR NOT EXISTS (SELECT 1 FROM loom.memory_refusals m WHERE "
+        "(m.org, m.scope_kind, m.scope_value, m.user_id, m.kind, m.units, m.digest) = "
+        "(l.org, l.scope_kind, l.scope_value, l.user_id, 'anchored', l.units, l.digest))) "
+        "UNION ALL SELECT 0::bigint, ''::text, ''::text WHERE EXISTS (SELECT 1 "
+        "FROM loom.memory_refusals WHERE org=$1 AND " + scope + " AND kind='anchor' "
+        "AND units<=$4) "
         "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "
         "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
-        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $5)",
+        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $6)",
         *key,
-        _max_units(inspected),
+        longest,
+        refusals.ANCHOR,
         _ERASURE_ROWS,
     )
     _wait_for_erasures(lengths, key[1])
-    candidates = _candidate_batch(inspected, _sizes(lengths))
+    scans = _scans(inspected, _sizes(lengths))
+    if await _found_postgres(conn, key, scope, _candidates(scans)):
+        return True
+    hits: set[tuple[int, str]] = set()
+    anchors = _anchors(scans)
+    for start in range(0, len(anchors), 2000):
+        rows = await conn.fetch(
+            "SELECT DISTINCT units, digest AS anchor FROM loom.memory_refusals WHERE org=$1 AND "
+            + scope
+            + " AND kind='anchor' AND units<=$4 AND digest = ANY($5::text[])",
+            *key,
+            longest,
+            anchors[start : start + 2000],
+        )
+        hits.update((int(r["units"]), str(r["anchor"])) for r in rows)
+    return await _found_postgres(conn, key, scope, _passages(scans, hits))
+
+
+async def _found_postgres(
+    conn: Any, key: tuple[str, str, str], scope: str, candidates: list[Any]
+) -> bool:
     for start in range(0, len(candidates), 2000):
         batch = candidates[start : start + 2000]
         match = await conn.fetchval(
