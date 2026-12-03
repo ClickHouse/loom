@@ -1426,7 +1426,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
     for line, cls in factory_refs:
-        encl = _enclosing(line, 0)
+        encl = _enclosing(line, 2**31)
         if encl is None:
             continue
         sigs = ctors.get(cls, [])
