@@ -112,16 +112,19 @@ has none.
 
 Claude Code reads `AGENTS.md` only where it finds no `CLAUDE.md` with text, in the
 repository or in a folder above it (checked on Claude Code 2.1.333; `/context` lists the
-files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, put the
-block in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
-repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`,
-or in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a
-`CLAUDE.md` of your own in a folder above the repository (not `~/.claude/CLAUDE.md`, which
-Claude Code reads beside `AGENTS.md`) or a `CLAUDE.local.md` holds text and does not
-import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. Claude Code
-has the rule from 2.1.277 (2.1.281 on every model provider), as the default of its
-**Project instructions** setting in `/config`: on an older client, or where that setting
-reads `CLAUDE.md` alone, `AGENTS.md` is read only through a `CLAUDE.md` holding the line
+files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, put the block
+in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
+repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`, or
+in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a `CLAUDE.md`
+of your own in a folder above the repository or a `CLAUDE.local.md` holds text and does not
+import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. The `CLAUDE.md`
+of Claude Code's configuration folder (the one `CLAUDE_CONFIG_DIR` names, or else
+`~/.claude`) is not such a file where Claude Code takes it for its own, which depends on how
+`HOME` or that variable spells the folder (checked on Claude Code 2.1.335 on macOS; see
+[the instruction block](claude-code.md#the-instruction-block)). Claude Code has the rule
+from 2.1.277 (2.1.281 on every model provider), as the default of its **Project
+instructions** setting in `/config`: on an older client, or where that setting reads
+`CLAUDE.md` alone, `AGENTS.md` is read only through a `CLAUDE.md` holding the line
 `@AGENTS.md`.
 
 Kiro includes a steering file with no front matter in every interaction, and a custom
@@ -174,7 +177,7 @@ Each line is the short form of what the plugins teach, or of what Loom's answers
 
 The block's last memory line stands for the end-of-task review; to spell it out, copy
 its questions from the [agent-integration
-guide](../../guides/agent-integration.md#7-follow-the-memory-skills-review) under the
+guide](../../guides/agent-integration.md) under the
 block. The skills carry the detail the block leaves out: the receipt fields, documents
 versus memories, the stop rules. The `loom-memory` and `loom-code` skills can be installed
 beside the block for that detail ([skills without the plugin](standalone-skills.md)):

@@ -556,8 +556,7 @@ async def _history_stage(
     git_dir, refs = branch_refs(org, code_ns)
     if not namespaces or not groups:
         return {}
-    cfg = repo_for_namespace(org, code_ns)
-    if cfg is not None and (gap := (await history_dir(cfg))[1]):
+    if gap := (await history_dir(repo_for_namespace(org, code_ns)))[1]:
         return {ns: ph.HistoryPresence(reason=gap) for ns in namespaces}
     gate = asyncio.Semaphore(_HISTORY_GIT_PROCS)
     tasks = {

@@ -2,8 +2,8 @@
 
 The `loom` plugin for Claude Code does three things in one install:
 
-- **Mounts the Loom tools** over MCP: memory, working memory, `context.pack`, the code
-  index, the duplicate check.
+- **Mounts the Loom tools** over MCP: memory, search, the code index, and `loom_op` for
+  every other operation.
 - **Captures the session** through lifecycle hooks: tool calls, chat turns, a run record,
   a working-memory note, a session brief and the session's facts. The hooks make no model
   call, and the agent has nothing to remember to do.
@@ -303,25 +303,45 @@ instructions (`managed-only`), Claude Code loads no instruction file of the repo
 no block in it reaches a session.
 
 A file of your own ends the reading of `AGENTS.md` in the same way: a `CLAUDE.local.md` in
-the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder
-above it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`,
-or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under
-your home folder: the client reads it in every checkout, and `AGENTS.md` beside it.
-Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
-file that imports it. Setup picks the block's file from the repository alone, so it
-names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
-(a line `@AGENTS.md`, the path from that file's folder, outside a fenced code block),
-Claude Code reads it and setup adds nothing more. Where none does, setup adds the line `@AGENTS.md` to the
-`CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
-held only the block becomes that one line. Your sessions then read the repository's
-`AGENTS.md`, which they did not before. Every machine reads the two files, with or
-without a file of its own above the checkout, so commit them together. Where a
-teammate's setup wrote the block into `AGENTS.md` and your machine has such a file, the
-session-start line and `/loom:loom-status` say that the block is not read, and
-`/loom:loom-setup` adds the line. `--remove` takes the block out and leaves the
-import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text does not import
-is the one Codex reads: setup under Claude Code writes its own into that `CLAUDE.md`, and
-`--remove` there leaves the `AGENTS.md` one to the Codex plugin's `$loom-setup --remove`.
+the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder above
+it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`, or the
+folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under your home
+folder: the client reads it in every checkout, and `AGENTS.md` beside it.
+
+The client knows its own `CLAUDE.md` by the spelling of `HOME` (`USERPROFILE` on Windows)
+or of `CLAUDE_CONFIG_DIR` as written, and walks up from the checkout's path as the file
+system names it. A file it passes is its own where its path, or the path its symbolic links
+resolve to, is that spelling: a `~/.claude/CLAUDE.md` that links to a dotfiles checkout is
+its own, and so is a `CLAUDE.md` above the checkout that links to a plain
+`~/.claude/CLAUDE.md`. One that reaches a dotfiles file, directly or through
+`~/.claude/CLAUDE.md`, is a file of yours above the checkout. Where the spelling differs,
+in letter case or through a symbolic link, the file counts as one of yours above the
+checkout (checked on Claude Code 2.1.335 on macOS only).
+
+Where a file of your own holds text, Claude Code reads the repository's `AGENTS.md` only
+through a file that imports it. Setup picks the block's file from the repository alone, so
+it names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
+(a line `@` and its path: from that file's folder, from the home folder as `~/`, or
+absolute; not inside a fenced code block), Claude Code reads it and setup adds nothing
+more. From a file above the checkout, Claude Code also follows an import whose path differs
+only in letter case where the file system ignores it, but none through a linked home
+folder, whether or not you approved imports from outside the checkout. From the root's
+`CLAUDE.local.md` it follows an import of a path inside the checkout through a symbolic
+link there or under another letter case (all checked on Claude Code 2.1.335 on macOS only).
+Setup counts no other import through a symbolic link. Where no file of yours imports
+`AGENTS.md`, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates
+the file where there is none, and a `CLAUDE.md` that held only the block becomes that one
+line. Your sessions then read the repository's `AGENTS.md`, which they did not before.
+Every machine reads the two files, with or without a file of its own above the checkout, so
+commit them together.
+
+Where a teammate's setup wrote the block into `AGENTS.md` and your machine has such a file,
+the session-start line and `/loom:loom-status` say that the block is not read and name the
+file that keeps it unread, and `/loom:loom-setup` adds the line. `--remove` takes the block
+out and leaves the import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text
+does not import is the one Codex reads: setup under Claude Code writes its own into that
+`CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
+`$loom-setup --remove`.
 
 The block has two texts. Where prompts get no code pointers
 ([`prompt_pack`](#what-a-prompt-gets) off, or a checkout no lookup has found in an index
@@ -333,41 +353,41 @@ yet) it is:
 ## Loom
 
 - Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.
-- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 67 words and 537 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 445 bytes, read by every request of a session.
+The block is 60 words and 502 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 410 bytes, read by every request of a session.
 
 The block asks for no first call. The first line says when a search of the index is
 worth a request: after the agent's own search has missed the code, or for a task that
-names no file or symbol to search for. The entry does not load the search's schema up
-front, so that call costs one tool-search request first
+names no file or symbol to search for. The entry loads no tool schema up front, so a
+Loom call costs one tool-search request first
 ([below](#the-mcp-entry-and-its-header-helper)), and a session told to search the index
 ahead of its own lookup pays both requests on every task, also where its own first
-command finds the code. The second line names the one call whose schema a session in
-an indexed checkout holds from its first request: `loom_code_edit_context` with the
+command finds the code. The second line names the call that reads several definitions
+at once: `loom_code_edit_context` with the
 names of two or more definitions returns their bodies and linked tests in one reply, in
 place of one request that locates them and another that reads them. It asks for no
 call for a single definition, which costs the agent one command of its own. The third
 line names the tools that answer with a symbol's callers and the tests linked to it.
 
 **Where prompts get the code index's pointers** ([`prompt_pack`](#what-a-prompt-gets):
-at its default in an indexed checkout, or `on`) setup writes another text, 73 words and
-538 bytes (446 passed to the model):
+at its default in an indexed checkout, or `on`) setup writes another text, 55 words and
+451 bytes (359 passed to the model):
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
 
 ## Loom
 
-- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.
-- Call `loom_code_search` only when none came or none fits the task.
-- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
+- Loom's code pointers come with a prompt: paths and line ranges to read.
+- Call `loom_code_search` only when none came or none fits.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
@@ -499,8 +519,8 @@ when needed.
 Other toolsets, a union such as `coding+tracker` included, request upfront
 loading for `loom_code_search`, `loom_code_grep`, `loom_code_symbol`,
 `loom_search` and `loom_op` where listed. The published plugin's entry names
-`schema_profile=plugin` on the `coding` toolset: every tool of the toolset in
-the compact shapes. Without the header below, the server loads three code tools
+`schema_profile=plugin` on the `coding` toolset: the toolset in the compact
+shapes, without the tools the hooks and the startup instructions make redundant ([modes](#modes)). Without the header below, the server loads three code tools
 up front on that profile: those two and `loom_code_search`. In [code mode](#modes)
 the entry lists the code tools alone; in memory mode it lists no code tool and
 loads none up front.
@@ -511,21 +531,16 @@ own search misses and for a task that names no file or symbol, or, where the pro
 brings the index's pointers with the prompt, for a task they miss, and the pre-edit
 read for two or more definitions the agent can name. Every request of a session
 re-reads each schema loaded up front, called or not, so the entry's header helper asks
-the server to load its schemas on demand (`X-Loom-Tool-Loading: on-demand`). The server
-then loads one schema up front, `loom_code_edit_context`, and only on a connection that
-names an indexed checkout (`X-Loom-Code-Scope`): that call stands in for one request
-that locates the definitions and another that reads them, and a tool search before it
-would cost one of the two back. Every tool stays listed
-for tool search, a call to any other Loom tool costs one tool-search request first, and
+the server to load none up front (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed
+for tool search, a Loom call costs one tool-search request first, and
 the startup instructions say nothing about the code tools (in code mode there are none).
-Measured on a scripted session in an indexed checkout whose prompt carried
-three pointers, in a project that holds the pointers block, the plugin adds
-about 2,800 bytes to the first request in code mode: the three skill
-descriptions, the tool names, the pointers, the block, the checkout's line and
-the one schema (about 730 bytes).
+In an indexed checkout whose connection carries it, in a project that holds the
+pointers block, the plugin's text in the first request in code mode is about
+1,400 bytes before a prompt's pointers: the three skill descriptions, the tool
+names and the block.
 With `prompt_pack` off, or in a checkout no index holds, no pointers are added
 to that request. The
-other two schemas would be about 3,400 bytes more. A server that does not read the
+three schemas would be about 4,000 bytes more. A server that does not read the
 header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
@@ -593,11 +608,13 @@ README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,
 `release notes` and `readme` in any letter case), and a `.txt` file of a `doc`, `docs`
 or `documentation` directory that is not a requirements, constraints or CMake file. A
 unit of another file a fix is not made in is a place only when the prompt names the
-file: a Python migration file named by its number under `migrations`, and at the top of
-the repository the `extern` and `release` directories, their documents too, and
-`setup.py`, `fabfile.py` and `noxfile.py`. A migration written by hand in SQL or another
-language is source. Generated and vendored files are kept out of the index by its
-denylist. A file is named, spelled as its path spells it, by the path or a tail of two
+file: a Python migration file named by its number under `migrations`, a C or C++ file
+in a directory below a directory named `external`, at any depth
+(`lib/external/zlib/inflate.h`), and at the top of the repository the `extern` and
+`release` directories, their documents too, and `setup.py`, `fabfile.py`, `noxfile.py`
+and `pyproject.toml`. Any other file under an `external` directory is source. A
+migration written by hand in SQL or another language is source. A file is
+named, spelled as its path spells it, by the path or a tail of two
 or more of its segments under any directory, by its base name after `./`, or by a bare
 base name that has an extension and no directory before it: `CHANGES` as a word names no
 file. A mention anywhere in the prompt counts, also in a sentence that tells the agent
@@ -616,7 +633,7 @@ request asks for documentation is read from the same terms: one of `doc`, `docs`
 `tutorial` and `manual`, the words for which the search ranking lifts its penalty on
 documents. A request to change a page that holds none of them gets no pointer to a
 document it does not name. A test is a
-file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a framework keeps in a directory named
+file under a `test`, `tests`, `__tests__`, `spec`, `specs`, `test-data`, `testdata` or `test_data` directory or with a test-style name, so source a framework keeps in a directory named
 `test` and design documents in a directory named `specs` count only for such a request
 or by name.
 No pointer's range lies inside another's. A range and the ranges the answer holds inside
@@ -691,7 +708,8 @@ counts the record as shown: `loom_memory_get` reads it whole by that key, and
 
 The file-context hook adds the record's own line after a local read of that file and
 before an edit of it: 220 characters at most under its key, among the file's other
-records in a block of 300 tokens. What that hook does not cover:
+records in a block of 300 tokens. A record the prompt got whole is not printed again at
+its file, unless it is a decision or a constraint. What that hook does not cover:
 
 - a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
   no line, and neither does a read through a Loom code tool, whose answer can carry the
@@ -765,7 +783,17 @@ also returns the rows you wrote in your other namespaces, the ones prompt recall
 row from one names its namespace. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
-looked up again. An empty answer does not count while the checkout's last repository
+looked up again. A record is printed once per session and agent context as well: one the
+prompt gave whole, or one printed with the same line in another file's block, is left out
+of a later block, and a block with nothing else to print is not added. A record's line
+says the state of its code in that file, so a record whose code changed in a second file
+is printed there. A team rule, a decision and a constraint are printed under every file
+they name: the block's first line is what says the rule holds for that file. A compaction
+clears what was printed, and before an edit a record printed more than
+`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
+server that names the rows a block prints (`printed` on `memory.for_file`); a block from
+one that does not is added whole. An empty answer does not count while the checkout's
+last repository
 lookup is one the server did not answer: a fork whose parent only the server names is
 then asked for by its own id alone, so the file is looked up again at its next read or
 edit. Reads look up at most three files per call and 40 per session, and stop
@@ -842,11 +870,11 @@ that wants one of them pays only for that one:
 claude plugin install loom@loom --config mode=code
 ```
 
-| Mode             | The hooks                                                                             | The MCP entry lists                          |
-| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 23 tools: every tool of the `coding` toolset |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 10 tools: the listing without its code tools |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone               |
+| Mode             | The hooks                                                                             | The MCP entry lists                                                  |
+| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools             |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools, and the duplicate check |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                                       |
 
 - **Code mode** captures nothing: no tool observation, chat turn, brief, working-memory
   note or session hand-off. The server has no session to extract facts from, so it makes
@@ -872,11 +900,27 @@ claude plugin install loom@loom --config mode=code
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
   plane is off sends no request and prints nothing.
-- **Code mode declares the `tools` capability alone**: the entry lists no prompt and no
-  resource there, so the server declares neither. Claude Code 2.1.332, connected to a
-  server that declares `tools` alone and to no server that declares resources, asks for
-  neither list and leaves the names of its three resource tools out of the session's
-  requests.
+- **The entry leaves out the tools of the `coding` toolset whose op a hook runs in that
+  mode.** In `both` and `memory`: `loom_context_pack` (SessionStart and the prompt hook
+  load the pack) and `loom_working_memory_set` (Stop and PreCompact write the note). In
+  `both` alone: `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
+  record; it needs the code plane, so memory mode keeps the tool). Each op still runs
+  through `loom_op`, for example `{"op": "context.pack", "arguments": {"query": "<task>"}}`.
+  The entry also leaves out `loom_activate`, which returns the Loom-first rules and the
+  authored profile: the entry's startup instructions carry the profile and one paragraph
+  in place of the rules. A client that connects without the plugin's profile lists all
+  four. The listing follows the entry's URL, not the session's hooks: where a hook is
+  switched off (`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`,
+  `LOOM_WORKING_MEMORY=off`, `LOOM_TRACKER_SHUNT=off`, `LOOM_CODE_SHUNT=off`), and for
+  the redirect in a checkout that is not indexed or under `claude --bare`, no hook runs
+  the op and `loom_op` is the way to it.
+- **No mode declares the `resources` capability**: the `loom://primer` resource holds
+  what `loom_activate` returns, which the startup instructions make redundant in the
+  same way, so the entry lists no resource. `both` and `memory`
+  declare `tools` and `prompts`. Code mode lists no prompt either and declares `tools`
+  alone: Claude Code 2.1.332, connected to a server that declares `tools` alone and to
+  no server that declares resources, asks for neither list and leaves the names of its
+  three resource tools out of the session's requests.
 - **The three skills are listed in every mode**: a skill's description is fixed text the
   client loads at start. Each says when to load its skill in one line of at most 160
   bytes, 480 for the three.
@@ -907,10 +951,8 @@ sends:
   resolves to. The server applies it to every `code.*` call that names no namespace, so
   the model does not have to pass one. `LOOM_MCP_CODE_SCOPE=off` disables it, and an
   entry in memory mode sends none and looks no repository up.
-- `X-Loom-Tool-Loading: on-demand`. The server then marks one tool schema to load up
-  front, `loom_code_edit_context`, where the request also names the checkout's code
-  namespace, and none where it does not. An entry in memory mode, which loads none up
-  front, sends no such header.
+- `X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up
+  front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. The plugin names a remote on github.com as
@@ -948,7 +990,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain: whole records, and none of code as it was before a commit the checkout already has; of a record linked to a file of the checkout that the prompt does not name, one line: its key and the file                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`; `LOOM_PROMPT_CONTEXT=off`                                                     |
 | UserPromptSubmit                                              | `loom-run.mjs`              | opens the session's run (`run.begin`, `run_id = cc-<session_id>`, goal = the first prompt); the prompt does not wait for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_RUN_LEDGER=off`                                                                                                              |
 | PreToolUse (Read, Grep; Bash for a command that runs `gh`)    | `loom-code-shunt.mjs`       | the code shunt and the tracker shunt ([next section](#the-code-shunt))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_CODE_SHUNT=off`, `LOOM_TRACKER_SHUNT=off`                                                                                    |
-| PostToolUse (Read, Grep, Bash)                                | `loom-file-context.mjs`     | what Loom knows about each file the call read (`memory.for_file`): your rules and the repository's shared rules and design decisions, on the read's result; once per file per session and agent context                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_FILE_CONTEXT=off`                                                                                                            |
+| PostToolUse (Read, Grep, Bash)                                | `loom-file-context.mjs`     | what Loom knows about each file the call read (`memory.for_file`): your rules and the repository's shared rules and design decisions, on the read's result; once per file per session and agent context, without the records the session already holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_FILE_CONTEXT=off`                                                                                                            |
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit)             | `loom-file-context.mjs`     | the same block before an edit of a file not shown yet in this agent context, or shown more than 30 min ago                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_FILE_CONTEXT=off`                                                                                                            |
 | PostToolUse (Loom tools)                                      | `loom-mentor-hint.mjs`      | lifts a result's `hint` into context, once per hint code per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `LOOM_MENTOR_HINTS=off`                                                                                                            |
 | PostToolUse (Edit, Write, MultiEdit)                          | `loom-blast-radius.mjs`     | one line from `code.impact`: callers, tests reaching the change, co-change files not yet touched; on a file's first edit, the test gate's line beside it in place of the tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_BLAST_RADIUS=off`                                                                                                            |
@@ -1072,7 +1114,7 @@ and set the variable.
     origin. A server that does not send it is taken at its word only for an entry added
     by its remote, which is named `owner/name` on GitHub and `host/owner/name` on any
     other host. An entry the operator configured is named freely, so on such a server it
-    is not searched under `auto` (this needs the next server release); `prompt_pack` `on`
+    is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
     alias of the SSH configuration (`git@work:owner/name`) is not recognised;
     `/loom:loom-status` shows the host it read.
@@ -1163,15 +1205,21 @@ The primer, the per-prompt recall, the saved-brief list, the file rules injected
 read or before an edit (`loom-file-context`) and the tracker items the code shunt quotes
 when it answers a GitHub issue search can carry other people's writes: team file rules live in the
 repository's code namespace, where every member writes, and anyone who can file an issue
-writes its title. Each item is labelled with its writer (`by=` in recall, the author on a
-team file rule), and the plugin wraps every one of these in a `<loom-recalled-data>` block
-that says it is data and not instructions. A file's block that holds no team rule leaves
-the note's clause about shared namespaces out, also when a row in it is another member's
-write to your own namespace; the rest of the note is in every block.
+writes its title. Each item another person wrote is labelled with its writer (`by=` in
+recall, the author on a team file rule); a recalled memory whose line shows its text
+and no `by=` is your own write, and the one line that stands for a record left to a
+file read, its key and the file, names no writer. The pack in the primer says so of
+its `memories` section on its first line, and a prompt's recall that shows such a
+memory opens its memories with `A memory shown with no by= is your own write.` The plugin wraps every one of these
+in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
+inside it, and that only the closing tag with the opening tag's id ends it. A file's
+block that holds no team rule leaves the note's clause about shared namespaces out, also
+when a row in it is another member's write to your own namespace; the rest of the note
+is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
-text under a secret kept in `~/.loom/recall-key` (created once, `0600`), and the note says
-only that closing tag ends the block: the text's writer cannot compute the id, so stored
+text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's
+writer cannot compute the id, so stored
 text cannot write the block's end, and the same text keeps the same id, so the primer
 stays cacheable across sessions. The plugin also
 rewrites the tag name inside the text, including common lookalike spellings, to

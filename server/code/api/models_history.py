@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from server.code.api.models_common import _CodeIdentity, _git_sha, _trim_namespaces
+from server.code.domain import pr_reviews
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
@@ -88,8 +89,8 @@ class CodeBisectCandidatesInput(_CodeIdentity):
     # Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`.
     after: str = Field(default="", max_length=40)
     # A commit (hex) whose commit time on the code mirror becomes `before` when `before`
-    # is unset; a sha the mirror lacks, or holds past the namespace's indexed head, is
-    # refused with `BAD_SHA`.
+    # is unset; a namespace with no repository entry, or a sha the mirror lacks or holds
+    # past the namespace's indexed head, is refused with `BAD_SHA`.
     bad_sha: str = Field(default="", max_length=64)
     # The newest release that the caller or an upstream test observed as clean; Loom
     # does not test it, and the value wins over the issue's `clean_on`. "" = from the
@@ -705,8 +706,17 @@ class CodeHistoryInput(_CodeIdentity):
     # the same reads code.search's history section uses. Takes precedence over name /
     # symbol_id / path.
     numbers: list[int] = Field(default_factory=list, max_length=3)
-    # At most this many PRs (1–20).
-    limit: int = Field(default=5, ge=1, le=20)
+    # At most this many PRs (1–50).
+    limit: int = Field(default=5, ge=1, le=pr_reviews.MAX_PRS)
+    offset: int = Field(
+        default=0,
+        ge=0,
+        le=10_000,
+        description=(
+            "Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger"
+            " change between pages can shift a row."
+        ),
+    )
     # Each PR row carries up to this many human inline review comments on the queried
     # file(s), newest first, plus `review_count` (the PR's total there); 0 omits both.
     # Path / symbol lookups only.
@@ -716,6 +726,15 @@ class CodeHistoryInput(_CodeIdentity):
         le=10,
         description="review comments per PR row on the queried file (0 = none)",
     )
+
+    @model_validator(mode="after")
+    def _offset_pages_a_path(self) -> CodeHistoryInput:
+        if self.numbers and self.offset:
+            raise ValueError(
+                "offset pages a path or symbol lookup; a numbers lookup answers in one page"
+                " of up to `limit` PRs, so raise limit instead"
+            )
+        return self
 
 
 class CodeHistoryOutput(BaseModel):

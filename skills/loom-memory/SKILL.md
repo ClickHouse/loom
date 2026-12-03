@@ -3,12 +3,12 @@ name: loom-memory
 description: "Loom memory, not code. Use before writing to Loom, when the user states, decides or corrects a fact to keep, and to review what to save when a task ends. NOT for duplicate or bisect checks."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.1"
 ---
 
 # loom-memory — write facts a future session can trust
 
-Loom version of this copy: 1.3.0
+Loom version of this copy: 1.4.1
 
 When a call this file names is refused as unknown or answers `ignored_args`,
 or the user asks whether this skill is current, read the server's `version`
@@ -22,7 +22,7 @@ a constraint, a correction — and about not poisoning the store with guesses.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` or
-`loom_tracker_duplicate_check` call with nothing to read first.
+`tracker.duplicate_check` call with nothing to read first.
 
 Ops are named by their dotted name. A listed one is the tool `loom_<op>`
 with dots as underscores (`memory.set` → `loom_memory_set`); one your tool

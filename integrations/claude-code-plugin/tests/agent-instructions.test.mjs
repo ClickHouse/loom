@@ -23,26 +23,37 @@ import {
   withBlock,
   withoutBlock,
 } from "../lib/agent-instructions.mjs";
+import { realPath } from "../lib/loom-client.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
 
-const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-instructions-"));
+// Spelled as setup names a checkout (`realPath`, through `gitToplevel`), which expands a
+// Windows 8.3 name such as RUNNER~1 that the temporary folder can carry.
+const scratch = () => realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-instructions-")));
+/** Makes `at` a symbolic link to the file `target`; false where the system refuses one (Windows without the right). */
+function linkFile(target, at) {
+  try {
+    fs.symlinkSync(target, at);
+    return true;
+  } catch (e) {
+    if (e.code === "EPERM") return false;
+    throw e;
+  }
+}
 // Setup reads the folders above a checkout for a CLAUDE.md of the person's
 // own, and the scratch checkouts are under the temporary folder: a file with
 // text outside comments above it would change the layouts below, so it is
 // named here. (The home folder is a scratch one: `temp-home.mjs`.)
-for (const tmp of new Set([os.tmpdir(), fs.realpathSync(os.tmpdir())])) {
-  for (let dir = tmp, last = ""; dir !== last; last = dir, dir = path.dirname(dir)) {
-    for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md"]) {
-      const file = path.join(dir, name);
-      const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-      const held = text.split(/<!--[\s\S]*?-->/).some((part) => part.trim());
-      assert.equal(held, false, `${file} holds text: run these tests with a TMPDIR that has no such file above it`);
-    }
+for (let dir = realPath(os.tmpdir()), last = ""; dir !== last; last = dir, dir = path.dirname(dir)) {
+  for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md"]) {
+    const file = path.join(dir, name);
+    const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    const held = text.split(/<!--[\s\S]*?-->/).some((part) => part.trim());
+    assert.equal(held, false, `${file} holds text: run these tests with a TMPDIR that has no such file above it`);
   }
 }
 const words = (block) =>
@@ -70,7 +81,7 @@ test("without the prompt's pointers, the block names the search for after the ag
       "## Loom",
       "",
       "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
-      "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.",
+      "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
       "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
       "- The index holds committed code: check what it returns against the files.",
       "",
@@ -78,8 +89,8 @@ test("without the prompt's pointers, the block names the search for after the ag
     ].join("\n"),
   );
   assert.equal(instructionBlock(false), BLOCK);
-  assert.equal(words(BLOCK), 67);
-  assert.equal(sentBytes(BLOCK), 445);
+  assert.equal(words(BLOCK), 60);
+  assert.equal(sentBytes(BLOCK), 410);
   // Nothing arrives with the prompt, and the block does not say anything does.
   assert.doesNotMatch(BLOCK, /pointers|with the prompt/);
   // A session that obeys a line putting the search ahead of its own pays a tool
@@ -96,16 +107,16 @@ test("with the prompt's pointers on, the block says where the index's answer is 
       "",
       "## Loom",
       "",
-      "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.",
-      "- Call `loom_code_search` only when none came or none fits the task.",
-      "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.",
+      "- Loom's code pointers come with a prompt: paths and line ranges to read.",
+      "- Call `loom_code_search` only when none came or none fits.",
+      "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
       "- The index holds committed code: check what it returns against the files.",
       "",
       "<!-- loom:end -->",
     ].join("\n"),
   );
-  assert.equal(words(POINTED), 73);
-  assert.equal(sentBytes(POINTED), 446);
+  assert.equal(words(POINTED), 55);
+  assert.equal(sentBytes(POINTED), 359);
   // The prompt hook already searched the index with the prompt: no line asks for a
   // call before the agent's own lookups, and none for a second fetch of memory.
   assert.doesNotMatch(POINTED, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
@@ -119,7 +130,7 @@ test("either block names the pre-edit read once, for two or more definitions the
     assert.equal(lines.length, 1);
     assert.equal(block.split("loom_code_edit_context").length, 2);
     assert.match(lines[0], /two or more definitions you can name/);
-    assert.match(lines[0], /`names` \(`path:symbol` where you know the file\)/);
+    assert.match(lines[0], /`names` \(`symbol` or `path:symbol`\)/);
   }
 });
 
@@ -587,11 +598,17 @@ test("a current block in an AGENTS.md this machine leaves unread: the checks say
   const root = plant({ "AGENTS.md": `${RULES}\n${BLOCK}\n`, "../.claude/CLAUDE.md": "Mine.\n" });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
   assert.deepEqual(claudeCodeReads(root), ["Mine.\n"], "the block reaches no session");
-  assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "unread", client: "claude-code" });
+  const because = path.join(path.dirname(root), ".claude", "CLAUDE.md");
+  assert.deepEqual(instructionStatus(root, "claude-code"), {
+    file: agents,
+    state: "unread",
+    client: "claude-code",
+    because,
+  });
   assert.equal(
     setupNotice(root, { client: "claude-code", tmp: scratch() }),
     `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this machine, ` +
-      "where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; " +
+      `where ${because} holds text; ` +
       "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
   );
   assert.equal(fs.existsSync(claude), false, "the notice changes no file");
@@ -604,6 +621,7 @@ test("a current block in an AGENTS.md this machine leaves unread: the checks say
     action: "imported",
     importer: claude,
     line: "@AGENTS.md",
+    because,
   });
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
   assert.deepEqual(claudeCodeReads(root), ["Mine.\n", `@AGENTS.md\n${RULES}\n${BLOCK}\n`]);
@@ -781,7 +799,7 @@ const ASKED = { serverUrl: "http://localhost:7777", token: "" };
 /** A checkout a session's lookup found in no index (`indexed` false), or
  *  found its own repository indexed. */
 function lookedUp(indexed, tmp = scratch()) {
-  const root = fs.realpathSync(scratch());
+  const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   writeCache(root, { ts: Date.now(), indexed, own: indexed }, tmp, ASKED);
   return { root, tmp };
@@ -830,7 +848,7 @@ function setup(cwd, args = [], env = {}, home = scratch()) {
 }
 
 test("loom-setup: writes at the checkout's root, is idempotent, updates and removes", () => {
-  const root = fs.realpathSync(scratch());
+  const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   fs.mkdirSync(path.join(root, "src"));
   const file = path.join(root, "CLAUDE.md");
@@ -857,7 +875,7 @@ test("loom-setup: writes at the checkout's root, is idempotent, updates and remo
 });
 
 test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, and undoes a CLAUDE.md that held only the block", () => {
-  const root = fs.realpathSync(scratch());
+  const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const [agents, claude] = ["AGENTS.md", "CLAUDE.md"].map((f) => path.join(root, f));
   fs.writeFileSync(agents, RULES);
@@ -885,8 +903,8 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
   // the CLAUDE.md that held only the block becomes the one that imports AGENTS.md.
   // The line names what the run did: the file that holds the import, and a CLAUDE.md it deleted elsewhere.
   const imported = (deleted = "") =>
-    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself beside a ` +
-    `CLAUDE.local.md or below a CLAUDE.md of your own${deleted}; the block is in ${agents}\n`;
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself while ` +
+    `${path.join(root, "CLAUDE.local.md")} holds text${deleted}; the block is in ${agents}\n`;
   const nested = path.join(root, ".claude", "CLAUDE.md");
   fs.mkdirSync(path.dirname(nested));
   fs.writeFileSync(path.join(root, "CLAUDE.local.md"), "Mine.\n");
@@ -913,8 +931,8 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
   assert.equal(fs.readFileSync(agents, "utf8"), RULES);
 });
 
-test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", () => {
-  const home = fs.realpathSync(scratch());
+test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", (t) => {
+  const home = scratch();
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine] = [
     path.join(root, "AGENTS.md"),
@@ -934,12 +952,191 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   // With the configuration folder elsewhere the file is one of a folder above the checkout, which the client
   // reads in place of AGENTS.md.
   const elsewhere = setup(root, [], { LOOM_MODE: "code", CLAUDE_CONFIG_DIR: scratch() }, home);
-  assert.equal(elsewhere.stdout.startsWith(`loom: ${claude} now holds the line \`@AGENTS.md\`: `), true);
+  assert.equal(
+    elsewhere.stdout,
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${mine} holds text; the block is in ${agents}\n`,
+    elsewhere.stderr,
+  );
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
+  // The client knows its own file through a link too (Claude Code 2.1.335 on macOS): a CLAUDE.md above the
+  // checkout that links to it, and the file itself a link to one outside its folder (a dotfiles checkout), leave
+  // AGENTS.md read.
+  fs.rmSync(claude);
+  const linked = path.join(home, "CLAUDE.md");
+  if (!linkFile(mine, linked)) return t.skip("the system refuses a file symlink");
+  const expectRead = (label) => {
+    fs.writeFileSync(agents, RULES);
+    const run = setup(root, [], { LOOM_MODE: "code" }, home);
+    assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);
+    assert.equal(fs.existsSync(claude), false, label);
+  };
+  expectRead("a CLAUDE.md above the checkout that links to the client's own");
+  fs.rmSync(linked);
+  const dotfile = path.join(home, "dotfiles", "CLAUDE.md");
+  fs.mkdirSync(path.dirname(dotfile));
+  fs.renameSync(mine, dotfile);
+  fs.symlinkSync(dotfile, mine);
+  expectRead("the client's own CLAUDE.md a link to a dotfiles checkout");
+  // With the client's own a dotfiles link, a CLAUDE.md above the checkout that links to it is one above the
+  // checkout (Claude Code 2.1.335 on macOS); HOME as written, the line adds nothing on its spelling.
+  fs.symlinkSync(mine, linked);
+  fs.writeFileSync(agents, RULES);
+  const above = setup(root, [], { LOOM_MODE: "code" }, home);
+  assert.equal(
+    above.stdout,
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${linked} holds text; the block is in ${agents}\n`,
+    above.stderr,
+  );
+});
+
+test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by its letter case", (t) => {
+  const home = scratch();
+  // Other spellings of the same folder: a symbolic link to it (a junction on Windows), and letter case where the
+  // file system ignores it (macOS, Windows; a lowercase drive letter there).
+  const link = path.join(scratch(), "home");
+  fs.symlinkSync(home, link, "junction");
+  const spellings = [...new Set([home, link, home.toUpperCase(), home.toLowerCase()])].filter((at) =>
+    fs.existsSync(at),
+  );
+  const root = path.join(home, "work", "checkout");
+  const [agents, claude, mine, above] = [
+    path.join(root, "AGENTS.md"),
+    path.join(root, "CLAUDE.md"),
+    path.join(home, ".claude", "CLAUDE.md"),
+    path.join(home, "work", "CLAUDE.md"),
+  ];
+  fs.mkdirSync(root, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  // What Claude Code 2.1.335 read on macOS under each spelling: its own CLAUDE.md only as created, and an
+  // import of AGENTS.md from a file above the checkout (through `~/` or by a whole path) under another letter
+  // case but not through the link.
+  const reads = (at) => ({ own: at === home, imported: at !== link });
+  // Setup puts the block in AGENTS.md where Claude Code reads it; elsewhere it adds the import line, and its output
+  // names the file that keeps AGENTS.md unread. The check then deletes the CLAUDE.md setup wrote, for the next case.
+  const expectSetup = (run, { read, because, note = "", label }) => {
+    if (read) {
+      assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);
+      assert.equal(fs.existsSync(claude), false, label);
+      return;
+    }
+    const added =
+      `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${because} holds text${note}; the block is in ${agents}\n`;
+    assert.equal(run.stdout, added, `${label}: ${run.stderr}`);
+    assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n", label);
+    fs.rmSync(claude);
+  };
+  for (const at of spellings) {
+    const { own, imported } = reads(at);
+    const note =
+      ` (Claude Code knows its own CLAUDE.md only as ${path.join(at, ".claude", "CLAUDE.md")}, ` +
+      "so it reads this one as a file above the checkout)";
+    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR.
+    fs.mkdirSync(path.dirname(mine), { recursive: true });
+    fs.writeFileSync(mine, "Mine.\n");
+    for (const [env, homeFolder] of [
+      [{}, at],
+      [{ CLAUDE_CONFIG_DIR: path.join(at, ".claude") }, scratch()],
+    ]) {
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(root, [], { LOOM_MODE: "code", ...env }, homeFolder), {
+        read: own,
+        because: mine,
+        note,
+        label: at,
+      });
+      if (own) continue;
+      // Without the import, the session-start notice names the same cause.
+      const known = { HOME: homeFolder, USERPROFILE: homeFolder, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR };
+      const notice = withEnv(known, () => setupNotice(root, { client: "claude-code", tmp: scratch() }));
+      const unread =
+        `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this ` +
+        `machine, where ${mine} holds text${note}; ` +
+        "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.";
+      assert.equal(notice, unread, at);
+    }
+    // Under another spelling a CLAUDE.md above the checkout that links to the client's own is not the client's
+    // own either: the line names it, with the spelling the client knows.
+    const linked = path.join(home, "CLAUDE.md");
+    if (!own && linkFile(mine, linked)) {
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), {
+        read: false,
+        because: linked,
+        note,
+        label: `${at} linked`,
+      });
+      fs.rmSync(linked);
+      // With the client's own a dotfiles link, one linked to that dotfiles file, directly or through the
+      // client's own, is a file above the checkout under every spelling: the line adds nothing on the spelling.
+      const dotfile = path.join(home, "dotfiles", "CLAUDE.md");
+      fs.mkdirSync(path.dirname(dotfile), { recursive: true });
+      fs.renameSync(mine, dotfile);
+      fs.symlinkSync(dotfile, mine);
+      for (const [target, label] of [
+        [dotfile, "dotfiles"],
+        [mine, "dotfiles through the client's own"],
+      ]) {
+        fs.symlinkSync(target, linked);
+        fs.writeFileSync(agents, RULES);
+        expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), {
+          read: false,
+          because: linked,
+          label: `${at} ${label}`,
+        });
+        fs.rmSync(linked);
+      }
+      fs.rmSync(mine);
+      fs.renameSync(dotfile, mine);
+    } else if (!own) t.diagnostic("the system refuses a file symlink: the linked layouts did not run");
+    // The checkout entered under that spelling: only HOME's spelling counts, as for the client, which read
+    // AGENTS.md from a checkout entered in other letter case or through the link and none with HOME through it.
+    const cwd = path.join(at, "work", "checkout");
+    fs.writeFileSync(agents, RULES);
+    expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, home), { read: true, label: `cwd ${at}` });
+    if (at === link) {
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, at), {
+        read: false,
+        because: mine,
+        note,
+        label: `cwd and HOME ${at}`,
+      });
+    }
+    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder, and by a whole path, beside
+    // the client's own CLAUDE.md, as in the client's runs.
+    for (const [line, homeFolder] of [
+      ["@~/work/checkout/AGENTS.md", at],
+      [`@${path.join(at, "work", "checkout", "AGENTS.md")}`, home],
+    ]) {
+      fs.writeFileSync(above, `${line}\n`);
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, homeFolder), {
+        read: imported,
+        because: above,
+        label: `${at} ${line}`,
+      });
+    }
+    fs.rmSync(above);
+    // The root's CLAUDE.local.md importing through `~/`: a path outside the checkout as written counts as one from
+    // a file above it, by setup's rule (the client was not run on this layout).
+    const local = path.join(root, "CLAUDE.local.md");
+    fs.writeFileSync(local, "Mine.\n@~/work/checkout/AGENTS.md\n");
+    fs.writeFileSync(agents, RULES);
+    expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), {
+      read: imported,
+      because: local,
+      label: `${at} CLAUDE.local.md`,
+    });
+    fs.rmSync(local);
+    fs.rmSync(path.dirname(mine), { recursive: true });
+  }
 });
 
 test("loom-setup writes nothing where no code index answers, and still removes there", () => {
-  const root = fs.realpathSync(scratch());
+  const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
   const home = scratch();
@@ -1015,7 +1212,7 @@ test("loom-setup under auto writes the pointers block where the last lookup foun
 });
 
 test("loom-setup writes the block for the prompt's pointers as the last session saved them, else as the environment says", () => {
-  const root = fs.realpathSync(scratch());
+  const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
   const written = () => fs.readFileSync(file, "utf8");
@@ -1058,7 +1255,7 @@ test("the integration page shows both blocks setup writes", () => {
 });
 
 test("loom-setup under the Codex plugin writes AGENTS.md", () => {
-  const root = fs.realpathSync(scratch());
+  const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const script = fileURLToPath(new URL("../../codex-plugin/bin/loom-setup.mjs", import.meta.url));
   const home = scratch();
@@ -1104,12 +1301,13 @@ test("the status check warns about a checkout without the current block and pass
     (await line({ file: "/r/AGENTS.md", state: "current", client: "codex" })).detail,
     "/r/AGENTS.md holds the Loom instruction block",
   );
-  assert.deepEqual(await line({ file: "/r/AGENTS.md", state: "unread", client: "claude-code" }), {
+  const unread = { file: "/r/AGENTS.md", state: "unread", client: "claude-code", because: "/CLAUDE.md" };
+  assert.deepEqual(await line(unread), {
     name: "instructions",
     grade: "WARN",
     detail:
       "/r/AGENTS.md holds the Loom instruction block, and Claude Code does not read that file on this machine, " +
-      "where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; " +
+      "where /CLAUDE.md holds text; " +
       "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md",
   });
   assert.deepEqual(await line({ file: "/r/CLAUDE.md", state: "alone", client: "claude-code" }), {
@@ -1119,4 +1317,43 @@ test("the status check warns about a checkout without the current block and pass
       "/r/CLAUDE.md holds only the Loom instruction block, so Claude Code reads it and not this repository's " +
       "AGENTS.md; `/loom:loom-setup` moves the block into AGENTS.md",
   });
+});
+
+test("a root CLAUDE.local.md that imports AGENTS.md through a symbolic link inside the checkout leaves it read", () => {
+  // Claude Code 2.1.335 on macOS reads `.claude/AGENTS.md` through `@config/AGENTS.md` there, `config` a link to
+  // `.claude`, and through `@.claude/agents.md`, and no AGENTS.md beside a CLAUDE.local.md without such a line.
+  const root = scratch();
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const [agents, local] = [path.join(root, ".claude", "AGENTS.md"), path.join(root, "CLAUDE.local.md")];
+  fs.mkdirSync(path.dirname(agents));
+  fs.writeFileSync(agents, `${RULES}\n${BLOCK}\n`);
+  fs.symlinkSync(".claude", path.join(root, "config"), "junction");
+  fs.writeFileSync(local, "Mine.\n");
+  assert.equal(instructionStatus(root, "claude-code").state, "unread");
+  fs.writeFileSync(local, "Mine.\n@config/AGENTS.md\n");
+  assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "current", client: "claude-code" });
+  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file: agents, action: "unchanged" });
+  assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
+  // Another letter case reads the file only where the file system ignores letter case, through the link too.
+  const folds = fs.existsSync(path.join(root, ".claude", "agents.md"));
+  for (const line of ["@.claude/agents.md", "@CONFIG/AGENTS.md"]) {
+    fs.writeFileSync(local, `Mine.\n${line}\n`);
+    assert.equal(instructionStatus(root, "claude-code").state, folds ? "current" : "unread", line);
+  }
+});
+
+test("the repository's own import picks the block's file by its spelling, on every file system", () => {
+  // `@agents.md` reads AGENTS.md where the file system ignores letter case and nothing where it does not:
+  // the block stays in the CLAUDE.md, so every machine of the repository picks the same file.
+  const root = scratch();
+  fs.writeFileSync(path.join(root, "AGENTS.md"), "# Rules\n");
+  fs.writeFileSync(path.join(root, "CLAUDE.md"), "# Project\n\n@agents.md\n");
+  assert.equal(instructionFile(root, "claude-code"), path.join(root, "CLAUDE.md"));
+  // An import through a symbolic link inside the repository, which Claude Code follows: the
+  // block goes in the file it names, on every machine of the repository.
+  fs.mkdirSync(path.join(root, ".claude"));
+  fs.writeFileSync(path.join(root, ".claude", "AGENTS.md"), "# Rules\n");
+  fs.symlinkSync(".claude", path.join(root, "config"), "junction");
+  fs.writeFileSync(path.join(root, "CLAUDE.md"), "# Project\n\n@config/AGENTS.md\n");
+  assert.equal(instructionFile(root, "claude-code"), path.join(root, ".claude", "AGENTS.md"));
 });

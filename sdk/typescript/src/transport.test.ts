@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BackendUnavailable,
   INVALID_RESPONSE_CODE,
@@ -314,6 +314,49 @@ describe("Transport", () => {
     const err = (await t2.post("memory.get", {}).catch((e) => e)) as RateLimited;
     expect(err).toBeInstanceOf(RateLimited);
     expect(err.retryAfterS).toBe(30);
+  });
+
+  it("gives an op with a clientTimeoutMs that bound while timeoutMs is unset, and a set timeout wins", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // A server that never answers: each attempt ends at its own timeout.
+      const hang = (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) =>
+          init.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          ),
+        );
+      const start = (op: string, timeoutMs?: number, callMs?: number) => {
+        const t = new Transport({ baseUrl: "http://loom.test/", apiKey: "k", fetch: hang, sleep, timeoutMs });
+        const state = { err: undefined as unknown };
+        const done = t.post(op, {}, { timeoutMs: callMs, retry: { retryTimeouts: "never" } }).catch((e: unknown) => {
+          state.err = e;
+        });
+        return { state, done };
+      };
+      const redact = start("memory.redact");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(redact.state.err).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(240_000);
+      await redact.done;
+      expect(redact.state.err).toBeInstanceOf(TimeoutError);
+      for (const [op, timeoutMs, callMs, bound] of [
+        ["erasure.request", undefined, undefined, 300_000],
+        ["collection.delete", undefined, undefined, 300_000],
+        ["knowledge.move", undefined, undefined, 300_000],
+        ["knowledge.restore", undefined, undefined, 300_000],
+        ["memory.redact", undefined, 5_000, 5_000],
+        ["memory.redact", 60_000, undefined, 60_000],
+        ["memory.get", undefined, undefined, 60_000],
+      ] as const) {
+        const call = start(op, timeoutMs, callMs);
+        await vi.advanceTimersByTimeAsync(300_000);
+        await call.done;
+        expect((call.state.err as Error).message).toBe(`${op}: no response within the call's ${bound} ms timeout`);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retries a connection failure but not a timeout on a non-idempotent op", async () => {

@@ -68,4 +68,4 @@ SELECT
             ORDER BY day, source, metric
         )
     ) AS oss
-SETTINGS output_format_json_quote_64bit_integers = 0
+SETTINGS output_format_json_quote_64bit_integers = 0, output_format_json_named_tuples_as_objects = 1

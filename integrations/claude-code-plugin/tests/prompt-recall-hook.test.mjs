@@ -97,10 +97,10 @@ test("a record of code before a commit in the checkout's history is not recalled
         section: "memories",
         label: "recall.memories",
         rendered: [
-          "- [memory:n/cause source=fact changed_in=aaaa] `load` in src/a.py drops the last row.",
-          "- [memory:n/fix source=fact changed_in=aaaa] `load` dropped a row. Fixed in `load` in src/a.py.",
-          "- [memory:n/unknown source=fact changed_in=bbbb] `save` in src/b.py never flushes.",
-          "- [memory:n/pair source=fact] `load` in src/a.py and `Row.parse` in src/row.py change together.",
+          "- [memory:n/cause changed_in=aaaa] `load` in src/a.py drops the last row.",
+          "- [memory:n/fix changed_in=aaaa] `load` dropped a row. Fixed in `load` in src/a.py.",
+          "- [memory:n/unknown changed_in=bbbb] `save` in src/b.py never flushes.",
+          "- [memory:n/pair] `load` in src/a.py and `Row.parse` in src/row.py change together.",
         ].join("\n"),
         citations: ["memory:n/cause", "memory:n/fix", "memory:n/unknown", "memory:n/pair"],
       },
@@ -130,9 +130,7 @@ test("a record of code before a commit in the checkout's history is not recalled
   const text = JSON.parse(out).hookSpecificOutput.additionalContext;
   assert.doesNotMatch(text, /drops the last row|dropped a row/);
   assert.ok(
-    text.includes(
-      `- [memory:n/fix source=fact fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``,
-    ),
+    text.includes(`- [memory:n/fix fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``),
   );
   assert.match(text, /never flushes/);
   // What the same session wrote about the file that holds after its change is
@@ -327,10 +325,11 @@ test("a pack cut at the deadline adds the sections that finished", async (t) => 
 });
 
 const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
-// A record longer than the line that stands for it, as a session capture writes one.
+// A record longer than the line that stands for it, as a session capture writes one
+// and the pack carries it: its key, then its stored text as a JSON string.
 const FIX =
-  "- [memory:n/k source=fact code_state=fresh] `load_rows` dropped the last row of a file with no final " +
-  "newline. Fixed in src/loader.py. Tests: pytest tests/test_loader.py::test_last_row.";
+  '- [memory:n/k] "`load_rows` dropped the last row of a file with no final ' +
+  'newline. Fixed in src/loader.py. Tests: pytest tests/test_loader.py::test_last_row."';
 const POINTER =
   "- [memory:n/k] is about src/loader.py and is not shown: read it by this key if the task touches that file.";
 /** A pack whose one record is linked to load_rows in src/loader.py of the
@@ -347,10 +346,13 @@ const linkedPack = (codeNamespace = "code-app") => ({
   },
   blocks: [{ section: "memories", label: "recall.memories", rendered: FIX, citations: ["memory:n/k"] }],
 });
-// What memory.for_file renders for the record (server/memory/app/for_file.py).
+// What memory.for_file renders for the record, and the row it names as printed
+// (server/memory/app/for_file.py).
+const ROW = "- k: `load_rows` dropped the last row";
 const FOR_FILE = {
   total: 1,
-  rendered: "Loom: 1 memory anchored to src/loader.py — read before editing:\n- k: `load_rows` dropped the last row",
+  rendered: `Loom: 1 memory anchored to src/loader.py — read before editing:\n${ROW}`,
+  printed: [{ namespace: "n", memory_key: "k", line: ROW }],
 };
 
 /** A fixture whose session runs in a git checkout that holds src/loader.py:
@@ -380,7 +382,7 @@ const recalled = ({ out, err }) => {
 test("a record linked to a file of the checkout is one line at the prompt, and a read of the file adds it", async (t) => {
   const { requests, run, start, tmp } = await checkoutFixture(t);
   const context = recalled(await run(QUESTIONS[0]));
-  assert.ok(context.includes(`<recall.memories>\n${POINTER}\n</recall.memories>`), context);
+  assert.ok(context.includes(`\n${POINTER}\n</loom-recalled-data`), context);
   assert.doesNotMatch(context, /dropped the last row/);
   // The key is in the session.
   const seen = fs.readdirSync(tmp).filter((name) => /prompt-recall-(?!first)/.test(name));
@@ -404,6 +406,23 @@ test("a record linked to a file of the checkout is one line at the prompt, and a
     { namespace: pack.body.namespace, asked: "src/loader.py", extra: ["code-app"] },
   );
   assert.match(tags[0], /^repo:[0-9a-f]{10}$/);
+});
+
+test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {
+  const { requests, run, start, tmp } = await checkoutFixture(t);
+  // The prompt names the record's file, so it gets the record itself.
+  assert.match(recalled(await run("why does loader.py drop a row?")), /dropped the last row of a file/);
+  const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
+  const added = await start(FILE_HOOK, "PostToolUse", { ...read, tool_response: { type: "text" } });
+  assert.deepEqual(added, { code: 0, out: "", err: "" });
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/v1/context.pack", "/v1/memory.for_file"],
+    "the file is asked about",
+  );
+  // A subagent was not given the prompt's record: its read of the file adds it.
+  const sub = await start(FILE_HOOK, "PostToolUse", { ...read, agent_id: "agent-7", tool_response: { type: "text" } });
+  assert.match(JSON.parse(sub.out).hookSpecificOutput.additionalContext, /- k: `load_rows` dropped the last row/);
 });
 
 for (const [name, prompt, switches] of [

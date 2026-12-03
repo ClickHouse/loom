@@ -151,7 +151,7 @@ receives on stdout.
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                              | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                                                                                                                               | `LOOM_WORKING_MEMORY=off`          |
 | PreCompact, in loom-record                                    | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                                                                                                                               | `LOOM_SESSION_BRIEF=off`           |
-| PreCompact, in loom-record                                    | loom-file-context     | session_id                         | none                                                | none: forgets which files the session was shown                                                                                                                                                                                                                                                                                                  | `LOOM_FILE_CONTEXT=off`            |
+| PreCompact, in loom-record                                    | loom-file-context     | session_id                         | none                                                | none: forgets which files the session was shown and which records it was handed                                                                                                                                                                                                                                                                  | `LOOM_FILE_CONTEXT=off`            |
 | Stop, detached                                                | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                              | no token                           |
 | Stop, detached                                                | loom-conversation     | transcript, last_assistant_message | none                                                | conversation.append via the flusher                                                                                                                                                                                                                                                                                                              | `LOOM_CAPTURE_CONVERSATIONS=false` |
 | Stop, detached                                                | loom-usage            | transcript                         | none                                                | cost.record_turns                                                                                                                                                                                                                                                                                                                                | `LOOM_USAGE=off`                   |
@@ -189,11 +189,11 @@ code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists           | Ops a session can send                                     |
-| -------- | -------------------- | -------------------------------------- | ---------------------------------------------------------- |
-| `both`   | memory, code, ledger | every tool of the `coding` toolset     | every op in the events table                               |
-| `memory` | memory, ledger       | the listing without its code tools     | no `code.*`                                                |
-| `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists                                | Ops a session can send                                     |
+| -------- | -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- |
+| `both`   | memory, code, ledger | `coding`, less four of its tools                            | every op in the events table                               |
+| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check | no `code.*`                                                |
+| `code`   | code, ledger         | the code tools alone, bound or unbound                      | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints
@@ -224,6 +224,20 @@ record: the run and its usage counters.
   namespace to ask and covers the person's own. A first prompt that names a
   definition gets the recall, which a session with the code plane leaves to
   the code index.
+- **The MCP entry leaves out the tools of the `coding` toolset whose op a
+  script runs in that mode.** In `both` and `memory`: `loom_context_pack`
+  (loom-session-start and loom-prompt-recall load the pack) and
+  `loom_working_memory_set` (loom-working-memory writes the note). In `both`
+  alone: `loom_tracker_duplicate_check` (loom-code-shunt asks the tracker
+  record for an issue search, which needs the code plane, so memory mode
+  keeps the tool). Each op still runs through `loom_op`. The listing follows
+  the entry's URL, not the session's hooks: where a script is switched off
+  by its variable, and for the redirect in a checkout that is not indexed or
+  under `claude --bare`, no script runs the op and `loom_op` is the way to
+  it. The entry also lists no `loom_activate` and declares
+  no MCP resources: the entry's startup instructions carry the profile that
+  tool and the `loom://primer` resource return, and one paragraph in place of
+  their rules.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
@@ -452,12 +466,10 @@ in.
   symbol, or, where loom-prompt-pack brings the index's pointers with the
   prompt, for a task they miss, and the pre-edit read for two or more
   definitions the agent can name), so the
-  server marks one tool schema to load up front, `loom_code_edit_context`,
-  on a connection that carries the checkout's scope and none on any other,
-  and its startup instructions
+  server marks no tool schema to load up front and its startup instructions
   say nothing about the code tools (in code mode there are none); every tool
-  stays listed for the client's tool search, and a call to any other Loom
-  tool costs one tool-search request first. The header needs a server that
+  stays listed for the client's tool search, and a Loom call costs one
+  tool-search request first. The header needs a server that
   reads it: an older one keeps its own loading and its own startup
   instructions. An entry in memory mode sends none, and binds no checkout.
   The tag is one short instruction to save memory about the repository with
@@ -491,11 +503,13 @@ in.
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
   It also names a current block in an AGENTS.md that Claude Code leaves
-  unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
-  checkout that does not import it: setup adds the line that imports it to
-  the root's CLAUDE.md.
-  The block names a code tool, so the line is printed only
-  when this session's own repository lookup found the checkout in an index:
+  unread on this machine, with the file that keeps it unread: a
+  CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
+  Where that file, or the path its links resolve to, is Claude Code's own
+  CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
+  says so. Setup adds the line that imports AGENTS.md to the root's
+  CLAUDE.md. The block names a code tool, so the line is printed only when
+  this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
   answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
@@ -535,7 +549,32 @@ in.
   subagent made, so a subagent's read leaves the main agent's block for the
   main agent's own read or edit. A symlink to a file is looked up and kept
   under its own path, apart from its target. PreCompact forgets them, since a
-  compaction drops the blocks. After a read a file already asked about is
+  compaction drops the blocks. Two hooks of one turn that read the same file
+  ask once: the lookup is taken with an exclusive create, and the hook that
+  does not get it adds nothing. A hook gives the lookup back when it is
+  over, when the launcher stops waiting for its answer after 2 s, and when
+  its process exits. Only a hook the host ends during its lookup leaves it
+  taken: for 10 s a read or an edit of that file then adds nothing.
+  A record is handed once per session and agent context. The hook keeps
+  what a context was handed, a record whole with the prompt
+  (loom-prompt-recall, the main thread's) and each line of a file's block,
+  and the server names the rows a block prints, each with its line
+  (`printed`). After the answers, in the call's order, the line of a row
+  the context holds is taken out: a record linked to two files is printed
+  under the first one read where its line is the same under both, and a
+  block left with no row, and no line naming rows it left out, is not sent,
+  though its file counts as asked. A row's line is its file's: it says the
+  state of the record's code in that file, so a record whose code changed
+  in the second file is printed there. A row the server marks `binding` (a
+  team row, a decision, a constraint) is never taken out: the block's
+  header is what says it holds for that file. In a block sent without some
+  of its rows the header's count is still the server's, of the rows it
+  printed and those its closing lines count, and the sentence on what was
+  compared goes when no row left says
+  a code state. Before an edit a line or a record counts as held for the
+  same 30 min as a file, and PreCompact forgets them with the files. A
+  block from a server that names no rows is sent whole. After a read a
+  file already asked about is
   not asked about again, and costs no git call and no request. Before an
   edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
   not asked about again; an edit lookup the server did not answer counts for
@@ -671,7 +710,12 @@ in.
   the mode (**What a prompt gets**, above).
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
+  `Loom recall for this prompt:`, and one recalled-data block: its two
+  tags, one line of note, and the records, each plane's under its tag;
+  memories that answer alone are under none, and memories that show the
+  reader's own write (a line with its text and no `by=`) open with
+  `A memory shown with no by= is your own write.` Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
   is left out, and a record the pack cut after a whole one is left out with
   it. A record is cut only when it is the one record there is to give: a
@@ -708,7 +752,11 @@ in.
   any letter case and not inside a longer identifier. The line counts as
   the record shown. **loom-file-context** adds the record's own line (220
   characters at most under its key) after a local read of the file and
-  before an edit of it, and not for a read the code shunt denies. The hook
+  before an edit of it, and not for a read the code shunt denies. A record
+  the prompt got with all of its text (its line holds the stored text to
+  the end, not cut, restated or left as that one line) is kept as handed to
+  the main thread, and loom-file-context does not print it again, unless
+  it is a decision or a constraint. The hook
   asks git and the cache only when the pack lists a place, and adds the
   record whole for a prompt that asks memory, with `LOOM_FILE_CONTEXT=off`,
   outside a checkout, in a checkout with no remote or one this Loom does
@@ -783,11 +831,13 @@ in.
   letter case), and a `.txt` file of a `doc`, `docs` or `documentation`
   directory that is not a requirements, constraints or CMake file. A unit of
   another file a fix is not made in is a place only when the prompt names the
-  file: a Python migration file named by its number under `migrations`, and
-  at the top of the repository the `extern` and `release` directories, their
-  documents too, and `setup.py`, `fabfile.py` and `noxfile.py`. A migration
-  written by hand in SQL or another language is source. Generated and
-  vendored files are kept out of the index by its denylist. A file is named,
+  file: a Python migration file named by its number under `migrations`, a C
+  or C++ file in a directory below a directory named `external`, at any depth
+  (`lib/external/zlib/inflate.h`), and at the top of the repository the
+  `extern` and `release` directories, their documents too, and `setup.py`,
+  `fabfile.py`, `noxfile.py` and `pyproject.toml`. Any other file under an
+  `external` directory is source. A migration written by hand in SQL or
+  another language is source. A file is named,
   spelled as its path spells it, by the path or a tail of two or more of its
   segments under any directory, by its base name after `./`, or by a bare
   base name that has an extension and no directory before it: `CHANGES` as a
@@ -809,7 +859,7 @@ in.
   which the search ranking lifts its penalty on documents. A request to
   change a page that holds none of them gets no pointer to a document it
   does not name. A
-  test is a file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a
+  test is a file under a `test`, `tests`, `__tests__`, `spec`, `specs`, `test-data`, `testdata` or `test_data` directory or with a test-style name, so source a
   framework keeps in a directory named `test` and design documents in a
   directory named `specs` count only for such a request or by name.
   **One pointer per place.** No pointer's range lies inside another's. A
@@ -1275,8 +1325,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   session, or an edit tool wrote a file the list would leave out: one outside
   the checkout, one git ignores, one of another repository inside it. The
   edit-tool calls are read from a Claude Code transcript; a Codex session's
-  list is sent without that check. The field needs the next server release;
-  an older server ignores it. The
+  list is sent without that check. A server before 1.4.0 ignores the field.
+  The
   hook removes the session's recalled-key stash, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;

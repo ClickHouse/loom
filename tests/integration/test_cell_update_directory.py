@@ -56,15 +56,17 @@ async def configured(dsn: str):
                 "INSERT INTO loom_router.cells "
                 "(cell, is_first, host, state, mode, credential_sha256, deployment_id, "
                 "current_fp, keys_fp, issuers, attach_started_at) "
-                "VALUES ($1, $2, $3, 'serving', 'enforced', $4, $5, $6::jsonb, $7, $8, now())",
+                "VALUES ($1, $2, $3, $4, 'enforced', $5, $6, $7::jsonb, $8, $9, now())",
                 name,
                 name == "first",
                 f"{name}.example.test",
+                # A later cell stays attaching, with no routable issuer.
+                "serving" if name == "first" else "attaching",
                 ("a" if name == "first" else "b") * 64,
                 f"dep-{name}",
                 json.dumps(fingerprint(name, name)),
                 "c" * 64,
-                [name],
+                [name] if name == "first" else [],
             )
         yield conn
     finally:
@@ -186,7 +188,8 @@ async def test_concurrent_cells_cannot_reserve_one_issuer(configured: Any) -> No
             change(fingerprint("first", "contested", ("first-org",)), expected=first),
             directory.update_configuration(
                 "other",
-                fingerprint("other", "contested", ("other-org",)),
+                # A later cell's configured orgs are fixed: it races for the issuer only.
+                fingerprint("other", "contested"),
                 "config",
                 keys_fp="c" * 64,
                 refusal=app.placement_refusal,
@@ -198,8 +201,12 @@ async def test_concurrent_cells_cannot_reserve_one_issuer(configured: Any) -> No
     )
     assert sum(isinstance(result, directory.Attaching) for result in results) == 1
     assert sum(isinstance(result, directory.OperatorRefused) for result in results) == 1
-    assert await configured.fetchval("SELECT sum(placed) FROM loom_router.cells") == 1
-    assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 1
+    (refused,) = [result for result in results if isinstance(result, Exception)]
+    assert "shared bearer issuer reservation" in str(refused)
+    # Only the first cell's change places an org.
+    placed = int(isinstance(results[0], directory.Attaching))
+    assert await configured.fetchval("SELECT sum(placed) FROM loom_router.cells") == placed
+    assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == placed
 
 
 @pytest.mark.asyncio
@@ -228,7 +235,6 @@ async def test_attaching_cell_keeps_issuers_unroutable(configured: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_later_attaching_cell_refuses_configured_org_changes(configured: Any) -> None:
-    await configured.execute("UPDATE loom_router.cells SET state='attaching' WHERE cell='other'")
     with pytest.raises(directory.OperatorRefused, match="later cell"):
         await directory.update_configuration(
             "other",

@@ -29,30 +29,34 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`) or `compact` (the first paragraph and the
   argument tree). A URL may also name `plugin`, the profile of a coding-agent
-  plugin whose hooks carry the routing: the compact shapes, every tool of the
-  toolset listed with the repository header or without it, and, on a toolset
-  with a `coding` part, startup instructions of one paragraph. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
+  plugin whose hooks carry the routing: the compact shapes, the same listing
+  with the repository header or without it, and, on a toolset with a `coding`
+  part, startup instructions of one paragraph, no `resources` capability, no
+  `loom_activate` (those instructions carry the profile it returns) and the
+  `coding` roster without the tools the plugin's hooks run: `loom_context_pack`,
+  `loom_working_memory_set` and, where both planes are listed,
+  `loom_tracker_duplicate_check` (the hook that runs it needs the code plane). A
+  roster joined to `coding` that names one of those three lists it and each runs
+  through `loom_op`; all four stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
-  plane, for a plugin installed in that mode. `memory` lists the toolset without
-  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
+  plane, for a plugin installed in that mode. `memory` lists that listing without
+  its `code.*` tools, and `loom_tracker_duplicate_check`, and loads none up front. `code` lists the `code.*` tools
   alone, with the repository header or without it, and no prompt and no
   resource. The startup paragraph says that plane's sentence, and in `code` it is
   the whole of the instructions: the caller's authored profile is not read. The
   value is trimmed and read in any case. `both`, any other value, and a `mode`
   beside another profile change nothing.
 - The `X-Loom-Tool-Loading: on-demand` request header asks a `plugin` connection
-  to mark one tool schema for up-front loading, `code.edit_context`, where the
-  request is bound to a repository (`X-Loom-Code-Scope`), and none where it is
-  not: every tool stays listed for the client's tool search, and the startup
-  paragraph says nothing about the code tools, so in `code` mode there are no
-  instructions. The Claude Code plugin sends it in `code` and `both` mode: nothing
-  asks every session for a Loom call, since its instruction block names the search
-  only for code the agent's own search misses and for a task that names no file or
-  symbol, and the pre-edit read for two or more definitions the agent can name,
-  which is the call that loads up front. Any other value, and the header on
+  to mark no tool schema for up-front loading: every tool stays listed for the
+  client's tool search, and the startup paragraph says nothing about the code
+  tools, so in `code` mode there are no instructions. The Claude Code plugin
+  sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
+  its instruction block names the search only for code the agent's own search misses
+  and for a task that names no file or symbol, and the pre-edit read for two or more
+  definitions the agent can name. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
-  list still loads its tools. A `plugin` connection's `tools/list` follows these
-  headers, so its `cacheScope` is `private`.
+  list still loads its tools. A `plugin` connection's `tools/list` follows this
+  header, so its `cacheScope` is `private`.
 
 Compact coding connections describe the common source workflows in the
 startup instructions. Find the other tools through discovery. When the `coding`
@@ -85,17 +89,17 @@ refusals keep the tool names they spell.
 The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
-memory tools; the Claude Code plugin installed in code mode (`?mode=code`) lists
-the code tools alone, and its `initialize` and `server/discover` answers declare
-the `tools` capability alone. The lists of a `coding` connection whose URL carries
+memory tools; the Claude Code plugin's connection declares no `resources`
+capability and answers `resources/list` with no entry, and installed in code
+mode (`?mode=code`) it lists the code tools alone and its `initialize` and
+`server/discover` answers declare the `tools` capability alone. The lists of a `coding` connection whose URL carries
 `schema_profile=compact` follow that header, so their `cacheScope` is `private`
 with the header or without it.
 
 With the automatic loading policy, a connection on the `coding` toolset loads
 `code.edit_context` and `code.grep` up front, and `code.symbol` outside the
-compact shapes; a `plugin` connection loads `code.search` with them, and, when
-its request carries `X-Loom-Tool-Loading: on-demand`, `code.edit_context` alone
-where it is bound to a repository and none of the three where it is not. Use `code.edit_context` with a
+compact shapes; a `plugin` connection loads `code.search` with them, and none of
+the three when its request carries `X-Loom-Tool-Loading: on-demand`. Use `code.edit_context` with a
 definition name or location to read implementation, indexed tests, and linked
 lessons together. Supply multiple literal clues from the same definition to
 resolve it when individual clues also appear in other definitions. A method
@@ -355,7 +359,9 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   call time is the boundary.
 
 Three synthetic tools are listed on every toolset but `assistant`, except on the
-listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by name:
+listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by name.
+A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
+of every listing, callable by name:
 
 | Tool            | Does                                                                                                                                                                                                                 |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -246,12 +246,16 @@ def mcp_op_result(
     toolset: str | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op:
-    the lean shape, a context.pack cut to its bundle, and
-    the mentor hint as a key — unless the payload already carries it (a
-    pack renders the same line in its `<mentor>` section)."""
+    the lean shape, a context.pack cut to its bundle, a memory.for_file without
+    the rows its `rendered` already prints, and the mentor hint as a key —
+    unless the payload already carries it (a pack renders the same line in its
+    `<mentor>` section)."""
     out = lean_result(result, arguments)
     if op_name == "context.pack":
         out = lean_pack(out)
+    if op_name == "memory.for_file" and isinstance(out, dict):
+        # `printed` repeats each row's line of `rendered`, for a reader that takes lines out.
+        out = {k: v for k, v in out.items() if k != "printed"}
     if op_name == "namespace.list_mine":
         out = lean_memberships(out)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):

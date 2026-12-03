@@ -1036,6 +1036,33 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
     gate does not check this rule.
 
+70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
+    `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
+    reference to a term the index holds no definition of apart from the file's `edges`,
+    and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
+    its target is a function. The delta stays `delta_version` 1. N-1 does not know the
+    list: Pydantic ignores it, so an N-1 apply of the same delta, in a code-only rollout
+    where the workers' leader is still N-1 or after a rollback, writes the edges it wrote
+    before and none of the held ones, and nothing fails. An edge N-1 left out stays out
+    until N applies the file again. A held edge is never an `edges` entry, so N-1 cannot
+    write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
+    the delta N-1 reads, and the mixed-version gate does not check this rule.
+
+71. **A `/help` address** (N drops the dashboard's docs view and opens docs on the docs
+    site): an N-1 tab pushed `/help?page=<page>#<anchor>` entries, and after the
+    ReloadBar's reload on N, Back or Forward onto one reaches N in the same document. N
+    replaces the entry with that page and section on the docs site (`helpAddressDocs` in
+    `frontend/src/lib/docsLinks.ts`), which describes the latest `main` and can be ahead
+    of N. The server keeps serving the `help` page segment for bookmarks, which N answers
+    the same way at boot (`frontend/src/main.tsx`), so this answer stays as long as the
+    segment is served. A sign-in an N-1 tab started on its docs view and finished on N
+    within ten minutes (`SIGN_IN_TTL_MS` in `frontend/src/lib/linkToken.ts`) lands on the
+    landing page instead: `returnToSignInStart` restores the start address after the boot
+    check has run. The mixed-version gate does not check this rule;
+    `frontend/e2e/help-address.spec.ts` ("an entry an earlier build pushed opens its page on
+    the docs site on Back after a reload") checks the history entry, and no test checks the
+    sign-in case.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
