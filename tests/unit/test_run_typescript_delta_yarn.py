@@ -85,17 +85,20 @@ def _workspace(
     return ["bash", str(_SCRIPT), str(repo), "--full", head], env
 
 
+MODERN = "__metadata:\n  version: 10\n"
+
+
 @pytest.mark.parametrize(
-    ("lockfile", "projects", "yarn", "ignore_path"),
+    ("lockfile", "projects", "expected"),
     [
-        ("__metadata:\n  version: 10\n", None, "modern", "1"),
-        ("# yarn lockfile v1\n", None, "classic", "1"),
+        (MODERN, None, "yarn=modern ignore_path=1 scripts=false rc=.loom-indexer-{work}.yml"),
+        ("# yarn lockfile v1\n", None, "yarn=classic ignore_path=1 scripts= rc="),
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
-        ("__metadata:\n  version: 10\n", "pkgs/a", "classic", ""),
+        (MODERN, "pkgs/a", "yarn=classic ignore_path= scripts= rc="),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
-    tmp_path: Path, lockfile: str, projects: str | None, yarn: str, ignore_path: str
+    tmp_path: Path, lockfile: str, projects: str | None, expected: str
 ) -> None:
     command, env = _workspace(tmp_path, lockfile)
     if projects is not None:
@@ -103,18 +106,14 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     [line] = Path(env["CALLS"]).read_text().splitlines()
-    assert line.startswith(f"yarn={yarn} ")
-    work = line.rpartition(" work=")[2]
-    if yarn == "modern":
-        assert f"ignore_path=1 scripts=false rc=.loom-indexer-{work}.yml " in line
-    else:
-        assert f"ignore_path={ignore_path} scripts= rc= " in line
+    settings, _, work = line.rpartition(" work=")
+    assert settings == expected.format(work=work)
 
 
 def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_so(
     tmp_path: Path,
 ) -> None:
-    command, env = _workspace(tmp_path, "__metadata:\n  version: 10\n", modern_yarn=False)
+    command, env = _workspace(tmp_path, MODERN, modern_yarn=False)
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode == 1
     assert "yarn-modern is missing; run sh scripts/install-code-toolchains.sh" in result.stderr

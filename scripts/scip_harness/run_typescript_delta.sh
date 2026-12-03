@@ -29,8 +29,9 @@
 #      and a package.json stub when it has none, so its symbols are named
 #      relative to it instead of to the filesystem root. Both are removed on exit.)
 # The checkout needs node_modules (`pnpm install --frozen-lockfile
-# --ignore-scripts` is enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for a Yarn
-# classic one, or `yarn-modern` (scripts/install-code-toolchains.sh) for a modern-Yarn one.
+# --ignore-scripts` is enough), and `pnpm` on PATH for a pnpm workspace, `yarn`
+# for a Yarn classic one, or `yarn-modern` (scripts/install-code-toolchains.sh)
+# for a modern-Yarn one.
 set -euo pipefail
 
 # shellcheck source=lib.sh
