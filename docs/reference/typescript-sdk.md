@@ -123,16 +123,9 @@ While `timeoutMs` is unset, an op the server declares a longer client timeout fo
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets
 that per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
 `knowledge.move` and `knowledge.restore`, the time Node's built-in `fetch` waits for
-response headers. Under the Postgres storage authority these ops first wait until no
-server process can still be copying what they remove into ClickHouse: up to 110 s
-with the server's default settings, longer on a server that raises
-`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS` or
-`LOOM_CH_TIMEOUT_WRITE_S`. A redaction then waits for its mutations on every
-replica. An erasure, which `collection.delete` runs inline, waits twice, for its
-memories and then its knowledge documents, up to 220 s, before its ClickHouse steps.
-`knowledge.move` and `knowledge.restore` wait only when they take back what they
-wrote: a move whose source a concurrent write took, a restore that failed or that an
-erasure overlapped. A client-wide `timeoutMs` applies to every op, these included;
+response headers. Under the Postgres storage authority each can wait inside the call
+until no server process can still be copying what it removes into ClickHouse
+([publication](../architecture/storage-authority.md#publication)). A client-wide `timeoutMs` applies to every op, these included;
 a per-call `timeoutMs` changes one call alone. On Node, an attempt longer than 300 s
 needs a `fetch` whose dispatcher waits as long for headers.
 
@@ -142,7 +135,7 @@ needs a `fetch` whose dispatcher waits as long for headers.
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.

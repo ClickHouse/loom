@@ -322,16 +322,16 @@ describe("Transport", () => {
       // A server that never answers: each attempt ends at its own timeout.
       const hang = (_url: string, init: RequestInit) =>
         new Promise<Response>((_, reject) =>
-          init.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))),
+          init.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          ),
         );
       const start = (op: string, timeoutMs?: number, callMs?: number) => {
         const t = new Transport({ baseUrl: "http://loom.test/", apiKey: "k", fetch: hang, sleep, timeoutMs });
         const state = { err: undefined as unknown };
-        const done = t
-          .post(op, {}, { timeoutMs: callMs, retry: { retryTimeouts: "never" } })
-          .catch((e: unknown) => {
-            state.err = e;
-          });
+        const done = t.post(op, {}, { timeoutMs: callMs, retry: { retryTimeouts: "never" } }).catch((e: unknown) => {
+          state.err = e;
+        });
         return { state, done };
       };
       const redact = start("memory.redact");
