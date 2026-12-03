@@ -38,6 +38,7 @@ import re
 from typing import Any
 
 from server.memory.domain import code_change
+from server.memory.domain.memory_kinds import served_by_its_head
 
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
 # context.pack threads its per-section budget down via max_block_tokens. The
@@ -341,6 +342,7 @@ def assemble_context_block(
     per_session_cap: int = 0,
     summary_cap: int = 0,
     bound_component_lifts: bool = False,
+    summary_chars: int = 0,
 ) -> list[Any]:
     """Curate the pool into a GENTLE, relevance-ordered, token-budgeted block.
 
@@ -475,7 +477,9 @@ def assemble_context_block(
         tokset = _token_set(excerpt)
         sig = _signal_tokens(excerpt)
         unique_sig = sig - admitted_signals
-        cost = _tokens_estimate(excerpt)
+        # A summary served by its head (`summary_chars`, 0 = off) costs what is served.
+        short = summary_chars > 0 and served_by_its_head(h)
+        cost = _tokens_estimate(excerpt[:summary_chars] if short else excerpt)
         is_dense = _source_of(h) in _DENSE_SOURCES
 
         # Dense planes (fact/summary/observation) are admitted unconditionally —

@@ -321,3 +321,24 @@ def test_session_of_hit_reads_chunk_and_summary_keys() -> None:
         "chunk:ns:session_2:1",
         "chunk:ns:session_7:0",
     ]
+
+
+def test_a_summary_served_by_its_head_is_charged_its_head() -> None:
+    """Under `short_summaries` a summary is served at the excerpt length, so it leaves the
+    rest of the budget to the chunks below it."""
+    from types import SimpleNamespace
+
+    from server.memory.app.search.assemble import _summary_chars
+
+    summary = Hit("k0", ("PR summary words " * 80)[:1200], rank_score=0.9)
+    summary._row_tags = ("kind:summary",)  # type: ignore[attr-defined]
+    # a chunk with no sole-carrier signal, which the budget alone admits or drops
+    chunk = Hit("c1", "the update path refuses the column " * 5, rank_score=0.8, source="chunk")
+    pool = [summary, chunk]
+    stored = assemble_context_block(pool, top_k=5, max_block_tokens=300)
+    served = assemble_context_block(pool, top_k=5, max_block_tokens=300, summary_chars=200)
+    assert [h.memory_key for h in stored] == ["k0"]
+    assert [h.memory_key for h in served] == ["k0", "c1"]
+    on = [("full", True), ("excerpt", True), ("unit", True), ("full", False)]
+    asked = [_summary_chars(SimpleNamespace(bodies=b, short_summaries=s), 200) for b, s in on]
+    assert asked == [200, 200, 0, 0]

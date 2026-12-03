@@ -610,6 +610,38 @@ def test_explain_serves_the_kinds_first_order_with_the_rows_it_keeps_in_place(
     assert ("other/fact" in keys) == explain
 
 
+def test_explain_with_a_tracker_verdict_lifts_no_lesson_past_the_verdict_cap(monkeypatch):
+    """A leading verdict serves VERDICT_MEMORY_MAX memory rows and lifts the lesson among
+    them; under `explain` the rows past the cap are kept in their places, a lesson too."""
+    from server.memory.app.loom_search import fanout
+    from server.tracker.domain.defect_answer import VERDICT_MEMORY_MAX
+
+    async def verdict(*a: Any, **k: Any) -> Any:
+        return {"verdict": "none", "results": []}
+
+    rows = [
+        _hit("home/0", 0.60, ns="ns"),
+        _hit("home/1", 0.59, ns="ns"),
+        _hit("home/fp1", 0.58, "kind:false_positive", ns="ns"),
+        _hit("home/3", 0.57, ns="ns"),
+        _hit("home/fp2", 0.56, "kind:false_positive", ns="ns"),
+    ]
+    _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
+    monkeypatch.setattr(fanout, "tracker_leg", verdict)
+    served = _sections(["false_positive"])
+    assert VERDICT_MEMORY_MAX == 3 and served["withheld"]["reason"] == "tracker_verdict_leads"
+    assert _keys(served["memory"]["results"]) == ["home/fp1", "home/0", "home/1"]
+    explained = _sections(["false_positive"], explain=True)
+    assert "withheld" not in explained
+    assert _keys(explained["memory"]["results"]) == [
+        "home/fp1",
+        "home/0",
+        "home/1",
+        "home/3",
+        "home/fp2",
+    ]
+
+
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):
     from server.memory.app import search_pages as sp
 
@@ -646,9 +678,11 @@ def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
     summary, lesson = payload["memory"]["results"]
     assert summary["memory_key"] == "pr/136432" and lesson["memory_key"] == "fp"
     assert summary["body_truncated"] is True and len(summary["content_excerpt"]) <= 200
-    # the reader block is rendered from the short body too
-    assert "PR#136432" in payload["memory"]["reader_block"]
-    assert "changes " * 30 not in payload["memory"]["reader_block"]
+    # the reader block is rendered from the short body too, and names the call that
+    # reads the rest
+    block = payload["memory"]["reader_block"]
+    assert "PR#136432" in block and "changes " * 30 not in block
+    assert f"… [cut here: {summary['next']} reads the whole record]" in block
 
 
 def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):

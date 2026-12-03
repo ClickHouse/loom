@@ -20,6 +20,7 @@ from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change
+from server.memory.domain.memory_kinds import cut_mark
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -235,10 +236,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": ["full", "excerpt", "none", "unit"],
                         "default": "excerpt",
                         "description": (
-                            "Memory: excerpt (default, 200 chars), full (stored "
-                            "1,200-char clip), unit (whole values ranked within "
-                            "body_budget_tokens), or none (keys and scores). More via "
-                            "memory.get."
+                            "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
+                            "summary its head), unit (whole values within body_budget_tokens), "
+                            "or none (keys, scores). More via memory.get."
                         ),
                     },
                 },
@@ -941,8 +941,9 @@ def _memory_section_lines(
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
+        rest = cut_mark(h["next"]) if h.get("body_truncated") and h.get("next") else ""
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}{rest}"
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
     return out

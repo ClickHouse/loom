@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
+from server.memory.domain.memory_kinds import cut_mark
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def _line(item: EvidenceItem) -> str:
     code += session_change.label(item.changed_in)
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
-    rest = f" [cut here: {item.rest_call} reads the whole record]" if item.rest_call else ""
+    rest = cut_mark(item.rest_call) if item.rest_call else ""
     return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 

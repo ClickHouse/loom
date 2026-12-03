@@ -11,10 +11,26 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from server.memory.domain.decision_schema import is_whole_row
+
 KIND_TAG_PREFIX = "kind:"
 # A row that summarizes something longer, such as a pull request or a report: a reader
 # takes its head and fetches the rest with memory.get.
 SUMMARY_TAG = "kind:summary"
+
+
+def served_by_its_head(hit: Any) -> bool:
+    """Whether `short_summaries` serves `hit` by its head: a `kind:summary` row that is not
+    a decision or a constraint, which are read whole."""
+    tags = getattr(hit, "_row_tags", None) or ()
+    return SUMMARY_TAG in tags and not is_whole_row(
+        str(getattr(hit, "memory_type", "") or ""), tags
+    )
+
+
+def cut_mark(call: str) -> str:
+    """What ends a row served short: the call that reads its whole record."""
+    return f" [cut here: {call} reads the whole record]"
 
 
 def kind_tags(kinds: Iterable[str]) -> frozenset[str]:

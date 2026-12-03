@@ -36,7 +36,7 @@ from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
-from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
+from server.memory.domain.memory_kinds import cut_mark, kind_tags, serve_kinds_first
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -479,7 +479,9 @@ async def search_sections(
             # repository's rows are labelled, unless the search is addressed to it.
             label = "" if repo_namespace == namespace else repo_namespace
             payload["memory"]["reader_block"] = render_reader_block(
-                _served_models(payload, models), settled.query, label_namespace=label
+                [_marked(m) for m in _served_models(payload, models)],
+                settled.query,
+                label_namespace=label,
             )
         return payload
 
@@ -490,6 +492,14 @@ def _served_models(
     """The search models of the memory rows served (`models`, by the dumped row's id), in
     the order they are served."""
     return [models[id(d)][1] for d in payload["memory"].get("results") or []]
+
+
+def _marked(m: _MemorySearchHit) -> _MemorySearchHit:
+    """`m` as the reader block reads it: a row served short ends with the call that reads
+    its whole record, as a `context.pack` line does (`cut_mark`)."""
+    if not (m.body_truncated and m.next):
+        return m
+    return m.model_copy(update={"content_excerpt": m.content_excerpt + cut_mark(m.next)})
 
 
 def _serve_kinds_first(

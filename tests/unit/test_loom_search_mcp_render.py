@@ -144,6 +144,49 @@ def _moved_hits() -> list[Any]:
     ]
 
 
+def _summary_hits() -> list[Any]:
+    """Two rows of one summary key, under two sessions, served by their heads as the
+    memory search serves them (`_apply_bodies`), and a lesson served whole."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.payload import _apply_bodies
+
+    def hit(key: str, text: str, *tags: str, session: str = "-") -> Any:
+        h = _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=0.2,
+            similarity=0.8,
+            rank_score=0.8,
+            valid_at="2026-03-02T00:00:00",
+            namespace="alice",
+        )
+        h._row_tags, h._row_identity = tags, ("pr-bot", "-", session)
+        return h
+
+    hits = [
+        hit(
+            "pr/7",
+            "PR#7 (SQL): TTL columns refuse updates. " + "changes " * 40,
+            "kind:summary",
+            session="s1",
+        ),
+        hit(
+            "pr/7",
+            "PR#7 (docs): the TTL page names it. " + "edits " * 40,
+            "kind:summary",
+            session="s2",
+        ),
+        hit("fp/ttl", "A TTL warning on a view is not a bug.", "kind:false_positive"),
+    ]
+    _apply_bodies(
+        hits, SimpleNamespace(bodies="full", short_summaries=True, explain=None, namespace="alice")
+    )
+    return hits
+
+
 def _payload(kind: str) -> dict[str, Any]:
     base: dict[str, Any] = {
         "memory": copy.deepcopy(_SEARCH["memory"]),
@@ -184,6 +227,16 @@ def _payload(kind: str) -> dict[str, Any]:
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind == "moved_code":
             base["memory"]["reader_block"] = render_reader_block(hits, "q")
+        return base
+    if kind in ("summaries", "summaries_no_block"):
+        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.loom_search.fanout import _marked
+
+        hits = _summary_hits()
+        base["memory"] = {"results": [h.model_dump() for h in hits]}
+        if kind == "summaries":
+            # as `search_sections` renders it
+            base["memory"]["reader_block"] = render_reader_block([_marked(h) for h in hits], "q")
         return base
     if kind == "no_block":
         base["memory"].pop("reader_block")
@@ -230,6 +283,11 @@ SCENARIOS: list[tuple[str, list[tuple[str, dict[str, Any], str]]]] = [
     ("nothing_found", [("s7", {"query": "q"}, "empty")]),
     ("failed_legs", [("s8", {"query": "q"}, "failed_legs")]),
     ("plain_hit_lines_without_a_block", [("s9", {"query": "q"}, "no_block")]),
+    ("summaries_served_short", [("s10", {"query": "q", "bodies": "full"}, "summaries")]),
+    (
+        "summaries_served_short_without_a_block",
+        [("s11", {"query": "q", "bodies": "full"}, "summaries_no_block")],
+    ),
 ]
 
 

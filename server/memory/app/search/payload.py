@@ -16,7 +16,7 @@ from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.memory_kinds import SUMMARY_TAG
+from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.sensitivity import reads_high
 
@@ -599,7 +599,7 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
     for h in hits:
         body = getattr(h, "content_excerpt", "") or ""
         tags = getattr(h, "_row_tags", None) or ()
-        summary = short and SUMMARY_TAG in tags
+        summary = short and served_by_its_head(h)
         if bodies == "none":
             new = ""
         elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
