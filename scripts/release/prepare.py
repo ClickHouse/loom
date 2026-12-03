@@ -286,10 +286,10 @@ def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
 
     Once `vX.Y.Z` is out, a candidate of it is refused three ways: on the
     final's commit (run the final), numbered below the highest-numbered
-    candidate on that commit (nothing to run), or any other
-    (a stray). A final `vX.Y.Z` is refused on another commit than its
-    highest-numbered candidate. A `v*` tag is never moved or deleted, so a
-    refused tag stays, and a fix ships as the next version."""
+    candidate on that commit (nothing to run), or any other (a stray). A
+    final `vX.Y.Z` is refused on another commit than its highest-numbered
+    candidate. A `v*` tag is never moved or deleted, so a refused tag stays,
+    and a fix ships as the next version."""
     final = final_of(tag_version)
     if tag_version != final:  # a candidate, X.Y.Z-rc.N
         final_sha = _tag_sha(root, f"v{final}")

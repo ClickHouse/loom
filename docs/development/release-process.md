@@ -137,24 +137,26 @@ final's run reads it there.
    push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
    a dispatch; any other push run only warns on a scan finding.
    - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push the
-     final tag once it passed. After a failure in a step other than the two scans, use "Re-run
-     failed jobs" on that run: a re-run reads the same event and title, so the run still gates.
-   - With another title, or after a scan fix merged to the target, name the target's commit and the
-     time first, dispatch `docker-smoke.yml` on the target, and tag that commit once a run
-     dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
+     final tag once it passed; a run that finished more than six hours before the tag is too old,
+     since the tag run's scan reads a newer vulnerability database, so dispatch as below. After any
+     failure other than a scan finding (a CVE the log names), use "Re-run failed jobs" on that run:
+     a re-run reads the same event and title, so the run still gates.
+   - With another title, a run too old, or after a scan fix merged to the target, name the target's
+     commit and the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once
+     a run dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
      listing without both filters can show an older dispatch. When no such run appears after a
-     minute, the target moved: name its new head and dispatch again. After a failure in a step other than the two
-     scans, dispatch again. When that commit is past the release pull request, refresh the [release
-     notes](#release-notes) there first.
+     minute, the target moved: name its new head and dispatch again. After any failure other than a
+     scan finding, a scan that could not run included, dispatch again. When that commit is past the
+     release pull request, refresh the [release notes](#release-notes) there first.
    - For a requested candidate soak, push `vX.Y.Z-rc.1` on the merge commit instead, without
      waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
      candidate fix is tagged on its merge commit the same way.
    - After the soak, publish the final on the highest candidate's commit once a dispatch on that
      candidate's tag passed, listed by the tag's commit as the code block does: the final's images
-     are built again, uncached, so a CVE fixed during the soak can fail its scan. After a failed
-     scan, tag its fix as the next candidate, and the soak restarts; after a failure in another
-     step, dispatch again. When the highest candidate's commit is past the release pull request,
-     refresh the [release notes](#release-notes) there first.
+     are built again, uncached, so a CVE fixed during the soak can fail its scan. After a scan
+     finding, tag its fix as the next candidate, and the soak restarts; after any other failure, a
+     scan that could not run included, dispatch again. When the highest candidate's commit is past
+     the release pull request, refresh the [release notes](#release-notes) there first.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
@@ -186,11 +188,12 @@ from the same commit, uncached, so an OS package may be newer than in the soaked
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its tag
 stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
-dispatch of the final or a "Re-run all jobs" on the final's run. "Re-run failed jobs" on the final's own run
-does not repeat that check; what such a re-run cannot publish ships as the next patch: a refused
-ClickHouse downgrade fails it again, a run older than 30 days cannot be re-run, and once a "Re-run
-all jobs" has run that check again no later re-run gets past it. The chart's `appVersion` names
-`X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
+dispatch of the final or a "Re-run all jobs" on the final's run. "Re-run failed jobs" on the final's
+own run does not repeat that check; what such a re-run cannot publish ships as the next patch: a
+refused ClickHouse downgrade fails it again, a run older than 30 days cannot be re-run, and once a
+"Re-run all jobs" has run that check again no later re-run gets past it. The chart's `appVersion`
+names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to
+`X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
