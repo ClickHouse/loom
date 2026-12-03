@@ -6,7 +6,8 @@ reads the same mirror and finds the canary, so an empty answer cannot pass by ac
 The test builds that mirror at its entry's clone path under this checkout, so the server
 under test must run from this checkout on this host (as in CI). When that namespace's read
 answers `no_git_mirror:` (the server does not see the mirror) or `no_git_history:` (the
-host keeps no mirrors), the test skips."""
+host keeps no mirrors), the test skips; the no-entry answer fails it instead, since the
+fixture found the entry."""
 
 from __future__ import annotations
 
