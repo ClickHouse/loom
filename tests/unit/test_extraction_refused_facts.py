@@ -153,7 +153,7 @@ async def test_a_capture_with_no_deleted_value_is_written_after_one_policy_read(
     ("work_limit", "erasures", "error", "message"),
     [
         (3, [], ValidationError, "too large to verify"),
-        (250_000, [("namespace", "n")], BackendUnavailableError, "waits for an erasure"),
+        (250_000, [("namespace", "n")], BackendUnavailableError, "waits for an unfinished erasure"),
     ],
 )
 async def test_a_value_too_large_to_verify_and_an_erasure_in_progress_still_fail_the_write(
@@ -196,7 +196,9 @@ async def test_an_unfinished_erasure_holds_back_only_the_intake_it_may_reach(
     as does a scope that cannot be read or a full page of erasures."""
     ch = _policy(monkeypatch, DELETED, erasures=erasures)
     if waits:
-        with pytest.raises(BackendUnavailableError, match="waits for an erasure of its scope"):
+        with pytest.raises(
+            BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
+        ):
             await pipeline._step_bulk_write(_state(TEA), {})
         assert write.calls == []
     else:

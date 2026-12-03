@@ -56,7 +56,9 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
 ) -> None:
     conn = _Ledger(*erasures)
     if waits:
-        with pytest.raises(BackendUnavailableError, match="waits for an erasure of its scope"):
+        with pytest.raises(
+            BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
+        ):
             await refusals.check_postgres(conn, [_ROW])
     else:
         await refusals.check_postgres(conn, [_ROW])
@@ -78,7 +80,7 @@ _SHARED, _EXCLUSIVE = "pg_advisory_xact_lock_shared", "pg_advisory_xact_lock"
     ("kind", "value", "org_lock"),
     [("namespace", "n", _SHARED), ("user_id", "u", _EXCLUSIVE)],
 )
-async def test_an_erasure_locks_its_scope_and_only_a_user_erasure_locks_the_organization(
+async def test_an_erasure_locks_its_scope_and_only_a_user_erasure_locks_the_organization_exclusively(
     kind: str, value: str, org_lock: str
 ) -> None:
     conn = _Locks()
@@ -101,7 +103,9 @@ async def test_a_writer_shares_the_organization_namespace_and_user_locks() -> No
 
 def test_an_erasure_takes_every_stripe_of_its_scope_and_a_user_erasure_the_organizations() -> None:
     def stripes(kind: str, value: str) -> set[str]:
-        return {refusals._name(refusals._scope(kind, "o", value), n) for n in range(32)}
+        return {
+            refusals._name(refusals._scope(kind, "o", value), n) for n in range(refusals._STRIPES)
+        }
 
     assert set(refusals.erasure_fence_names("o", "namespace", "n")) == stripes("namespace", "n")
     assert set(refusals.erasure_fence_names("o", "user_id", "u")) == stripes(
@@ -137,7 +141,9 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
         {"t": scope_type, "v": scope_value, "s": status},
     )
     if waits:
-        with pytest.raises(BackendUnavailableError, match="waits for an erasure of its scope"):
+        with pytest.raises(
+            BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
+        ):
             await refusals.check_clickhouse(ch, [_ROW])
     else:
         await refusals.check_clickhouse(ch, [_ROW])

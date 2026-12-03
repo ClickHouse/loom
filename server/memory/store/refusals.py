@@ -23,7 +23,7 @@ from server.memory.domain import refusals
 
 # Protocol constant: erasers acquire every stripe; every publisher acquires one.
 _STRIPES = 32
-# Unfinished erasures a policy read lists; a full page holds back intake (`_sizes`).
+# Unfinished erasures a policy read lists; a full page holds back intake (`_wait_for_erasures`).
 # not a setting: it bounds one read, past which the check fails closed.
 _ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
@@ -286,14 +286,19 @@ def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str]
     return groups
 
 
-def _sizes(rows: Sequence[Mapping[str, Any]], namespace: str) -> list[int]:
-    """The literal lengths of a policy read; refused while an erasure it lists (units -1)
-    may reach `namespace` (`scopes.may_cover`), or while it lists a full page of them."""
+def _wait_for_erasures(rows: Sequence[Mapping[str, Any]], namespace: str) -> None:
+    """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
+    reach `namespace` (`scopes.may_cover`), or a full page of them."""
     erasures = [r for r in rows if int(r["units"]) < 0]
     if len(erasures) >= _ERASURE_ROWS or any(
         may_cover(str(r["erasure_type"]), str(r["erasure_value"]), namespace) for r in erasures
     ):
-        raise BackendUnavailableError("Memory intake waits for an erasure of its scope")
+        raise BackendUnavailableError(
+            "Memory intake waits for an unfinished erasure that may reach it"
+        )
+
+
+def _sizes(rows: Sequence[Mapping[str, Any]]) -> list[int]:
     return [int(r["units"]) for r in rows if int(r["units"]) >= 0]
 
 
@@ -336,7 +341,8 @@ async def _matches_clickhouse(
         "AND NOT startsWith(failure_reason, 'max_attempts (') LIMIT {erasures:UInt32}",
         params={**params, "erasures": _ERASURE_ROWS},
     )
-    candidates = _candidate_batch(inspected, _sizes(lengths, key[1]))
+    _wait_for_erasures(lengths, key[1])
+    candidates = _candidate_batch(inspected, _sizes(lengths))
     for batch in chunks(candidates):
         match = await ch.query_all(
             "SELECT 1 FROM loom.memory_refusals WHERE org={org:String} AND "
@@ -416,7 +422,8 @@ async def _matches_postgres(
         _max_units(inspected),
         _ERASURE_ROWS,
     )
-    candidates = _candidate_batch(inspected, _sizes(lengths, key[1]))
+    _wait_for_erasures(lengths, key[1])
+    candidates = _candidate_batch(inspected, _sizes(lengths))
     for start in range(0, len(candidates), 2000):
         batch = candidates[start : start + 2000]
         match = await conn.fetchval(

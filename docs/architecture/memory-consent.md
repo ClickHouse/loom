@@ -32,10 +32,9 @@ capture, and a user erasure every organization stripe as well. Native writers sh
 organization policy lock before namespace, user, generation and head locks. Erasure takes
 its scope's lock exclusively; a user erasure also takes the organization lock
 exclusively, and a namespace erasure shares it, including when it spans several
-namespaces.
-A failed policy read refuses intake. Raw evidence, deferred extraction, canonical writes,
-embeddings and shared promotion use the same policy. A delayed projection rechecks its
-source under admission before publishing.
+namespaces. A failed policy read refuses intake. Raw evidence, deferred extraction,
+canonical writes, embeddings and shared promotion use the same policy. A delayed
+projection rechecks its source under admission before publishing.
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent

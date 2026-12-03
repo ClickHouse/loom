@@ -1,6 +1,8 @@
 """The scope values of erasure requests as `loom.erasure_requests` holds them.
 
-Pure and I/O-free: the erasure plane validates and runs its sagas by them, and the
+Pure and I/O-free: the erasure plane validates and runs its sagas by them. The memory
+plane's refusal policy read decides by them which writes wait for an unfinished erasure
+(`may_cover`), the code plane's index pass skips a namespace one may reach, and the
 knowledge plane's move of originals to the bucket, its document restore and move, and a
 source's add read the ledger by them.
 """
