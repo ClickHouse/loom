@@ -318,19 +318,20 @@ Where a file of your own holds text, Claude Code reads the repository's `AGENTS.
 through a file that imports it. Setup picks the block's file from the repository alone, so
 it names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
 (a line `@` and its path: from that file's folder, from the home folder as `~/`, or
-absolute; not inside a fenced code block), Claude Code reads it and setup adds nothing more.
-Where none does, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates
-the file where there is none, and a `CLAUDE.md` that held only the block becomes that one
-line. Your sessions then read the repository's `AGENTS.md`, which they did not before. Every
-machine reads the two files, with or without a file of its own above the checkout, so commit
-them together.
+absolute; not inside a fenced code block), Claude Code reads it, also under another letter
+case but not through a symbolic link, and setup adds nothing more. Where none does, setup
+adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates the file where there
+is none, and a `CLAUDE.md` that held only the block becomes that one line. Your sessions
+then read the repository's `AGENTS.md`, which they did not before. Every machine reads the
+two files, with or without a file of its own above the checkout, so commit them together.
 
 Where a teammate's setup wrote the block into `AGENTS.md` and your machine has such a file,
 the session-start line and `/loom:loom-status` say that the block is not read and name the
-file that keeps it unread, and `/loom:loom-setup` adds the line. `--remove` takes the block out and leaves the import line.
-A block in an `AGENTS.md` that a later `CLAUDE.md` with text does not import is the one
-Codex reads: setup under Claude Code writes its own into that `CLAUDE.md`, and `--remove`
-there leaves the `AGENTS.md` one to the Codex plugin's `$loom-setup --remove`.
+file that keeps it unread, and `/loom:loom-setup` adds the line. `--remove` takes the block
+out and leaves the import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text
+does not import is the one Codex reads: setup under Claude Code writes its own into that
+`CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
+`$loom-setup --remove`.
 
 The block has two texts. Where prompts get no code pointers
 ([`prompt_pack`](#what-a-prompt-gets) off, or a checkout no lookup has found in an index

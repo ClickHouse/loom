@@ -946,7 +946,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
 });
 
-test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by any", () => {
+test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by its letter case", () => {
   const home = scratch();
   // Other spellings of the same folder: a symbolic link to it (a junction on Windows), and letter case where the
   // file system ignores it (macOS, Windows; a lowercase drive letter there).
@@ -981,20 +981,31 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       } else {
         const added =
           `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
-          `while ${mine} holds text; the block is in ${agents}\n`;
+          `while ${mine} holds text (Claude Code knows its own CLAUDE.md only as ` +
+          `${path.join(at, ".claude", "CLAUDE.md")}, so it reads this one as a file above the checkout); ` +
+          `the block is in ${agents}\n`;
         assert.equal(wrote.stdout, added, `${at}: ${wrote.stderr}`);
         assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
         fs.rmSync(claude);
       }
     }
-    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder: the client reads an import
-    // under any spelling, so AGENTS.md is read and setup adds no CLAUDE.md.
+    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder: the client follows an import
+    // under another letter case, so AGENTS.md is read and setup adds no CLAUDE.md, but not one through a link,
+    // so there setup adds the import.
     fs.rmSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(above, "@~/work/checkout/AGENTS.md\n");
     fs.writeFileSync(agents, RULES);
     const read = setup(root, [], { LOOM_MODE: "code" }, at);
-    assert.equal(read.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${read.stderr}`);
-    assert.equal(fs.existsSync(claude), false);
+    if (at === link) {
+      const added =
+        `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+        `while ${above} holds text; the block is in ${agents}\n`;
+      assert.equal(read.stdout, added, `${at}: ${read.stderr}`);
+      fs.rmSync(claude);
+    } else {
+      assert.equal(read.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${read.stderr}`);
+      assert.equal(fs.existsSync(claude), false);
+    }
     fs.rmSync(above);
   }
 });
