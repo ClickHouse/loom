@@ -273,11 +273,11 @@ def refuse_tagged(version: str, root: Path = ROOT) -> None:
 
 
 _NEXT_PATCH = (
-    "When v{final}'s run published nothing, add v{final} to UNRELEASED in"
-    " scripts/release/prepare.py and release the next patch from the commit that should ship;"
-    ' when it published part, "Re-run failed jobs" on the v{final} run that published part'
-    " skips this check, and the next patch ships what that re-run cannot publish (a refused"
-    ' ClickHouse downgrade fails it again; after 30 days or a "Re-run all jobs" it cannot run)'
+    '"Re-run failed jobs" on a v{final} run whose version job passed skips this check; what'
+    " that re-run cannot publish ships as the next patch from the commit that should ship, with"
+    " v{final} added to UNRELEASED in scripts/release/prepare.py when nothing was published:"
+    " a scan finding or a build that needs a fix, a refused ClickHouse downgrade, or a run past"
+    ' 30 days or after "Re-run all jobs"'
 )
 
 

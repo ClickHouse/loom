@@ -791,10 +791,11 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
     error = prepare.check_tag("1.2.0", tmp_path)
     assert error and "v1.2.0 is not on v1.2.0-rc.1's commit" in error
     assert error.endswith(
-        "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch from the commit that should ship;"
-        ' when it published part, "Re-run failed jobs" on the v1.2.0 run that published part'
-        " skips this check, and the next patch ships what that re-run cannot publish (a refused"
-        ' ClickHouse downgrade fails it again; after 30 days or a "Re-run all jobs" it cannot run)'
+        '"Re-run failed jobs" on a v1.2.0 run whose version job passed skips this check; what'
+        " that re-run cannot publish ships as the next patch from the commit that should ship, with"
+        " v1.2.0 added to UNRELEASED in scripts/release/prepare.py when nothing was published:"
+        " a scan finding or a build that needs a fix, a refused ClickHouse downgrade, or a run past"
+        ' 30 days or after "Re-run all jobs"'
     )
     assert "refs/tags" not in error  # a v* tag is never deleted
     git_repo.git(tmp_path, "tag", "v1.2.0-rc.2")  # the fix soaked as rc.2: its commit is HEAD
@@ -1307,4 +1308,4 @@ def test_a_soaked_candidate_run_again_after_its_final_is_told_to_run_the_final(
     error = prepare.check_tag("1.2.0-rc.3", tmp_path)
     assert error and "v1.2.0 is already tagged" in error
     assert "v1.2.0-rc.3 is not run and its tag stays" in error
-    assert "When v1.2.0's run published nothing, add v1.2.0 to UNRELEASED" in error
+    assert "with v1.2.0 added to UNRELEASED in scripts/release/prepare.py when nothing was" in error

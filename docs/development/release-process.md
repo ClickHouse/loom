@@ -137,7 +137,7 @@ final's run reads it there.
    push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
    a dispatch; any other push run only warns on a scan finding.
    - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push the
-     final tag once it passed; a run that finished more than six hours before the tag is too old,
+     final tag once it passed; a run created more than six hours before the tag is too old,
      since the tag run's scan reads a newer vulnerability database, so dispatch as below. After any
      failure other than a scan finding (a CVE the log names), use "Re-run failed jobs" on that run:
      a re-run reads the same event and title, so the run still gates.
@@ -159,7 +159,7 @@ final's run reads it there.
      the release pull request, refresh the [release notes](#release-notes) there first.
 
    ```bash
-   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json status,conclusion,event,displayTitle,createdAt   # push, Release X.Y.Z (#N), completed, success, within six hours
    # Name the commit, then dispatch. Another title, or after a scan fix: the target.
    git fetch origin <target> && sha=$(git rev-parse origin/<target>) && ref=<target>
    # After a soak: the highest candidate's tag.
