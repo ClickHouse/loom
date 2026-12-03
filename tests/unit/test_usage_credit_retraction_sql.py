@@ -145,6 +145,23 @@ async def test_an_admin_cancels_every_principals_labels_on_the_run(kept: KeptCH)
     assert await _totals(kept) == {M1: (1, 1, 0, 4), M2: (0, 0, 0, 0)}
 
 
+async def test_a_read_that_leaves_out_a_label_never_puts_its_credit_back(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label is credited to run r9 before r9 has a ledger row; an admin retracts it from
+    the epoch (NOW); then r9 begins. A read from a day before that start sees only the
+    compensation: its group is dropped rather than netted to -1, and the run's read from
+    the epoch finds the label at zero. Neither writes, and the credit stays retracted."""
+    await _labels(kept, (M1, "used", 1, "r9", ALICE, "2026-01-30 12:00:00"))
+    first = await _retract(kept, run_id="r9", ts_from=datetime(1970, 1, 1), actors=None)
+    assert (first.used, first.events_written) == (1, 1)
+    monkeypatch.setattr(run_feedback, "naive_utc_now", lambda: datetime(2026, 2, 2, 1, 0, 0))
+    for ts_from in (datetime(2026, 2, 1, 0, 0, 0), datetime(1970, 1, 1)):
+        again = await _retract(kept, run_id="r9", ts_from=ts_from, actors=None)
+        assert (again.used, again.events_written, again.more) == (0, 0, False)
+    assert await _totals(kept) == {M1: (0, 0, 0, 0)}
+
+
 async def test_a_dry_run_reports_and_writes_nothing(kept: KeptCH) -> None:
     await _seed_run(kept)
     done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE], dry_run=True)

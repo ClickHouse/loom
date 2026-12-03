@@ -5,6 +5,7 @@ task without touching any client, and the next recorder starts afresh."""
 from __future__ import annotations
 
 import asyncio
+import math
 from typing import Any
 
 import pytest
@@ -118,11 +119,11 @@ async def test_failed_labels_retry_outside_the_bound_a_request_waits_on(
 
 
 @pytest.mark.asyncio
-async def test_a_drain_waits_for_the_flush_already_sending_its_labels(
+async def test_the_label_check_waits_for_the_flush_already_sending_its_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The flush loop has taken the buffer and its insert is in flight: a drain started
-    then (a retraction about to read) answers only once that insert has landed."""
+    """The flush loop has taken the buffer and its insert is in flight: a label check
+    started then (a retraction about to read) answers only once that insert has landed."""
     sent = asyncio.Event()
     answer = asyncio.Event()
 
@@ -142,11 +143,11 @@ async def test_a_drain_waits_for_the_flush_already_sending_its_labels(
         )
         loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
         await sent.wait()
-        drain = asyncio.create_task(usage.drain(background=False))
+        check = asyncio.create_task(usage.labels_landed(math.inf))
         await asyncio.sleep(0)
-        assert not drain.done()
+        assert not check.done()
         answer.set()
-        assert await drain is True and await loop_flush is True
+        assert await check is True and await loop_flush is True
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()
@@ -194,11 +195,11 @@ async def test_a_full_buffer_flushes_beside_a_flush_already_sending(
 
 
 @pytest.mark.asyncio
-async def test_a_drain_refuses_when_a_later_flush_holds_the_labels_an_earlier_one_failed(
+async def test_the_label_check_refuses_when_a_later_flush_holds_the_labels_an_earlier_one_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The flush in flight at the drain's swap fails its label insert and requeues it; a
-    second flush takes the requeued label before the drain wakes. The drain finds the
+    """The flush in flight at the check's swap fails its label insert and requeues it; a
+    second flush takes the requeued label before the check wakes. The check finds the
     retry list empty and the first flush done, but the label is still on its way: it
     answers False, and the retraction refuses rather than read without it."""
     first_sent, fail_first = asyncio.Event(), asyncio.Event()
@@ -224,12 +225,12 @@ async def test_a_drain_refuses_when_a_later_flush_holds_the_labels_an_earlier_on
         )
         first = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
         await first_sent.wait()
-        drain = asyncio.create_task(usage.drain(background=False))
+        check = asyncio.create_task(usage.labels_landed(math.inf))
         for _ in range(3):
             await asyncio.sleep(0)
-        assert not drain.done()  # waiting on the first flush
+        assert not check.done()  # waiting on the first flush
         # The second flush is queued on the buffer's lock before the first one requeues,
-        # so it takes the requeued label ahead of the drain's wake-up.
+        # so it takes the requeued label ahead of the check's wake-up.
         lock = usage._buffer_lock()
         await lock.acquire()
         fail_first.set()
@@ -240,7 +241,7 @@ async def test_a_drain_refuses_when_a_later_flush_holds_the_labels_an_earlier_on
         lock.release()
         await second_sent.wait()
         assert await first is False
-        assert await drain is False and usage._LABEL_RETRY == []
+        assert await check is False and usage._LABEL_RETRY == []
         answer_second.set()
         assert await second is True
         assert [len(rows) for _, rows in ch.inserted] == [1]
@@ -254,9 +255,9 @@ async def test_a_cancelled_requests_flush_still_lands_or_requeues_its_labels(
     monkeypatch: pytest.MonkeyPatch, lands: bool
 ) -> None:
     """The request whose event filled the buffer is cancelled while its flush's insert is
-    in flight. The insert goes on and the cancel waits for it: a drain waiting on that
-    flush answers True once the label landed, False once it was requeued, and no flush is
-    left in flight."""
+    in flight. The insert goes on and the cancel waits for it: a label check waiting on
+    that flush answers True once the label landed, False once it was requeued, and no
+    flush is left in flight."""
     sent, answer = asyncio.Event(), asyncio.Event()
 
     class _Slow(_CH):
@@ -277,16 +278,16 @@ async def test_a_cancelled_requests_flush_still_lands_or_requeues_its_labels(
         )
         request = asyncio.create_task(usage._flush_usage_buffer_now(ch, background=False))
         await sent.wait()
-        drain = asyncio.create_task(usage.drain(background=False))
+        check = asyncio.create_task(usage.labels_landed(math.inf))
         await asyncio.sleep(0)
         request.cancel()
         for _ in range(3):
             await asyncio.sleep(0)
-        assert not request.done() and not drain.done()
+        assert not request.done() and not check.done()
         answer.set()
         with pytest.raises(asyncio.CancelledError):
             await request
-        assert await drain is lands
+        assert await check is lands
         assert usage._IN_FLIGHT == set()
         assert [len(rows) for _, rows in ch.inserted] == ([1] if lands else [])
         assert len(usage._LABEL_RETRY) == (0 if lands else 1)
@@ -296,12 +297,12 @@ async def test_a_cancelled_requests_flush_still_lands_or_requeues_its_labels(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancelled", ["request", "flush"])
-async def test_a_flush_cancelled_twice_in_its_cleanup_leaves_no_drain_waiting(
+async def test_a_flush_cancelled_twice_in_its_cleanup_leaves_no_label_check_waiting(
     monkeypatch: pytest.MonkeyPatch, cancelled: str
 ) -> None:
     """The flush's insert has answered and its cleanup waits for the buffer's lock when
     the request, or the flush's own task (a shutdown), is cancelled twice. The flush left
-    the in-flight set before that wait, so a later drain answers at once."""
+    the in-flight set before that wait, so a later label check answers at once."""
     from server.core import shielded
 
     sent, answer = asyncio.Event(), asyncio.Event()
@@ -337,18 +338,18 @@ async def test_a_flush_cancelled_twice_in_its_cleanup_leaves_no_drain_waiting(
         with pytest.raises(asyncio.CancelledError):
             await request
         assert usage._IN_FLIGHT == set()
-        assert await asyncio.wait_for(usage.drain(background=False), timeout=1) is True
+        assert await asyncio.wait_for(usage.labels_landed(math.inf), timeout=1) is True
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()
 
 
 @pytest.mark.asyncio
-async def test_a_drain_answers_false_once_its_wait_runs_out(
+async def test_the_label_check_answers_false_once_its_wait_runs_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The flush in flight at the drain's swap has not answered within `wait_s` (what is
-    left of the retraction's budget): the drain answers False, the retraction's 503,
+    """The flush in flight at the check's swap has not answered within `wait_s` (what is
+    left of the retraction's budget): the check answers False, the retraction's 503,
     rather than wait on."""
     sent, answer = asyncio.Event(), asyncio.Event()
 
@@ -368,8 +369,8 @@ async def test_a_drain_answers_false_once_its_wait_runs_out(
         )
         loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
         await sent.wait()
-        drain = usage.drain(background=False, wait_s=0.05)
-        assert await asyncio.wait_for(drain, timeout=1) is False
+        check = usage.labels_landed(0.05)
+        assert await asyncio.wait_for(check, timeout=1) is False
         answer.set()
         assert await loop_flush is True
         assert usage._IN_FLIGHT == set()

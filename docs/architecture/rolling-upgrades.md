@@ -1038,8 +1038,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 70. **An agent's usage label names its run and principal** (migration
     `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at`
     (default `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and
-    `actor`, and stamps the run and principal on every `used`, `evidence` and `harm`
-    label it writes.
+    `actor` and a minmax index on `credited_at`, and stamps the run and principal on
+    every `used`, `evidence` and `harm` label it writes.
     N-1 stamps neither, so its labels read as the server's own events and
     `run.retract_credit` never reaches them. A compensation is an event of an existing
     `event_type` with a negative `event_count`, and every reader of the table (the totals

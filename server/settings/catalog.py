@@ -6840,7 +6840,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.grade": 800,
     "run.list": 200,
     # Reads before the claim, a drain that can wait for an in-flight flush, then under the
-    # claim one grouped read by the run_id or actor index and one fenced insert.
+    # claim one grouped read (a run's by the run_id index, a window's by the credited_at
+    # and actor indexes) and one fenced insert.
     "run.retract_credit": 800,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,

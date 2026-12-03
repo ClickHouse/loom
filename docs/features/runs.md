@@ -125,8 +125,11 @@ the decay a boost fades by does not restart.
   ledger row nor a label of the run, the call answers as not found.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults
-  to now. A label's credit time is a whole second, and an `until` inside a second takes
-  that whole second, so a label credited a moment ago is in the window.
+  to now, and `since` is no earlier than 1970-01-02. A label's credit time is a whole
+  second, and an `until` inside a second takes that whole second, so a label credited a
+  moment ago is in the window. A window's read runs under the caller-shaped caps
+  (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
+  more answers 422, and a later `since` or a shorter window narrows it.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.

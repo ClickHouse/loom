@@ -149,32 +149,47 @@ async def _insert_batch(
     return landed
 
 
-async def drain(*, background: bool = True, wait_s: float = math.inf) -> bool:
-    """Shutdown: the buffered events land before the ClickHouse client goes
-    (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. It
-    waits, at most `wait_s`, for the flushes in flight when it swapped too, a loop tick
-    still sending among them. A request that reads its own labels next passes
-    `background=False`, and reads them only when this answers True: every label this
-    process buffered has landed."""
-    landed, earlier, failures = await _flush_once(None, background=background)
+async def _flushes_ended(earlier: set[int], wait_s: float) -> bool:
+    """Whether the flushes in `earlier` answered within `wait_s`."""
     try:
         async with asyncio.timeout(wait_s if math.isfinite(wait_s) else None):
             async with _flush_ended():
                 await _flush_ended().wait_for(lambda: not earlier & _IN_FLIGHT)
-                if background:
-                    return landed
-                # A label an earlier flush could not land is queued again, or already in
-                # a later flush that has not answered: either way it is not in.
-                return landed and not _LABEL_RETRY and _LABEL_FAILURES == failures
+        return True
     except TimeoutError:
-        if background:
-            log.warning(
-                "usage-event drain: %d flushes still sending after %.1fs; their events may "
-                "not land",
-                len(earlier & _IN_FLIGHT),
-                wait_s,
-            )
         return False
+
+
+async def drain(*, wait_s: float = math.inf) -> bool:
+    """Shutdown: the buffered events land before the ClickHouse client goes
+    (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. It
+    waits, at most `wait_s`, for the flushes in flight when it swapped too, a loop tick
+    still sending among them."""
+    landed, earlier, _ = await _flush_once(None, background=True)
+    if await _flushes_ended(earlier, wait_s):
+        return landed
+    log.warning(
+        "usage-event drain: %d flushes still sending after %.1fs; their events may not land",
+        len(earlier & _IN_FLIGHT),
+        wait_s,
+    )
+    return False
+
+
+async def labels_landed(wait_s: float) -> bool:
+    """Whether every label this process buffered has landed, those of a flush in flight
+    when it swapped among them: a request that reads its own labels next reads them
+    only on True. It flushes in the foreground and waits at most `wait_s`."""
+    landed, earlier, failures = await _flush_once(None, background=False)
+    # Read with no await after the wait: a label an earlier flush could not land is
+    # queued again, or already in a later flush that has not answered; either way it is
+    # not in.
+    return (
+        await _flushes_ended(earlier, wait_s)
+        and landed
+        and not _LABEL_RETRY
+        and _LABEL_FAILURES == failures
+    )
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts

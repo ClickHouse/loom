@@ -972,11 +972,16 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 # ones net to zero). A dry run counts the same first page and answers `more` too.
 RETRACT_WINDOW_MAX = timedelta(days=30)
 RETRACT_MAX_LABELS = 5000
-# How far before its bound the read starts on `ts`. `ts >= ts_from` filters rows: a label
-# and its compensations are written at or after the credit, by any replica's clock, so
-# a day covers one running behind (a compensation it wrote before the label's own time
-# would be missed, and the label cancelled again).
+# How far before `since` a window's read starts on `ts`. `ts >= ts_from` filters rows: a
+# label and its compensations are written at or after the credit, by any replica's
+# clock, so a day covers one running behind (a compensation it wrote before the label's
+# own time would be missed, and the label cancelled again).
 RETRACT_CLOCK_SLACK = timedelta(days=1)
+# The earliest `since`: the read's bounds are DateTime, which starts at the epoch.
+RETRACT_SINCE_MIN = datetime(1970, 1, 2)
+# A run's read starts here: its labels can predate its ledger row (`X-Loom-Run-Id` and
+# `memory.outcome_run` name any id, and `run.begin` can take one later).
+_EPOCH = datetime(1970, 1, 1)
 
 
 async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractCreditOutput:
@@ -1034,15 +1039,12 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     admin = await row_in_scope(input.org, input.namespace, Role.ADMIN)
     if run is None and not admin:
         raise missing
-    started = (run or {}).get("started_at")
     done = await run_feedback.retract_credit(
         input.org,
         input.namespace,
         run_id=run_id,
-        # The run's labels land after it began.
-        ts_from=(
-            started - RETRACT_CLOCK_SLACK if isinstance(started, datetime) else datetime(1970, 1, 1)
-        ),
+        # From the epoch, by the run_id index: a label can predate the run's ledger row.
+        ts_from=_EPOCH,
         actors=None if admin else await _caller_actors(input.org),
         dry_run=input.dry_run,
         limit=RETRACT_MAX_LABELS,
@@ -1061,10 +1063,16 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
 async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRetraction:
     """The caller's own labels credited in [since, until), `until` at most now."""
     now = _now()
-    since = to_naive_utc(input.since)
-    until = min(to_naive_utc(input.until) or now, now)
+    floor = f"since must be on or after {RETRACT_SINCE_MIN.date()}"
+    try:
+        since = to_naive_utc(input.since)
+        until = min(to_naive_utc(input.until) or now, now)
+    except OverflowError:  # an offset that takes year 1 or 9999 out of range
+        raise ValidationError(f"{floor}, and until before 9999") from None
     if since is None or since >= until:
         raise ValidationError("since must be before until and before now")
+    if since < RETRACT_SINCE_MIN:
+        raise ValidationError(floor)
     if until - since > RETRACT_WINDOW_MAX:
         raise ValidationError(f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it")
     if until.microsecond:

@@ -101,7 +101,7 @@ async def retract_credit(
         request_time_left_s("run.retract_credit"),
         settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1,
     )
-    if not await usage_store.drain(background=False, wait_s=wait_s):
+    if not await usage_store.labels_landed(wait_s):
         raise BackendUnavailableError("this process's usage labels have not landed; retry")
 
     # A dry run writes nothing, so it waits for no other retraction.

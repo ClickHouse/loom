@@ -5,7 +5,7 @@ run on clickhouse-local in test_usage_credit_retraction_sql.py."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -91,7 +91,8 @@ async def test_a_writer_retracts_its_own_labels_on_the_run(env) -> None:
         3,
     )
     (call,) = calls
-    assert call["run_id"] == "r1" and call["ts_from"] == STARTED - timedelta(days=1)
+    # From the epoch: a label can predate the run's ledger row.
+    assert call["run_id"] == "r1" and call["ts_from"] == datetime(1970, 1, 1)
     # Every spelling of the caller's own principal, never another's.
     assert call["actors"] == ["user:alice", "user:alice@example.test"]
     assert call["dry_run"] is False and call["limit"] == h.RETRACT_MAX_LABELS
@@ -236,6 +237,9 @@ async def test_a_window_ending_now_takes_the_labels_of_the_current_second(
         {"since": NOW - timedelta(days=2), "until": NOW - timedelta(days=3)},
         {"since": NOW - timedelta(days=31)},
         {"run_id": "r1", "until": NOW},
+        {"since": datetime(1, 1, 1), "until": datetime(1, 1, 2)},
+        {"since": datetime(1969, 12, 31), "until": datetime(1970, 1, 5)},
+        {"since": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=5)))},
     ],
     ids=[
         "neither",
@@ -245,6 +249,9 @@ async def test_a_window_ending_now_takes_the_labels_of_the_current_second(
         "reversed",
         "over-30-days",
         "until-without-since",
+        "year-one",
+        "before-1970",
+        "out-of-range-offset",
     ],
 )
 async def test_the_scope_is_one_run_or_one_bounded_window(env, body) -> None:
@@ -450,7 +457,7 @@ async def test_this_processs_buffered_label_lands_before_the_read_or_it_answers_
 async def test_a_spent_budget_still_waits_for_a_flush_loop_insert_already_sending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A request whose reads before the drain spent the op's budget still waits the time
+    """A request whose reads before the label check spent the op's budget still waits the time
     a flush loop's insert already sending takes to answer: the label lands, then the
     retraction reads, and the call answers."""
     import asyncio

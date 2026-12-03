@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
@@ -34,7 +35,9 @@ def net_credit_sql(*, by_run: bool, by_actor: bool) -> str:
     """The non-zero net of each label in scope: a run's (`by_run`), else the labels
     credited in [since, until). `by_actor` keeps only the caller's own labels.
     `ts >= ts_from` prunes months: a label and its compensations are written at or
-    after the credit, and the caller passes a bound no later than that."""
+    after the credit, and the caller passes a bound no later than that. A group whose
+    label the read left out (no row written at or before its credit time) is dropped:
+    its compensations alone would net below zero and put the credit back."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -53,7 +56,7 @@ def net_credit_sql(*, by_run: bool, by_actor: bool) -> str:
         FROM {TABLE}
         WHERE {" AND ".join(where)}
         GROUP BY run_id, memory_id, event_type, credited_at, actor, agent, consumer
-        HAVING net != 0
+        HAVING net != 0 AND min(ts) <= credited_at
         ORDER BY credited_at, mid, event_type, run_id, actor, agent, consumer
         LIMIT {{lim:UInt32}}
     """
@@ -72,8 +75,10 @@ async def net_credit(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """`net_credit_sql`'s groups, at most `limit`; read sequentially consistent so a
-    retry sees the compensations an earlier call committed on another replica."""
-    from server.core.ch import sequential_reads
+    retry sees the compensations an earlier call committed on another replica. A
+    window's read is the caller's to shape (how far back `since` is), so it runs under
+    the caller-shaped ceilings."""
+    from server.core.ch import caller_shaped, sequential_reads
 
     params: dict[str, Any] = {
         "org": org,
@@ -89,7 +94,10 @@ async def net_credit(
     if actors is not None:
         params["actors"] = actors
     sql = net_credit_sql(by_run=run_id is not None, by_actor=actors is not None)
-    with sequential_reads():
+    shaped = (
+        nullcontext() if run_id is not None else caller_shaped("a later since or a shorter window")
+    )
+    with sequential_reads(), shaped:
         return await (ch or _default_client()).query_all(sql, params=params)
 
 
