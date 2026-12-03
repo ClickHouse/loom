@@ -267,6 +267,8 @@ DENIED = (
     "git push origin v1.2.3 -d",
     "git push origin -d tag v1.2.3",
     "git push origin :v1.2.3",
+    # `*-d*` also refuses a tag push's `--dry-run`; no release step runs one.
+    "git push --dry-run origin v1.2.3",
     "git push origin HEAD --follow-tags",
     "git push origin main -u",
     "git push origin 'HEAD:main'",
@@ -322,8 +324,9 @@ ASKED = (
 NOT_DENIED = (
     # The release skill pushes the tag and the line's branch and dispatches the release itself.
     # `gh release create` is not denied at the owner's request; the skill never runs it before
-    # the tag run's `github-release` job, which would keep the hand-made notes. Deleting a v*
-    # tag stays denied (DENIED above).
+    # the tag run's `github-release` job, which would keep the hand-made notes. A `git push`
+    # deleting a v* tag in a plain spelling stays denied (DENIED above); the organization's
+    # tag ruleset refuses every deletion or move of a v* tag, whatever the spelling.
     "git push origin v1.2.3",
     "git push origin 'v1.2.3^{commit}:refs/heads/release/1.2'",
     "gh workflow run release.yml --ref v1.2.3",
