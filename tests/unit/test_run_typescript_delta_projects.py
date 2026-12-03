@@ -64,12 +64,6 @@ def _harness_env(tmp_path: Path, projects: str | None) -> tuple[dict[str, str], 
     return env, calls
 
 
-def _targets(calls: Path) -> list[str]:
-    return [
-        line.split("\t")[2] for line in calls.read_text().splitlines() if line.startswith("run")
-    ]
-
-
 def test_named_projects_are_indexed_through_their_own_or_a_generated_tsconfig(
     tmp_path: Path,
 ) -> None:
@@ -143,7 +137,8 @@ def test_an_umbrella_member_with_no_tracked_file_is_skipped(tmp_path: Path) -> N
     )
     assert run.returncode == 0, run.stderr
     assert "project gone has no tracked file" in run.stderr
-    assert _targets(calls) == ["app"]
+    runs = [line.split("\t") for line in calls.read_text().splitlines() if line.startswith("run")]
+    assert [run[2] for run in runs] == ["app"]
 
 
 def test_a_checkout_git_cannot_read_stops_the_pass(tmp_path: Path) -> None:
