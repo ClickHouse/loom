@@ -39,8 +39,8 @@ def _git(cwd: Path, *args: str) -> str:
 
 def _workspace(
     tmp_path: Path, lockfile: str, *, modern_yarn: bool = True
-) -> tuple[list[str], dict[str, str]]:
-    """A committed yarn workspace and the harness command and environment over it."""
+) -> tuple[Path, str, dict[str, str]]:
+    """A committed yarn workspace, its head commit, and the harness environment over it."""
     repo = tmp_path / "repo"
     for rel, text in {
         "package.json": '{"name": "root", "private": true, "workspaces": ["pkgs/*"]}',
@@ -67,7 +67,8 @@ def _workspace(
     for name, body in stubs.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
-    # Only the stubs and the system tools: a yarn-modern installed here must not count.
+    # A yarn-modern installed on this machine must not count, so every PATH directory that
+    # holds one is dropped, with whatever else it holds.
     system = [
         p for p in os.environ["PATH"].split(os.pathsep) if not shutil.which("yarn-modern", path=p)
     ]
@@ -82,7 +83,13 @@ def _workspace(
     }
     for name in ("YARN_IGNORE_PATH", "YARN_RC_FILENAME"):
         env.pop(name, None)
-    return ["bash", str(_SCRIPT), str(repo), "--full", head], env
+    return repo, head, env
+
+
+def _run(repo: Path, base: str, head: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(_SCRIPT), str(repo), base, head], env=env, capture_output=True, text=True
+    )
 
 
 MODERN = "__metadata:\n  version: 10\n"
@@ -100,10 +107,10 @@ MODERN = "__metadata:\n  version: 10\n"
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
     tmp_path: Path, lockfile: str, projects: str | None, expected: str
 ) -> None:
-    command, env = _workspace(tmp_path, lockfile)
+    repo, head, env = _workspace(tmp_path, lockfile)
     if projects is not None:
         env["SCIP_TS_PROJECTS"] = projects
-    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    result = _run(repo, "--full", head, env)
     assert result.returncode == 0, result.stderr
     [line] = Path(env["CALLS"]).read_text().splitlines()
     settings, _, work = line.rpartition(" work=")
@@ -113,22 +120,19 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
 def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_so(
     tmp_path: Path,
 ) -> None:
-    command, env = _workspace(tmp_path, MODERN, modern_yarn=False)
-    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    repo, head, env = _workspace(tmp_path, MODERN, modern_yarn=False)
+    result = _run(repo, "--full", head, env)
     assert result.returncode == 1
     assert "yarn-modern is missing; run sh scripts/install-code-toolchains.sh" in result.stderr
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
 
 
 def test_a_delta_with_no_typescript_change_needs_no_modern_yarn(tmp_path: Path) -> None:
-    command, env = _workspace(tmp_path, MODERN, modern_yarn=False)
-    repo = Path(command[2])
-    base = command[-1]
+    repo, base, env = _workspace(tmp_path, MODERN, modern_yarn=False)
     (repo / "README.md").write_text("notes\n")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs")
-    head = _git(repo, "rev-parse", "HEAD")
-    result = subprocess.run([*command[:3], base, head], env=env, capture_output=True, text=True)
+    result = _run(repo, base, _git(repo, "rev-parse", "HEAD"), env)
     assert result.returncode == 0, result.stderr
     assert "yarn-modern is missing" not in result.stderr
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
