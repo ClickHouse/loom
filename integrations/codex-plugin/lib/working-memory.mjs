@@ -36,14 +36,27 @@ export function blockKeyFor(project) {
   return `session:${p || "project"}`;
 }
 
-/** First user prompt in transcript JSONL objects (sidechains skipped); "". */
+/** A row the client wrote for a local slash command, not a request: the
+ *  command's echo when it ran with no arguments (`/clear`, `/model`) and its
+ *  output. A command with arguments (`/<skill> <args>`) is a request. */
+function isLocalCommandEcho(text) {
+  if (/^<local-command-(?:stdout|stderr|caveat)>/.test(text)) return true;
+  if (!text.startsWith("<command-name>")) return false;
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text);
+  return !args || !args[1].trim();
+}
+
+/** First user prompt in transcript JSONL objects (sidechains, rows the client
+ *  injected and local-command echoes skipped); "". */
 export function firstUserPrompt(objs) {
   for (const o of objs || []) {
-    if (!o || o.type !== "user" || o.isSidechain) continue;
+    // isMeta rows are text the client injected (the local-command caveat).
+    if (!o || o.type !== "user" || o.isSidechain || o.isMeta) continue;
     const content = o.message && o.message.content;
     const text = contentText(content).trim();
     // Tool results also arrive as `user` rows; skip those and empty rows.
     if (!text || (Array.isArray(content) && content.some((b) => b && b.type === "tool_result"))) continue;
+    if (isLocalCommandEcho(text)) continue;
     return text;
   }
   return "";

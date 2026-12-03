@@ -57,6 +57,34 @@ test("firstUserPrompt skips tool_result rows and sidechains", () => {
   assert.equal(firstUserPrompt([]), "");
 });
 
+test("firstUserPrompt skips the local-command caveat and the echo of a command run with no arguments", () => {
+  const caveat = {
+    type: "user",
+    isMeta: true,
+    message: { role: "user", content: "<local-command-caveat>Caveat: ...</local-command-caveat>" },
+  };
+  const echo = {
+    type: "user",
+    message: {
+      role: "user",
+      content: "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>",
+    },
+  };
+  const stdout = { type: "user", message: { role: "user", content: "<local-command-stdout>Set model to opus</local-command-stdout>" } };
+  const request = { type: "user", message: { role: "user", content: "fix the failing search test" } };
+  assert.equal(firstUserPrompt([caveat, echo, request]), "fix the failing search test");
+  assert.equal(firstUserPrompt([echo, request]), "fix the failing search test");
+  assert.equal(firstUserPrompt([caveat, echo, stdout, request]), "fix the failing search test");
+  // Only client rows: no typed request, so no goal (the caller falls back to the journal).
+  assert.equal(firstUserPrompt([caveat, echo, stdout]), "");
+});
+
+test("firstUserPrompt keeps a slash command run with arguments as the goal", () => {
+  const skill =
+    "<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>the search PR</command-args>";
+  assert.equal(firstUserPrompt([{ type: "user", message: { role: "user", content: skill } }]), skill);
+});
+
 test("editedFiles lists edit tools only, first-touch order, deduped, sidechains skipped", () => {
   assert.deepEqual(editedFiles(transcript), [
     "/repo/server/workers/usage_fold.py",
