@@ -141,14 +141,18 @@ final's run reads it there.
    - With another title, or after a scan fix merged to the target, name the target's commit
      first, dispatch `docker-smoke.yml` on the target, and tag that commit once a dispatched run
      on it passed: `gh workflow run` returns before the run exists, so a listing by branch can
-     show an older dispatch. When that commit is past the release pull request, refresh the
-     [release notes](#release-notes) there first.
+     show an older dispatch. When no dispatched run appears on that commit, the target moved: name
+     its new head and dispatch again. When that commit is past the release pull request, refresh
+     the [release notes](#release-notes) there first.
    - For a requested candidate soak, push `vX.Y.Z-rc.1` on the merge commit instead, without
      waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
      candidate fix is tagged on its merge commit the same way.
    - After the soak, publish the final on the highest candidate's commit once a dispatch on that
      candidate's tag passed, listed by the tag's commit as the code block does: the final's images
-     are built again, uncached, so a CVE fixed during the soak fails its scan.
+     are built again, uncached, so a CVE fixed during the soak can fail its scan. After a failed
+     dispatch, tag its fix as the next candidate, and the soak restarts. When the highest
+     candidate's commit is past the release pull request, refresh the
+     [release notes](#release-notes) there first.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
@@ -157,7 +161,7 @@ final's run reads it there.
    # After a soak: the highest candidate's tag.
    git fetch origin --tags && sha=$(git rev-parse 'vX.Y.Z-rc.N^{commit}') && ref=vX.Y.Z-rc.N
    gh workflow run docker-smoke.yml -R ClickHouse/loom --ref "$ref"
-   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --json status,conclusion,createdAt   # completed, success: tag $sha
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --json status,conclusion,createdAt   # completed, success: tag $sha; none after a minute: the target moved
    git tag vX.Y.Z <commit>   # the merge commit, or $sha
    git push origin vX.Y.Z
    ```
