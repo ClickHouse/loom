@@ -654,7 +654,12 @@ def _history_siblings(monkeypatch: pytest.MonkeyPatch, op: str, ns: str) -> list
     monkeypatch.setattr(mod, "require_code_intel", lambda: None)
     monkeypatch.setattr(mod, "resolve_code_identity", lambda o, n: (ORG, ns))
     monkeypatch.setattr(mod, "CodeRepo", lambda: object())
-    monkeypatch.setattr(mod, "history_git_dir", git_dir)
+    # The seam each handler reads: blame reaches the resolver on the mirrors
+    # module it imports, first_build imported the name itself.
+    if op == "blame_range":
+        monkeypatch.setattr(blame.mirrors, "history_dir", git_dir)
+    else:
+        monkeypatch.setattr(first_build, "history_dir", git_dir)
     monkeypatch.setattr(blame, "history_enabled", lambda: True)
     monkeypatch.setattr(blame, "_namespace_head", no_head)
     monkeypatch.setattr(blame, "_resolve_window", stop)
