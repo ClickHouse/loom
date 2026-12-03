@@ -3,10 +3,13 @@ embedded, and again when the embedder changes.
 
 `code.calibrate` runs only when an operator calls it, so a namespace that never
 was called serves the cluster's thresholds, and a row written under another
-embedder reads as missing. A pass calibrates the first configured namespace that
-has no row under the served embedder and has finished embedding under it: its first
-index is built, no stub is left to embed, and one live chunk carries a vector under
-the served label. Only one namespace is calibrated a pass, so the cost stays bounded.
+embedder reads as missing. A row that holds the bare label, written before the
+fingerprint, records no embedding space: search keeps serving it, and a pass
+rewrites it under the served space's key. A pass calibrates the first configured
+namespace that has no row naming the served space and has finished embedding under
+it: its first index is built, no stub is left to embed, and one live chunk carries a
+vector under the served label. Only one namespace is calibrated a pass, so the cost
+stays bounded.
 The predicate is stateless, so a restart or a second replica repeats nothing: the
 namespace's row, once written, answers it. The one thing a process remembers is which
 namespaces were tried, and when: a namespace that fails, or runs past the pass
@@ -24,7 +27,11 @@ from typing import Any
 from server.code.app.index import erasing
 from server.core.errors import caller_text
 from server.llm import customer
-from server.memory.app.embedder_calibration import calibration_applies, get_namespace_calibration
+from server.memory.app.embedder_calibration import (
+    calibration_applies,
+    get_namespace_calibration_stored_key,
+    shared_key,
+)
 from server.settings import settings
 from server.workers.status import record_pass, set_worker_identity
 
@@ -62,16 +69,18 @@ class CodeCalibrationResult:
 
 
 async def needs_calibration(repo: Any, cfg: Any, model: str) -> bool:
-    """Whether the namespace has no calibration under `model` and has finished embedding
-    under it: its first index is built, no live stub is left under `model` (as
-    `code_embed_recovery` reads it), and one live chunk carries a vector under it. A
-    namespace still building or embedding, or with nothing embedded under `model` yet,
-    waits for a later pass."""
+    """Whether the namespace has no calibration naming `model`'s embedding space and has
+    finished embedding under it: its first index is built, no live stub is left under
+    `model` (as `code_embed_recovery` reads it), and one live chunk carries a vector
+    under it. A namespace still building or embedding, or with nothing embedded under
+    `model` yet, waits for a later pass. A row holding the bare label is not current:
+    it records no space, so the namespace is probed and the row rewritten under the
+    key while search keeps serving the bare one."""
     from server.code.app.index.bootstrap import BUILDING_STAGES, awaits_first_index
     from server.code.domain.index.state import STAGE_KEY
 
     org, ns = cfg.org, cfg.namespace
-    if await get_namespace_calibration(org, ns) is not None:
+    if await get_namespace_calibration_stored_key(org, ns) == shared_key(model):
         return False
     # The first index embeds slice by slice: between two slices there is no stub yet.
     if await awaits_first_index(cfg, repo):

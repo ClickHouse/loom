@@ -1,8 +1,8 @@
 """`code_calibration` calibrates a code namespace once it is embedded and has no
-calibration row under the served embedder, one namespace a pass; and a row written
-under another embedding space (another model, or the same label at another endpoint or
-width) reads as missing; a row that holds a bare label, written before the fingerprint,
-keeps serving while the label is the served one."""
+calibration row naming the served embedding space, one namespace a pass; and a row
+written under another embedding space (another model, or the same label at another
+endpoint or width) reads as missing; a row that holds a bare label, written before the
+fingerprint, keeps serving search while a pass rewrites it under the served space's key."""
 
 from __future__ import annotations
 
@@ -345,16 +345,41 @@ async def test_a_rebuild_that_keeps_the_model_label_reads_the_row_as_missing(
     assert world.calibrated == ["a"]
 
 
-async def test_a_bare_label_row_under_the_served_label_is_served(
+async def test_a_bare_label_row_is_served_and_refreshed(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row the build before the fingerprint wrote holds the bare label: while that is the
-    served label it keeps serving, so replicas of both builds read the same thresholds."""
+    """A row the build before the fingerprint wrote holds the bare label: search keeps
+    serving it, so replicas of both builds read the same thresholds, and a pass probes
+    the namespace and rewrites the row under the served space's key."""
     _namespaces(monkeypatch, {"a": (0, 5)}, {"a": SERVED})
     row = await ec.get_namespace_calibration(ORG, "a")
     assert row is not None and row.embedder_model == SERVED
     await _pass()
-    assert world.calibrated == []
+    assert world.calibrated == ["a"]
+
+
+async def test_a_bare_label_row_the_worker_refreshed_reads_as_missing_after_a_width_change(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass records the space the row was probed in: a later width change under the
+    same label reads as missing and the next pass calibrates again, so the row can no
+    longer vouch for a space it was not measured in."""
+    rows = {"a": SERVED}
+    _namespaces(monkeypatch, {"a": (0, 5)}, rows)
+
+    async def calibrate(org: str, ns: str) -> None:
+        world.calibrated.append(ns)
+        rows[ns] = _stored(SERVED)  # what persist_namespace_calibration writes
+
+    monkeypatch.setattr(admin, "calibrate_namespace", calibrate)
+    assert await ec.get_namespace_calibration(ORG, "a") is not None
+    await _pass()
+    assert world.calibrated == ["a"] and rows == {"a": _stored(SERVED)}
+    ec.clear_ns_overrides()
+    monkeypatch.setattr(ec.settings, "embedding_dim", 1024)
+    assert await ec.get_namespace_calibration(ORG, "a") is None
+    await _pass()
+    assert world.calibrated == ["a", "a"]
 
 
 async def test_a_bare_label_row_under_another_label_reads_as_missing(

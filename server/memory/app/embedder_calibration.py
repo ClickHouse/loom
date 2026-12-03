@@ -680,6 +680,32 @@ def _row_names_served_space(stored: str, served: str) -> bool:
     return stored in (shared_key(served), served)
 
 
+async def get_namespace_calibration_stored_key(org: str, namespace: str) -> str | None:
+    """`embedder_model` exactly as the namespace's row stores it — a bare served label
+    for a row written before the fingerprint, or `shared_key` — or None without a row.
+
+    `get_namespace_calibration` answers whether the row serves, which accepts a bare
+    label; the `code_calibration` worker asks this instead, so a row that does not
+    record its embedding space is probed and rewritten under the key.
+    """
+    try:
+        from server.core.ch import get_client
+
+        row = await get_client().query_one(
+            """
+            SELECT embedder_model
+            FROM loom.namespace_calibration_result FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+    except Exception as e:  # noqa: BLE001 — no row read: the worker may calibrate
+        log.debug("ns calibration key lookup failed (%s); treating as missing", e)
+        return None
+    return str(row["embedder_model"]) if row is not None else None
+
+
 async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResult | None:
     """Per-namespace calibration override from
     `loom.namespace_calibration_result`, else None (caller falls through
