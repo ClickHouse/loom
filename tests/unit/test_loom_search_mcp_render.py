@@ -144,9 +144,9 @@ def _moved_hits() -> list[Any]:
     ]
 
 
-def _summary_hits() -> list[Any]:
-    """Two rows of one summary key, under two sessions, served by their heads as the
-    memory search serves them (`_apply_bodies`), and a lesson served whole."""
+def _summary_hits(writer: str = "pr-bot") -> list[Any]:
+    """Two rows of one summary key that `writer` wrote under two sessions, served by their
+    heads as the memory search serves them (`_apply_bodies`), and a lesson served whole."""
     from types import SimpleNamespace
 
     from server.memory.api.models_search import _MemorySearchHit
@@ -163,7 +163,7 @@ def _summary_hits() -> list[Any]:
             valid_at="2026-03-02T00:00:00",
             namespace="alice",
         )
-        h._row_tags, h._row_identity = tags, ("pr-bot", "-", session)
+        h._row_tags, h._row_identity = tags, (writer, "-", session)
         return h
 
     hits = [
@@ -228,13 +228,13 @@ def _payload(kind: str) -> dict[str, Any]:
         if kind == "moved_code":
             base["memory"]["reader_block"] = render_reader_block(hits, "q")
         return base
-    if kind in ("summaries", "summaries_no_block"):
+    if kind in ("summaries", "summaries_no_block", "summaries_by_claude_code"):
         from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
         from server.memory.domain.cut_mark import marked
 
-        hits = _summary_hits()
+        hits = _summary_hits("claude-code" if kind == "summaries_by_claude_code" else "pr-bot")
         base["memory"] = {"results": [h.model_dump() for h in hits]}
-        if kind == "summaries":
+        if kind != "summaries_no_block":
             # as `search_sections` renders it
             base["memory"]["reader_block"] = render_reader_block(
                 [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
@@ -560,16 +560,18 @@ def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
 
 
+@pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
 @pytest.mark.parametrize(
     "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
 )
 def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
-    harness: Any, monkeypatch: pytest.MonkeyPatch, toolset: str
+    harness: Any, monkeypatch: pytest.MonkeyPatch, toolset: str, writer: str
 ) -> None:
     """The connection's default namespace is `team` and the summaries' rows are in `alice`,
     the namespace their search addressed. On each toolset `loom_memory_get` lists every
     argument a hint names, and called with exactly those arguments it reads that row's
-    namespace, agent and session: s1's hint reads s1's row and s2's reads s2's."""
+    namespace, agent and session: s1's hint reads s1's row and s2's reads s2's. A row the
+    connection's own default agent (`claude-code`) wrote is read under that agent too."""
     import re
 
     import server.transport.mcp_call as mcp_call
@@ -577,7 +579,8 @@ def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
     from server.transport import mcp_tools
 
     call, _ = harness
-    result = call("s-hint", {"query": "q", "bodies": "full"}, "summaries")
+    kind = "summaries" if writer == "pr-bot" else "summaries_by_claude_code"
+    result = call("s-hint", {"query": "q", "bodies": "full"}, kind)
     hints = [h["next"] for h in result["structuredContent"]["memory"]["results"] if "next" in h]
     listing = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
     listed = next(t for t in listing if t["name"] == "loom_memory_get")["inputSchema"]
@@ -601,7 +604,7 @@ def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
                 toolset=toolset,
             )
         )
-    assert read == [("alice", "pr-bot", "s1"), ("alice", "pr-bot", "s2")]
+    assert read == [("alice", writer, "s1"), ("alice", writer, "s2")]
 
 
 def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_copy(

@@ -17,6 +17,7 @@ from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
 from server.memory.api.models_loom_search import SearchInput
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change
@@ -140,6 +141,10 @@ def _synthetic_tool_descriptors(
     return out
 
 
+# search.query names no body budget: its memory leg spends memory.search's default.
+_UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
+
+
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     return [
         dict(LOOM_OP_DESCRIPTOR),
@@ -237,7 +242,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "default": "excerpt",
                         "description": (
                             "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
-                            "summary its head), unit (whole values within 4,000 tokens), "
+                            "summary its head), unit (whole values within "
+                            f"{_UNIT_BUDGET_TOKENS:,} tokens), "
                             "or none (keys, scores). More via memory.get."
                         ),
                     },
@@ -339,9 +345,10 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
     }
 
 
-# The identity arguments an assistant read lists: the other toolsets hide them, since the
-# caller's own identity fills in, but the assistant writes nothing and reads other writers'
-# rows, so it names the row a search hit showed it. Its results are not lean, so a hit on
+# The identity arguments an assistant read lists: the other toolsets list them only on
+# `memory.get`, to follow a hit's `next`, and fill them elsewhere with the caller's own
+# identity. The assistant writes nothing and reads other writers' rows, so it names the
+# row a search hit showed it. Its results are not lean, so a hit on
 # a row of loom.memory carries its writer's `agent` and its `session_id`, also when it is
 # served whole. Its `user_id` is empty unless the pool's point read fills it, and a hit
 # served short names it in `next`. A shared hit's `agent` is `_shared`: memory.get reads

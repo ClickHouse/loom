@@ -679,7 +679,8 @@ class _MemorySearchHit(BaseModel):
     # True on a row served short: under `bodies` "unit" or "source", a value over the body
     # budget or one no read returned, content_excerpt still the clip; under
     # `short_summaries`, a summary served by its head. `next` is the one call that reads
-    # the rest, empty for a shared row or a record, which no call reads.
+    # the rest, empty for a shared row other than a governed definition (whose `next` is
+    # the `memory.search` hint) or for a record, which no call reads.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""

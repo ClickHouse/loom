@@ -326,9 +326,14 @@ async def _expand_unit_bodies(
     (`_get_call`; none for a shared row or a record). Only rows of loom.memory qualify (a
     chunk / summary / code hit keeps its excerpt).
     One bulk read per distinct (namespace, identity). Fail-open: a read error
-    leaves every hit as it was. Returns (bodies_returned, bodies_elided,
-    tokens_returned)."""
-    if (getattr(input, "bodies", "full") or "full") not in ("unit", "source") or not hits:
+    leaves every hit as it was. A pass merged into its parent (the iterative retry) reads
+    none: the parent reads every row it serves, and spends its budget on them in its own
+    order. Returns (bodies_returned, bodies_elided, tokens_returned)."""
+    if (
+        (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
+        or not hits
+        or getattr(input, "_merged_into_parent", False)
+    ):
         return (0, 0, 0)
     from server.memory.store import Identity, get_many_by_keys
 
@@ -433,8 +438,7 @@ async def _expand_unit_bodies(
         cost = max(1, len(text) // 4)
         if spent + cost <= budget:
             h.content_excerpt = text
-            # whole: a `next` an earlier pass left (the retry's) names nothing to read
-            h.body_truncated, h.next = False, ""
+            h.body_truncated = False
             spent += cost
             returned += 1
             tokens += cost
@@ -454,9 +458,14 @@ async def _expand_source_bodies(
     per evidence id (the first hit served that links to it; later hits keep
     their fact text), spent against `body_budget_tokens` (len/4) in the order
     served, cited entities' hits first as `_expand_unit_bodies` does. The
-    evidence read carries the request's run. Fail-open.
+    evidence read carries the request's run. Fail-open. A pass merged into its parent
+    reads none, as `_expand_unit_bodies`.
     Returns (passages_served, hits_linked_but_over_budget)."""
-    if (getattr(input, "bodies", "full") or "full") != "source" or not hits:
+    if (
+        (getattr(input, "bodies", "full") or "full") != "source"
+        or not hits
+        or getattr(input, "_merged_into_parent", False)
+    ):
         return (0, 0)
     fact_hits = [
         h
@@ -581,13 +590,10 @@ async def _expand_source_bodies(
         if spent + cost > budget:
             n_over += 1
             continue
-        try:
-            h.content_excerpt = text
-            # served its passage: the `next` the unit step left names nothing to read
-            h.body_truncated, h.next = False, ""
-            h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
-        except Exception:  # noqa: BLE001
-            continue
+        h.content_excerpt = text
+        # served its passage: the `next` the unit step left names nothing to read
+        h.body_truncated, h.next = False, ""
+        h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
         served.add(eid)
         spent += cost
         n_served += 1

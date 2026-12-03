@@ -11,7 +11,8 @@ from typing import Any
 
 def cut_mark(call: str) -> str:
     """What ends a row served short: the call that reads its whole record, or the cut alone
-    where no call reads it (a shared row, a record)."""
+    where no call reads it (a shared row other than a governed definition, whose call is
+    the `memory.search` hint, or a record)."""
     return f" [cut here: {call} reads the whole record]" if call else " [cut here]"
 
 
@@ -24,7 +25,8 @@ def served_short(hit: Any) -> bool:
 
 def rest_call(hit: Any) -> str:
     """The call that reads the rest of a row served short (the call in `next`), else "": a
-    shared row or a record served short has none. For a hit model or its dumped dict."""
+    shared row other than a governed definition (whose `next` is the `memory.search`
+    hint), or a record, served short has none. For a hit model or its dumped dict."""
     if not served_short(hit):
         return ""
     call = hit.get("next") if isinstance(hit, dict) else getattr(hit, "next", None)

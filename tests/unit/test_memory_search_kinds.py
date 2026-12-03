@@ -977,27 +977,35 @@ def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
     assert row["next"] == "" and rest_mark(row) == " [cut here]"
 
 
-def test_a_row_an_earlier_pass_cut_short_and_then_served_whole_names_no_call(monkeypatch):
-    """The iterative retry's pass can leave a row short with its `next`; when the parent
-    pass serves the row whole, its `next` names nothing to read."""
+def test_a_retry_row_the_parent_has_no_budget_for_is_served_short_with_its_clip(monkeypatch):
+    """The iterative retry's pass is merged into its parent, which reads every row it
+    serves. The retry reads no body, so a row it served that the parent's own rows leave
+    no budget for keeps its clip, marked short with the call that reads it, and the parent
+    counts none of its tokens."""
     import server.memory.store as repo
     from server.memory.app.search.payload import _expand_unit_bodies
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [
-            SimpleNamespace(memory_key=k, value="the whole value", sensitivity="") for k in keys
+            SimpleNamespace(memory_key=k, value=f"{k}: " + "word " * 200, sensitivity="")
+            for k in keys
         ]
 
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
-    row = _hit("release/checklist", 0.6, ns="ns")
-    row._row_identity = ("release-bot", "-", "s1")
-    row.body_truncated = True
-    row.next = 'memory.get(namespace="ns", memory_key="release/checklist", agent="release-bot")'
-    settled = MemorySearchInput(
-        org="o", namespace="ns", agent="a", query="q", bodies="unit", body_budget_tokens=200
+    own, merged = _hit("release/plan", 0.7, ns="ns"), _hit("release/checklist", 0.6, ns="ns")
+    own._row_identity = merged._row_identity = ("release-bot", "-", "s1")
+    parent = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="q", bodies="unit", body_budget_tokens=300
     )
-    asyncio.run(_expand_unit_bodies([row], settled))
-    assert (row.content_excerpt, row.body_truncated, row.next) == ("the whole value", False, "")
+    retry = parent.model_copy(update={"query": "q2", "_pass_depth": 1, "_merged_into_parent": True})
+    asyncio.run(_expand_unit_bodies([merged], retry))
+    counts = asyncio.run(_expand_unit_bodies([own, merged], parent))
+    assert (merged.content_excerpt, merged.body_truncated) == ("text of release/checklist", True)
+    assert merged.next == (
+        'memory.get(namespace="ns", memory_key="release/checklist", agent="release-bot", '
+        'session_id="s1")'
+    )
+    assert counts == (1, 1, len("release/plan: " + "word " * 200) // 4)
 
 
 # Rows whose call the text around it would break: context.pack cites a row with a source
