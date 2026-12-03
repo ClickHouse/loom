@@ -141,7 +141,8 @@ matching count. A named domain with more than one installation has a plus button
 that shows each installation's requests, users, dates, and software versions.
 The domain row shows the totals and distinct versions across its installations.
 Each installation's Loom version and ClickHouse and Postgres hosting and
-versions come from its latest active UTC day in the window. The public directory uses numbered rows for installations and
+versions come from its latest active UTC day in the window. The public
+directory uses numbered rows for installations and
 keeps reporting UUIDs in the warehouse. The unassigned row shows aggregate
 activity only. Older reports can supply a ClickHouse version alone.
 The **Active domains** growth chart uses the directory's assignments and counts
