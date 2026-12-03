@@ -639,14 +639,17 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
 
 
 def _schema_at(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] | None:
-    """The schema node at `path`, or None when the schema does not describe it; a path
-    through a node that is not an object can never match a value."""
+    """The schema node at `path`, or None when the schema does not describe it. A path
+    through a node that is not an object, or to a key a closed object leaves out, can
+    never match a value."""
     node = schema
     for key in path:
         if node["type"] != "object":
             raise MCPSourceError("config")
         child = node.get("properties", {}).get(key)
         if child is None:
+            if node.get("additionalProperties") is False:
+                raise MCPSourceError("config")
             return None
         node = child
     return node
@@ -719,13 +722,16 @@ def _checked_configuration(
             search is not None
             and read is not None
             and search.name == read.name
-            and (search.input_schema, search.output_schema)
-            != (read.input_schema, read.output_schema)
+            and _canonical_json((search.input_schema, search.output_schema))
+            != _canonical_json((read.input_schema, read.output_schema))
         ):
             raise MCPSourceError("config")
         for mapping in mappings:
             _validate_tool_mapping(mapping)
-            _check_selectors(mapping, rows=mapping is search)
+        if search is not None:
+            _check_selectors(search, rows=True)
+        if read is not None:
+            _check_selectors(read, rows=False)
         if len(config.approved_resource_ids) > config.limits.max_results:
             raise MCPSourceError("config")
         selected = frozenset(_string(identity) for identity in config.approved_resource_ids)

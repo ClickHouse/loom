@@ -1564,3 +1564,60 @@ def test_a_tool_shared_by_search_and_read_must_pin_one_schema() -> None:
     shared = replace(shared, approved_tools=(conf.search.name,))
     with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
         client(shared)
+
+
+def _setup_refused(conf: source.MCPSourceConfig) -> None:
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(conf)
+
+
+def test_a_search_whose_rows_are_not_an_array_is_refused_at_setup() -> None:
+    conf = config(tools=True)
+    assert conf.search is not None
+    conf.search.output_schema["properties"]["documents"] = {"type": "object"}
+    _setup_refused(conf)
+
+
+def test_an_items_path_through_a_non_object_is_refused_at_setup() -> None:
+    conf = config(tools=True)
+    assert conf.search is not None
+    _setup_refused(replace(conf, search=replace(conf.search, items_path=("documents", "x"))))
+
+
+@pytest.mark.parametrize(
+    ("selector", "schema"),
+    [("text", {"type": "integer"}), ("revision", {"type": "boolean"})],
+)
+def test_a_read_selector_the_schema_pins_to_a_non_string_is_refused_at_setup(
+    selector: str, schema: dict[str, Any]
+) -> None:
+    conf = config(tools=True)
+    assert conf.read is not None
+    read = replace(conf.read, revision_path=("revision",) if selector == "revision" else None)
+    read.output_schema["properties"][selector] = schema
+    _setup_refused(replace(conf, read=read))
+
+
+def test_a_selector_a_closed_object_leaves_out_is_refused_at_setup() -> None:
+    conf = config(tools=True)
+    assert conf.read is not None
+    assert conf.read.output_schema["additionalProperties"] is False
+    _setup_refused(replace(conf, read=replace(conf.read, id_path=("doc_id",))))
+
+
+def test_a_shared_tool_compares_its_schemas_as_sent() -> None:
+    # Python counts True and 1 equal; the advertised schema can match only one spelling.
+    conf = config(tools=True)
+    assert conf.search is not None
+    # One output both roles can read: search rows under `documents`, a read at the root.
+    output = copy.deepcopy(SEARCH_SCHEMA)
+    output["properties"].update(copy.deepcopy(DOCUMENT_SCHEMA["properties"]))
+    search = replace(conf.search, output_schema=output)
+    read = replace(search, items_path=(), output_schema=copy.deepcopy(output))
+    read = replace(read, input_schema=copy.deepcopy(search.input_schema))
+    shared = replace(conf, search=search, read=read, approved_tools=(search.name,))
+    client(shared)  # the same schemas are accepted
+    search.input_schema["properties"]["flag"] = {"type": "boolean", "const": True}
+    read.input_schema["properties"]["flag"] = {"type": "boolean", "const": 1}
+    assert search.input_schema == read.input_schema
+    _setup_refused(shared)
