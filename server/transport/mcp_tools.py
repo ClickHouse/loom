@@ -344,9 +344,9 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
 # writes nothing and reads other writers' rows, so its memory and mentor reads list them;
 # every toolset lists them on `memory.get`, the call a search hit's `next` names.
 _IDENTITY_ARG_DESCRIPTIONS: dict[str, str] = {
-    "agent": "The agent the read is about: the writer a search hit's `next` names.",
-    "user_id": "The user the row belongs to, as a search hit's `next` names it.",
-    "session_id": "The session the row belongs to, as a search hit's `next` names it.",
+    "agent": "The agent the read is about: a search hit's `agent`, the writer its `next` names.",
+    "user_id": "The row's user, as a search hit's `next` names it.",
+    "session_id": "The row's session, as a search hit's `next` names it, or its `session_id`.",
 }
 
 

@@ -654,6 +654,33 @@ def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
         assert "search hit" in props[arg].get("description", ""), (toolset, profile, arg)
 
 
+@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
+def test_memory_get_names_what_a_row_served_whole_carries(toolset: str):
+    """A row served whole has no `next`: its hit carries its writer's `agent`, which the lean
+    result keeps, and its `session_id`, which an assistant result keeps (it is not lean), so
+    those descriptions name the hit's fields as well as `next`."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.transport.lean_results import lean_result
+
+    hit = _MemorySearchHit(
+        memory_key="fp/ttl",
+        memory_type="semantic",
+        content_excerpt="A TTL warning on a view is not a bug.",
+        distance=0.2,
+        similarity=0.8,
+        session_id="s1",
+    )
+    hit._row_identity = ("pr-bot", "-", "s1")
+    whole = hit.model_dump()
+    assert whole["next"] == "" and whole["session_id"] == "s1"
+    served = lean_result({"results": [whole]}, {"query": "ttl warning"})["results"][0]
+    assert served["agent"] == "pr-bot" and "next" not in served
+    tool = next(t for t in _listing(toolset, False) if t["name"] == "loom_memory_get")
+    props = tool["inputSchema"]["properties"]
+    assert "a search hit's `agent`" in props["agent"]["description"]
+    assert "its `session_id`" in props["session_id"]["description"]
+
+
 def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():
     """`X-Loom-Tool-Loading: on-demand` changes which schemas a plugin connection's
     `tools/list` marks to load upfront and nothing else: every tool stays listed, in the
