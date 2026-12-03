@@ -586,12 +586,15 @@ class BestEffortClaim:
     - `width`: shared by the claims of one caller, the slots they hold at once; a
       statement past it waits for one of them, never for the pool's.
     - `refused` is set once one of its statements found no slot, so a caller whose op
-      swallowed the BusyError still knows the answer is short."""
+      swallowed the BusyError still knows the answer is short.
+    - `held` is set once one of its statements took a slot: the work spent time in the
+      lane."""
 
     slots: BestEffortSlots
     width: asyncio.Semaphore
     deadline: float = 0.0
     refused: bool = False
+    held: bool = False
 
 
 _best_effort_var: ContextVar[BestEffortClaim | None] = ContextVar("ch_best_effort", default=None)
@@ -1361,6 +1364,7 @@ class CHClient:
             claim.refused = True
             raise BusyError(f"no ClickHouse slot free for best-effort work ({op_name})")
         claim.slots.in_use += 1
+        claim.held = True
         return claim
 
     async def _retry_ladder(self, op_name: str, fn, *, cls: str):  # type: ignore[no-untyped-def]

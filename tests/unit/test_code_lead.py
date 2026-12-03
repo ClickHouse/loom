@@ -28,6 +28,7 @@ from server.code.api.models_testing import CodeCoverageClaimOutput
 from server.code.app import lead
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import ch
+from server.core.errors import NotFoundError
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -272,7 +273,7 @@ def _run_leads(monkeypatch, ops: _Ops, *, wall: float = 5.0, **kw: Any) -> tuple
         degradations.begin()
         op_name, rows = kw.pop("op_name", "code.symbol"), kw.pop("rows", _ROWS)
         out = await lead.definition_leads(op_name, "o", "n", rows, started=0, **_WHO, **kw)
-        return out, degradations.current()
+        return out.entries, degradations.current()
 
     return asyncio.run(go())
 
@@ -472,7 +473,7 @@ def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
     async def go() -> list[dict[str, Any]]:
         out = await lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
         await asyncio.sleep(0.4)
-        return out
+        return out.entries
 
     (entry,) = asyncio.run(go())
     assert entry["callers"] == entry["tested"] == entry["changed_by"] == {"unread": "deadline"}
@@ -511,7 +512,7 @@ def test_a_deny_is_the_gates_answer_so_one_after_the_wall_is_never_left_unretrie
         out = await lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
         await asyncio.sleep(0.5)  # the callers gate ends, after its leg's wall
         gc.collect()
-        return out
+        return out.entries
 
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock(t=100.0)):
         (entry,) = runner.run(go())
@@ -773,14 +774,13 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
             }
         )
         first = rows[0]
-        return [
-            {
-                "symbol": first["qualified_name"],
-                "path": first["path"],
-                "line": first["start_line"],
-                **_LEGS,
-            }
-        ]
+        entry = {
+            "symbol": first["qualified_name"],
+            "path": first["path"],
+            "line": first["start_line"],
+            **_LEGS,
+        }
+        return lead.Block([entry], ran=True)
 
     return leads
 
@@ -815,8 +815,12 @@ def _symbol(
     repo: Any = None,
     traces: list[dict[str, Any]] | None = None,
     real_leads: bool = False,
+    clock: ManualClock | None = None,
     **fields: Any,
 ) -> tuple[Any, list[Any], str]:
+    """code.symbol (or, with `edit`, code.edit_context) through its handler: (the answer,
+    the blocks `_recorder` saw unless `real_leads`, the shape it is priced by). With
+    `clock`, the loop runs on it (`idle_time`)."""
     from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolInput
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
@@ -856,7 +860,13 @@ def _symbol(
                 )
             return out, current_budget_shape()
 
-    out, shape = asyncio.run(go())
+    if clock is None:
+        out, shape = asyncio.run(go())
+    else:
+        from tests.unit.clock_fake import idle_time
+
+        with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+            out, shape = runner.run(go())
     return out, seen, shape
 
 
@@ -913,14 +923,14 @@ def test_a_handler_that_fails_before_its_joins_cancels_the_lead_task(monkeypatch
 
     seen: list[str] = []
 
-    async def leads(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+    async def leads(*_a: Any, **_k: Any) -> Any:
         seen.append("started")
         try:
             await asyncio.sleep(30)
         except asyncio.CancelledError:
             seen.append("cancelled")
             raise
-        return []
+        return lead.Block([], ran=False)
 
     async def rank(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("fan-in read failed")
@@ -996,7 +1006,7 @@ def test_a_block_whose_definition_min_fan_in_leaves_out_is_neither_waited_for_no
     leads = lead.definition_leads
     ended: list[str] = []
 
-    async def watched(*a: Any, **k: Any) -> list[dict[str, Any]]:
+    async def watched(*a: Any, **k: Any) -> Any:
         try:
             block = await leads(*a, **k)
         except asyncio.CancelledError:
@@ -1110,10 +1120,10 @@ def _unread_of_calls(n: int, *, keep: bool = False) -> list[Any]:
         lead.definition_leads, "code.symbol", "o", "n", [_DEF], started=0, **_WHO
     )
 
-    async def go() -> list[list[dict[str, Any]]]:
+    async def go() -> list[Any]:
         return list(await asyncio.gather(*(one() for _ in range(n))))
 
-    blocks = asyncio.run(go())
+    blocks = [block.entries for block in asyncio.run(go())]
     return blocks if keep else [lead.unread_of(block) for block in blocks]
 
 
@@ -1745,6 +1755,121 @@ def test_a_grep_that_reads_no_lessons_gives_its_legs_the_whole_wall(monkeypatch,
     assert shape == lead.LEAD_SHAPE and "unread" not in out.lead[0]["callers"]
     assert {out.lead[0][leg]["unread"] for leg in ("tested", "changed_by")} == {"deadline"}
     assert out.lessons == [] and took == pytest.approx(0.1 + 0.8)
+
+
+# How each leg refuses at once, and the block's `unread_of`; the control's callers leg
+# runs to the wall instead.
+_REFUSALS = {
+    "busy": "callers:busy,tested:busy,changed_by:busy",
+    "policy": "callers:policy,tested:policy,changed_by:policy",
+    "unresolved": "callers:unresolved,tested:unresolved,changed_by:unresolved",
+    "a mix": "callers:busy,tested:unresolved,changed_by:policy",
+    "control": "callers:deadline,tested:busy,changed_by:busy",
+}
+
+
+def _refusing_legs(monkeypatch, how: str) -> _Ops:
+    """Legs that hold no lane slot: refused (`busy`), denied by the policy gate or
+    unresolved, as `how` names (`a mix`: one of each); in the `control` the callers leg
+    hangs to the wall and the others are refused."""
+    from server.identity.app import policy_gate
+    from server.identity.domain.policy_rules import PolicyDecision
+
+    busy, unresolved = ch.BusyError("no slot free"), NotFoundError("no such definition")
+    denied = {"policy": set(_HANG), "a mix": {"code.symbol_history"}}.get(how, set())
+    decision = PolicyDecision("deny", ["r"], [], [], enforcing_rules=["r"])
+
+    async def gate(op, identity, raw_args, *, request_id=""):
+        if op.name in denied:
+            raise policy_gate.PolicyForbiddenError("denied", decision)
+
+    monkeypatch.setattr(policy_gate, "gate", gate)
+    behaviour: dict[str, Any] = {
+        "busy": {op: busy for op in _HANG},
+        "policy": {},
+        "unresolved": {op: unresolved for op in _HANG},
+        "a mix": {"code.callers": busy, "code.coverage_claim": unresolved},
+        "control": {**{op: busy for op in _HANG}, "code.callers": "hang"},
+    }[how]
+    return _Ops(**behaviour)
+
+
+def test_a_block_ran_only_when_a_leg_held_a_lane_slot_or_reached_the_wall(monkeypatch, real_client):
+    """`Block.ran` over a real `CHClient`: false when every leg is refused at once, true
+    when one leg's statement held a lane slot, and true when one ran until the wall."""
+    from server.core.schema import status
+    from tests.unit.clock_fake import idle_time
+
+    ledger = [{"filename": f} for f in status.repo_migrations()]
+    real_client(lambda sql: ledger if "loom._migrations" in sql else [])
+
+    async def reads(query: Any) -> Any:
+        await ch.get_client().query_all("SELECT 1")
+        return CodeCallersOutput(edges=[], seed_symbols=[])
+
+    def block(**behaviour: Any) -> Any:
+        monkeypatch.setattr(
+            lead, "_ops", _Ops(**{**{op: ch.BusyError("x") for op in _HANG}, **behaviour})
+        )
+        monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 0.3)
+        call = lead.definition_leads("code.symbol", "o", "n", _ROWS, started=0, **_WHO)
+        with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock(t=100.0)):
+            return runner.run(call)
+
+    refused = block()
+    assert not refused.ran and lead.unread_of(refused.entries) == _REFUSALS["busy"]
+    held = block(**{"code.callers": reads})
+    assert held.ran and lead.unread_of(held.entries) == "tested:busy,changed_by:busy"
+    assert block(**{"code.callers": "hang"}).ran
+
+
+@pytest.mark.parametrize("how", list(_REFUSALS))
+def test_a_grep_whose_legs_all_refused_at_once_keeps_the_base_price(monkeypatch, how):
+    """The block is served with each leg's reason, and the call keeps the price it has
+    without it; in the control a leg runs to the 0.5 s wall (1.0 s less the lessons read's
+    0.5 s) and the call is priced by `lead`."""
+    ops = _refusing_legs(monkeypatch, how)
+    out, shape, took = _grep_then_lessons(monkeypatch, ops, multiplier=1.0, lessons_s=0.0)
+    ran = how == "control"
+    assert lead.unread_of(out.lead) == _REFUSALS[how]
+    assert shape == (lead.LEAD_SHAPE if ran else "")
+    assert took == pytest.approx(0.5 if ran else 0.0)
+
+
+@pytest.mark.usefixtures("_intel_on")
+@pytest.mark.parametrize("how", list(_REFUSALS))
+def test_a_symbol_lookup_whose_legs_all_refused_at_once_keeps_the_base_price(monkeypatch, how):
+    """As for code.grep: with every leg refused, denied or unresolved at once the lookup is
+    priced as with `lead: false`; in the control it is priced by `lead`."""
+    ops = _refusing_legs(monkeypatch, how)
+    monkeypatch.setattr(lead, "_ops", ops)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 0.3)
+    out, _seen, shape = _symbol(
+        monkeypatch, real_leads=True, clock=ManualClock(t=100.0), name="DB::Foo::bar"
+    )
+    _no, _seen, unled = _symbol(monkeypatch, name="DB::Foo::bar", lead=False)
+    assert lead.unread_of(out.lead) == _REFUSALS[how]
+    assert shape == (lead.LEAD_SHAPE if how == "control" else unled) and unled == ""
+
+
+@pytest.mark.usefixtures("_intel_on")
+def test_a_block_whose_legs_all_answered_stamps_no_lead_unread_on_the_span(monkeypatch):
+    """`lead_unread` is left off the span when every leg answered, as it is off the trace
+    row, for code.symbol and code.grep."""
+    from server.code.app import grep
+    from server.code.app.symbol import symbol as h
+
+    stamped: list[Any] = []
+
+    def record(**facts: Any) -> None:
+        if "lead_unread" in facts:
+            stamped.append(facts["lead_unread"])
+
+    monkeypatch.setattr(h, "set_code_span_attributes", record)
+    monkeypatch.setattr(grep, "set_code_span_attributes", record)
+    _symbol(monkeypatch, name="DB::Foo::bar")
+    _grep(monkeypatch)
+    assert stamped == [None, None]
 
 
 def test_a_default_grep_whose_legs_run_to_the_wall_finishes_inside_its_priced_budget(

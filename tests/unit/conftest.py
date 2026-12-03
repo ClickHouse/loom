@@ -500,8 +500,8 @@ def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
         return
     from server.code.app import lead
 
-    async def _none(*_a: object, **_k: object) -> list[dict[str, Any]]:
-        return []
+    async def _none(*_a: object, **_k: object) -> Any:
+        return lead.Block([], ran=False)
 
     original = lead.definition_leads
     lead.definition_leads = _none  # type: ignore[assignment]

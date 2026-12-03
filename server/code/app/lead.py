@@ -26,12 +26,15 @@ The block is best effort, and its share of the request's resources is bounded:
   after the time already spent, less a reserve for the rest of the answer (the `lead`
   shape, or for a code.symbol lookup ranked by the change at hand or with the uses brief,
   that shape, whose budget covers its legs). code.grep reserves its lessons read's own
-  bound when that read runs. No leg starts on a wall under `MIN_LEG_WALL_S`. Each statement is
-  bounded on the server and in the client by what is left of the wall and a margin, so a
-  leg cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
-  `unread: deadline`, one that raised `unread: failed`. The history leg's tracker reads
-  go through the tracker source's own client: one can keep running on the tracker's
-  server after the wall, and the answer does not wait for it.
+  bound when that read runs. No leg starts on a wall under `MIN_LEG_WALL_S`. Each
+  statement is bounded on the server and in the client by what is left of the wall and a
+  margin, so a leg cancelled at the wall does not keep ClickHouse working; a cancelled leg
+  reads `unread: deadline`, one that raised `unread: failed`. The history leg's tracker
+  reads go through the tracker source's own client: one can keep running on the
+  tracker's server after the wall, and the answer does not wait for it.
+- A call is priced by its block's shape only when a leg ran (`Block.ran`): held a lane
+  slot or ran until the wall. A block whose legs were all refused, denied or unresolved at
+  once added no time, and its call keeps the price it has without the block.
 - The policy gate runs before its leg enters the lane: its statements hold ordinary
   slots and are not counted in the lane, since an authorization step is never refused for
   best-effort work. The history leg's tracker binding gate runs inside its op, and its
@@ -60,7 +63,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
@@ -357,7 +360,7 @@ async def _policy(op: str, query: Any) -> bool:
 
 
 async def _leg(
-    name: str, base: dict[str, Any], d: dict[str, Any], deadline: float, width: asyncio.Semaphore
+    name: str, base: dict[str, Any], d: dict[str, Any], claim: ch.BestEffortClaim
 ) -> dict[str, Any]:
     op, fields, compact = LEGS[name]
     model, handler = _ops()[op]
@@ -368,7 +371,6 @@ async def _leg(
             # a name past the op's own bound, which the op refuses too: a known limit
             return {"unread": "unresolved"}
         raise
-    claim = ch.BestEffortClaim(_slots(), deadline=deadline, width=width)
     with code_span(f"lead.{name}"):
         # the leg's spans report into a wall of its own, so the op's stage table holds the
         # leg once, as its name
@@ -454,6 +456,14 @@ def unread_of(lead: list[dict[str, Any]]) -> str:
     return ",".join(out)
 
 
+class Block(NamedTuple):
+    """The `lead` block's entries, and whether a leg ran: one held a lane slot or ran until
+    the wall. Only a block that ran prices its call by the block's shape."""
+
+    entries: list[dict[str, Any]]
+    ran: bool
+
+
 async def definition_leads(
     op_name: str,
     org: str,
@@ -466,17 +476,16 @@ async def definition_leads(
     cap_s: float = math.inf,
     shape: str = LEAD_SHAPE,
     reserve: float = RESERVE_S,
-) -> list[dict[str, Any]]:
+) -> Block:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
-    answer; [] when no leg starts, as on a wall under `MIN_LEG_WALL_S`, so the call keeps
-    its base price. The legs carry the op's `agent` and `user_id`; `shape` is the budget
-    shape the call is priced by; `reserve` is what the answer after the legs needs, and
-    `cap_s` a caller's own deadline less it. Never raises but on cancellation, which
-    cancels every leg."""
+    answer; no entry when no leg starts, as on a wall under `MIN_LEG_WALL_S`. The legs
+    carry the op's `agent` and `user_id`; `shape` is the budget shape the call is priced
+    by; `reserve` is what the answer after the legs needs, and `cap_s` a caller's own
+    deadline less it. Never raises but on cancellation, which cancels every leg."""
     picked = lead_definition(rows)
     wall = min(wall_s(op_name, started, shape, reserve), cap_s)
     if picked is None or wall < MIN_LEG_WALL_S:
-        return []
+        return Block([], ran=False)
     base = {
         "org": org,
         "namespace": ns,
@@ -487,9 +496,10 @@ async def definition_leads(
     tasks: dict[str, asyncio.Future[dict[str, Any]]] = {}
     deadline = time.monotonic() + wall + _MARGIN_S
     width = asyncio.Semaphore(call_slots())
+    claims = {name: ch.BestEffortClaim(_slots(), deadline=deadline, width=width) for name in LEGS}
     with _unshaped():
         for name in LEGS:
-            tasks[name] = asyncio.ensure_future(_leg(name, base, picked, deadline, width))
+            tasks[name] = asyncio.ensure_future(_leg(name, base, picked, claims[name]))
             tasks[name].add_done_callback(_retrieved)
     try:
         await asyncio.wait(tasks.values(), timeout=wall)
@@ -502,4 +512,5 @@ async def definition_leads(
         entry[name], why = _answer(task)
         if why:
             degradations.note(op_name, f"lead_{name}_unread", why, health=False)
-    return [entry]
+    ran = any(c.held for c in claims.values()) or any(t.cancelled() for t in tasks.values())
+    return Block([entry], ran)

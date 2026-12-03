@@ -443,10 +443,11 @@ async def test_best_effort_work_is_refused_at_once_when_the_pool_is_full(
     claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(4))
     with ch_mod.best_effort(claim), pytest.raises(ch_mod.BusyError):
         await c.query_all("SELECT refused")
+    assert claim.refused and not claim.held
     await holder
     with ch_mod.best_effort(claim):
         await c.query_all("SELECT later")
-    assert claim.slots.in_use == 0
+    assert claim.held and claim.slots.in_use == 0
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT later"]
 
 

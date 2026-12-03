@@ -1049,7 +1049,7 @@ async def handle_code_symbol(
         hierarchy = await legs.hierarchy
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
-        ran = await legs.lead if legs.lead is not None else []
+        lead_read = await legs.lead if legs.lead is not None else code_lead.Block([], False)
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
     except BaseException:
@@ -1071,7 +1071,9 @@ async def handle_code_symbol(
         budgeted, tokens, lessons_left_out = _budget_definitions(
             units, remaining_token_budget(input.token_budget, uses_tokens)
         )
-    lead, lead_tokens = code_lead.fit(ran, budgeted, input.token_budget, uses_tokens + tokens)
+    lead, lead_tokens = code_lead.fit(
+        lead_read.entries, budgeted, input.token_budget, uses_tokens + tokens
+    )
     tokens += uses_tokens + lead_tokens
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
@@ -1101,7 +1103,7 @@ async def handle_code_symbol(
     )
     if matched_members:
         route = "edit_context_members"
-    shape = legs.shape if ran else _served_shape(input, brief)
+    shape = legs.shape if lead_read.ran else _served_shape(input, brief)
     note_budget_shape(shape)
     tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
@@ -1128,7 +1130,7 @@ async def handle_code_symbol(
             picked_by=picked_by or None,
             shape=shape or None,
             lead=False if not input.lead else None,
-            lead_unread=code_lead.unread_of(ran) or None,
+            lead_unread=code_lead.unread_of(lead_read.entries) or None,
         ),
     )
     set_code_span_attributes(
@@ -1140,7 +1142,7 @@ async def handle_code_symbol(
         abstain=not budgeted,
         retrieval_risk="low" if budgeted else "abstain",
         consumer=input.consumer,
-        lead_unread=code_lead.unread_of(ran),
+        lead_unread=code_lead.unread_of(lead_read.entries) or None,
     )
     return CodeSymbolOutput(
         lead=lead,
@@ -1176,10 +1178,11 @@ def _call_shape(input: CodeSymbolInput, *, brief_started: bool) -> str:
 
 
 def _served_shape(input: CodeSymbolInput, brief: dict[str, Any]) -> str:
-    """The shape of a lookup whose lead legs did not run (`lead: false`, no time left, or
-    their definition filtered out), priced as without the block: a ranked lookup `ranked`,
-    one that serves the uses brief `uses_brief`, any other the op's base budget. A brief
-    withheld by `token_budget` or empty prices nothing."""
+    """The shape of a lookup whose lead legs did not run (`lead: false`, no time left,
+    their definition filtered out, or every leg refused, denied or unresolved at once),
+    priced as without the block: a ranked lookup `ranked`, one that serves the uses brief
+    `uses_brief`, any other the op's base budget. A brief withheld by `token_budget` or
+    empty prices nothing."""
     if input.near_paths or input.pr_number:
         return "ranked"
     return "uses_brief" if brief else ""

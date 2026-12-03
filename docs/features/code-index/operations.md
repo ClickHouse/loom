@@ -152,7 +152,9 @@ served:
 The uses brief and the definitions are fitted to `token_budget` first; a block
 that does not fit what they leave is withheld whole. When less than 0.1 s is left
 for the answers, none starts and the block is left out, so the call keeps the
-budget it has without the block. `lead: false` leaves the block out.
+budget it has without the block. A block whose answers all came back as `busy`,
+`policy` or `unresolved` before any of them read in the share is served, and its
+call keeps that budget too. `lead: false` leaves the block out.
 `code.edit_context` has no `lead` block; it reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For

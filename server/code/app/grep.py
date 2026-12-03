@@ -685,7 +685,7 @@ async def _grep_lines(
         abstain=not returned,
         retrieval_risk=risk,
         consumer=input.consumer,
-        lead_unread=_lead_unread(lead),
+        lead_unread=_lead_unread(lead) or None,
     )
     if (
         not matches
@@ -738,7 +738,8 @@ async def _grep_lead(
     the handler (`result_lessons.lessons_read`), else less `RESERVE_S`.
     A definition the pattern names leads before one that only holds a match. [] on a
     continuation page (`offset`), a related answer (`related_pattern`), a page without
-    bodies, `lead: false`, or when no leg started."""
+    bodies, `lead: false`, or when no leg started. The call is priced by the `lead` shape
+    only when a leg ran (`Block.ran`)."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
@@ -752,7 +753,7 @@ async def _grep_lead(
     reserve = settings.code_enrich_timeout_s if lessons else code_lead.RESERVE_S
     cap_s = budget.left_ms() / 1000.0 - reserve if budget is not None else math.inf
     with code_span("grep.lead", results=len(definitions)):
-        lead = await code_lead.definition_leads(
+        block = await code_lead.definition_leads(
             "code.grep",
             org,
             ns,
@@ -763,9 +764,9 @@ async def _grep_lead(
             cap_s=cap_s,
             reserve=reserve,
         )
-    if lead:
+    if block.ran:
         note_budget_shape(code_lead.LEAD_SHAPE)
-    return lead
+    return block.entries
 
 
 def _lead_unread(lead: list[dict[str, Any]]) -> str:
