@@ -196,7 +196,8 @@ export function Sources({
                   {n !== undefined && <span className="text-text-muted">{`${n}. `}</span>}
                   {docs ? (
                     // ExternalLink's markup, not the component: Tip passes its trigger a ref
-                    // and handlers, which ExternalLink does not forward to its link.
+                    // and handlers, which ExternalLink does not forward, and an ExternalLink
+                    // that forwards them puts the boot bundle over its budget.
                     <Tip content={detail} disabled={!detail}>
                       <Link href={docs} target="_blank" rel="noreferrer" size="sm" className="inline">
                         {name} <span className="sr-only">(opens in a new tab)</span>

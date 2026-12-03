@@ -34,23 +34,27 @@ def links(path: Path) -> list[str]:
 
 def rendered(heading: str) -> str:
     """A heading's text as the docs site renders it: code spans verbatim, a link by its
-    label, no emphasis markers, inline HTML or entities."""
+    label, an autolink by its URL, no emphasis markers, inline HTML or entities, and an
+    escaped character as itself."""
     out = []
     for part in re.split(r"(`[^`]*`)", heading):
         if len(part) > 1 and part[0] == part[-1] == "`":
             out.append(part[1:-1])
             continue
         part = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", part)
-        part = re.sub(r"<[^>]+>", "", part)
+        part = re.sub(r"<((?:https?|mailto):[^\s>]*)>", r"\1", part)
+        part = re.sub(r"(?<!\\)<[^>]+>", "", part)
         part = re.sub(r"\*\*(.+?)\*\*|\*(.+?)\*", lambda m: m[1] or m[2], part)
         part = re.sub(r"(?<!\w)__?(?=\S)(.+?)(?<=\S)__?(?!\w)", r"\1", part)
+        part = re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", part)
         out.append(html.unescape(part))
     return "".join(out).strip()
 
 
 def site_ids(headings: list[tuple[int, str]]) -> list[str | None]:
     """The ids the docs site gives a page's headings, each given in page order as its level
-    and Markdown text. The page title (a first level-one heading) gets none. The page's
+    and Markdown text. The page title, a first level-one heading, gets none: the Blume codemod
+    lifts a page's leading H1 into its frontmatter. The page's
     first run of numbered level-two headings are steps, each id'd from its Markdown
     (`procedureHeadingId` in docs/scripts/prepare-content.mjs). Any other heading gets
     github-slugger's id of its rendered text, a repeat numbered."""

@@ -113,7 +113,7 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
 an entity to see its connections. See [entity graph](entity-graph.md).
 
-**Documentation** opens the [Loom docs site](https://loom.clickhouse.com/docs) in a new tab. The
+**Documentation** opens the [Loom docs site](../index.md) in a new tab. The
 site describes the latest `main`, which can be ahead of the running release.
 
 On Namespaces in your org, a search for the exact name of a namespace the list does not
