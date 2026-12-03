@@ -363,7 +363,10 @@ def test_a_home_fact_within_the_lead_margin_takes_the_lead_and_recall_chunks_are
     assert coffee["withheld"]["memory"] == 2
 
 
-def test_a_home_fact_that_leads_from_below_the_top_row_goes_first_with_nothing_withheld() -> None:
+@pytest.mark.parametrize("explain", [False, True])
+def test_a_home_fact_that_leads_from_below_the_top_row_goes_first_with_nothing_withheld(
+    explain: bool,
+) -> None:
     foreign = {"memory_key": "f", "source": "fact", "namespace": "core", "similarity": 0.45}
     home = {"memory_key": "h", "source": "fact", "namespace": "jdoe", "similarity": 0.44}
     p: dict[str, Any] = {
@@ -372,8 +375,23 @@ def test_a_home_fact_that_leads_from_below_the_top_row_goes_first_with_nothing_w
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    assert answer_first(p, "jdoe") is home
+    assert answer_first(p, "jdoe", explain=explain) is home
     assert "withheld" not in p and p["memory"]["results"] == [home, foreign]
+
+
+def test_explain_puts_the_lead_first_and_keeps_what_would_be_withheld() -> None:
+    p = _where_do_i_live_pool()
+    served = copy.deepcopy(p)
+    answer_first(served, "jdoe")
+    explained = copy.deepcopy(p)
+    lead = answer_first(explained, "jdoe", explain=True)
+    keys = [h["memory_key"] for h in explained["memory"]["results"]]
+    assert lead is explained["memory"]["results"][0] and "withheld" not in explained
+    # the rows served without explain, in their order, with the withheld rows kept
+    assert [k for k in keys if k in {h["memory_key"] for h in served["memory"]["results"]}] == [
+        h["memory_key"] for h in served["memory"]["results"]
+    ]
+    assert len(keys) == len(p["memory"]["results"])
 
 
 def test_the_lead_margin_does_not_promote_a_fact_far_below_a_leading_chunk() -> None:

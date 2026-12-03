@@ -551,14 +551,29 @@ def test_loom_search_keeps_the_home_fact_that_leads_first(monkeypatch):
 
 
 @pytest.mark.parametrize("explain", [False, True])
+@pytest.mark.parametrize(
+    ("rows", "served"),
+    [
+        # the home fact leads from the top; a home lesson is not lifted over it
+        (
+            [("home/fact", 0.50, "ns", ()), ("fp", 0.49, "ns", ("kind:false_positive",))],
+            ["home/fact", "fp"],
+        ),
+        # it leads from below a foreign fact within the margin, and goes first
+        (
+            [("other/fact", 0.45, "other", ()), ("home/fact", 0.44, "ns", ())],
+            ["home/fact", "other/fact"],
+        ),
+    ],
+)
 def test_loom_search_keeps_the_home_fact_that_leads_first_with_nothing_withheld(
-    monkeypatch, explain: bool
+    monkeypatch, explain: bool, rows: list[Any], served: list[str]
 ):
-    rows = [_hit("home/fact", 0.50, ns="ns"), _hit("fp", 0.49, "kind:false_positive", ns="ns")]
-    _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
+    hits = [_hit(key, sim, *tags, ns=ns) for key, sim, ns, tags in rows]
+    _memory_leg(monkeypatch, MemorySearchOutput(results=hits, embedding_model="fake"))
     payload = _sections(["false_positive"], explain=explain)
     assert "withheld" not in payload
-    assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
+    assert _keys(payload["memory"]["results"]) == served
 
 
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):

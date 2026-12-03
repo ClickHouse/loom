@@ -204,13 +204,21 @@ def answer_first(
     (`search_sections` maps each back to its search model by id); a `withheld` dict is
     added only when something was withheld. Returns the home fact that leads the memory
     section (one of its row dicts), whether or not anything was withheld, else None. Under
-    `explain` nothing is withheld or moved, and the lead is the one the same rows give."""
+    `explain` nothing is withheld: the same lead goes first and every other row keeps its
+    place."""
     if explain:
-        mem = payload.get("memory")
-        if (payload.get("tracker") or {}).get("verdict") or not isinstance(mem, dict):
-            return None
-        rows = [h for h in mem.get("results") or [] if isinstance(h, dict) and not _governed(h)]
-        return leading_home_fact(rows, home_ns, moved=moved)
+        if (payload.get("tracker") or {}).get("verdict"):
+            return None  # the verdict leads, and moves no memory row
+        # The rules run on a copy of each section: they replace a section's rows and edit
+        # none (only a leading verdict clips a row, and it returned above).
+        trial = {k: dict(v) if isinstance(v, dict) else v for k, v in payload.items()}
+        lead = answer_first(trial, home_ns, margin=margin, home_margin=home_margin, moved=moved)
+        if lead is not None:
+            governed = _take_governed(payload)
+            rows = payload["memory"]["results"]
+            payload["memory"]["results"] = [lead] + [h for h in rows if h is not lead]
+            _restore_governed(payload, governed)
+        return lead
     # No floor or rule below reads a governed definition: it leads the memory section.
     governed = _take_governed(payload)
     lead = _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
