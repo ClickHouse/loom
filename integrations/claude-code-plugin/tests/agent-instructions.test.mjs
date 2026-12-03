@@ -588,11 +588,17 @@ test("a current block in an AGENTS.md this machine leaves unread: the checks say
   const root = plant({ "AGENTS.md": `${RULES}\n${BLOCK}\n`, "../.claude/CLAUDE.md": "Mine.\n" });
   const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
   assert.deepEqual(claudeCodeReads(root), ["Mine.\n"], "the block reaches no session");
-  assert.deepEqual(instructionStatus(root, "claude-code"), { file: agents, state: "unread", client: "claude-code" });
+  const because = path.join(path.dirname(root), ".claude", "CLAUDE.md");
+  assert.deepEqual(instructionStatus(root, "claude-code"), {
+    file: agents,
+    state: "unread",
+    client: "claude-code",
+    because,
+  });
   assert.equal(
     setupNotice(root, { client: "claude-code", tmp: scratch() }),
     `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this machine, ` +
-      "where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; " +
+      `where ${because} holds text; ` +
       "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
   );
   assert.equal(fs.existsSync(claude), false, "the notice changes no file");
@@ -605,6 +611,7 @@ test("a current block in an AGENTS.md this machine leaves unread: the checks say
     action: "imported",
     importer: claude,
     line: "@AGENTS.md",
+    because,
   });
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
   assert.deepEqual(claudeCodeReads(root), ["Mine.\n", `@AGENTS.md\n${RULES}\n${BLOCK}\n`]);
@@ -886,8 +893,8 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
   // the CLAUDE.md that held only the block becomes the one that imports AGENTS.md.
   // The line names what the run did: the file that holds the import, and a CLAUDE.md it deleted elsewhere.
   const imported = (deleted = "") =>
-    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself beside a ` +
-    `CLAUDE.local.md or below a CLAUDE.md of your own${deleted}; the block is in ${agents}\n`;
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself while ` +
+    `${path.join(root, "CLAUDE.local.md")} holds text${deleted}; the block is in ${agents}\n`;
   const nested = path.join(root, ".claude", "CLAUDE.md");
   fs.mkdirSync(path.dirname(nested));
   fs.writeFileSync(path.join(root, "CLAUDE.local.md"), "Mine.\n");
@@ -958,9 +965,8 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   fs.mkdirSync(root, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: root });
   for (const at of spellings) {
-    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR. Claude Code knows it as
-    // its own only by the spelling it is given: under another, a link included, it reads the file as one above the checkout
-    // and leaves AGENTS.md unread, so setup adds the import.
+    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR: Claude Code knows it as its
+    // own only as given, and under another spelling leaves AGENTS.md unread, so setup adds the import.
     fs.mkdirSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(mine, "Mine.\n");
     for (const [env, homeFolder] of [
@@ -1157,12 +1163,13 @@ test("the status check warns about a checkout without the current block and pass
     (await line({ file: "/r/AGENTS.md", state: "current", client: "codex" })).detail,
     "/r/AGENTS.md holds the Loom instruction block",
   );
-  assert.deepEqual(await line({ file: "/r/AGENTS.md", state: "unread", client: "claude-code" }), {
+  const unread = { file: "/r/AGENTS.md", state: "unread", client: "claude-code", because: "/CLAUDE.md" };
+  assert.deepEqual(await line(unread), {
     name: "instructions",
     grade: "WARN",
     detail:
       "/r/AGENTS.md holds the Loom instruction block, and Claude Code does not read that file on this machine, " +
-      "where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; " +
+      "where /CLAUDE.md holds text; " +
       "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md",
   });
   assert.deepEqual(await line({ file: "/r/CLAUDE.md", state: "alone", client: "claude-code" }), {

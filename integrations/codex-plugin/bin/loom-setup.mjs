@@ -46,10 +46,10 @@ const SAID = {
 };
 
 /** What a run that added the import line says: the file that holds the line,
- *  the CLAUDE.md it deleted when that is another file, and the block's file. */
-const imported = ({ file, importer, line, deleted }) =>
-  `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself beside a ` +
-  "CLAUDE.local.md or below a CLAUDE.md of your own" +
+ *  the file of the person's own that kept the block's file unread, the
+ *  CLAUDE.md it deleted when that is another file, and the block's file. */
+const imported = ({ file, importer, line, because, deleted }) =>
+  `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself while ${because} holds text` +
   `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`;
 
 const args = process.argv.slice(2);

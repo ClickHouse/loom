@@ -180,7 +180,7 @@ export async function clientStatus({
     stranded ? `${stranded} capture job(s) older than ten minutes in ${tempDirectory}` : "no stale capture jobs",
   );
   if (instructions) {
-    const { file, state, client } = instructions;
+    const { file, state, client, because } = instructions;
     // The PASS line names the rule that makes Claude Code read an AGENTS.md,
     // for a person whose client follows another one.
     const rule =
@@ -188,7 +188,7 @@ export async function clientStatus({
         ? "; Claude Code reads AGENTS.md where it finds no CLAUDE.md, or through one that imports it"
         : "";
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
-    else add("instructions", "WARN", missingBlockMessage(file, state, client));
+    else add("instructions", "WARN", missingBlockMessage(file, state, client, because));
   }
   // Why a prompt here gets code pointers or does not, with the facts by name
   // in the result's `pointers`. It asks the server only after the server,
