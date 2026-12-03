@@ -284,8 +284,8 @@ directly from the imported component works as in the example.
 shape of DSPy's own `dspy.retrievers.Embeddings`: a program calls it in `forward` and gets
 a `dspy.Prediction` whose `passages` are the texts, with `sources`, `scores` and
 `metadata` in the same order, so the program can cite what it used. `as_tool()` hands the
-same search to `dspy.ReAct`. Install with
-`pip install 'clickhouse-loom[dspy]==1.4.1'` (`dspy` 3.5.x).
+same search to `dspy.ReAct`. Install with `pip install 'clickhouse-loom[dspy]==1.4.1'`
+(`dspy` 3.5.x).
 
 ```python
 import dspy
