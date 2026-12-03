@@ -281,10 +281,10 @@ function blockOnlyClaude(root, client) {
  *  repository's AGENTS.md for Claude Code to read it on this machine, the
  *  root's, where no CLAUDE.md holds text and a file of the person's own
  *  (`because`, `agentsUnreadFor`) keeps AGENTS.md unread; undefined where the
- *  client reads that file already or the repository has none. `spelled`, set
- *  where `because`, or the path its links resolve to, is the client's own
- *  CLAUDE.md in its folder as the file system names that folder, and the
- *  client spells the folder otherwise, is the spelling it knows. With the import every machine reads both files, so the
+ *  client reads that file already or the repository has none. `spelled` is
+ *  the client's spelling of its own CLAUDE.md, set where `because`, or the
+ *  path its links resolve to, is that file in its folder as the file system
+ *  names that folder. With the import every machine reads both files, so the
  *  layout is one to commit. */
 function missingImport(root, client) {
   const files = claudeFiles(root);
