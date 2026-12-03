@@ -259,16 +259,16 @@ JSONEOF
   done
   # A member survives when one run its merge reads from succeeded. The partial
   # output of a failed run is not merged, so a killed process cannot write rows.
-  local surviving=" "
+  local surviving=$'\n'
   for i in "${!pair_run[@]}"; do
     if [[ "${run_ok[${pair_run[i]}]:-0}" == 1 ]]; then
-      case " $surviving " in
-        *" ${pair_member[i]} "*) ;;
-        *) surviving="$surviving${pair_member[i]} " ;;
+      case "$surviving" in
+        *$'\n'"${pair_member[i]}"$'\n'*) ;;
+        *) surviving="$surviving${pair_member[i]}"$'\n' ;;
       esac
     fi
   done
-  if [[ -z "${surviving// /}" ]]; then
+  if [[ -z "${surviving//$'\n'/}" ]]; then
     echo ">> every member failed — no delta" >&2
     exit 1
   fi
@@ -284,16 +284,16 @@ JSONEOF
     # own as skipped (`DeltaStream.tail`) and needs the rest to know which
     # references lost their definition.
     git_paths ls-files -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
-    local failed_members=" "
+    local failed_members=$'\n'
     for i in "${!pair_run[@]}"; do
       case " ${failed_runs[*]} " in
         *" ${pair_run[i]} "*) ;;
         *) continue ;;
       esac
-      case " $failed_members " in
-        *" ${pair_member[i]} "*) continue ;;
+      case "$failed_members" in
+        *$'\n'"${pair_member[i]}"$'\n'*) continue ;;
       esac
-      failed_members="$failed_members${pair_member[i]} "
+      failed_members="$failed_members${pair_member[i]}"$'\n'
       merge_args+=(--failed-project "${pair_member[i]}")
     done
     merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")

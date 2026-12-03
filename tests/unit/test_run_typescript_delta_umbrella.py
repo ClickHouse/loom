@@ -534,6 +534,64 @@ def test_member_path_with_a_space_survives_full_and_delta_passes(tmp_path: Path)
     assert _targets(_runs(log)) == ["packages/my app"]
 
 
+def test_a_failed_member_whose_name_is_a_token_of_another_is_not_skipped(
+    tmp_path: Path,
+) -> None:
+    """`app` is a word inside `packages/my app`, not the same member.
+
+    Both indexers fail. The failed-member list must hold both names, so the
+    converter receives both members' files: a spaced name read as a token of
+    another would drop `app`'s paths, and a full pass could retire the
+    compiler rows of a member whose indexer failed.
+    """
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/my app"},
+                    {"path": "app"},
+                    {"path": "packages/lib"},
+                ],
+            }
+        ),
+        "packages/my app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/my app/src/a.ts": "export const a = 1;\n",
+        "app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "app/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    # Both names hold "app", so both indexers fail; packages/lib still converts.
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        {
+            "BROKEN_PROJECT": "app",
+            "INDEXED": str(tmp_path / "indexed"),
+            "MERGED": str(tmp_path / "merged.scip"),
+            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_WRITER": str(writer),
+        },
+        scip=_FAKE_SCIP_INDEXING,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _failed(log) == ["app/src/a.ts", "packages/my app/src/a.ts"]
+
+
 def test_full_pass_starts_one_indexer_process_per_member(tmp_path: Path) -> None:
     """A full pass must not hand every member to one scip-typescript process.
 
