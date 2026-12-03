@@ -13,6 +13,7 @@ value serialises exactly as memory.set does. CH-free.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -45,8 +46,7 @@ _CASES: dict[str, tuple[str, Any]] = {
     # the writer's, not json.dumps's
     "object": ('{\n  "b": [1, 2],\n  "a": {\n    "c": null\n  }\n}', _OBJECT),
 }
-# What the FINAL projection's `value` shows for the object case: ClickHouse's
-# rendering of value_json (compact, keys sorted) — not the stored bytes.
+# The native JSON column's rendering differs from the stored bytes.
 _RENDERED_OBJECT = '{"a":{"c":null},"b":[1,2]}'
 
 
@@ -222,18 +222,22 @@ def _ch_row(**over: Any) -> dict[str, Any]:
     return base
 
 
-def test_hydrate_takes_the_stored_text_from_the_final_projection_not_its_rendering() -> None:
-    stored, parsed = _CASES["object"]
-    # the FINAL projection: `value` is value_json's rendering, `value_text`
-    # the raw column
-    m = mr._hydrate(_ch_row(value=_RENDERED_OBJECT, value_text=stored, value_json=_RENDERED_OBJECT))
+@pytest.mark.parametrize("name", sorted(_CASES))
+def test_hydrate_keeps_the_final_projections_stored_value_bytes(name: str) -> None:
+    stored, parsed = _CASES[name]
+    native_json = _RENDERED_OBJECT if name == "object" else "{}"
+    m = mr._hydrate(
+        _ch_row(
+            value=stored,
+            value_text=stored,
+            value_json=native_json,
+            content_sha256=sha256_value_json(stored),
+        )
+    )
     assert m.value == parsed and m.value_text == stored
-    assert mr.build_memory_version_row(m)["value"] == stored
-
-    stored, parsed = _CASES["json_string"]
-    m = mr._hydrate(_ch_row(value=stored, value_text=stored, value_json="{}"))
-    assert m.value == parsed and isinstance(m.value, str)
-    assert mr.build_memory_version_row(m)["value"] == stored
+    written = mr.build_memory_version_row(m)
+    _same_bytes_and_hash(written["value"], stored, parsed)
+    assert written["content_sha256"] == sha256_value_json(stored)
 
 
 def test_hydrate_takes_the_raw_value_column_on_a_select_star_read() -> None:
@@ -249,10 +253,11 @@ def test_hydrate_carries_no_text_for_a_preview_page() -> None:
     assert m.value_text == "" and m.value_truncated is True
 
 
-def test_the_final_projection_selects_the_raw_column_beside_the_rendering() -> None:
+def test_the_final_projection_reads_stored_value_and_keeps_version_write_text() -> None:
     proj = mr._MEMORY_FINAL_PROJECTION
+    assert re.search(r"^\s*value,\s*$", proj, re.MULTILINE)
     assert "value AS value_text" in proj
-    assert "toString(value_json), value) AS value" in proj
+    assert "toString(value_json) AS value_json" in proj
 
 
 # ------------------------------------------------------------- the handlers

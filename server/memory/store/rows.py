@@ -842,9 +842,8 @@ def created_month(row: Mapping[str, Any]) -> str:
 def _hydrate(row: dict[str, Any]) -> MemoryRow:
     """Convert a CH row dict into a typed MemoryRow."""
     value = parse_memory_value(row.get("value"))
-    # The stored text — `value_text` when the projection
-    # aliases it (the FINAL projection renders `value` from value_json), the
-    # raw `value` column otherwise (`SELECT *`, the versions mirror). A
+    # The stored text — `value_text` when the projection aliases the raw
+    # column, `value` otherwise (`SELECT *`, the versions mirror). A
     # preview page carries a truncated value and no text at all.
     raw_text = row["value_text"] if "value_text" in row else row.get("value")
     if row.get("value_truncated") or raw_text is None:
