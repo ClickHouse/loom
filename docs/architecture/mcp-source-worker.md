@@ -89,8 +89,8 @@ A profile digest covers every parsed field and default, so a worker version that
 field or changes a default, like a profile edit, changes the digests that records and
 grants are bound to. Each record and grant names one digest, so reads are refused as
 `denied` from the moment the records are rewritten until the new version serves: an
-upgrade that changes digests is a short read outage, which the README's procedure
-keeps to the switch itself.
+upgrade that changes digests is a read outage of that length, which the README's
+procedure keeps short by switching straight after the rewrite.
 
 ## What it does not do
 
