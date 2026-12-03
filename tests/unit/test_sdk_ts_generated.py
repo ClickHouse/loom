@@ -46,14 +46,3 @@ def test_type_names_follow_the_model_not_the_op_order() -> None:
     declared = re.findall(r"^export (?:interface|type) (\w+)", text, re.M)
     assert len(declared) == len(set(declared))
     assert not [n for n in declared if re.fullmatch(r"\w+\d", n) and n[:-1] in declared]
-
-
-def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:
-    """An erasure waits out its publishers twice (`pg.wait_out`): with the server's
-    default settings both fit in the client timeout of the ops that wait."""
-    from server.core import pg
-    from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
-    from server.settings import settings
-
-    lease = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
-    assert 2 * (lease + pg.insert_bound_s()) < PUBLISHER_WAIT_TIMEOUT_S

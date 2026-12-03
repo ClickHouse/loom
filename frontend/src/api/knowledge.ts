@@ -115,8 +115,8 @@ export type KnowledgeRestoreResult = {
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
- *  erasure reached. Taking back a restore that failed waits out its publishers inside the
- *  call, so it gets the long-call bound. */
+ *  erasure reached. Taking back a restore that a purging erasure overlapped waits out its
+ *  publishers inside the call, so it gets the long-call bound. */
 export async function restoreKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,

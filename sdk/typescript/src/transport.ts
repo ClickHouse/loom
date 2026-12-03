@@ -449,6 +449,7 @@ export class Transport {
       automatic: opts.capture !== undefined,
       idempotent: isGet || spec?.idempotent === true,
       deduplicated: spec?.idempotent === true && !spec.readOnly,
+      timeoutMs: opts.timeoutMs ?? (this.timeoutUnset ? spec?.clientTimeoutMs : undefined) ?? this.timeoutMs,
       startedAt: this.now(),
       sent: 0,
       bearer: "",
@@ -602,9 +603,7 @@ export class Transport {
   }
 
   private async postWithRetries<T>(ctx: AttemptContext): Promise<CallResult<T>> {
-    const { op, method, url, payload, headers, opts, policy } = ctx;
-    const opTimeoutMs = this.timeoutUnset ? OP_BY_NAME[op as OpName]?.clientTimeoutMs : undefined;
-    const timeoutMs = opts.timeoutMs ?? opTimeoutMs ?? this.timeoutMs;
+    const { op, method, url, payload, headers, opts, policy, timeoutMs } = ctx;
     const requestId = headers["X-Request-Id"] ?? "";
     let sleptMs = 0;
     const budgetLeft = () => policy.totalBackoffBudgetMs - sleptMs;
@@ -819,6 +818,8 @@ interface AttemptContext {
   idempotent: boolean;
   /** The server dedups its Idempotency-Key (idempotent, not read-only): a timeout may be retried. */
   deduplicated: boolean;
+  /** Per attempt: the call's own, the op's while the client set none (`clientTimeoutMs`), or the client's. */
+  timeoutMs: number;
   startedAt: number;
   /** HTTP attempts sent so far, across every 429 pacing round. */
   sent: number;
