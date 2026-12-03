@@ -76,8 +76,9 @@ Keywords must belong to the schema's declared type. Size bounds and a closed
 budget, and a top-level 2020-12 or draft-07 `$schema` is accepted as an annotation.
 Schemas generated from nested or optional Python models use `$ref` and `anyOf`, so
 those tools are unsupported. External schema retrieval is disabled independently of
-configuration validation. A mapping or selection that can never succeed is refused
-with `config` when the client is constructed.
+configuration validation. When the client is constructed, a mapping or selection that
+its declared types, keys and spellings show can never succeed is refused with `config`;
+values are checked on each reply.
 
 Each read produces normalized evidence: resource identity, citation URI, title, media
 type, content and any supplied revision. A read receipt binds the requested identity,

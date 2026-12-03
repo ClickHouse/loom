@@ -1152,7 +1152,7 @@ async def test_state_guard_present_invalid_cursor_is_never_completion(
         client(paginated_config()) as remote,
     ):
         state["paginate"], state["page_cursor"] = True, cursor
-        with pytest.raises(source.MCPSourceError):
+        with pytest.raises(source.MCPSourceError, match="^MCP source schema$"):
             await remote.search("alpha")
 
 
@@ -1230,19 +1230,6 @@ def test_a_cursor_the_schema_pins_to_a_non_string_is_refused_at_setup(
     conf.search.output_schema["properties"]["cursor"] = schema
     with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
         client(conf)
-
-
-@pytest.mark.asyncio
-async def test_an_empty_cursor_the_schema_admits_is_refused_on_reply(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async with (
-        synthetic_server(monkeypatch, tools=True) as state,
-        client(paginated_config()) as remote,
-    ):
-        state["paginate"], state["page_cursor"] = True, ""
-        with pytest.raises(source.MCPSourceError, match="schema"):
-            await remote.search("alpha")
 
 
 @pytest.mark.parametrize("schema", [{"type": "null"}, {"type": "integer"}])

@@ -658,8 +658,8 @@ def _schema_at(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] 
 def _check_selectors(mapping: MCPToolMapping, *, rows: bool) -> None:
     """Refuses a mapping whose output schema pins a selector to a value evidence cannot
     use: a search's rows to a non-array, an id, title, text, URI or cursor to a
-    non-string, or a revision to anything but a string or null. Setup checks types only:
-    values, and any part the schema leaves undescribed, are checked on each reply."""
+    non-string, or a revision to anything but a string or null. Setup checks types and keys
+    only: values, and any part the schema leaves undescribed, are checked on each reply."""
     document = _schema_at(mapping.output_schema, mapping.items_path)
     if document is not None and rows:
         if document["type"] != "array":
