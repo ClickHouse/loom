@@ -1189,9 +1189,13 @@ async def test_a_null_cursor_is_refused_and_an_omitted_one_ends_the_listing(
 ) -> None:
     conf = paginated_config()
     assert conf.search is not None
-    conf.search.output_schema["properties"]["cursor"] = STRING
+    # An open schema that leaves the cursor undescribed lets a null reach the client's
+    # own cursor check.
+    output = conf.search.output_schema
+    del output["properties"]["cursor"]
+    output["additionalProperties"] = True
     async with synthetic_server(monkeypatch, tools=True) as state, client(conf) as remote:
-        state["search_output_schema"] = conf.search.output_schema
+        state["search_output_schema"] = output
         state["paginate"], state["page_cursor"] = present, None
         if present:
             with pytest.raises(source.MCPSourceError, match="schema"):
@@ -1232,11 +1236,10 @@ def test_a_cursor_the_schema_pins_to_a_non_string_is_refused_at_setup(
 async def test_an_empty_cursor_the_schema_admits_is_refused_on_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conf = paginated_config()
-    assert conf.search is not None
-    conf.search.output_schema["properties"]["cursor"] = STRING
-    async with synthetic_server(monkeypatch, tools=True) as state, client(conf) as remote:
-        state["search_output_schema"] = conf.search.output_schema
+    async with (
+        synthetic_server(monkeypatch, tools=True) as state,
+        client(paginated_config()) as remote,
+    ):
         state["paginate"], state["page_cursor"] = True, ""
         with pytest.raises(source.MCPSourceError, match="schema"):
             await remote.search("alpha")
