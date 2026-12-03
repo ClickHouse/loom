@@ -181,6 +181,7 @@ async def rank_by_context(
                 near_paths=near,
             )
         except Exception as e:  # noqa: BLE001 — falls back to path distance
+            degradations.partial("code_index", "co_change_unread", e)
             logger.debug("code.symbol co-change read failed: %s", e)
             co_change = {}
     return rank_definitions(rows, near, co_change)

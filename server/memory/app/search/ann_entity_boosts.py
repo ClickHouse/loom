@@ -8,6 +8,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
+from server.observability import degradations
 from server.observability.otel import traced
 
 log = logging.getLogger(__name__)
@@ -109,6 +110,7 @@ async def _ann_entity_boosts(
                     },
                 )
         except Exception as e:  # noqa: BLE001 — entity boost is optional; search runs without it
+            degradations.partial("memory.search", "entity_boost_dropped", e)
             log.warning("entity_vectors lookup failed for %r: %s", entity, e)
             return []
         return [

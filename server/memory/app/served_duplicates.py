@@ -25,6 +25,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row, record_row_key
 from server.memory.store.dedup import CanonicalRow, DuplicateStatus
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +130,7 @@ async def hide_pool_duplicates(ctx: Any) -> None:
         found = await memory_repo.status_by_rows(input.org, rows, scope=scope)
         truth: _Truth = {record_row_key(r): r for r in found}
     except Exception as e:  # noqa: BLE001 — hiding is a filter, never a failure
+        degradations.partial("memory.search", "duplicates_unhidden", e)
         log.warning("memory.search: duplicate status read failed: %s", e)
         return
     dups = [h for h in facts if _is_duplicate(truth.get(hit_row_key(h, ns_default)))]
@@ -142,6 +144,7 @@ async def hide_pool_duplicates(ctx: Any) -> None:
                 input.org, sorted({_hit_ns(h, ns_default) for h in dups}), ids, scope
             )
         except Exception as e:  # noqa: BLE001 — hiding is a filter, never a failure
+            degradations.partial("memory.search", "canonicals_dropped", e)
             log.warning("memory.search: canonical read failed: %s", e)
     ctx.all_hits = _rewrite_pool(ctx.all_hits, dups, truth, canon, ns_default, ctx.actual_work)
 

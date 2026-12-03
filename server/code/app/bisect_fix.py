@@ -273,6 +273,7 @@ async def _fix_named_stage(
         try:
             rows = await source.items_by_number(org, tracker_ns, missing)
         except Exception as e:  # noqa: BLE001 — fails open to the scan's order
+            degradations.partial("tracker", "named_cause_unread", e)
             logger.info("bisect: named cause rows unavailable (%s)", e)
     lead: list[bi.Candidate] = []
     for n in named[:3]:

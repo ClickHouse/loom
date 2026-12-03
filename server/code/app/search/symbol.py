@@ -125,6 +125,7 @@ async def _fill_symbol_bodies(
         try:
             unit.body = await symbol_body(repo, org, ns, unit.model_dump(), model=model)
         except Exception as error:  # noqa: BLE001 — a source read cannot discard a resolved definition
+            degradations.partial("code_index", "symbol_body_unread", error)
             logger.warning("code.search symbol source unavailable: %s", error)
         if not unit.body:
             unit.elided = True

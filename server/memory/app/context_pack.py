@@ -680,6 +680,7 @@ async def _pack_decisions_from_hits(
         if not narrowed:
             records = await _decision_records(get_client(), input.org, input.namespace, keys)
     except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
+        degradations.partial("context.pack", "decision_records_unread", e)
         log.warning("context.pack: decision records unavailable: %s", e)
     lines: list[str] = []
     citations: list[str] = []
@@ -1188,6 +1189,7 @@ def _put_optional(
     try:
         put(staged)
     except Exception as error:  # noqa: BLE001 — a failed optional renderer leaves its prefix intact
+        degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         return st
     if contributions is not None and staged != st:
@@ -1295,12 +1297,14 @@ class CheckedPack:
             if self._direct is not None:
                 try:
                     direct = await self._direct.ordinary()
-                except Exception:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                    degradations.partial("context.pack", "knowledge_dropped", exc)
                     self._direct = None
             if self._stack is not None:
                 try:
                     stack = await self._stack.ordinary()
-                except Exception:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                    degradations.partial("context.pack", "memory_stack_dropped", exc)
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
             self._ordinary_ready = True
@@ -1328,12 +1332,14 @@ class CheckedPack:
                     if self._direct is not None:
                         try:
                             direct = await self._direct.current()
-                        except Exception:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                        except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                            degradations.partial("context.pack", "knowledge_dropped", exc)
                             self._direct, failed = None, True
                     if self._stack is not None:
                         try:
                             stack = await self._stack.current()
-                        except Exception:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                        except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                            degradations.partial("context.pack", "memory_stack_dropped", exc)
                             self._stack, failed = None, True
                     if failed or not self.fresh():
                         return await self._fallback()

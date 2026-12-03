@@ -356,6 +356,7 @@ async def _score(
     try:
         vectors = await live_vectors(org, namespace, idents, model=model, sequential=False)
     except Exception as e:  # noqa: BLE001 — a score is not worth failing the search over
+        degradations.partial("memory.search", "term_scores_unread", e)
         log.warning("term leg scores not read: %s", error_summary(e))
         return
     for ident, hit in zip(idents, hits, strict=True):

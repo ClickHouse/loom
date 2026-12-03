@@ -158,6 +158,7 @@ async def select_candidates(
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — the pass is best-effort
+        degradations.partial("memory.ask", "deep_selection_dropped", e)
         log.warning("deep-evidence selector failed (fail-open to top ranked): %s", e)
         picks = []
     if not picks:

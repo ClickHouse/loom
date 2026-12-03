@@ -168,6 +168,7 @@ async def _inject_code_context(
         from server.code.app.symbol import handle_code_symbol
         from server.memory.api.models_search import _MemorySearchHit
     except Exception as e:  # noqa: BLE001 — code plane absent: skip
+        degradations.partial("memory.ask", "code_grounding_dropped", e)
         logger.debug("code-context imports failed: %s", e)
         return []
 
@@ -205,7 +206,8 @@ async def _inject_code_context(
                 valid_at="",
                 source="code_index",
             )
-        except Exception:  # noqa: BLE001 — grounding is advisory: the hit serves without it
+        except Exception as exc:  # noqa: BLE001 — grounding is advisory: the hit serves without it
+            degradations.partial("memory.ask", "code_grounding_dropped", exc)
             return None
 
     # Op-routing: prefer code.symbol (ONE authoritative definition) for the
@@ -439,6 +441,7 @@ async def _inject_pr_facts(
         try:
             items = await repo.items_by_number(code_org, code_ns, rest)
         except Exception as e:  # noqa: BLE001 — no gh-items rows: PR-plane facts only
+            degradations.partial("memory.ask", "gh_items_dropped", e)
             _warn_once("gh-items grounding lookup failed: %s", e)
     for num, row in items.items():
         content = describe_item(num, row, as_of_date)
@@ -457,7 +460,8 @@ async def _inject_pr_facts(
                     source="code_index",
                 )
             )
-        except Exception:  # noqa: BLE001 — one malformed item is skipped
+        except Exception as exc:  # noqa: BLE001 — one malformed item is skipped
+            degradations.partial("memory.ask", "gh_items_dropped", exc)
             continue
     for num, row in facts.items():
         author = str(row.get("author") or "").strip()
@@ -494,7 +498,8 @@ async def _inject_pr_facts(
                     source="code_index",
                 )
             )
-        except Exception:  # noqa: BLE001 — one malformed fact is skipped
+        except Exception as exc:  # noqa: BLE001 — one malformed fact is skipped
+            degradations.partial("memory.ask", "pr_facts_dropped", exc)
             continue
     return hits[:8]
 

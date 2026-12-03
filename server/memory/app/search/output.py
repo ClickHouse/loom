@@ -61,7 +61,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     embedder_name = ""
     try:
         embedder_name = str(getattr(get_embedder(), "model_name", "") or "")
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — only the model label goes blank
         pass
     empty = MemorySearchOutput(
         results=[],
@@ -456,6 +456,7 @@ async def _finish_search_output(
             _output.next_page = _pages.make_handle(_blob_key, 0)
             ctx.actual_work["page_tail_rows"] = len(ctx.page_tail)
         except Exception as e:  # noqa: BLE001 — a page handle is a courtesy, never a failure
+            _degradations.partial("memory.search", "next_page_dropped", e)
             log.warning("memory.search page handle not stored (fail-open): %s", e)
     try:
         from server.memory.app.pending_disclosure import pending_extraction as _pending
@@ -466,7 +467,8 @@ async def _finish_search_output(
             agent=getattr(input, "agent", "*"),
             user_id=getattr(input, "user_id", None),
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — a disclosure count: 0, named in degraded
+        _degradations.partial("memory", "pending_count_unread", exc)
         _output.pending_extraction = 0
     _schedule_trace_log(
         input, _output, embedder, search_budget.elapsed_ms(), query_vec=ctx.query_vec

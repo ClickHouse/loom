@@ -35,6 +35,7 @@ from server.memory.store.rows import (
     version_over,
     version_time,
 )
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -286,6 +287,7 @@ async def _plain_restore_finishes_an_undo(
     try:
         return await _an_undos_restore(input, memory_id, version)
     except Exception as e:  # noqa: BLE001 — an unread record is no restore to finish
+        degradations.partial("memory.restore", "undo_record_unread", e)
         log.warning(
             "memory.restore: Undo record read failed for %s: %s", memory_id, error_summary(e)
         )

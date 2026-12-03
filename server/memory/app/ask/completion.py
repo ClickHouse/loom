@@ -116,6 +116,7 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
             out.append(hit)
         return out
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.partial("memory.ask", "bridge_rows_dropped", e)
         logger.warning("memory.ask bridge key read failed (open): %s", e)
         return []
 
@@ -415,7 +416,8 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
                 source="fact",
                 explanation=explanation,
             )
-        except Exception:  # noqa: BLE001 — skip a row that won't validate
+        except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
+            degradations.partial("memory.ask", "completion_row_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
         out.append(hit)
@@ -480,6 +482,7 @@ async def _bridge_content_fallback(
         cues = question_cues(q)
         missed = unmatched_prefixes(prefixes, rows, cues, list(_parse_opts(q).values()))
     except Exception as e:  # noqa: BLE001 — the prefix rows stand
+        degradations.partial("memory.ask", "bridge_content_dropped", e)
         logger.debug("bridge content fallback failed: %s", e)
         return []
     if not missed:

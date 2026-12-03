@@ -136,7 +136,8 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
             from server.embedding import get_embedder
 
             qvec = list(await get_embedder().embed(question))
-        except Exception:  # noqa: BLE001 — length order is the fallback
+        except Exception as exc:  # noqa: BLE001 — length order is the fallback
+            degradations.partial("memory.ask", "mention_ranking_dropped", exc)
             qvec = []
         rows = await _plain_chunks(
             memory_repo.find_chunks_by_session_date,
@@ -175,7 +176,8 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
                     valid_at=str(r.get("valid_at") or "")[:19],
                 )
             )
-        except Exception:  # noqa: BLE001 — skip a row that won't validate
+        except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
+            degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
     return out
 
@@ -278,8 +280,8 @@ def _injectable_identifiers(query_text: str) -> list[str]:
             if len(t) >= 5 and t.lower() not in seen:
                 seen.add(t.lower())
                 out.append(t)
-    except Exception:  # noqa: BLE001 — injection is additive; the shapes above still apply
-        pass
+    except Exception as exc:  # noqa: BLE001 — injection is additive; the shapes above still apply
+        degradations.partial("memory.ask", "identifiers_dropped", exc)
     # Symbols, file names and quoted phrases.
     for t in _technical_identifiers(query_text or ""):
         if t.lower() not in seen:
@@ -351,6 +353,7 @@ async def _chase_identifiers(
         try:
             rows = await _inject_identifier_memories(search_input, idents, have + added)
         except Exception as e:  # noqa: BLE001 — additive, never fatal
+            degradations.partial("memory.ask", "identifier_chase_cut", e)
             logger.debug("identifier chase stopped: %s", e)
             break
         walked += 1
@@ -527,6 +530,41 @@ async def _read_latest_word(
     return rows
 
 
+def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
+    """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0 and a
+    chunk just under it."""
+    have = {getattr(h, "memory_key", "") for h in ranked}
+    out: list[Any] = []
+    for r in rows:
+        k = str(r.get("memory_key") or "")
+        if not k or k in have:
+            continue
+        have.add(k)
+        try:
+            hit = _MemorySearchHit(
+                memory_key=k,
+                memory_type=str(r.get("memory_type") or "semantic"),
+                content_excerpt=str(r.get("content_excerpt") or ""),
+                distance=0.0 if not k.startswith("chunk:") else 0.05,
+                similarity=1.0 if not k.startswith("chunk:") else 0.95,
+                # Injected chunks rank just under the injected facts.
+                rank_score=1.0 if not k.startswith("chunk:") else 0.95,
+                source="chunk" if k.startswith("chunk:") else "fact",
+                # The fact's own clock (valid_at), not the ingest wall-clock:
+                # the latest-statement verifier compares this against the
+                # `[user @ ...]` turn stamps in chunks, and created_at is
+                # always later than every turn.
+                valid_at=str(r.get("valid_at") or r.get("created_at") or "")[:19],
+                version=int(r.get("version") or 0),
+            )
+        except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
+            degradations.partial("memory.ask", "identifier_rows_dropped", exc)
+            continue
+        hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
+        out.append(hit)
+    return out
+
+
 async def _inject_identifier_memories(
     search_input: Any, idents: list[str], ranked: list[Any], *, case_insensitive: bool = False
 ) -> list[Any]:
@@ -620,6 +658,7 @@ async def _inject_identifier_memories(
                         user_id=getattr(search_input, "user_id", None),
                     )
                 except Exception as e:  # noqa: BLE001 — chunks are additive too
+                    degradations.partial("memory.ask", "identifier_chunks_dropped", e)
                     logger.debug("identifier chunk injection failed: %s", e)
             rows = list(rows) + await _read_decisive_chunks(
                 search_input, idents, qvec, case_insensitive, _lim_settings
@@ -632,34 +671,7 @@ async def _inject_identifier_memories(
         logger.debug("identifier injection failed: %s", e)
         return []
 
-    have = {getattr(h, "memory_key", "") for h in ranked}
-    out: list[Any] = []
-    for r in rows:
-        k = str(r.get("memory_key") or "")
-        if not k or k in have:
-            continue
-        have.add(k)
-        try:
-            hit = _MemorySearchHit(
-                memory_key=k,
-                memory_type=str(r.get("memory_type") or "semantic"),
-                content_excerpt=str(r.get("content_excerpt") or ""),
-                distance=0.0 if not k.startswith("chunk:") else 0.05,
-                similarity=1.0 if not k.startswith("chunk:") else 0.95,
-                # Injected chunks rank just under the injected facts.
-                rank_score=1.0 if not k.startswith("chunk:") else 0.95,
-                source="chunk" if k.startswith("chunk:") else "fact",
-                # The fact's own clock (valid_at), not the ingest wall-clock:
-                # the latest-statement verifier compares this against the
-                # `[user @ ...]` turn stamps in chunks, and created_at is
-                # always later than every turn.
-                valid_at=str(r.get("valid_at") or r.get("created_at") or "")[:19],
-                version=int(r.get("version") or 0),
-            )
-        except Exception:  # noqa: BLE001 — skip a row that won't validate
-            continue
-        hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
-        out.append(hit)
+    out = _injected_hits(rows, ranked)
     try:
         from server.core import request_work as _rw
 

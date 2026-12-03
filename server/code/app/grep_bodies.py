@@ -12,6 +12,7 @@ from server.code.app.grep_source import GREP_MATCH_TEXT_CHARS, match_revisions
 from server.code.app.spans import code_span
 from server.code.domain.deadline import Budget
 from server.code.domain.units import estimate_tokens
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,8 @@ async def definitions_for(
                     await read()
     except TimeoutError:
         incomplete, note = True, "enclosing body lookup timed out"
-    except Exception:  # Matching lines remain useful when a body read fails.
+    except Exception as exc:  # Matching lines remain useful when a body read fails.
+        degradations.partial("code_index", "enclosing_bodies_unread", exc)
         logger.warning("code.grep enclosing body lookup failed", exc_info=True)
         incomplete, note = True, "some enclosing bodies could not be read"
     definitions = _distinct(rows)

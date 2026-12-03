@@ -446,9 +446,11 @@ async def search_sections(
                 know_result = error
         if isinstance(know_result, Exception):
             payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
-        payload["profile"] = {
-            "results": [] if isinstance(profile_rows, Exception) else list(profile_rows)
-        }
+        payload["profile"] = (
+            {"error": _leg_error("profile", profile_rows), "results": []}
+            if isinstance(profile_rows, Exception)
+            else {"results": list(profile_rows)}
+        )
 
         # Conversations: thread-history search, bundled so "have we discussed X"
         # lands in the same call.

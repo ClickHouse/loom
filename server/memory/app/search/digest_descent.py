@@ -148,5 +148,6 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 ctx.all_hits.append(hit)
                 added += 1
         ctx.actual_work["digest_descent_added"] = added
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the pool answers without the descent's facts
+        degradations.partial("memory.search", "digest_descent_dropped", e)
         log.warning("digest descent stage failed (non-fatal): %s", e)

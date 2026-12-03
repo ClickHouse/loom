@@ -114,7 +114,8 @@ async def _prepend_tier(
                 created_at=str(getattr(r, "created_at", "") or ""),
                 score_components={tier: 1.0},
             )
-        except Exception:  # noqa: BLE001 — a row the hit model refuses is left out
+        except Exception as exc:  # noqa: BLE001 — a row the hit model refuses is left out
+            degradations.partial("memory.search", "tier_row_dropped", exc)
             continue
         who = [getattr(r, c, None) for c in ("agent", "user_id", "session_id")]
         if None not in who:

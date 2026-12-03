@@ -13,6 +13,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.domain.idents import embedded_idents
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ async def _order_window(
                 ranked, hub_added = code_fan_in.merge_hubs(ranked, hubs)
                 span_attrs(sp, results=hub_added)
         except Exception as e:  # noqa: BLE001 — the pool still sorts
+            degradations.partial("code_index", "fan_in_hubs_dropped", e)
             logger.debug("fan-in hub candidates skipped: %s", e)
     if min_fan_in > 0:
         ranked = [u for u in ranked if u.fan_in >= min_fan_in]

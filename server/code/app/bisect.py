@@ -273,6 +273,7 @@ async def _mark_stage(
     try:
         records = await repo.pr_records_by_number(org, ns, [c.pr_number for c in pool])
     except Exception as e:  # noqa: BLE001 — the marks are a ranking prior, not the answer
+        degradations.partial("code_index", "pr_records_unread", e)
         logger.info("bisect: ledger records unread (%s)", e)
         records, stage.status = {}, "ledger_failed"
     first = bi.mark_bisect_candidates(pool, records=records, frames=frames, diff_kinds={})
@@ -319,6 +320,7 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
     try:
         stored: dict[int, Any] = await repo.merge_commits_of(org, ns, numbers)
     except Exception as e:  # noqa: BLE001 — the mirror still answers
+        degradations.partial("code_index", "merge_ledger_unread", e)
         logger.info("bisect: ledger merge commits unread (%s)", e)
         stored = {}
     cfg, _siblings = cb.repo_siblings(org, ns)

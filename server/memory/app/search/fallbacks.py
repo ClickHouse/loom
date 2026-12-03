@@ -14,6 +14,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scoring import drop_rerank_trail
 from server.memory.app.search.verdict import gate_order
 from server.memory.domain.search_types import hit_sort_key
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -107,5 +108,6 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             ctx.final_hits = final_hits[: input.top_k]
         except VectorInputTooLargeError:
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the first pass's hits answer without the retry's
+            degradations.partial("memory.search", "retry_dropped", e)
             log.warning("iterative retrieve retry failed: %s", e)

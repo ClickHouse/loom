@@ -147,6 +147,7 @@ async def _namespace_head(repo: CodeRepo, org: str, ns: str) -> str:
     try:
         state = await repo.all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — the mirror's ref is the fallback
+        degradations.partial("code_index", "branch_head_unread", e)
         logger.debug("blame_range: state read failed for %s: %s", ns, e)
         return ""
     return state_value(state, "git_head")

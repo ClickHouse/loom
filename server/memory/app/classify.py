@@ -210,6 +210,7 @@ async def get_namespace_classify_config(
             params={"org": org, "ns": namespace},
         )
     except Exception as e:  # noqa: BLE001 — a failed config read means no classifier
+        _degradations.partial("classify", "caller_type_kept", e)
         log.warning("classify config lookup failed: %s", e)
         return "", ""
     if not row:

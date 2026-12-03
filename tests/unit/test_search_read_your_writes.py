@@ -215,7 +215,7 @@ def test_a_failed_retry_keeps_the_first_pass(monkeypatch) -> None:
 @pytest.mark.parametrize("served", [True, False])
 def test_a_pass_names_the_notes_of_the_pass_it_serves(monkeypatch, served: bool) -> None:
     """An adopted retry's answer is served: its notes replace the first pass's. A retry that
-    fails is thrown away with its notes, and the first pass's stand."""
+    fails is thrown away with its notes; the first pass's stand, and the failure is named."""
     from types import SimpleNamespace
 
     import server.memory.app.search as pkg
@@ -243,4 +243,6 @@ def test_a_pass_names_the_notes_of_the_pass_it_serves(monkeypatch, served: bool)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     out, notes = asyncio.run(one_pass())
     assert (out is not None) is served
-    assert notes == ["identity: repo_gate_unverified", retried if served else first]
+    unchecked = "memory.search: read_your_writes_unchecked (RuntimeError)"
+    expected = [retried] if served else [first, unchecked]
+    assert notes == ["identity: repo_gate_unverified", *expected]

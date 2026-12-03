@@ -47,6 +47,7 @@ from server.memory.domain.forget_requests import (
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -424,6 +425,7 @@ async def _fetch_for_forget_requests(
                 identity, [{"role": "user", "content": clause}], limit=limit
             )
         except Exception as e:  # noqa: BLE001 — a missed candidate, never a failed write
+            degradations.partial("memory.set_from_messages", "forget_candidates_unread", e)
             log.warning("forget request: candidate fetch failed (open): %s", e)
             continue
         for r in rows or []:
@@ -513,6 +515,7 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
         )
         found |= {str(r.get("memory_key") or "") for r in rows or []}
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
+        degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
         log.warning("recall-echo key lookup failed (non-fatal): %s", e)
     return found
 
@@ -780,6 +783,7 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         vectors = await get_embedder().embed_many(wanted)
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
+        degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
         log.warning("verify_durable: stored-memory read failed (non-fatal): %s", e)
         return []
     return [found.get(t, []) for t in texts]

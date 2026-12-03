@@ -19,7 +19,7 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.core.leases import key_exists
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.observability import degradations, provider_health
+from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.store.rows import RunLedgerRow
 
@@ -136,8 +136,7 @@ def _keeper_failed(e: BaseException, what: str = "Keeper claim failed") -> None:
     if what not in _keeper_errors_logged:
         _keeper_errors_logged.add(what)
         log.warning("run.begin: %s, checking the run row only: %s", what, e)
-    with provider_health.unrecorded():
-        degradations.note("run_claims", "row_check_only", e)
+    degradations.partial("run_claims", "row_check_only", e)
 
 
 async def claim_run(
@@ -181,8 +180,7 @@ async def _claim_holder(ch: Any, key: str) -> RunClaim | NoClaim:
         )
     except Exception as e:  # noqa: BLE001 — unreadable counts as another user's claim
         log.debug("run.begin: claim %s not readable: %s", key, e)
-        with provider_health.unrecorded():
-            degradations.note("run_claims", "claim_unreadable", e)
+        degradations.partial("run_claims", "claim_unreadable", e)
         return RunClaim(won=False, user_id="", session_id="", unreadable=True)
     if row is None:
         return NoClaim.RELEASED

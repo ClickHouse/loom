@@ -213,7 +213,8 @@ async def _procedure_rows(
             found = await memory_repo.get_many_by_keys(
                 identity, keys, scope=request_scope(), exclude_high_sensitivity=True
             )
-        except Exception:  # noqa: BLE001 — an unreadable namespace drops its candidates, not the match
+        except Exception as exc:  # noqa: BLE001 — an unreadable namespace drops its candidates, not the match
+            degradations.partial("procedure", "rows_unread", exc)
             continue
         for row in found:
             if isinstance(row.value, dict):
@@ -565,6 +566,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
                 if len(notes) >= input.max_notes:
                     break
         except Exception as e:  # noqa: BLE001 — notes are evidence, not the answer
+            degradations.partial("procedure.locate", "failure_notes_unread", e)
             log.debug("procedure.locate: failure notes unavailable: %s", e)
 
     rendered = render_local_context(ctx, name=name)

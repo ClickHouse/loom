@@ -18,7 +18,7 @@ from server.code.app.spans import (
 )
 from server.code.app.ttl_cache import TtlCache
 from server.core.background import create_deferred_task
-from server.core.errors import PreconditionFailedError
+from server.core.errors import PreconditionFailedError, caller_text
 from server.core.relative_paths import without_dot_slashes
 from server.observability import degradations
 from server.observability.consumer import current_consumer
@@ -197,7 +197,8 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
 # (org, ns) -> note. Sixty seconds per namespace; the count behind it is
 # `table_counts`' fingerprint-cached scan, held a minute while the entry is building and
 # ten otherwise (code_context).
-_COVERAGE_NOTE_CACHE: TtlCache[tuple[str, str], str] = TtlCache(60.0, maxsize=256)
+# (org, ns) -> (note, failed read's text or "")
+_COVERAGE_NOTE_CACHE: TtlCache[tuple[str, str], tuple[str, str]] = TtlCache(60.0, maxsize=256)
 
 
 def coverage_note_text(coverage: float) -> str:
@@ -215,8 +216,15 @@ async def embedding_coverage_note(repo: CodeRepo, org: str, ns: str) -> str:
     namespace's vector leg covers less than the ready threshold of its chunks, ""
     otherwise. Fail-open to "": a note must never sink a served answer."""
     hit = _COVERAGE_NOTE_CACHE.get((org, ns))
-    if hit is not None:
-        return hit
+    if hit is None:
+        hit = await _coverage_note(repo, org, ns)
+        _COVERAGE_NOTE_CACHE.put((org, ns), hit)
+    if hit[1]:  # each answer served from a failed read names it
+        degradations.partial("code_index", "coverage_note_unread", hit[1])
+    return hit[0]
+
+
+async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
     note = ""
     try:
         from server.code.app.index_status import _counts_max_age_s, coverage_fields
@@ -232,8 +240,8 @@ async def embedding_coverage_note(repo: CodeRepo, org: str, ns: str) -> str:
         note = coverage_note_text(float(coverage_fields(counts)["embedding_coverage"]))
     except Exception as e:  # noqa: BLE001 — the note is advisory
         logger.debug("code coverage note unavailable for %s/%s: %s", org, ns, e)
-    _COVERAGE_NOTE_CACHE.put((org, ns), note)
-    return note
+        return note, caller_text(e)
+    return note, ""
 
 
 async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
@@ -358,9 +366,9 @@ def mirror_fetch_overdue(
     return ((now or datetime.now(UTC)) - ts).total_seconds() > limit
 
 
-# (git_dir, branch, git_head) -> (expires_monotonic, lag). One rev-list per
+# (git_dir, branch, git_head) -> (lag, failed read's text or ""). One rev-list per
 # minute per repo instead of one subprocess per search call.
-_LAG_CACHE: TtlCache[tuple[str, str, str], int] = TtlCache(60.0, maxsize=64)
+_LAG_CACHE: TtlCache[tuple[str, str, str], tuple[int, str]] = TtlCache(60.0, maxsize=64)
 
 
 def _published_lag(state: Any, cfg: Any, git_head: str) -> int:
@@ -377,15 +385,20 @@ async def _lag_commits_cached(cfg: Any, git_head: str) -> int:
 
     key = (cfg.git_dir, cfg.git_branch, git_head)
     hit = _LAG_CACHE.get(key)
-    if hit is not None:
-        return hit
-    try:
-        tip = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
-        lag = await gitrepo.commit_count_between(cfg.git_dir, git_head, tip)
-    except Exception:  # noqa: BLE001 — clone unreadable here: unknown, not stale
-        lag = -1
-    _LAG_CACHE.put(key, lag)
-    return lag
+    if hit is None:
+        try:
+            tip = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
+            hit = (await gitrepo.commit_count_between(cfg.git_dir, git_head, tip), "")
+        except Exception as e:  # noqa: BLE001 — clone unreadable here: unknown, not stale
+            from server.code.app.index_status import _commit_missing
+
+            # A head the clone does not hold yet is unknown, not a failed read.
+            missing = await _commit_missing(gitrepo, cfg.git_dir, (git_head,))
+            hit = (-1, "" if missing else caller_text(e))
+        _LAG_CACHE.put(key, hit)
+    if hit[1]:
+        degradations.partial("git_mirror", "lag_unknown", hit[1])
+    return hit[0]
 
 
 def path_coverage(cfg: RepoConfig | None, path_prefix: str) -> tuple[bool, tuple[str, ...]]:

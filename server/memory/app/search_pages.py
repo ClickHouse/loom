@@ -101,7 +101,8 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     chunk_typed = bool(r.pop("chunk_typed", False))
     try:
         hit = _MemorySearchHit.model_validate(r)
-    except Exception:  # noqa: BLE001 — a row this build cannot read is skipped
+    except Exception as exc:  # noqa: BLE001 — a row this build cannot read is skipped
+        degradations.partial("memory.search", "parked_row_dropped", exc)
         return None
     if identity is not None:
         hit._row_identity = tuple(identity)

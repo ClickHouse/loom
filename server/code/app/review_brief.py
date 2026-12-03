@@ -448,7 +448,9 @@ async def _build_open(
         title = str((item or {}).get("title") or "")
         author = str((item or {}).get("author") or "")  # the author feeds the revert prior
     except Exception as e:  # noqa: BLE001 — the title and author are decoration
+        degradations.partial("code.review_brief", "pr_item_unread", e)
         logger.debug("code.review_brief: items row for PR %s skipped: %s", pr_number, e)
+        store = False  # a brief built without its items row is served, not kept
     try:
         if img is None:
             files = await gitrepo.diff_name_only(cfg.git_dir, base, head_sha)

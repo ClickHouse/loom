@@ -310,7 +310,8 @@ def cue_window_bounds(
     try:
         tw = resolve_time_window(question, str(observation_date)[:10])
         _date.fromisoformat(str(observation_date)[:10])
-    except Exception:  # noqa: BLE001 — a parser miss or a bad date means no window
+    except Exception as exc:  # noqa: BLE001 — a parser miss or a bad date means no window
+        degradations.partial("memory.ask", "time_cue_unparsed", exc)
         return None
     if tw is None or not tw.bounded or tw.kind == "habitual":
         obs = _date.fromisoformat(str(observation_date)[:10])

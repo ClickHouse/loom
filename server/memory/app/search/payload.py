@@ -43,7 +43,8 @@ def _resolve_relative_words(hits: list[Any]) -> None:
             new = resolve_relative_phrase(text, anchor)
             if new != text:
                 h.content_excerpt = new
-        except Exception:  # noqa: BLE001 — a rendering nicety never breaks a search
+        except Exception as exc:  # noqa: BLE001 — a rendering nicety never breaks a search
+            degradations.partial("memory.search", "relative_dates_unresolved", exc)
             continue
 
 
@@ -263,7 +264,7 @@ async def _fill_hit_tags(
         got = list(stamped) if stamped is not None else by_key.get((ns, str(h.memory_key)))
         try:
             h.tags = list(got) if got else []
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
             continue
         if got:
             filled += 1
@@ -382,7 +383,7 @@ async def _expand_unit_bodies(
                     h.body_truncated = True
                     h.next = f'memory.get(memory_key="{h.memory_key}")'
                     elided += 1
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
                 pass
             continue
         v = body_row.value
@@ -392,7 +393,7 @@ async def _expand_unit_bodies(
             try:
                 h.content_excerpt = text
                 h.body_truncated = False
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
                 continue
             spent += cost
             returned += 1
@@ -401,7 +402,7 @@ async def _expand_unit_bodies(
             try:
                 h.body_truncated = True
                 h.next = f'memory.get(memory_key="{h.memory_key}")'
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
                 continue
             elided += 1
     return (returned, elided, tokens)
@@ -548,7 +549,7 @@ async def _expand_source_bodies(
             h.content_excerpt = text
             h.body_truncated = False
             h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
             continue
         served.add(eid)
         spent += cost
@@ -582,5 +583,5 @@ def _apply_bodies(hits: list[Any], input: Any) -> None:
         if new != body:
             try:
                 h.content_excerpt = new
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
                 pass

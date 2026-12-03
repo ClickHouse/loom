@@ -13,6 +13,7 @@ from typing import Any
 from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.graph_paths import extend_paths
 from server.memory.domain.graph_quality import canonical_entity_text
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -231,6 +232,7 @@ async def fetch_graph_neighbors(
         # Fail-open (additive leg), but LOG it — a silent `return []` here can
         # hide a real query bug (such as an alias shadowing a column) for an
         # entire leg. A cold/absent plane is normal; an exception is not.
+        degradations.partial("memory.search", "graph_expansion_dropped", e)
         log.warning("fetch_graph_neighbors failed (fail-open): %s", e)
         return []
 
@@ -326,5 +328,6 @@ async def fetch_triple_matched_memories(
         rows = await ch.query_all(sql, params=params)
         return [str(r["memory_key"]) for r in rows]
     except Exception as e:  # noqa: BLE001 — the triple leg is additive; fail open
+        degradations.partial("memory.search", "triple_match_dropped", e)
         log.warning("fetch_triple_matched_memories failed (fail-open): %s", e)
         return []

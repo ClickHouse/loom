@@ -406,6 +406,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
                 last_error=str(err)[:200],
             )
     except Exception as e:  # noqa: BLE001 — worker registry is best-effort
+        degradations.partial("code_index", "workers_unread", e)
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
     coverage = coverage_fields(counts)
@@ -722,10 +723,12 @@ def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:
     """The namespace's `code_index_state` rows for `code.index_status`; {}
-    when the read fails (the status stays whole, the summaries count)."""
+    when the read fails, noted: a commit is then judged against the cached status's
+    heads, and the summaries count."""
     try:
         return await CodeRepo().all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — status never fails on its state read
+        degradations.partial("code_index", "state_unread", e)
         logger.debug("code.index_status: state read failed for %s: %s", ns, e)
         return {}
 
@@ -814,7 +817,9 @@ async def _table_summary_cached(
     if row is None and hit is not None and fresh:
         degradations.partial("code_index", effect, hit[3])
         return hit[1], hit[2]
-    if len(cache) > 256:  # evicted only before a write, so a kept failure survives it
+    # A poll that finds its own kept failure returned above; a write past 256 entries, for
+    # any namespace, clears the memo, kept failures included.
+    if len(cache) > 256:
         cache.clear()
     if row is not None:
         cache[cache_key] = (now, row[0], row[1], "")
@@ -922,6 +927,7 @@ async def handle_code_recent_commits(input: CodeRecentCommitsInput) -> CodeRecen
         try:  # best-effort decoration from the bare clone
             meta = await gitrepo.commit_meta_many(cfg.git_dir, [s for s in shas if s])
         except Exception as e:  # noqa: BLE001 — a missing clone leaves rows undecorated
+            degradations.partial("git_mirror", "commit_meta_unread", e)
             logger.debug("code.recent_commits: clone metadata unavailable for %s: %s", ns, e)
     out: list[CodeRecentCommitRow] = []
     for r, sha in zip(rows, shas, strict=True):
@@ -1000,8 +1006,9 @@ async def _coverage_cached(
         try:
             gap_counts = await repo.coverage_gaps(org, ns)
         except Exception as e:  # noqa: BLE001 — coverage must not fail on the gap queries
+            degradations.partial("code_index", "coverage_gaps_unread", e)
             logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, e)
-            gap_counts = None
+            return cov, None  # served, not kept
     if len(_coverage_cache) > 256:
         _coverage_cache.clear()
     _coverage_cache[key] = (fp, now, cov, gap_counts)

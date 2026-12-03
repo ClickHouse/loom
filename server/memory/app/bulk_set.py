@@ -87,6 +87,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     heads_unchanged,
 )
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -1713,6 +1714,7 @@ async def _bulk_conflict_verdicts(
             except customer.HOLDS:
                 raise  # held, as the batch's own embeds would be: the write answers it
             except Exception as e:  # noqa: BLE001 — the fact writes unchecked
+                degradations.partial("memory", "conflict_unchecked", e)
                 log.warning("bulk_set: conflict check failed for %r: %s", entry.memory_key, e)
 
     jobs = [_one(idx, vec, prefetched.get(j)) for j, ((idx, *_), vec) in enumerate(pairs)]

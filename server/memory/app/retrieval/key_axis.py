@@ -8,8 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core.errors import caller_text
 from server.memory.domain.import_keys import IMPORT_KEY_MATCH
 from server.memory.domain.search_types import SearchQuery
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -21,9 +23,10 @@ def key_axis_from_reuse(reused_share: float, threshold: float) -> bool:
     return float(reused_share) >= float(threshold)
 
 
-# (org, namespace) -> (probed_at_monotonic, reused_share; None when the probe failed).
-# The share is cached, not the decision, so a changed threshold applies at once.
-_KEY_AXIS_AUTO: dict[tuple[str, str], tuple[float, float | None]] = {}
+# (org, namespace) -> (probed_at_monotonic, reused_share; None when the probe failed,
+# the failed probe's text or ""). The share is cached, not the decision, so a changed
+# threshold applies at once.
+_KEY_AXIS_AUTO: dict[tuple[str, str], tuple[float, float | None, str]] = {}
 
 
 def _decide(share: float | None, settings_obj: Any) -> bool:
@@ -61,6 +64,8 @@ async def key_axis_auto(
     key = (str(org), str(namespace))
     hit = _KEY_AXIS_AUTO.get(key)
     if hit is not None and now - hit[0] < ttl:
+        if hit[2]:  # each search served from a failed probe names it
+            degradations.partial("memory.search", "key_axis_dropped", hit[2])
         return _decide(hit[1], _s)
     share = 0.0
     try:
@@ -83,10 +88,11 @@ async def key_axis_auto(
         if rows:
             share = float((rows[0] or {}).get("reused_share") or 0.0)
     except Exception as e:  # noqa: BLE001 — a probe, never a failure; off is the cheaper side
+        degradations.partial("memory.search", "key_axis_dropped", e)
         log.warning("memory.search: key-axis auto probe failed for %s/%s: %s", org, namespace, e)
-        _KEY_AXIS_AUTO[key] = (now, None)
+        _KEY_AXIS_AUTO[key] = (now, None, caller_text(e))
         return False
-    _KEY_AXIS_AUTO[key] = (now, share)
+    _KEY_AXIS_AUTO[key] = (now, share, "")
     return _decide(share, _s)
 
 

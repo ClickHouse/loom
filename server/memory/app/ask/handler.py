@@ -404,6 +404,7 @@ def _grounding_for(res: MemoryAskResult, retrieval_query: str, input: MemoryAskI
             window=resolve_time_window(retrieval_query, input.observation_date),
         )
     except Exception as e:  # noqa: BLE001 - telemetry, never blocks the answer
+        degradations.partial("memory.ask", "grounding_unscored", e)
         log.debug("answer grounding skipped: %s", e)
         return Grounding()
 
@@ -501,6 +502,7 @@ async def _route_to_synthesize(
             route_reason=ask_routing.route_reason(synth.documents),
         )
     except Exception as e:  # noqa: BLE001 - the memory path is always available
+        degradations.partial("memory.ask", "synthesize_route_dropped", e)
         log.debug("memory.ask synthesize route skipped: %s", e)
         return None
 
@@ -523,7 +525,8 @@ async def _pending_extraction(input: MemoryAskInput) -> int:
         return await pending_extraction(
             org=input.org, namespace=input.namespace, agent=input.agent, user_id=uid
         )
-    except Exception:  # noqa: BLE001 — an advisory count; 0 on failure
+    except Exception as exc:  # noqa: BLE001 — an advisory count; 0 on failure
+        degradations.partial("memory", "pending_count_unread", exc)
         return 0
 
 

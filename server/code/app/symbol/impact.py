@@ -63,6 +63,7 @@ from server.code.domain.index.verdicts import (
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -543,7 +544,8 @@ def _indexed_prefixes(org: str, ns: str) -> tuple[str, ...]:
 
         cfg = repo_for_namespace(org, ns)
         return tuple(cfg.path_prefixes) if cfg else ()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — no prefixes: no path reads as outside the index
+        degradations.partial("code_index", "path_prefixes_unread", e)
         logger.debug("repo prefixes lookup skipped: %s", e)
         return ()
 

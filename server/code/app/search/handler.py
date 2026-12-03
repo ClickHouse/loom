@@ -901,7 +901,11 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
     (personalization — tie-break input only), from the namespaces the caller may read
     and inside the request's read scope."""
     from server.auth.context import current_auth, resolve_my_namespaces
-    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+    from server.core.errors import (
+        AuthInsufficientError,
+        IdentityIncompleteError,
+        caller_text,
+    )
     from server.identity.domain.read_scope import request_read_filters
 
     try:
@@ -912,26 +916,31 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
     except (AuthInsufficientError, IdentityIncompleteError):
         return []
     except Exception as e:  # noqa: BLE001 — personalization is best-effort
+        degradations.partial("code_index", "personalization_dropped", e)
         logger.debug("code.search: caller namespaces unavailable: %s", e)
         return []
     key = (org, user_id, namespaces, scope)
     now = time.monotonic()
     cached = _RECENT_DIR_CACHE.get(key)
-    if cached is not None and now - cached[0] < 300:
-        return cached[1]
-    dirs: list[str] = []
-    try:
-        from server.memory.app.code_plane_reads import user_file_dirs
+    if cached is None or now - cached[0] >= 300:
+        dirs: list[str] = []
+        failure = ""
+        try:
+            from server.memory.app.code_plane_reads import user_file_dirs
 
-        dirs = await user_file_dirs(org, user_id, namespaces, scope=scope)
-    except Exception as e:  # noqa: BLE001 — personalization is best-effort
-        logger.debug("code.search: recent-dirs lookup failed: %s", e)
-    if len(_RECENT_DIR_CACHE) > 2000:
-        _RECENT_DIR_CACHE.clear()
-    _RECENT_DIR_CACHE[key] = (now, dirs[:50])
-    return dirs[:50]
+            dirs = await user_file_dirs(org, user_id, namespaces, scope=scope)
+        except Exception as e:  # noqa: BLE001 — personalization is best-effort
+            logger.debug("code.search: recent-dirs lookup failed: %s", e)
+            failure = caller_text(e)
+        if len(_RECENT_DIR_CACHE) > 2000:
+            _RECENT_DIR_CACHE.clear()
+        cached = _RECENT_DIR_CACHE[key] = (now, dirs[:50], failure)
+    if cached[2]:
+        degradations.partial("code_index", "personalization_dropped", cached[2])
+    return cached[1]
 
 
+# key -> (read_at, dirs, failed read's text or "")
 _RECENT_DIR_CACHE: dict[
-    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[float, list[str]]
+    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[float, list[str], str]
 ] = {}

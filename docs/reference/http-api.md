@@ -326,8 +326,9 @@ error's kind only; the full text is in the server log.
   judges the entries its own reads recorded, so one the request recorded before it does
   not stop the cache. Some caches keep a fallback with its entries and name them on each
   answer served from it: `code.index_status` and `code.repos` keep such a status for
-  `LOOM_CODE_STATUS_TTL_S`, the constructor-coverage and `overrides` probes keep a
-  failed read for 30 seconds, the pending-extraction count for
+  `LOOM_CODE_STATUS_TTL_S`, the constructor-coverage and `overrides` probes, and
+  `code.index_status`' symbol-stats and unit-risk counts, keep a failed read for 30
+  seconds, the pending-extraction count for
   `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S`, namespace health for
   `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`, and each of `ops.incidents`' ClickHouse
   sources for 5 seconds.

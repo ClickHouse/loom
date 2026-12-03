@@ -371,6 +371,7 @@ class _WalkMemo:
             # A write in the walk's own millisecond retires it (`>` below).
             wrote, started = await _after_own_projections(org, ns)
         except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
+            degradations.partial("facts.traverse", "graph_marks_unread", e)
             log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
             return await _handle_facts_traverse_uncached(input)
         key = _traverse_key(input)
@@ -779,6 +780,7 @@ async def handle_facts_path(input: FactsPathInput) -> FactsPathOutput:
     try:
         await _after_own_projections(input.org, input.namespace)
     except Exception as e:  # noqa: BLE001 — a path never fails on the graph marks
+        degradations.partial("facts.path", "graph_marks_unread", e)
         log.warning("facts.path: graph marks unread (%s); walking now", e)
     ch = get_client()
     params: dict[str, Any] = {

@@ -175,6 +175,7 @@ async def _rerank_units(
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
+        degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
         return units, False
     # The service fails open by handing back the SAME candidate list (a provider error, or a reply
@@ -244,6 +245,7 @@ def _pick_client(*, issue: bool) -> Any:
     try:
         client = get_llm_client_without_fallback(model)
     except Exception as e:  # noqa: BLE001 — a model no client is built for keeps the ranking
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick model %r has no client (%s); ranking kept", model, e)
         return None
     return None if isinstance(client, FakeLLMClient) else client

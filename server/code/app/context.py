@@ -295,8 +295,8 @@ async def _build_map_text(
     model = ""
     try:
         model = get_embedder().model_name
-    except Exception:  # noqa: BLE001 — summaries read with no model
-        pass
+    except Exception as exc:  # noqa: BLE001 — summaries read with no model
+        degradations.partial("code_index", "map_summaries_dropped", exc)
     rows = await repo.top_summaries(org, ns, model, module_prefix=module_prefix, limit=60)
     callers, cards = await _call_graph_hubs(repo, org, ns, model, module_prefix)
     lines = ["# Repo map (include-graph and call-graph hubs; per-merge fresh)"]

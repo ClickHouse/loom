@@ -17,6 +17,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.app.stack_knowledge import StackKnowledge
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +103,7 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
                 )
                 fill.section_counts["profile"] = prof_out.section_count
     except Exception as e:  # noqa: BLE001 — a failed profile section must not fail the stack
+        degradations.partial("memory.stack", "profile_dropped", e)
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
@@ -266,6 +268,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                 )
             )
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
+        degradations.partial("memory.stack", "procedures_dropped", e)
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
 
 
@@ -355,6 +358,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
                     input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
                 )
             except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
+                degradations.partial("memory.stack", "knowledge_dropped", e)
                 log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
         return CheckedStack(fill, knowledge, plan.marked)
 

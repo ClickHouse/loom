@@ -21,6 +21,7 @@ from server.core.shielded import to_its_end
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX, MemorySearchInput
 from server.memory.app.search.query_plan import _enrichment_parser_gate_active
 from server.memory.domain.graph_quality import names_only
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -256,6 +257,7 @@ async def _resolve_entity_scope(
             except VectorInputTooLargeError:
                 raise
             except Exception as e:  # noqa: BLE001 — canonical entity lookup is optional; raw filter kept
+                degradations.partial("memory.search", "entity_aliases_dropped", e)
                 log.warning("entity canonical lookup failed (non-fatal): %s", e)
     elif _canonical_task is not None:
         # Parallel path: the lookup was launched before the embed and
@@ -265,5 +267,6 @@ async def _resolve_entity_scope(
         except VectorInputTooLargeError:
             raise
         except Exception as e:  # noqa: BLE001 — canonical entity lookup is optional; raw filter kept
+            degradations.partial("memory.search", "entity_aliases_dropped", e)
             log.warning("entity canonical lookup failed (non-fatal): %s", e)
     run.effective_entity_filter = effective_entity_filter

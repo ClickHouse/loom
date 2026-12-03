@@ -17,7 +17,7 @@ from fastapi import HTTPException
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, caller_text
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -38,6 +38,7 @@ from server.memory.domain import session_brief as sb
 from server.memory.domain import session_brief_render as sb_render
 from server.memory.domain.extraction_policy import with_policy
 from server.memory.store import session_briefs as repo
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
 from server.settings import settings
@@ -152,21 +153,22 @@ async def _revise_window(
     except Exception as e:  # a failed call costs this window only
         if operator_policy and isinstance(e, customer.ModelCallsDisabled):
             raise  # a switched-off org stops the save under a policy
+        degradations.partial("session.brief_save", "window_model_dropped", e)
         log.warning(
             "session.brief_save: model call failed (%s); window revised without the model",
             e,
         )
         return fallback(), 0, 0, 0, False
+    rejected: object = "unparseable reply"
     try:
         parsed = sb.parse_revision(result.text)
     except Exception as e:  # noqa: BLE001 — a rejected reply costs this window only
-        log.warning(
-            "session.brief_save: model reply rejected (%s); window revised without the model", e
-        )
-        parsed = None
+        rejected, parsed = caller_text(e), None
     if parsed is None:
+        degradations.partial("session.brief_save", "window_model_dropped", rejected)
         log.warning(
-            "session.brief_save: unparseable model output; window revised without the model"
+            "session.brief_save: model reply rejected (%s); window revised without the model",
+            rejected,
         )
         return (
             fallback(),

@@ -259,7 +259,7 @@ async def test_a_cold_read_that_fails_announces_nothing_until_a_read_lands(
 
     monkeypatch.setattr(store, "live_webhooks", slow_live)
     monkeypatch.setattr(settings, "memory_webhook_refresh_seconds", 30.0)
-    monkeypatch.setattr(app.degradations, "note", lambda p, e, r="": notes.append((p, e)))
+    monkeypatch.setattr(app.degradations, "partial", lambda p, e, r="": notes.append((p, e)))
     _unread_registry()
     ch = RecordingCH().install(monkeypatch)
     # Two writes at once: the second takes the first's failed read, not a second one.

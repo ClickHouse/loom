@@ -187,6 +187,7 @@ async def _read_names(
         try:
             idx.error_codes = await error_code_names(repo, org, ns)
         except Exception as e:  # noqa: BLE001 — the table is optional; its names stay unresolved
+            degradations.partial("code_index", "error_codes_unread", e)
             logger.info("verify_citations: ErrorCodes table unread: %s", e)
     sem = asyncio.Semaphore(NAME_CONCURRENCY)
 
@@ -649,6 +650,7 @@ async def _merge_sha_of(
         try:
             facts = await repo.pr_merge_facts(org, ns_i, pr_number=pr_number)
         except Exception as e:  # noqa: BLE001 — a ledger read failure is a miss
+            degradations.partial("code_index", "merge_ledger_unread", e)
             logger.info("verify_citations: pr_merge_facts failed for %s: %s", ns_i, e)
             facts = None
         sha = sha_text(facts.get("merge_sha")) if facts else ""

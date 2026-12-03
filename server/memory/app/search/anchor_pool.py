@@ -162,4 +162,5 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                 hit._row_identity = row_identity(row)
                 ctx.all_hits.append(_stamp_row_owner(hit, row.get("agent"), row.get("scope")))
     except Exception as e:  # noqa: BLE001 — the anchor pool is an optional recall stage
+        degradations.partial("memory.search", "anchor_pool_dropped", e)
         log.warning("anchor-pool stage failed (non-fatal): %s", e)

@@ -314,7 +314,8 @@ async def _onboarding_warnings(provider: str) -> list[str]:
 
     try:
         passes = await _worker_passes_from_ledger()
-    except Exception:  # noqa: BLE001 — settings still provide a conservative answer
+    except Exception as exc:  # noqa: BLE001 — settings still provide a conservative answer
+        degradations.partial("code_index", "worker_ledger_unread", exc)
         passes = {}
     warnings: list[str] = []
     if not settings.code_ingest_enabled and not (passes.get("code_ingest") or {}).get(

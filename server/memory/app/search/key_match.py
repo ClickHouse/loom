@@ -392,5 +392,6 @@ async def _run_key_match_pool(ctx: SearchContext) -> None:
         ctx.actual_work["key_match_added"] = added
         if component_only:
             ctx.actual_work["key_match_component_only"] = True
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the pool answers without the key matches
+        degradations.partial("memory.search", "key_match_dropped", e)
         log.warning("key-match stage failed (non-fatal): %s", e)

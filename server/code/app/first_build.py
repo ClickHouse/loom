@@ -45,6 +45,7 @@ from server.code.domain.index import first_build as fb
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
             )
             sub.outside = sub.outside or bool(later)
     except Exception as e:  # noqa: BLE001 — the mirror is the other witness
+        degradations.partial("code_index", "merge_ledger_unread", e)
         logger.info("first_build: ledger read failed (%s)", e)
         sub.outside = True  # not placed: only the mirror can make it known
         return

@@ -58,6 +58,7 @@ from server.llm.json_text import strip_code_fence
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.rerank_names import BUILTIN_OPENAI, is_rerank_choice
 from server.observability import degradations as _degradations
+from server.observability import provider_health
 from server.observability.genai import llm_stage
 from server.settings import BUILTIN_COHERE, is_builtin_cohere, settings
 
@@ -216,6 +217,7 @@ async def rerank(
         log.warning("rerank.call returned malformed payload; falling back")
         _degradations.note("rerank", "input_order_kept", "malformed payload")
         return candidates
+    provider_health.record_success("rerank")
 
     # The endpoint names a candidate by (namespace, key), and a key can name several (one per
     # session): each entry takes the key's next candidate in input order.
@@ -288,7 +290,9 @@ async def _rerank_with_builtin_cohere(
 
     results = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(results, list):
+        _degradations.note("rerank:cohere", "input_order_kept", "malformed payload")
         return candidates
+    provider_health.record_success("rerank:cohere")
 
     ordered: list[RerankCandidate] = []
     seen_idx: set[int] = set()
@@ -364,7 +368,7 @@ async def _rerank_with_builtin_openai(
         raise  # a refusal or an unread switch: never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed LLM rerank keeps the input order
         log.warning("builtin:openai rerank failed (%s); fallback", e)
-        _degradations.note("rerank:openai", "input_order_kept", e)
+        _degradations.partial("rerank:openai", "input_order_kept", e)  # the LLM client counts it
         return candidates
 
     try:
@@ -385,7 +389,7 @@ async def _rerank_with_builtin_openai(
                 indices.append(int(item))
     except (ValueError, _json.JSONDecodeError) as e:
         log.warning("builtin:openai rerank parse failed (%s); fallback", e)
-        _degradations.note("rerank:openai", "input_order_kept", f"parse: {e}")
+        _degradations.partial("rerank:openai", "input_order_kept", f"parse: {e}")
         return candidates
 
     # Apply the ranking — kept indices first (in LLM order), dropped
@@ -426,6 +430,7 @@ async def get_namespace_rerank_config(
             params={"org": org, "ns": namespace},
         )
     except Exception as e:  # noqa: BLE001 — a failed config read means no reranker
+        _degradations.partial("memory.search", "rerank_config_unread", e)
         log.warning("rerank config lookup failed: %s", e)
         return "", ""
     if not row:

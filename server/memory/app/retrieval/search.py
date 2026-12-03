@@ -42,6 +42,7 @@ from server.memory.domain.search_types import (
     hit_row_key,
     row_identity,
 )
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -94,6 +95,7 @@ async def _fold_reinforcement_into_rows(
             memory_keys=[str(r.get("memory_key") or "") for r in rows],
         )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
+        degradations.partial("memory.search", "reinforcement_unread", e)
         _reinforcement_read_failures += 1
         if _reinforcement_read_failures <= 3 or _reinforcement_read_failures % 100 == 0:
             log.warning(

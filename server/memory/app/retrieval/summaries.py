@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core.errors import caller_text
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
@@ -232,7 +233,8 @@ async def fetch_session_summaries(
 # not only @handles) without an LLM enrichment call or a
 # per-query round trip. Keyed by (org, sorted namespaces); values are lowercased
 # entity strings. Populated only while the read leg is enabled.
-_SUMMARY_ENTITY_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, frozenset[str]]] = {}
+# (org, namespaces) -> (read_at, entities, failed read's text or "")
+_SUMMARY_ENTITY_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, frozenset[str], str]] = {}
 
 
 async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> frozenset[str]:
@@ -248,7 +250,10 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
     now = time.monotonic()
     cached = _SUMMARY_ENTITY_CACHE.get(key)
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
+        if cached[2]:  # each search served from a failed read names it
+            degradations.partial("memory.search", "summary_entities_unread", cached[2])
         return cached[1]
+    failure = ""
     try:
         rows = await ch.query_all(
             """
@@ -263,9 +268,10 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
         )
         ents = frozenset(str(r.get("e") or "") for r in rows if r.get("e"))
     except Exception as e:  # noqa: BLE001 — a failed vocabulary read disables the summary gate
+        degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
-        ents = frozenset()
-    _SUMMARY_ENTITY_CACHE[key] = (now, ents)
+        ents, failure = frozenset(), caller_text(e)
+    _SUMMARY_ENTITY_CACHE[key] = (now, ents, failure)
     return ents
 
 

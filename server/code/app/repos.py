@@ -307,7 +307,8 @@ async def _listing_gate(
             **_known_grant_kw(roles, key, grants_read=grants_read),
         )
         return True
-    except Exception:  # noqa: BLE001 — PermissionError / IdentityIncomplete
+    except Exception as exc:  # noqa: BLE001 — PermissionError / IdentityIncomplete
+        degradations.partial("identity", "listing_gate_unchecked", exc)
         # A principal of the same org sees every
         # repository it may ask to join — open (one click) or
         # approval (a maintainer decides) — as a request-only entry:

@@ -634,6 +634,7 @@ async def _chunk_anchor_windows(
         try:
             neighbor_rows.extend(await _chunk_query(ch, neighbor_sql, neighbor_params))
         except Exception as e:  # noqa: BLE001 — neighbour chunks are optional context around the hits
+            degradations.partial("memory.search", "chunk_windows_dropped", e)
             log.warning("chunk leg: neighbour window read failed (served without): %s", e)
     return neighbor_rows
 

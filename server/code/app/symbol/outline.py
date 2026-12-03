@@ -118,7 +118,8 @@ async def _container_skeleton(
             repo.class_skeleton_chunk(org, ns, path, qn),
             repo.outline_for_path(org, ns, path),
         )
-    except Exception:  # noqa: BLE001 — additive: the joined body still ships
+    except Exception as exc:  # noqa: BLE001 — additive: the joined body still ships
+        degradations.partial("code_index", "class_outline_dropped", exc)
         logger.warning("code.symbol skeleton read failed for %s", qn)
         return await symbol_body(repo, org, ns, sym), [], ""
     body = str(skel["content"]) if skel else await symbol_body(repo, org, ns, sym)
