@@ -171,8 +171,8 @@ function linksResolved(file) {
 
 /** `p` as the file system names it where the two differ only in letter case,
  *  which the file system ignores; as written otherwise, so a path through a
- *  symbolic link stays apart, as Claude Code compares an import from a file
- *  above the checkout. */
+ *  symbolic link stays apart: Claude Code does not follow an import from a
+ *  file above the checkout through a linked home folder. */
 function caseFolded(p) {
   const disk = realPath(p);
   return disk.toLowerCase() === p.toLowerCase() ? disk : p;
@@ -216,8 +216,9 @@ function imports(file, target, spelling) {
  *  rule). The client knows that file only as `clientFile` spells it: in
  *  another letter case or through a symbolic link, it is one above the
  *  checkout. It follows an import line under another letter case the file
- *  system ignores, but not through a symbolic link outside the checkout, as a
- *  linked home folder is. Both checked on Claude Code 2.1.335 on macOS. */
+ *  system ignores, but not through a linked home folder; setup counts no
+ *  import through a symbolic link. Both checked on Claude Code 2.1.335 on
+ *  macOS. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const files = [join(root, "CLAUDE.local.md")];

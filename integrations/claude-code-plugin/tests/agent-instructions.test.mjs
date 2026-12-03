@@ -964,9 +964,46 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   ];
   fs.mkdirSync(root, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: root });
+  // What Claude Code 2.1.335 read on macOS under each spelling: its own CLAUDE.md only as created, and an
+  // import of AGENTS.md from a file above the checkout (through `~/` or by a whole path) under another letter
+  // case but not through the link.
+  const reads = (at) => ({ own: at === home, imported: at !== link });
+  // Setup puts the block in AGENTS.md where Claude Code reads it; elsewhere it adds the import line, which names
+  // the file that keeps AGENTS.md unread.
+  const expectSetup = (run, read, because, note, label) => {
+    if (read) {
+      assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);
+      assert.equal(fs.existsSync(claude), false, label);
+      return;
+    }
+    const added =
+      `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${because} holds text${note}; the block is in ${agents}\n`;
+    assert.equal(run.stdout, added, `${label}: ${run.stderr}`);
+    assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n", label);
+    fs.rmSync(claude);
+  };
+  const withEnv = (vars, fn) => {
+    const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+    const put = (values) => {
+      for (const [k, v] of Object.entries(values)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    };
+    put(vars);
+    try {
+      return fn();
+    } finally {
+      put(saved);
+    }
+  };
   for (const at of spellings) {
-    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR: Claude Code knows it as its
-    // own only as given, and under another spelling leaves AGENTS.md unread, so setup adds the import.
+    const { own, imported } = reads(at);
+    const note =
+      ` (Claude Code knows its own CLAUDE.md only as ${path.join(at, ".claude", "CLAUDE.md")}, ` +
+      "so it reads this one as a file above the checkout)";
+    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR.
     fs.mkdirSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(mine, "Mine.\n");
     for (const [env, homeFolder] of [
@@ -974,67 +1011,26 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       [{ CLAUDE_CONFIG_DIR: path.join(at, ".claude") }, scratch()],
     ]) {
       fs.writeFileSync(agents, RULES);
-      const wrote = setup(root, [], { LOOM_MODE: "code", ...env }, homeFolder);
-      if (at === home) {
-        assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${wrote.stderr}`);
-        assert.equal(fs.existsSync(claude), false);
-      } else {
-        const added =
-          `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
-          `while ${mine} holds text (Claude Code knows its own CLAUDE.md only as ` +
-          `${path.join(at, ".claude", "CLAUDE.md")}, so it reads this one as a file above the checkout); ` +
-          `the block is in ${agents}\n`;
-        assert.equal(wrote.stdout, added, `${at}: ${wrote.stderr}`);
-        assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
-        fs.rmSync(claude);
-        // Without the import, the session-start notice names the same cause.
-        const known = { HOME: homeFolder, USERPROFILE: homeFolder, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR };
-        const saved = Object.fromEntries(Object.keys(known).map((k) => [k, process.env[k]]));
-        const put = (vars) => {
-          for (const [k, v] of Object.entries(vars)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-        };
-        put(known);
-        try {
-          assert.equal(
-            setupNotice(root, { client: "claude-code", tmp: scratch() }),
-            `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this ` +
-              `machine, where ${mine} holds text (Claude Code knows its own CLAUDE.md only as ` +
-              `${path.join(at, ".claude", "CLAUDE.md")}, so it reads this one as a file above the checkout); ` +
-              "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
-            at,
-          );
-        } finally {
-          put(saved);
-        }
-      }
+      expectSetup(setup(root, [], { LOOM_MODE: "code", ...env }, homeFolder), own, mine, note, at);
+      if (own) continue;
+      // Without the import, the session-start notice names the same cause.
+      const known = { HOME: homeFolder, USERPROFILE: homeFolder, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR };
+      const notice = withEnv(known, () => setupNotice(root, { client: "claude-code", tmp: scratch() }));
+      const unread =
+        `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this ` +
+        `machine, where ${mine} holds text${note}; ` +
+        "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.";
+      assert.equal(notice, unread, at);
     }
-    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder: the client follows an import
-    // under another letter case, so AGENTS.md is read and setup adds no CLAUDE.md, but not one through a link,
-    // so there setup adds the import.
     fs.rmSync(path.dirname(mine), { recursive: true });
-    fs.writeFileSync(above, "@~/work/checkout/AGENTS.md\n");
-    fs.writeFileSync(agents, RULES);
-    const read = setup(root, [], { LOOM_MODE: "code" }, at);
-    if (at === link) {
-      const added =
-        `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
-        `while ${above} holds text; the block is in ${agents}\n`;
-      assert.equal(read.stdout, added, `${at}: ${read.stderr}`);
-      fs.rmSync(claude);
-    } else {
-      assert.equal(read.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${read.stderr}`);
-      assert.equal(fs.existsSync(claude), false);
-    }
-    // The same import by an absolute path, with HOME as created.
-    fs.writeFileSync(above, `@${path.join(at, "work", "checkout", "AGENTS.md")}\n`);
-    fs.writeFileSync(agents, RULES);
-    const whole = setup(root, [], { LOOM_MODE: "code" }, home);
-    if (at === link) {
-      assert.match(whole.stdout, /now holds the line `@AGENTS.md`/, `${at}: ${whole.stderr}`);
-      fs.rmSync(claude);
-    } else {
-      assert.equal(whole.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${whole.stderr}`);
-      assert.equal(fs.existsSync(claude), false);
+    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder, and by a whole path.
+    for (const [line, homeFolder] of [
+      ["@~/work/checkout/AGENTS.md", at],
+      [`@${path.join(at, "work", "checkout", "AGENTS.md")}`, home],
+    ]) {
+      fs.writeFileSync(above, `${line}\n`);
+      fs.writeFileSync(agents, RULES);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, homeFolder), imported, above, "", `${at} ${line}`);
     }
     fs.rmSync(above);
   }
@@ -1231,4 +1227,11 @@ test("the repository's own import picks the block's file by its spelling, on eve
   fs.writeFileSync(path.join(root, "AGENTS.md"), "# Rules\n");
   fs.writeFileSync(path.join(root, "CLAUDE.md"), "# Project\n\n@agents.md\n");
   assert.equal(instructionFile(root, "claude-code"), path.join(root, "CLAUDE.md"));
+  // An import through a symbolic link inside the repository, which Claude Code follows: the
+  // block goes in the file it names, on every machine of the repository.
+  fs.mkdirSync(path.join(root, ".claude"));
+  fs.writeFileSync(path.join(root, ".claude", "AGENTS.md"), "# Rules\n");
+  fs.symlinkSync(".claude", path.join(root, "config"), "junction");
+  fs.writeFileSync(path.join(root, "CLAUDE.md"), "# Project\n\n@config/AGENTS.md\n");
+  assert.equal(instructionFile(root, "claude-code"), path.join(root, ".claude", "AGENTS.md"));
 });
