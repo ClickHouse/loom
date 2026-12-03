@@ -103,7 +103,8 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(
     owner = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
     r = _blame(control_plane_url, owner, org, ns, base, to)
     error = str((r.json().get("window") or {}).get("error") or "")
-    if error.startswith(("no_git_mirror:", "no_git_history:")):
+    # the fixture found the entry: its namespace answering NO_ENTRY fails below, not skips
+    if error.startswith(("no_git_mirror:", "no_git_history:")) and error != NO_ENTRY:
         pytest.skip(f"the server reads no mirror of this checkout: {error}")
     assert [c["pr_number"] for c in r.json()["candidates"]] == [7] and nonce in r.text, r.text[:300]
 
