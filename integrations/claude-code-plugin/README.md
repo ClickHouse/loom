@@ -32,7 +32,7 @@ the profile answers with its default listing), and its `headersHelper`
 23 tools (save / revise / read / delete, the
 eight code tools, the ranged read and the pre-edit context, bisect candidates, PR check and blast
 radius, `loom_search`, `loom_op`), about 5k
-tokens per `tools/list` in the plugin's compact shapes, of which a session in an indexed checkout loads one schema up front (`loom_code_edit_context`) and any other session none; every other op runs through `loom_op {op, arguments}`. The
+tokens per `tools/list` in the plugin's compact shapes, of which a session loads none up front; every other op runs through `loom_op {op, arguments}`. The
 entry leaves out three tools whose op a hook runs for the session:
 `loom_context_pack` (SessionStart and the prompt hook load the pack),
 `loom_working_memory_set` (Stop and PreCompact write the note) and
