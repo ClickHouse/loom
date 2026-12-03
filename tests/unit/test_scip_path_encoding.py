@@ -31,23 +31,57 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _commit(repo: Path, msg: str) -> str:
-    _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg)
     return _git(repo, "rev-parse", "HEAD")
 
 
+def _put(repo: Path, path: bytes, blob: bytes) -> None:
+    """`path` holds `blob` in the index, with no file of that name on disk: macOS cannot
+    create a name that is not UTF-8 (EIO), and git reads the entry either way."""
+    done = subprocess.run(
+        [
+            "git",
+            "-C",
+            os.fsencode(repo),
+            b"update-index",
+            b"--add",
+            b"--cacheinfo",
+            b"100644," + blob + b"," + path,
+        ],
+        capture_output=True,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def _repo_at(tmp_path: Path, name: bytes) -> tuple[Path, str]:
-    """A repository whose one commit holds a file at `name` (raw bytes)."""
+    """A repository whose one commit holds a file at `name` (raw bytes), built in the
+    index: no name in these tests ever reaches the filesystem."""
     repo = tmp_path / "repo"
-    (repo / "src").mkdir(parents=True)
-    with open(os.fsencode(repo) + b"/" + name, "wb") as fh:
-        fh.write(b"export const a = 1;\n")
-    _git(tmp_path, "init", "-q", str(repo))
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input=b"export const a = 1;\n",
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
+    _put(repo, name, blob)
     return repo, _commit(repo, "init")
 
 
 def _move(repo: Path, old: bytes, new: bytes) -> None:
-    os.rename(os.fsencode(repo) + b"/" + old, os.fsencode(repo) + b"/" + new)
+    """The same blob moves to `new` in the index; the two commits differ by that path."""
+    blob = subprocess.run(
+        ["git", "-C", os.fsencode(repo), b"rev-parse", b"HEAD:" + old],
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
+    done = subprocess.run(
+        ["git", "-C", os.fsencode(repo), b"update-index", b"--force-remove", b"--", old],
+        capture_output=True,
+    )
+    assert done.returncode == 0, done.stderr
+    _put(repo, new, blob)
 
 
 def _split(path: Path) -> list[bytes]:

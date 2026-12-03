@@ -334,3 +334,71 @@ def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_
         str(index), {"src/ok.cpp"}, [], "h" * 40, "", source_root=str(root), full=True
     )
     assert whole["features"] == ["ctor_calls"]
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        out.append((n & 0x7F) | (0x80 if n >> 7 else 0))
+        n >>= 7
+        if not n:
+            return bytes(out)
+
+
+def _index_with_a_truncated_document(tmp_path: Path) -> Path:
+    """`ok.py` converts; `bad.py` names itself and then carries an occurrence that declares
+    more bytes than the document holds. The index's own framing is intact — the damage is
+    inside one document — so the window's path read meets it before either selection or the
+    per-document handler does."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///nonexistent-checkout"
+    _add_doc(index, "ok.py", [(_fn("f", "aa"), 0)], [])
+    bad = b"\x0a" + _varint(len("bad.py")) + b"bad.py" + b"\x22" + _varint(64) + b"\x0a\x01x"
+    out = tmp_path / "index.scip"
+    out.write_bytes(index.SerializeToString() + b"\x12" + _varint(len(bad)) + bad)
+    return out
+
+
+def test_a_malformed_document_outside_the_window_does_not_fail_the_run(tmp_path: Path) -> None:
+    """The window names only `ok.py`. Reading the documents' paths to select the window
+    meets `bad.py`'s truncation first, and a document the run was never going to convert
+    must not fail it: the path read reports what it read and the window converts."""
+    conv = _converter()
+    delta = conv.convert(
+        str(_index_with_a_truncated_document(tmp_path)), {"ok.py"}, [], "h" * 40, ""
+    )
+    assert [f["path"] for f in delta["files"]] == ["ok.py"]
+    assert delta["skipped_files"] == []
+
+
+def test_a_malformed_document_in_a_full_run_is_skipped_under_its_path(tmp_path: Path) -> None:
+    """With no window the document is converted, refused, and named under the path read
+    before the damage — the skip handler asks for that path, so it must not raise."""
+    conv = _converter()
+    delta = conv.convert(
+        str(_index_with_a_truncated_document(tmp_path)), None, [], "h" * 40, "", full=True
+    )
+    assert [f["path"] for f in delta["files"]] == ["ok.py"]
+    assert delta["skipped_files"] == ["bad.py"]
+    assert delta["stats"]["skipped_failed"] == 1
+
+
+def test_a_document_whose_own_name_cannot_be_read_fails_the_run(tmp_path: Path) -> None:
+    """`bad.py`'s path field is truncated, so nothing names the document and a window
+    cannot say whether it was selected. Converting without it could leave rows the run was
+    asked to refresh unmarked, and it cannot be listed as skipped: the run fails."""
+
+    def index_bytes() -> bytes:
+        pb = _pb()
+        index = pb.Index()
+        index.metadata.project_root = "file:///nonexistent-checkout"
+        _add_doc(index, "ok.py", [(_fn("f", "aa"), 0)], [])
+        nameless = b"\x0a" + _varint(64) + b"bad.py"
+        return index.SerializeToString() + b"\x12" + _varint(len(nameless)) + nameless
+
+    index = tmp_path / "index.scip"
+    index.write_bytes(index_bytes())
+    conv = _converter()
+    with pytest.raises(ValueError, match="path cannot be read"):
+        conv.convert(str(index), {"ok.py"}, [], "h" * 40, "")

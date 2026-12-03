@@ -919,15 +919,30 @@ def _top_level_records(data: bytes):
             pos = skip(pos, wire, field, 0)
 
 
+def _read_document_path(payload: bytes) -> tuple[bytes, ValueError | None]:
+    """A serialized Document's relative_path (field 1) as the raw bytes, with the failure
+    of a record the read could not finish (a document truncated inside itself), if any.
+
+    The path field is numbered before the occurrences in every writer, so the records
+    ahead of the damage still name the document, and a name is all this asks for: the
+    document's own parse reports the damage per document, where `skips` names it. A read
+    that raised here would fail a window over a document it never converts."""
+    path = b""
+    try:
+        for field, value in _top_level_records(payload):
+            if field == 1:
+                path = bytes(value)
+    except ValueError as e:
+        return path, e
+    return path, None
+
+
 def _document_path_bytes(payload: bytes) -> bytes:
     """A serialized Document's relative_path (field 1) as the raw bytes, read
     without parsing its occurrences. A singular field written more than once
-    takes its last value, as the protobuf parser takes it."""
-    path = b""
-    for field, value in _top_level_records(payload):
-        if field == 1:
-            path = bytes(value)
-    return path
+    takes its last value, as the protobuf parser takes it, and a truncated tail
+    keeps the name the records before it carried."""
+    return _read_document_path(payload)[0]
 
 
 def _document_path(payload) -> str:
@@ -990,11 +1005,20 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
     the documents with those relative paths; `ordered` yields them sorted by
     path (index order among equal paths), so the delta does not depend on
     the order a parallel indexer wrote its documents in. A document that does
-    not parse is skipped (`skips`); an index whose records cannot be read to the
-    end raises."""
+    not parse is skipped (`skips`), named under the path its own records carry
+    before the damage; an index whose records cannot be read to the end raises."""
     records = enumerate(payload for field, payload in _top_level_records(data) if field == 2)
     if paths is not None or ordered:
-        keyed = [(_document_path(payload), i, payload) for i, payload in records]
+        keyed: list[tuple[str, int, bytes]] = []
+        for i, payload in records:
+            raw, failure = _read_document_path(payload)
+            if failure is not None and not raw:
+                # nothing names this document, so a window cannot say whether it was
+                # selected: converting without it could leave the rows it was asked to
+                # refresh unmarked, and it cannot be listed as skipped. Fails, as a whole
+                # run fails for any document it cannot name (`_Skips.add`).
+                raise ValueError(f"document {i}'s path cannot be read: {failure}") from failure
+            keyed.append((raw.decode("utf-8", "replace"), i, payload))
         if paths is not None:
             keyed = [k for k in keyed if k[0] in paths]
         if ordered:

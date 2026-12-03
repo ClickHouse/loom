@@ -326,7 +326,9 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
     mirror cannot say (no entry, no mirror, a commit it lacks, a failed or short read),
     so a failed read keeps every mark. A mark is keyed by the `replace` decoding of its
     path, which no byte-exact lookup can match when the name is not UTF-8, so a path
-    `cat-file` does not find is asked of the tree, whose names decode to the same keys."""
+    `cat-file` does not find is asked of the tree, whose names decode to the same keys.
+    The tree answers its blobs only: a path holding a gitlink is not a source file, and a
+    mark kept there outlives every read that could answer it."""
     if not paths or not commit:
         return set()
     try:
