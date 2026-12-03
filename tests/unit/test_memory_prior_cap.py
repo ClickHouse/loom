@@ -30,22 +30,8 @@ def test_negative_or_zero_cap_never_wraps() -> None:
         assert not capped
 
 
-def test_conflicted_penalty_is_gated_off_by_default() -> None:
-    """The conflicted-demotion term only appears when conflicted_penalty>0;
-    default 0.0 keeps ranking byte-identical (no measured gain, so it is an
-    off-by-default operator lever)."""
+def test_search_query_does_not_expose_an_unconfigured_conflicted_penalty() -> None:
+    """Conflicted rows have no rank penalty until one is backed by a setting and evidence."""
     from server.memory.domain.search_types import SearchQuery
 
-    q = SearchQuery(
-        org="o",
-        namespace="n",
-        scope="private",
-        agent="-",
-        embedding_model="m",
-        query_vec=[0.1],
-        user_id="-",
-        query_text="x",
-        search_mode="semantic",
-        top_k=5,
-    )
-    assert q.conflicted_penalty == 0.0
+    assert "conflicted_penalty" not in SearchQuery.__dataclass_fields__

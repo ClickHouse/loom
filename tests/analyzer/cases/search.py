@@ -110,7 +110,6 @@ async def _rank_terms(ch: RecordingCH, c: dict[str, Any]) -> None:
             category="work" if c["category"] else "",
             category_soft=c["category"] == "soft",
             demote_tags=["stale"] if c["demote_tags"] else [],
-            conflicted_penalty=0.2 if c["penalties"] else 0.0,
             sensitivity_penalty=0.3 if c["penalties"] else 0.0,
             prior_cap=0.5 if c["penalties"] else 0.0,
             reinforcement_weight=0.2 if c["reinforcement"] else 0.0,

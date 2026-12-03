@@ -165,6 +165,30 @@ describe("Assistant: the mentor card", () => {
     expect(navigate).toHaveBeenLastCalledWith("runs", {});
   });
 
+  it("keeps the Review queue link for a conflicts hint with no MCP ops", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    vi.mocked(mentorBrief).mockResolvedValueOnce({
+      ...BRIEF,
+      hints: [
+        {
+          code: "conflicts_pending",
+          severity: "info",
+          text: "Review the unresolved conflicts in the dashboard.",
+          ops: [],
+          evidence: { conflicted_rows: 2 },
+          plane: "conflicts",
+        },
+      ],
+    });
+    render(<InsightsHarness />);
+    await userEvent.click(await screen.findByRole("button", { name: STARTER }));
+    const hint = await screen.findByTestId("mentor-hint");
+    expect(within(hint).getByRole("button", { name: "Open in Review queue" })).toBeInTheDocument();
+    await userEvent.click(within(hint).getByRole("button", { name: "Open in Review queue" }));
+    expect(navigate).toHaveBeenCalledWith("admin:review_queue", {});
+  });
+
   it("a hint from a server that names no plane, or one with no page, has no link", async () => {
     vi.mocked(mentorBrief).mockResolvedValueOnce({
       ...BRIEF,

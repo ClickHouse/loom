@@ -225,6 +225,7 @@ class Hint:
     text: str
     ops: tuple[str, ...]
     evidence: dict[str, Any] = field(default_factory=dict)
+    plane: str | None = None
 
 
 @dataclass(frozen=True)
@@ -390,7 +391,14 @@ class _Ctx:
         return int(self.facts.get(key, 0) or 0)
 
     def add(
-        self, code: str, severity: str, text: str, ops: tuple[str, ...], **evidence: Any
+        self,
+        code: str,
+        severity: str,
+        text: str,
+        ops: tuple[str, ...],
+        *,
+        plane: str | None = None,
+        **evidence: Any,
     ) -> None:
         note = _unlisted(ops)
         # The body is clipped, never the note: it says how to reach the op.
@@ -402,6 +410,7 @@ class _Ctx:
                 text=body + note,
                 ops=ops,
                 evidence=evidence,
+                plane=plane,
             )
         )
 
@@ -665,10 +674,11 @@ def _rules_shapes(c: _Ctx) -> None:
         c.add(
             "conflicts_pending",
             "info",
-            f"{conflicted} facts in this namespace disagree with another and nobody has looked: "
-            f"conflicts.list shows the pairs, conflicts.resolve settles one; "
-            "search penalises them until then.",
-            ("conflicts.list", "conflicts.resolve"),
+            f"{conflicted} facts in this namespace have unresolved conflicts: "
+            "both versions may appear in search results; review the pairs in the "
+            "dashboard's Review queue.",
+            (),
+            plane="conflicts",
             conflicted_rows=conflicted,
         )
 

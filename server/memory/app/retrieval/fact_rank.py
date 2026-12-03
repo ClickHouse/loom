@@ -43,7 +43,6 @@ class _FactRankTerms:
     tag_boost_expr: str
     category_boost_expr: str
     demote_expr: str
-    conflicted_demote_expr: str
     sensitivity_demote_expr: str
     reinforcement_boost_expr: str
     lexical_score_expr: str
@@ -185,22 +184,12 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
     # Hard-demote: rows whose tags intersect demote_tags sink below everything
     # (large negative term) but are NOT dropped — for known-noise markers.
     demote_expr = "0.0"
-    # Conflicted-status demotion: a status='conflicted' row still surfaces
-    # but sinks below clean matches by `conflicted_penalty` (0.0 = none; not
-    # the -1000 hard sink). Conflicted means "has a close peer", not wrong.
-    conflicted_demote_expr = "0.0"
-    if q.conflicted_penalty and q.conflicted_penalty > 0:
-        conflicted_demote_expr = (
-            "if(e.status = 'conflicted', -1.0 * {conflicted_penalty:Float32}, 0.0)"
-        )
-        params["conflicted_penalty"] = float(q.conflicted_penalty)
     if q.demote_tags:
         demote_expr = "if(hasAny(e.tags, {demote_tags:Array(String)}), -1000.0, 0.0)"
         params["demote_tags"] = list(q.demote_tags)
     # Sensitivity demotion: a labelled contact detail sinks a
     # little below unlabelled matches unless the question asked for it (the
-    # handler zeroes the penalty on contact intent). Same correctness tail as
-    # the conflicted demotion; survives bare ranking.
+    # handler zeroes the penalty on contact intent); survives bare ranking.
     sensitivity_demote_expr = "0.0"
     if q.sensitivity_penalty > 0:
         sensitivity_demote_expr = (
@@ -251,7 +240,6 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
         tag_boost_expr=tag_boost_expr,
         category_boost_expr=category_boost_expr,
         demote_expr=demote_expr,
-        conflicted_demote_expr=conflicted_demote_expr,
         sensitivity_demote_expr=sensitivity_demote_expr,
         reinforcement_boost_expr=reinforcement_boost_expr,
         lexical_score_expr=lexical_score_expr,
@@ -515,8 +503,7 @@ def _fact_mode_rank_score(
         # Pure cosine — ZERO discretionary/relevance-inflating boosts (no
         # entity/recency/chronological/temporal-anchor, no preference, and the
         # prior group + reinforcement are skipped below). Only the hard
-        # demote_tags sink and the conflicted-status demotion (both appended in
-        # the correctness block below) survive.
+        # demote_tags sink and sensitivity demotion survive the correctness block.
         rank_score_expr = "(1.0 - distance)"
     t.rank_score_expr = rank_score_expr
 
@@ -536,15 +523,14 @@ def _fact_rank_tail(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -
     # reinforcement is already individually capped (reinf_cap) so it stays
     # outside the group; demote is a deliberate hard sink, never a boost.
     if t.no_priors or q.search_mode == "graph":
-        # Correctness-only tail: the hard demote_tags sink and the
-        # conflicted-status demotion. NO prior group (confidence + soft
-        # tag/category + preference), NO reinforcement boost — those are the
+        # Correctness-only tail: the hard demote_tags sink. NO prior group
+        # (confidence + soft tag/category + preference), NO reinforcement boost — those are the
         # discretionary priors bare mode (and personalization="none") exist
         # to drop. confidence_weight is left unset because nothing references
         # it here.
         t.rank_score_expr = (
             f"({t.rank_score_expr}) "
-            f"+ ({t.demote_expr}) + ({t.conflicted_demote_expr}) + ({t.sensitivity_demote_expr}) "
+            f"+ ({t.demote_expr}) + ({t.sensitivity_demote_expr}) "
             f"+ ({t.trust_boost_expr})"
         )
     elif q.search_mode != "related":
@@ -564,7 +550,7 @@ def _fact_rank_tail(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -
         t.prior_group_select = prior_group
         t.rank_score_expr = (
             f"({t.rank_score_expr}) + ({prior_group}) "
-            f"+ ({t.demote_expr}) + ({t.conflicted_demote_expr}) + ({t.sensitivity_demote_expr}) "
+            f"+ ({t.demote_expr}) + ({t.sensitivity_demote_expr}) "
             f"+ ({t.reinforcement_boost_expr}) + ({t.trust_boost_expr})"
         )
         params["confidence_weight"] = float(q.confidence_weight)
