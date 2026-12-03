@@ -112,7 +112,7 @@ final's run reads it there.
    release does, and a scheduled run's failure notifies only the last editor of its schedule. The
    runs that gate a release build both images uncached and fail on a scan finding: a weekly or
    dispatched run, the release pull request (titled exactly `Release X.Y.Z`), its merge commit
-   (subject `Release X.Y.Z (#N)`), a pull request into a `release/X.Y` line and a push there
+   when merged with the subject `Release X.Y.Z (#N)`, a pull request into a `release/X.Y` line and a push there
    (`scripts/gates/docker_smoke_gate.sh`). On other pull requests and pushes the scan warns. A red
    scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
    or a lock file) on `main` first. The base image's own packages move only with a new base-image
@@ -354,12 +354,14 @@ Never move a published `X.Y.Z` tag: `published_images.sh` fails when a published
 from another commit than the run's, and a fix needs a new version.
 
 A tag run that fails before `docker-tag` (a scan, a build) publishes nothing, and its `vX.Y.Z` tag
-stays, since the repository's tag rules refuse moving or deleting one. Create `release/X.Y` from
-that tag when the line has none, release the fix as the next patch there, and add the tag to
-`UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start from it and no
-upgrade rehearsal installs it. Then merge `release/X.Y`'s head into `main` with a merge commit,
-not a squash: `main` gets the fix and the patch's tag is in its history, so the next release's
-notes start from it.
+stays, since the repository's tag rules refuse moving or deleting one; so does a final that
+`check-tag` refused for standing off its highest candidate's commit. Create `release/X.Y` from
+the commit that should ship when the line has none (the tag's commit after a failed scan or
+build, the highest candidate's for a misplaced final), release the fix as the next patch there,
+and add the tag to `UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start
+from it and no upgrade rehearsal installs it. Then merge `release/X.Y`'s head into `main` with a
+merge commit, not a squash: `main` gets the fix, the `UNRELEASED` entry and the version files
+naming the published patch, and a later merge of the line starts from this one.
 
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or

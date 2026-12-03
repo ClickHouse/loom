@@ -128,11 +128,6 @@ def _matches(pin: Pin, text: str) -> list[re.Match[str]]:
     return found
 
 
-def _match(pin: Pin, text: str) -> re.Match[str]:
-    """The one place `pin` names the version."""
-    return _matches(pin, text)[0]
-
-
 def _text(path: str, root: Path) -> str:
     try:
         return (root / path).read_text(encoding="utf-8")
@@ -327,7 +322,7 @@ def released_chart(tag: str, root: Path = ROOT) -> str:
     """The chart's own version at a release tag."""
     shown = _git(root, "show", f"{tag}:{CHART.path}")
     try:
-        version = _match(CHART, shown.stdout).group("v")
+        version = _matches(CHART, shown.stdout)[0].group("v")
         parse(version)
     except PinError as e:
         raise PinError(CHART.path, f"{e.reason} (at {tag})") from None

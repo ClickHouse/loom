@@ -138,7 +138,7 @@ def test_a_pin_found_everywhere_names_one_version_at_least_once(tmp_path: Path) 
         prepare.read(pin, tmp_path)
 
 
-def test_a_doc_pin_on_another_version_stops_the_bump_before_it_writes(tmp_path: Path) -> None:
+def test_a_doc_pin_on_another_version_is_refused_by_validate(tmp_path: Path) -> None:
     root = _copy(tmp_path)
     docs = root / prepare._FRAMEWORKS
     current = prepare.read(prepare.SERVER, root)
