@@ -57,12 +57,13 @@ class MCPSourceError(Exception):
 # shape, or a tool catalog that changes during the read, is `schema`; a size, count or
 # depth past its bound is `limit`; content this worker does not serve, such as a binary
 # part or a resources/read part naming another resource, or a capability or tool the
-# source does not offer, is `unsupported`; an error the upstream reports, a mapped
-# read's returned id that differs, or a reply that breaks Streamable HTTP or JSON-RPC
-# framing is `protocol`; a reply the HTTP layer cannot frame, such as an interrupted
-# one, is `unavailable`. The worker answers `schema`, `limit`, `unsupported` and
-# `protocol` all as `unsupported`. A profile refused at startup is one StartupError,
-# whatever its code.
+# source does not offer, is `unsupported`; a JSON-RPC error reply or an `isError` tool
+# result, a mapped read's returned id that differs, or a reply that breaks Streamable
+# HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as
+# an interrupted one, is `unavailable`. An upstream HTTP status maps in
+# `_check_response`. The worker answers `schema`, `limit`, `unsupported` and `protocol`
+# all as `unsupported`. A profile refused at startup is one StartupError, whatever its
+# code.
 def _error_code(error: BaseException) -> ErrorCode:
     if isinstance(error, (AddressResolutionError, MCPSourceError)):
         return error.code

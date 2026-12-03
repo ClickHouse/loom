@@ -313,6 +313,8 @@ The worker accepts a grant whose issue time is up to 2 seconds ahead of its own
 clock and refuses one at its expiry with no leeway, so keep the issuer and
 worker clocks synchronized.
 
+## Responses
+
 The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
 `409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503`
 for `unavailable`, and `504` for `timeout`. DNS resolver outages, connection

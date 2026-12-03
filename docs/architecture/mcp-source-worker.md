@@ -6,6 +6,33 @@ holds none of them and sends none of its own to the remote server. This page sta
 contract between the two. Running the worker is in its
 [README](../../source_worker/README.md).
 
+## Source entry points
+
+- `source_worker/loom_source_worker/http_service.py` (`create_app`) serves the two
+  routes on the private socket.
+- `source_worker/loom_source_worker/protocol.py` (`verify_read_grant`) checks a grant
+  against the pinned issuer and the worker's own identity.
+- `source_worker/loom_source_worker/read_service.py` (`ReadService.admitted_read`)
+  holds a read slot, checks the connection record and runs the read.
+- `source_worker/loom_source_worker/credential_store.py` (`VaultCredentialStore.get`)
+  reads a connection's record from the KV v2 backend.
+- `source_worker/loom_source_worker/mcp_client.py` (`MCPSourceClient`) reads one
+  resource over MCP within the profile's limits;
+  `source_worker/loom_source_worker/_mcp_transport.py` (`resolve_public_address`)
+  resolves the endpoint and refuses non-global addresses.
+
+## Invariants
+
+- A read needs a current grant from the pinned issuer whose worker, operation,
+  organization, connection, generation, profile digest and resource match the worker
+  and the connection record.
+- The connection record's generation equals the secret's current version, so rotating
+  or revoking the secret ends every grant made for the old one.
+- The worker checks the connection record before each upstream request and once after
+  a failed read, so a revocation during a read answers as that refusal.
+- Loom's own credentials never reach the remote server, and the worker keeps, indexes
+  and logs no document content.
+
 ## Trust boundary
 
 The worker contains no Loom server, database client or indexing code. It serves two
@@ -14,7 +41,7 @@ routes on a private Unix socket behind a TLS proxy that admits only the Loom ser
 digest and fetch time without the body. Neither route takes a query string or a body:
 the worker answers either with `400` and `invalid`, and the proxy refuses them first
 with its own non-JSON error page, whose statuses the
-[README](../../source_worker/README.md#resource-profile-and-credential-example) lists.
+[README](../../source_worker/README.md#responses) lists.
 
 Each request carries one grant: an Ed25519-signed token from a pinned issuer that lives
 at most 30 seconds. It names the worker, the operation, the requester, the
