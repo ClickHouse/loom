@@ -126,6 +126,29 @@ def test_a_bump_moves_every_version_and_nothing_else(tmp_path: Path) -> None:
         assert data["version"] == data["packages"][""]["version"] == target
 
 
+def test_a_pin_found_everywhere_names_one_version_at_least_once(tmp_path: Path) -> None:
+    pin = prepare.Pin("doc.md", r"pkg==(?P<v>\d+\.\d+\.\d+)", every=True)
+    (tmp_path / "doc.md").write_text("pkg==1.4.1\npkg==1.4.1\n")
+    assert prepare.read(pin, tmp_path) == "1.4.1"
+    (tmp_path / "doc.md").write_text("pkg==1.4.0\npkg==1.4.1\n")
+    with pytest.raises(prepare.PinError, match="names 1.4.0, 1.4.1, not one version"):
+        prepare.read(pin, tmp_path)
+    (tmp_path / "doc.md").write_text("no install line\n")
+    with pytest.raises(prepare.PinError, match="matches 0 times, not at least once"):
+        prepare.read(pin, tmp_path)
+
+
+def test_a_doc_pin_on_another_version_stops_the_bump_before_it_writes(tmp_path: Path) -> None:
+    root = _copy(tmp_path)
+    docs = root / prepare._FRAMEWORKS
+    current = prepare.read(prepare.SERVER, root)
+    docs.write_text(docs.read_text() + "\npip install clickhouse-loom==0.0.1\n")
+    with pytest.raises(
+        prepare.PinError, match=f"names 0.0.1, {re.escape(current)}, not one version"
+    ):
+        prepare.validate(current, root)
+
+
 def test_a_version_already_tagged_is_refused(tmp_path: Path) -> None:
     root = _copy(tmp_path)
     git_repo.git(root, "init", "-q")
@@ -730,7 +753,8 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
     error = prepare.check_tag("1.2.0", tmp_path)
     assert error and "v1.2.0 is not on v1.2.0-rc.1's commit" in error
     assert error.endswith(
-        "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch on the commit that should ship"
+        "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch on the commit that should ship;"
+        " when it published part, the next patch ships the rest"
     )
     assert "refs/tags" not in error  # a v* tag is never deleted
     git_repo.git(tmp_path, "tag", "v1.2.0-rc.2")  # the fix soaked as rc.2: its commit is HEAD

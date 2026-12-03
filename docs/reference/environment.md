@@ -64,8 +64,9 @@ default model, and sets `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`. The remain
 `ARG`s pin toolchain versions and checksums for the compiler-tier indexers
 (`GO_VERSION`, `NODE_VERSION`, `NPM_VERSION`, `SCIP_GO_VERSION`, `SCIP_CLANG_VERSION`,
 their `*_SHA256*` values and `LLVM_SIGNER_FPR`, the LLVM signing key's fingerprint);
-`NPM_VERSION` replaces the npm Node bundles. `scripts/install-code-toolchains.sh` pins the
-tools it installs with that npm (scip-typescript, scip-python and the package managers).
+`NPM_VERSION` replaces the npm that the Node tarball bundles.
+`scripts/install-code-toolchains.sh` pins the tools it installs with that npm
+(scip-typescript, scip-python and the package managers).
 
 ## Compose files
 

@@ -36,14 +36,14 @@ Two plugin pull requests that bump to the same number merge without a conflict, 
 Use `prep/release-X.Y.Z` for the preparation pull request unless the release owner specifies a
 branch name. Keep all three version components in the branch name. The pull request's base depends on the release:
 
-| Purpose                            | Branch or tag           | Starts from                                                                   | Pull request base                                     |
-| ---------------------------------- | ----------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                 | `main`                                                |
-| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                          | `release/X.Y`                                         |
-| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                          | `release/X.Y`                                         |
-| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                                         | Receives backport and patch preparation pull requests |
-| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix            | —                                                     |
-| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, or the highest candidate's soaked commit | —                                                     |
+| Purpose                            | Branch or tag           | Starts from                                                                                        | Pull request base                                     |
+| ---------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                                      | `main`                                                |
+| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                                               | `release/X.Y`                                         |
+| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                                               | `release/X.Y`                                         |
+| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                                                              | Receives backport and patch preparation pull requests |
+| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix                                 | —                                                     |
+| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, a scan fix after it, or the highest candidate's soaked commit | —                                                     |
 
 Reserve `release/` for maintained `release/X.Y` lines. Check the repository's branch rules before
 creating a preparation branch. A refused update requires resolution under those rules; renaming a
@@ -128,11 +128,16 @@ final's run reads it there.
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
 3. After the release pull request merges, wait for docker-smoke on its merge commit: that run builds
    and scans the commit the tag will name, as the tag run does, and a pushed `vX.Y.Z` tag is never
-   moved or deleted. Push the final tag only once it passed. For a requested candidate soak, push
+   moved or deleted. Push the final tag only once it passed. Only a gating run counts
+   (`scripts/gates/docker_smoke_gate.sh`: the release pull request, its merge commit, a push to
+   `release/X.Y`, a dispatch): another commit's push run passes with a scan finding. When the scan
+   fails, merge the fix to the target, dispatch `docker-smoke.yml` on it and tag that run's
+   `headSha` once it passed. For a requested candidate soak, push
    `vX.Y.Z-rc.1` first and publish the final on the highest candidate's commit after the soak.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event   # a push run, success
+   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>   # after a scan fix: tag its headSha
    git tag vX.Y.Z <merge commit>
    git push origin vX.Y.Z
    ```
@@ -154,8 +159,9 @@ commit, uncached, so an OS package may be newer than in the soaked image. A run 
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
 tag stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails the
-final's later runs. The chart's `appVersion` names `X.Y.Z` too,
-so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
+final's later runs, so what the final did not publish ships as the next patch. The chart's
+`appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
+`extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
@@ -447,7 +453,7 @@ A run that stopped in `clickhouse` published nothing.
   [a tag run that published nothing](#what-the-release-workflow-does).
 - **A downgrade during the soak**: a final carrying its candidate's release is checked too, so a
   patch to an older line published during the soak with a newer release stops it. Two ways out:
-  - the final published nothing and its tag stays: release that commit as the next patch, adding
+  - the final published nothing and its tag stays: release the next patch from that tag, adding
     the final's tag to `UNRELEASED` as above. Its tag push resolves `latest`; when that is older
     than the release the error names, dispatch the patch with that release:
     `gh workflow run release.yml --ref vX.Y.<Z+1> -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`;

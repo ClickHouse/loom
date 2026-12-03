@@ -129,7 +129,7 @@ def _matches(pin: Pin, text: str) -> list[re.Match[str]]:
 
 
 def _match(pin: Pin, text: str) -> re.Match[str]:
-    """The one place `pin` names the version, or its first for an `every` pin."""
+    """The one place `pin` names the version."""
     return _matches(pin, text)[0]
 
 
@@ -171,8 +171,8 @@ def check(tag_version: str | None = None, root: Path = ROOT) -> list[tuple[str, 
 
 def validate(version: str, root: Path = ROOT) -> None:
     """Refuse a final version the files cannot take, before any `gh` call or
-    write: every pin is found once, the chart's own version parses, and the version
-    is not below the current one."""
+    write: every pin is found as `Pin` says and names one version, the chart's own
+    version parses, and the version is not below the current one."""
     for pin in FOLLOWERS:
         read(pin, root)
     chart = read(CHART, root)
@@ -292,7 +292,6 @@ def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
         if not final_sha:
             return None
         if final_sha == _sha(root, "HEAD"):
-            # No deletion advice: the final's runs may read this tag as the one soaked.
             return (
                 f"v{tag_version} is on v{final}'s commit, which is released: run v{final} instead"
             )
@@ -320,7 +319,8 @@ def check_tag(tag_version: str, root: Path = ROOT) -> str | None:
 # A `v*` tag is never moved or deleted (the repository's tag rules refuse it).
 _NEXT_PATCH = (
     "When v{final}'s run published nothing, add v{final} to UNRELEASED in"
-    " scripts/release/prepare.py and release the next patch on the commit that should ship"
+    " scripts/release/prepare.py and release the next patch on the commit that should ship;"
+    " when it published part, the next patch ships the rest"
 )
 
 

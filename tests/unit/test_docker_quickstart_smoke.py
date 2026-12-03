@@ -329,6 +329,7 @@ def test_docker_smoke_reads_the_gate_for_its_cache_timeout_and_scans() -> None:
     builds = [s for s in steps if s.get("id") in ("server", "extractor")]
     assert [s["with"]["no-cache"] for s in builds] == ["${{ " + gated + " }}"] * 2
     scans = [s for s in steps if str(s.get("name", "")).startswith("Scan the ")]
+    # Only an explicit "false" relaxes a scan: a missing gate output keeps it strict.
     assert [s["continue-on-error"] for s in scans] == [
-        "${{ needs.clickhouse.outputs.release != 'true' }}"
+        "${{ needs.clickhouse.outputs.release == 'false' }}"
     ] * 2

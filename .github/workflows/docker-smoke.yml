@@ -224,7 +224,7 @@ jobs:
       - name: Scan the server image with the release's scan settings
         if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ needs.clickhouse.outputs.release != 'true' }}
+        continue-on-error: ${{ needs.clickhouse.outputs.release == 'false' }}
         env:
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:
@@ -235,7 +235,7 @@ jobs:
       - name: Scan the extractor image with the release's scan settings
         if: ${{ !cancelled() && steps.extractor.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ needs.clickhouse.outputs.release != 'true' }}
+        continue-on-error: ${{ needs.clickhouse.outputs.release == 'false' }}
         env:
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:
