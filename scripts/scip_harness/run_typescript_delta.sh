@@ -30,7 +30,8 @@
 #      relative to it instead of to the filesystem root. Both are removed on exit.)
 # The checkout needs node_modules (`pnpm install --frozen-lockfile --ignore-scripts` is
 # enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other `workspaces` root,
-# or `yarn-modern` (scripts/install-code-toolchains.sh) for a modern-Yarn one.
+# and `yarn-modern` (scripts/install-code-toolchains.sh) instead when its `yarn.lock` is a
+# modern lockfile.
 set -euo pipefail
 
 # shellcheck source=lib.sh

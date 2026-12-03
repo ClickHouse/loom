@@ -114,9 +114,18 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             text = re.sub(r"(?m)^  version: \d+$", "  version: 9", shipped, count=1)
             assert text != shipped, "the yarn-modern fixture lockfile is not skewed"
             lock.write_text(text)
+            # The repository's own Yarn binary must never run, in the install or the listing.
+            (source / ".yarnrc.yml").write_text("yarnPath: own-yarn.cjs\n")
+            (source / "own-yarn.cjs").write_text(
+                'require("fs").writeFileSync("lifecycle-ran", "");\n'
+            )
         assert not (source / "lifecycle-ran").exists(), f"{name} executed lifecycle scripts"
     run(source, "git", "init", "-q", "-b", "main")
-    tracked = [p.name for p in source.iterdir() if p.is_file() and not p.name.startswith(".")]
+    tracked = [
+        p.name
+        for p in source.iterdir()
+        if p.is_file() and (p.name == ".yarnrc.yml" or not p.name.startswith("."))
+    ]
     run(source, "git", "add", "--", *tracked)
     run(
         source,
@@ -328,7 +337,7 @@ async def verify(repo: CodeRepo, entries: list[dict[str, str]]) -> None:
         cfg = next(c for c in registry_repos() if c.namespace == ns)
         checkout = Path(cfg.scip_checkout_dir)
         assert await asyncio.to_thread(checkout.is_dir), f"{ns}: checkout is not persistent"
-        assert not (checkout / "lifecycle-ran").exists(), f"{ns}: lifecycle scripts ran"
+        assert not (checkout / "lifecycle-ran").exists(), f"{ns}: lifecycle scripts or yarnPath ran"
         row = await get_client().query_one(
             "SELECT count() AS n FROM loom.code_symbols FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
