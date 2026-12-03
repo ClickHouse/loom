@@ -117,7 +117,9 @@ for row in rows:
     hits = row["hits"]
     tally["full"] += not row["clarification"] and gold <= {h["tile"] for h in hits}
     tally["first"] += bool(hits) and hits[0]["tile"] in gold
-    tally["wrong_mark"] += sum(h["glossary_revision"] is not None and h["tile"] not in gold for h in hits)
+    tally["wrong_mark"] += sum(
+        h["glossary_revision"] is not None and h["tile"] not in gold for h in hits
+    )
 for arm, tally in counts.items():
     print(arm, dict(tally))
 ```

@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from bench._http import post_json
-from bench.bench_namespaces import erasure_bodies
+from bench.bench_namespaces import erasure_bodies, register_body
 from bench.knowledge_retrieval import require_real_embedder
 from bench.quality import run_metadata
 
@@ -302,7 +302,12 @@ def run(client: httpx.Client, repeats: int) -> Payload:
     checks: Payload = {}
     try:
         for collection in (scope, private):
-            admin("namespace.register", **collection, owner_email=org + "@example.test")
+            admin(
+                "namespace.register",
+                **register_body(
+                    org, collection["namespace"], description="Glossary retrieval comparison"
+                ),
+            )
             admin("grants.create", **collection, subject=subject, role="viewer")
         for uri, text in DOCS.items():
             write = authors.get(uri, admin)
