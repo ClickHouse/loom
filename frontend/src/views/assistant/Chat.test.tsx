@@ -576,10 +576,10 @@ describe("AssistantChat", () => {
     expect([...lastAnswer().querySelectorAll("a[href^='http']")].every((a) => sources.contains(a))).toBe(true);
     expect(within(sources).getByText(/no such page in this build/)).toBeInTheDocument();
     expect(within(sources).getAllByRole("link")).toHaveLength(1);
-    expect(within(sources).getByRole("link", { name: `${text.slice(6, -1)} (opens in a new tab)` })).toHaveAttribute(
-      "href",
-      "https://loom.clickhouse.com/docs/guides/tokens-and-grants#revoke-and-rotate",
-    );
+    const docsLink = within(sources).getByRole("link", { name: `${text.slice(6, -1)} (opens in a new tab)` });
+    expect(docsLink).toHaveAttribute("href", "https://loom.clickhouse.com/docs/guides/tokens-and-grants#revoke-and-rotate");
+    expect(docsLink).toHaveAttribute("target", "_blank");
+    expect(docsLink).toHaveAttribute("rel", "noreferrer");
   });
 
   it("names the op an answer may have invented in its label", async () => {

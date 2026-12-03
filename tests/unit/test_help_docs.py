@@ -398,17 +398,24 @@ def test_every_shipped_section_longer_than_one_read_is_read_to_its_end() -> None
 
 
 def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
-    # A help citation links its section on the docs site by this index's anchor. The index
-    # slugs a heading's Markdown and the site its rendered text; outside code spans the two
-    # differ only for a link or underscore emphasis.
-    mismatched = [
-        f"{path}: {first}"
-        for path, text in docs.pages(DOCS_DIR)
-        for section in docs_index.split_page(path, text)
-        if section.breadcrumb
-        and re.search(
-            r"\]\(|(?<!\w)_(?=\S).*?\S_(?!\w)",
-            re.sub(r"`[^`]*`", "", first := section.text.split("\n", 1)[0]),
-        )
-    ]
+    # A help citation links its section on the docs site by this index's anchor. The site
+    # ids a numbered `## N.` step from its Markdown (`procedureHeadingId` in
+    # docs/scripts/prepare-content.mjs, ported here) and any other heading from its
+    # rendered text, which outside code spans differs from the Markdown the index slugs
+    # only for a link or underscore emphasis.
+    mismatched = []
+    for path, text in docs.pages(DOCS_DIR):
+        for section in docs_index.split_page(path, text):
+            if not section.breadcrumb:
+                continue
+            first = section.text.split("\n", 1)[0]
+            step = re.fullmatch(r"## (\d+)\. (.+)", first)
+            if step:
+                site = re.sub(r"[^\w\s-]|_", "", f"{step[1]}-{step[2]}".lower()).strip()
+                wrong = section.anchor != re.sub(r"\s+", "-", site)
+            else:
+                outside_code = re.sub(r"`[^`]*`", "", first)
+                wrong = bool(re.search(r"\]\(|(?<!\w)_(?=\S).*?\S_(?!\w)", outside_code))
+            if wrong:
+                mismatched.append(f"{path}: {first}")
     assert mismatched == []

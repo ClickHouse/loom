@@ -198,7 +198,7 @@ export function Sources({
                     // ExternalLink's markup, not the component: the header search loads this
                     // file, and importing ExternalLink here moves it into the boot bundle.
                     <Tip content={detail} disabled={!detail}>
-                      <Link href={docs} target="_blank" rel="noreferrer" size="sm">
+                      <Link href={docs} target="_blank" rel="noreferrer" size="sm" className="inline">
                         {name} <span className="sr-only">(opens in a new tab)</span>
                         <Icon name="popout" size="xs" aria-hidden="true" className="inline-block align-middle ml-1" />
                       </Link>

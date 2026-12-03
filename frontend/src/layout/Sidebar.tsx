@@ -531,21 +531,21 @@ function NavBtn({
 }) {
   const hint = scopeHint(item);
   const hintId = useId();
-  const out = "href" in item;
+  const external = "href" in item;
   // Anchor (not button) so cmd/ctrl-click opens the view in a new tab,
   // middle-click works, and "Copy link" gives a usable URL.
   const anchor = (
     <a
-      href={out ? item.href : viewHref(item.id)}
-      target={out ? "_blank" : undefined}
-      rel={out ? "noreferrer" : undefined}
+      href={external ? item.href : viewHref(item.id)}
+      target={external ? "_blank" : undefined}
+      rel={external ? "noreferrer" : undefined}
       onClick={(e) => {
-        if (out || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        if (external || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
         e.preventDefault();
         onActivate?.();
       }}
       className={`${NAV_ITEM} ${collapsed ? "justify-center px-2!" : "justify-between"}`}
-      aria-label={collapsed ? `${collapsedName(item)}${out ? " (opens in a new tab)" : ""}` : undefined}
+      aria-label={collapsed ? `${collapsedName(item)}${external ? " (opens in a new tab)" : ""}` : undefined}
       aria-current={active ? "page" : undefined}
       aria-describedby={hint ? hintId : undefined}
     >
@@ -562,7 +562,7 @@ function NavBtn({
         {!collapsed && (
           <span className="truncate">
             {item.label}
-            {out && (
+            {external && (
               <>
                 {" "}
                 <span className="sr-only">(opens in a new tab)</span>
@@ -571,7 +571,7 @@ function NavBtn({
           </span>
         )}
       </span>
-      {out && !collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
+      {external && !collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
       {item.badge != null && item.badge > 0 && (
         <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} />
       )}

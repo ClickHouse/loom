@@ -191,8 +191,8 @@ knows it (a memory by its key, with its kind and version in the row's tooltip), 
 or document citation found in Loom opening where the dashboard shows it, a help citation
 found in the build's docs linking its section on the docs site, and any citation not found
 reading "not confirmed" with why, and a label for the answer's
-[support](../architecture/assistant.md#support), none
-on an answer that makes no claim, such as a greeting or an abstention. While it answers, its
+[support](../architecture/assistant.md#support), none on an answer that makes no claim,
+such as a greeting or an abstention. While it answers, its
 working line names the latest call it made ("Read the audit"), or "Answering…" before the
 first; a call that failed or was refused reads "Couldn't read …", muted. Under the finished
 answer the disclosure **What it read (n)** lists every call (see
