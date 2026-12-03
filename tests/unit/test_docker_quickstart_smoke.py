@@ -297,6 +297,15 @@ def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> 
             True,
         ),
         ({"EVENT": "push", "REF": "refs/heads/main", "TITLE": "Fix a thing (#2101)"}, False),
+        # Only the subject counts: a later line of the message is not the title.
+        (
+            {
+                "EVENT": "push",
+                "REF": "refs/heads/main",
+                "TITLE": "Fix a thing (#2101)\n\nRelease 1.5.0",
+            },
+            False,
+        ),
         (
             {"EVENT": "pull_request", "BASE": "main", "TITLE": "Release notes keep their order"},
             False,

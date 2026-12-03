@@ -135,14 +135,15 @@ final's run reads it there.
    that run builds and scans the commit the tag will name, as the tag run does, and a pushed
    `vX.Y.Z` tag is never moved or deleted. A gating run (`scripts/gates/docker_smoke_gate.sh`) is a
    push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
-   a dispatch; any other push run passes with a scan finding.
+   a dispatch; any other push run only warns on a scan finding.
    - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push
      the final tag once it passed.
-   - With another title, or after a scan fix merged to the target, name the target's commit
-     first, dispatch `docker-smoke.yml` on the target, and tag that commit once a dispatched run
-     on it passed: `gh workflow run` returns before the run exists, so a listing by branch can
-     show an older dispatch. When no dispatched run appears on that commit, the target moved: name
-     its new head and dispatch again. When that commit is past the release pull request, refresh
+   - With another title, or after a scan fix merged to the target, name the target's commit and
+     the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once a run
+     dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
+     listing without both filters can show an older dispatch. When no such run appears, the
+     target moved: name its new head and dispatch again. After a failed job other than the scan,
+     dispatch again. When that commit is past the release pull request, refresh
      the [release notes](#release-notes) there first.
    - For a requested candidate soak, push `vX.Y.Z-rc.1` on the merge commit instead, without
      waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
@@ -150,7 +151,8 @@ final's run reads it there.
    - After the soak, publish the final on the highest candidate's commit once a dispatch on that
      candidate's tag passed, listed by the tag's commit as the code block does: the final's images
      are built again, uncached, so a CVE fixed during the soak can fail its scan. After a failed
-     dispatch, tag its fix as the next candidate, and the soak restarts. When the highest
+     scan, tag its fix as the next candidate, and the soak restarts; after another failed job,
+     dispatch again. When the highest
      candidate's commit is past the release pull request, refresh the
      [release notes](#release-notes) there first.
 
@@ -160,8 +162,8 @@ final's run reads it there.
    git fetch origin <target> && sha=$(git rev-parse origin/<target>) && ref=<target>
    # After a soak: the highest candidate's tag.
    git fetch origin --tags && sha=$(git rev-parse 'vX.Y.Z-rc.N^{commit}') && ref=vX.Y.Z-rc.N
-   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref "$ref"
-   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --json status,conclusion,createdAt   # completed, success: tag $sha; none after a minute: the target moved
+   since=$(date -u +%Y-%m-%dT%H:%M:%SZ) && gh workflow run docker-smoke.yml -R ClickHouse/loom --ref "$ref"
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --created ">=$since" --json status,conclusion   # completed, success: tag $sha; none after a minute: the target moved
    git tag vX.Y.Z <commit>   # the merge commit, or $sha
    git push origin vX.Y.Z
    ```
@@ -184,9 +186,9 @@ candidate tag after its final is refused. One on the final's commit is told to r
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its tag
 stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
 dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's own run
-does not repeat that check and still finishes it; once that run can no longer be re-run (30 days
-after it, or after a "Re-run all jobs"), what the final did not publish ships as the next patch. The
-chart's `appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
+does not repeat that check; what such a re-run cannot publish ships as the next patch: a refused
+ClickHouse downgrade fails it again, and after 30 days or a "Re-run all jobs" the run can no longer
+be re-run. The chart's `appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
 `extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
