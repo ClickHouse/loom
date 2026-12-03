@@ -1,6 +1,6 @@
 """code.reindex moves the ingest watermark of a namespace a repository entry indexes, and
-of no other: no ingest walks a namespace without an entry, and no history read of one
-reads a mirror."""
+of no other: no ingest walks a namespace without an entry, so it answers as not
+configured (404), as code.refresh does."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 
 from server.code.api.models_ingest import CodeReindexInput
 from server.code.app import admin
-from server.core.errors import ValidationError
+from server.core.errors import NotFoundError
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -48,7 +48,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Repo:
 def test_a_namespace_no_entry_indexes_is_refused_and_nothing_is_written(
     store: _Repo, org: str, ns: str
 ) -> None:
-    with pytest.raises(ValidationError, match=f"namespace {org}/{ns} has no repository entry"):
+    with pytest.raises(NotFoundError, match=f"{org}/{ns} has no repository entry, so no ingest"):
         asyncio.run(
             admin.handle_code_reindex(CodeReindexInput(org=org, namespace=ns, git_head=HEAD))
         )

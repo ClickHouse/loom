@@ -18,6 +18,7 @@ from pydantic import ValidationError as PydanticValidationError
 from server.code.api.models_testing import CodeTestGateInput, CodeTestsForInput
 from server.code.app import at_commit
 from server.code.app.index import bootstrap, gitrepo, mirrors
+from server.code.app.index.mirrors import history_dir as _history_dir  # before `_serve` patches it
 from server.code.app.symbol.test_links import TEST_MAP_ROWS, Links
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
@@ -435,23 +436,38 @@ async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
 ) -> None:
     """o/code-a is the scalar entry (`LOOM_CODE_*`), on the mirror the fixture built. A
     namespace no entry indexes names no repository, in that entry's org or another, and
-    reads no mirror: not the scalar entry's either."""
+    reads no mirror: not the scalar entry's either. o/code-a itself reads its mirror
+    through the same `history_dir`."""
     from server.code.domain.index import repos
 
-    async def never(*a: Any, **kw: Any) -> Any:
-        raise AssertionError("a mirror read for a namespace no entry indexes")
+    reads: list[str] = []
+    commit_ids = gitrepo.commit_ids
+
+    async def history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        reads.append(cfg.namespace)
+        return await _history_dir(cfg, **kw)
+
+    async def ids(git_dir: str, *a: Any, **kw: Any) -> Any:
+        reads.append(git_dir)
+        return await commit_ids(git_dir, *a, **kw)
 
     scalar = repo_config(org="o", namespace="code-a", git_dir=mirror["git_dir"])
     monkeypatch.setattr(repos, "configured_repos", lambda: [scalar])
     monkeypatch.setattr(at_commit, "repo_for_namespace", repos.repo_for_namespace)
     monkeypatch.setattr(settings, "code_org", "o")
     monkeypatch.setattr(settings, "code_namespace", "code-a")
-    monkeypatch.setattr(mirrors, "history_dir", never)
-    monkeypatch.setattr(gitrepo, "commit_ids", never)
+    monkeypatch.setattr(mirrors, "history_dir", history_dir)
+    monkeypatch.setattr(gitrepo, "commit_ids", ids)
     with pytest.raises(ValidationError, match="the namespace names no repository"):
         await at_commit.resolve(
             _State(mirror["head"]), org, "n", mirror["old"], op="code.test_gate"
         )
+    assert reads == []
+    got = await at_commit.resolve(
+        _State(mirror["head"]), "o", "code-a", mirror["old"], op="code.test_gate"
+    )
+    assert (got.sha, got.git_dir) == (mirror["old"], mirror["git_dir"])
+    assert reads == ["code-a", mirror["git_dir"]]
 
 
 # ---- code.test_gate ----------------------------------------------------------------

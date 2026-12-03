@@ -271,7 +271,7 @@ async def _resolve_window(
     else:
         w.to_sha = await view.head()
         w.sources["to"] = "namespace_head"
-        if not w.to_sha and cfg is not None:  # nothing indexed yet: the mirror's branch
+        if not w.to_sha:  # nothing indexed yet: the mirror's branch
             try:
                 w.to_sha = await gitrepo.head_sha(git_dir, cfg.git_branch)
                 w.sources["to"] = "mirror_ref"
@@ -747,7 +747,6 @@ async def handle_code_blame_range(input: Any) -> Any:
         else None
     )
     git_dir, gap = await mirrors.history_dir(cfg, op="code.blame_range", head=head or "")
-    gh_repo = cfg.repo if cfg is not None else ""
     path = input.path.strip().lstrip("/")
     start, end, truncated = br.clamp_range(input.start_line, input.end_line)
     stage = str(getattr(input, "stage", "") or intro.STAGE_INTRODUCED)
@@ -813,9 +812,9 @@ async def handle_code_blame_range(input: Any) -> Any:
         ledger_rows,
         range_len=end - start + 1,
         branch_points=points,
-        repo=gh_repo,
-        git_remote=cfg.git_remote if cfg is not None else "",
-        forge=cfg.forge if cfg is not None else "",
+        repo=cfg.repo,  # past the window: only an entry's namespace has a mirror
+        git_remote=cfg.git_remote,
+        forge=cfg.forge,
         limit=max(input.limit, intro.STAGE_POOL) if introduced else input.limit,
     )
     await fill_merge_shas(git_dir, w.to_sha, candidates)

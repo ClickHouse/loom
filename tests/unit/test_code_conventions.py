@@ -825,6 +825,36 @@ async def test_a_supplied_diff_with_a_pr_number_takes_the_ledger_metadata_not_it
 
 
 @pytest.mark.asyncio
+async def test_a_namespace_no_entry_indexes_takes_no_branch_from_the_scalar_entry(
+    wired, monkeypatch
+) -> None:
+    """A namespace no entry indexes has no branch: the scalar entry's
+    (`LOOM_CODE_GIT_BRANCH`) is not its own, so a PR the ledger says merged into `main` is
+    not off its branch, and the note names why it reads no mirror."""
+    repo, git = wired
+    row = await repo.pr_facts(ORG, NS, 4242)
+
+    async def pr_facts(org, ns, pr_number):
+        return {**row, "target_branch": "main"}
+
+    monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: None)
+    monkeypatch.setattr(h.settings, "code_git_branch", "master")
+    monkeypatch.setattr(repo, "pr_facts", pr_facts)
+    files = ["src/Databases/x.cpp"]  # a bug fix with no test
+    out = await h.handle_code_conventions(
+        CodeConventionsInput(org=ORG, namespace=NS, pr_number=4242, files=files)
+    )
+    (rule,) = [r for r in out.rules if r["rule"] == "bugfix_has_test"]
+    assert rule["verdict"] == cv.VIOLATED and "merged into" not in str(out.notes)
+    out = await h.handle_code_conventions(
+        CodeConventionsInput(org=ORG, namespace=NS, pr_number=4242)
+    )
+    gap = "no_git_mirror: the namespace has no repository entry: diff-dependent rules are unknown"
+    assert gap in out.notes and "merged into" not in str(out.notes)
+    assert git.runs == []
+
+
+@pytest.mark.asyncio
 async def test_a_supplied_diff_checks_error_codes_at_the_namespaces_own_branch(
     monkeypatch,
 ) -> None:

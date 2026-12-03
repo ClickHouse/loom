@@ -14,7 +14,7 @@ from server.code.api.models_ingest import (
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
-from server.core.errors import ValidationError
+from server.core.errors import NotFoundError, ValidationError
 from server.core.paths import REPO_ROOT
 
 logger = logging.getLogger(__name__)
@@ -31,9 +31,9 @@ async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
     org, ns = resolve_code_identity(input.org, input.namespace)
     if not input.git_head or len(input.git_head) != 40:
         raise ValidationError("git_head must be a full 40-char commit sha")
-    if repo_for_namespace(org, ns) is None:
-        raise ValidationError(
-            f"namespace {org}/{ns} has no repository entry, so it has no watermark to move; "
+    if repo_for_namespace(org, ns) is None:  # as code.refresh: not configured is a 404
+        raise NotFoundError(
+            f"namespace {org}/{ns} has no repository entry, so no ingest walks it; "
             "code.repos lists the indexed namespaces"
         )
     repo = CodeRepo()

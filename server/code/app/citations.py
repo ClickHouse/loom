@@ -914,7 +914,7 @@ async def _git_legs(
                 base_heads=tuple(h for h in base_heads if h),
             )
             span_attrs(sp, results=at.get("calls", 0))
-    rev = head or (cfg.git_branch if cfg is not None else "") or settings.code_git_branch
+    rev = head or cfg.git_branch
     await _registration_leg(git_dir, rev, ns, cits, budget)
     if pr_number and img is None:
         with code_span("verify_citations.pr_diff") as sp:

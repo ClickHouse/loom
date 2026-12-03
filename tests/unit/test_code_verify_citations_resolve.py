@@ -454,9 +454,12 @@ def _run_git(
 
 
 @pytest.mark.parametrize(("org", "ns"), [("other-org", "code-a"), ("o", "n")])
-def test_a_namespace_no_entry_indexes_reads_no_mirror(monkeypatch, org: str, ns: str) -> None:
+def test_a_namespace_no_entry_indexes_reads_no_mirror(
+    monkeypatch, mirror_here, org: str, ns: str
+) -> None:
     """o/code-a is the scalar entry (`LOOM_CODE_*`). A namespace no entry indexes runs no
-    git leg, on that entry's mirror or any: the commit leg says why."""
+    git leg, on that entry's mirror or any: the commit leg says why. o/code-a itself
+    reads its mirror through the same `history_dir`."""
     from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.code.app import citations as h
     from tests.unit.code_fixtures import repo_config
@@ -470,7 +473,7 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(monkeypatch, org: str, ns:
         dirs.append(git_dir)
         raise h.gitrepo.GitError("not run here")
 
-    async def go() -> Any:
+    async def go(org: str, ns: str) -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=_repo()),
             patch.object(h, "index_as_of", new=_as_of),
@@ -488,13 +491,15 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(monkeypatch, org: str, ns:
                 )
             )
 
-    out = asyncio.run(go())
+    out = asyncio.run(go(org, ns))
     assert out.at_commit == {
         "requested": "b41b780f",
         "known": False,
         "error": "no_git_mirror: the namespace has no repository entry",
     }
     assert dirs == []
+    asyncio.run(go("o", "code-a"))
+    assert dirs and set(dirs) == {"/scalar/mirror.git"}
 
 
 def test_at_commit_leg_marks_changed_absent_and_short_files() -> None:

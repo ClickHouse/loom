@@ -611,7 +611,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
-    cfg = repo_for_namespace(org, ns) or _adhoc_repo(org, ns)
+    entry = repo_for_namespace(org, ns)
+    cfg = entry or _adhoc_repo(org, ns)
 
     # The same 30 s status `code.repos` serves, on
     # a copy — the fields below are this call's, not the cached row's.
@@ -639,7 +640,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
 
-        git_dir, gap = await history_dir(cfg)
+        git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
             git_dir,
             input.commit,

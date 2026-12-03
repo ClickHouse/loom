@@ -215,11 +215,18 @@ async def test_index_status_of_a_namespace_no_entry_indexes_names_no_repository(
     org: str, ns: str
 ) -> None:
     """The scalar entry's repository and branch (`LOOM_CODE_*`) belong to its own
-    namespace, not to one no entry indexes."""
+    namespace, not to one no entry indexes, and a commit check of one names why it reads
+    no mirror."""
     from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.mirrors import NO_REPO_ENTRY
 
     out = await index_status.handle_code_index_status(CodeIndexStatusInput(org=org, namespace=ns))
     assert (out.org, out.namespace, out.repo, out.branch) == (org, ns, "", "")
+    out = await index_status.handle_code_index_status(
+        CodeIndexStatusInput(org=org, namespace=ns, commit="b" * 40)
+    )
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == [f"commit not checked: {NO_REPO_ENTRY}"]
 
 
 @pytest.mark.asyncio

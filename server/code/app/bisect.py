@@ -318,14 +318,15 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
         logger.info("bisect: ledger merge commits unread (%s)", e)
         stored = {}
     cfg, _siblings = cb.repo_siblings(org, ns)
-    # no entry, or no mirror here yet: the ledger's shas alone (history_dir starts the clone)
-    git_dir = (await history_dir(cfg))[0]
-    branch = (cfg.git_branch if cfg is not None else "") or settings.code_git_branch
-    try:
-        ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
-    except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
-        logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
-        ref = ""
+    git_dir = ref = ""  # no entry: the ledger's shas alone
+    if cfg is not None:
+        # no mirror here yet: the ledger's shas alone (history_dir starts the clone)
+        git_dir = (await history_dir(cfg))[0]
+        branch = cfg.git_branch
+        try:
+            ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
+        except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
+            logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
     since = min((br.unix_of(c.merged_at) for c in ranked), default=0)
     got = await merge_shas.resolve(git_dir, ref, numbers, stored, since_unix=since)
     for c in ranked:
