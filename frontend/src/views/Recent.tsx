@@ -468,8 +468,10 @@ function MemoryList() {
 
   const rowById = (id: string) => flatList.find((e) => rowIdentity(identity.namespace, e) === id);
   // A ranked preview from another readable namespace acts in its own, under that namespace's role.
+  // A listed row's tuple is exact, a namespace-wide definition's `-/-/-` included; only a
+  // preview that resolved to no row (`namesWriter`'s placeholders) has no writer to act as.
   const actionIdentity = (e: MemoryListEntry) =>
-    namesWriter(e)
+    e.agent && e.agent !== "*" && e.agent !== "_shared" && e.user_id && e.session_id
       ? {
           ...identity,
           namespace: e.namespace || identity.namespace,

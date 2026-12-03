@@ -494,6 +494,33 @@ describe("Memories list chrome", () => {
     ]);
   });
 
+  it("pins a namespace-wide definition stored with the placeholder writer", async () => {
+    const detail = {
+      found: true,
+      value: "v",
+      version: 1,
+      version_text: "1",
+      pinned: false,
+      agent: "-",
+      user_id: "-",
+      session_id: "-",
+    } as MemoryDetail;
+    vi.mocked(getMemory).mockResolvedValue(detail);
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [entry("d/plain", { agent: "-", user_id: "-", session_id: "-" })],
+      total: 1,
+      today: 0,
+      truncated: false,
+    });
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: "Select d/plain" }));
+    await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(pinMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(pinMemory).mock.calls[0]![0]).toMatchObject({ agent: "-", user_id: "-", session_id: "-" });
+  });
+
   describe("two rows of one key", () => {
     const two = (over: Partial<MemoryListEntry> = {}) => [
       entry("d/plain", { user_id: "alice", session_id: "s1", ...over }),
