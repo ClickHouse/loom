@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
-from server.memory.domain.memory_kinds import cut_mark
+from server.memory.domain.cut_mark import cut_mark
 
 
 @dataclass(frozen=True)

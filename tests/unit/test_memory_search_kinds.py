@@ -452,7 +452,7 @@ def test_the_mark_a_row_served_short_ends_with_is_the_one_the_plugins_keep() -> 
     server's to them: `context.pack` writes a mark only with a call."""
 
     from server.memory.domain.context_layout import one_item
-    from server.memory.domain.memory_kinds import cut_mark
+    from server.memory.domain.cut_mark import cut_mark
 
     root = pathlib.Path(__file__).resolve().parents[2]
     call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")'
@@ -835,7 +835,7 @@ def test_a_shared_row_left_out_for_the_body_budget_is_marked_with_no_call(
     call reads the rest of it: served short, it ends with the mark alone."""
 
     import server.memory.store as repo
-    from server.memory.domain.memory_kinds import rest_call
+    from server.memory.domain.cut_mark import rest_call
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
@@ -890,6 +890,53 @@ def test_under_source_a_row_over_the_body_budget_is_served_short_as_under_unit(
         == 1
     )
     assert sum(p.endswith(" [cut here]") for p in paragraphs) == 1
+
+
+def test_a_record_left_out_for_the_body_budget_is_marked_with_no_call(search_state, monkeypatch):
+    """A record hit is a row of loom.memory_records, keyed by its parent fact. memory.get
+    reads loom.memory, so a call of that key would read the parent fact's row, not the
+    record: served short, a record ends with the mark alone, as a shared row does."""
+    import server.memory.store as repo
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    record = replace(
+        _svc("release/checklist", 0.60, text="checklist record " * 100),
+        source="record",
+        source_resource_id="r1",
+        memory_type="record",
+    )
+    search_state.hits_by_ns["ns"] = [record]
+    out = _search(top_k=1, bodies="unit", body_budget_tokens=200, render="reader")
+    (row,) = (r.model_dump() for r in out.results)
+    assert row["source"] == "record" and row["body_truncated"] is True and row["next"] == ""
+    assert out.reader_block.endswith(" [cut here]") and "memory.get" not in out.reader_block
+
+
+def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budget(monkeypatch):
+    """memory.search names itself for a governed definition over the body budget, with the
+    same arguments and a larger `body_budget_tokens`. search.query takes neither, so there
+    the definition, a shared row, ends with the mark alone."""
+    from server.memory.app.search.payload import _expand_unit_bodies
+    from server.memory.domain.cut_mark import rest_mark
+
+    term = _hit("glossary/ttl", 0.9, text="TTL: " + "the time a row lives. " * 400, ns="ns")
+    term.governed = True
+    term._row_identity = (SHARED_AGENT, "-", "-")
+    settled = MemorySearchInput(
+        org="o", namespace="ns", agent="*", query="q", bodies="unit", body_budget_tokens=200
+    )
+    asyncio.run(_expand_unit_bodies([term], settled))
+    assert term.body_truncated is True and term.next.startswith("memory.search ")
+    out = MemorySearchOutput(results=[term], embedding_model="fake")
+    out._settled_input = settled
+    _memory_leg(monkeypatch, out)
+    payload = _sections([], namespace_scope="this", bodies="unit")
+    (row,) = payload["memory"]["results"]
+    assert row["body_truncated"] is True and row["next"] == "" and rest_mark(row) == " [cut here]"
+    assert payload["memory"]["reader_block"].endswith(" [cut here]")
 
 
 # Rows whose call the text around it would break: context.pack cites a row with a source

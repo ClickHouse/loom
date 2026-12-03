@@ -349,8 +349,10 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
   `namespace` stays as an optional property. Hidden fields stay accepted by
   name. `loom_memory_get` lists `agent`, `user_id` and `session_id`, each with
-  its description, on every toolset and profile: a search hit's `next` names
-  them to read that exact row.
+  its description, on every toolset and profile. On the assistant toolset each
+  names the search hit's own field, as on its other reads; on every other
+  toolset each names the value in a hit's `next`, the call that reads that
+  exact row, since a lean result drops a hit's `session_id`.
 - **Annotations.** `readOnlyHint`, `destructiveHint` and `idempotentHint` are
   derived from the registry (role, idempotency, audit, destructive verbs in the
   name). `readOnlyHint` is true only for an idempotent viewer op that is
@@ -513,10 +515,12 @@ that serves it, and give it a `viewer` token in any case. On it:
   `insights.query` answers open analytical questions in SQL over the tables
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
-  read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for the
-  missing `agent` until the call names the writer, with its user and session, as a search
-  hit's `next` names them. The listing offers those arguments on every memory read, and `agent` on
-  `mentor.brief`. `memory.get` falls back to the row under any agent.
+  read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
+  missing `agent` until the call names the writer, a search hit's `agent`. The listing
+  offers `agent`, `user_id` and `session_id` on every memory read, each naming the search
+  hit's own field (an assistant result is not lean, so a hit carries its `agent` and
+  `session_id`), and `agent` on `mentor.brief`. `memory.get` falls back to the row under
+  any agent.
 - **Reads do not record usage.** `memory.search` runs with `auto_touch: false` and
   `memory.ask` with `reinforce: false`, whatever the call sends, so an investigation does
   not raise the recall counts that rank results; `memory.ask` also runs with

@@ -1,14 +1,9 @@
-"""A memory's kind, the `<name>` of its `kind:<name>` tag, and the cut mark that every row
-served short carries, whatever its kind.
+"""A memory's kind, the `<name>` of its `kind:<name>` tag.
 
 A writer files what a row is (`kind:false_positive`, `kind:maintainer_preference`,
 `kind:summary`) in a `kind:` tag: the key names the row and `memory_type` the plane that
 retrieves it, so two rows of one type differ by kind only there. A search reads the tags
 its legs selected with each hit (`_row_tags`); a hit no leg read tags for has no kind.
-
-A row served short (`body_truncated`: a summary served by its head, or a `bodies` `unit`
-or `source` body left out) ends a reader's text with `cut_mark` of the call in its `next`
-(`rest_mark`, `marked`).
 """
 
 from __future__ import annotations
@@ -31,44 +26,6 @@ def served_by_its_head(hit: Any) -> bool:
     return SUMMARY_TAG in tags and not is_whole_row(
         str(getattr(hit, "memory_type", "") or ""), tags
     )
-
-
-def cut_mark(call: str) -> str:
-    """What ends a row served short: the call that reads its whole record, or the cut alone
-    where no call reads it (a shared row)."""
-    return f" [cut here: {call} reads the whole record]" if call else " [cut here]"
-
-
-def served_short(hit: Any) -> bool:
-    """Whether `hit`, a hit model or its dumped dict, is served short (`body_truncated`)."""
-    if isinstance(hit, dict):
-        return bool(hit.get("body_truncated"))
-    return bool(getattr(hit, "body_truncated", False))
-
-
-def rest_call(hit: Any) -> str:
-    """The call that reads the rest of a row served short (the call in `next`), else "": a
-    shared row served short has none. For a hit model or its dumped dict."""
-    if not served_short(hit):
-        return ""
-    call = hit.get("next") if isinstance(hit, dict) else getattr(hit, "next", None)
-    return str(call or "")
-
-
-def rest_mark(hit: Any) -> str:
-    """What ends a row served short in a reader's text, `cut_mark` of its `rest_call`; ""
-    for any other row."""
-    return cut_mark(rest_call(hit)) if served_short(hit) else ""
-
-
-def marked(hit: Any, limit: int) -> Any:
-    """`hit` as a reader block reads it: a row served short ends with `rest_mark`, on a copy,
-    its excerpt cut so the two fit in `limit` characters, the cut the block makes to every
-    excerpt; any other row as it is."""
-    if not (mark := rest_mark(hit)):
-        return hit
-    excerpt = str(getattr(hit, "content_excerpt", "") or "")[: max(0, limit - len(mark))]
-    return hit.model_copy(update={"content_excerpt": excerpt + mark})
 
 
 def kind_tags(kinds: Iterable[str]) -> frozenset[str]:

@@ -114,13 +114,12 @@ them. A decision from the scoped repository names its namespace beside its type,
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
 changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
-similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit
-served by its head or a `bodies="unit"` value over the body budget, ends with
+similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
+by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
 `[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
 is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
-not `-` ([kinds](./memory/search-and-ask.md#kinds)); a shared row has none and ends with `[cut here]` alone, and
-for a governed definition over the budget it is the same
-`memory.search` with a larger `body_budget_tokens`.
+not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, and a record have
+none and end with `[cut here]` alone.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).
@@ -162,14 +161,14 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 `search.query` (viewer, read-only, idempotent) is served at `POST /v1/search.query` and through the SDKs' generic
 call. It is the same search with the identity explicit:
 
-| Difference                    | MCP `loom_search`                                     | `search.query` over HTTP / SDK                                                                                                                                                                                                |
-| ----------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                                                                                                |
-| Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only                                                                         |
-| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                                                                                                 |
-| Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                                                                                                      |
-| Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                            |
-| Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block keeps `memory.ask`'s evidence order ([kinds](./memory/search-and-ask.md#kinds)) |
+| Difference                    | MCP `loom_search`                                     | `search.query` over HTTP / SDK                                                                                                                                                                                            |
+| ----------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                                                                                            |
+| Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only                                                                     |
+| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                                                                                             |
+| Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                                                                                                  |
+| Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                        |
+| Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block reads it first, then rank order ([kinds](./memory/search-and-ask.md#kinds)) |
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in

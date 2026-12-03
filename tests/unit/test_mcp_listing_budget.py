@@ -639,8 +639,13 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     assert "namespace" in grep and "path_globs" in grep
 
 
+# Every toolset that lists `loom_memory_get` but the assistant, a union included; `tasks`
+# and `tracker` do not list it.
+_NEXT_TOOLSETS = ["core", "coding", "atomic", "all", "readonly", "coding+tracker"]
+
+
 @pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin"])
-@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
+@pytest.mark.parametrize("toolset", [*_NEXT_TOOLSETS, "assistant"])
 def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
     toolset: str, profile: str
 ):
@@ -654,7 +659,7 @@ def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
         assert "search hit" in props[arg].get("description", ""), (toolset, profile, arg)
 
 
-@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
+@pytest.mark.parametrize("toolset", _NEXT_TOOLSETS)
 def test_memory_get_takes_the_identity_from_next_alone(toolset: str):
     """A hit's own fields do not read its row: the lean result drops its `session_id`, and a
     shared hit's `agent` is `_shared`, which memory.get does not read. So each description
@@ -681,6 +686,39 @@ def test_memory_get_takes_the_identity_from_next_alone(toolset: str):
     for arg in ("agent", "user_id", "session_id"):
         text = props[arg]["description"]
         assert text.endswith(", as a search hit's `next` names it.") and text.count("`") == 2, text
+
+
+def test_the_assistant_reads_name_a_search_hit_s_own_fields():
+    """An assistant result is not lean, so a hit served whole, which has no `next`, still
+    carries its writer's `agent` and its `session_id`: each assistant read that lists them
+    names the hit's own field, `memory.provenance` and `memory.aggregate` included, which
+    refuse a missing `agent`."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="pr/7",
+        memory_type="semantic",
+        content_excerpt="PR 7 adds the release checklist.",
+        distance=0.2,
+        similarity=0.8,
+        session_id="s2",
+    )
+    hit._row_identity = ("pr-bot", "-", "s2")
+    served = hit.model_dump()
+    assert (served["next"], served["agent"], served["session_id"]) == ("", "pr-bot", "s2")
+    tools = {t["name"]: t for t in _listing("assistant", False)}
+    for name in (
+        "loom_memory_get",
+        "loom_memory_provenance",
+        "loom_memory_aggregate",
+        "loom_memory_history",
+    ):
+        props = tools[name]["inputSchema"]["properties"]
+        assert {arg: props[arg]["description"] for arg in ("agent", "user_id", "session_id")} == {
+            "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
+            "user_id": "The user the row belongs to: a search hit's `user_id`.",
+            "session_id": "The session the row belongs to: a search hit's `session_id`.",
+        }, name
 
 
 def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():

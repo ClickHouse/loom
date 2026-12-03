@@ -27,7 +27,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
-from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
 from server.memory.app.loom_search.answer_first import Lead, answer_first
@@ -36,7 +36,8 @@ from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
-from server.memory.domain.memory_kinds import kind_tags, marked, serve_kinds_first
+from server.memory.domain.cut_mark import marked
+from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -434,7 +435,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
-            memory = mem_result.model_dump()
+            memory = _memory_dump(mem_result)
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
             }
@@ -485,6 +486,16 @@ async def search_sections(
                 label_namespace=label,
             )
         return payload
+
+
+def _memory_dump(result: MemorySearchOutput) -> dict[str, Any]:
+    """`result` dumped, after emptying, on its models, the `next` of each governed
+    definition cut to the body budget: it names memory.search with the same arguments,
+    which this op does not take. A shared row, it then ends with the mark alone."""
+    for h in result.results:
+        if h.governed and h.body_truncated:
+            h.next = ""
+    return result.model_dump()
 
 
 def _served_models(

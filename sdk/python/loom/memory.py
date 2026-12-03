@@ -476,7 +476,9 @@ class MemorySearchHit:
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
-    # bodies="unit": the whole value did not fit; `next` fetches it.
+    # True on a row served short: a bodies "unit" or "source" value over the body budget
+    # or one no read returned, or a summary served by its head (`short_summaries`).
+    # `next` is the call that reads the rest, empty for a shared row or a record.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when

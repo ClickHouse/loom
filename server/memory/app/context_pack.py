@@ -53,9 +53,9 @@ from server.memory.domain.context_layout import (
     one_item,
     served_rows,
 )
+from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
-from server.memory.domain.memory_kinds import rest_call
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
 

@@ -312,7 +312,7 @@ class MemorySearchInput(BaseModel):
     #               memory.get fetches the rest on demand, and is itself a
     #               recorded exposure.
     #   "none"    — keys, types and scores only.
-    #   "unit"    — the STORED VALUE, whole, filled by rank until
+    #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
     #               carry `next` (a memory.get call) with body_truncated=true.
     #               For a consumer that must reuse an exact earlier value
@@ -322,8 +322,8 @@ class MemorySearchInput(BaseModel):
     #               as code.enclosing include_body.
     #   "source"  — as "unit", then every fact hit that links to a source
     #               evidence row (memory_belief_sources → memory_evidence)
-    #               is served that passage instead, once per passage, by
-    #               rank, within body_budget_tokens (the
+    #               is served that passage instead, once per passage, in the
+    #               order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
@@ -675,9 +675,10 @@ class _MemorySearchHit(BaseModel):
     # against, each with where the code is (`path`, `symbol`, `start_line`, `end_line`) and
     # what the text still calls it (`was_path`, `was_symbol`); empty for nearly every hit.
     code_moved: list[CodeLink] = Field(default_factory=list)
-    # bodies="unit": true when the whole value did not fit the budget and
-    # content_excerpt is still the clip; under `short_summaries`, true on a summary
-    # served by its head. `next` is the one call that fetches the rest.
+    # True on a row served short: under `bodies` "unit" or "source", a value over the body
+    # budget or one no read returned, content_excerpt still the clip; under
+    # `short_summaries`, a summary served by its head. `next` is the one call that reads
+    # the rest, empty for a shared row or a record, which no call reads.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
@@ -738,10 +739,10 @@ class MemorySearchOutput(BaseModel):
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
     # not the caller's checkout. '' when no hit names code.
     code_note: str = ""
-    # render="reader" only: the results as one prompt block ("[date] [key]
-    # (type) excerpt", ordered as memory.ask would read them) and the
-    # synthesizer's instructions, so an external reader scores what the ask
-    # reader scores on the same hits.
+    # render="reader" only: the results as memory.ask's prompt block would read them
+    # ("[date] [key] (type) excerpt", in its order), but that a row served short ends with
+    # a mark naming the call that reads the rest, where one does. The mark is
+    # `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next` is empty.
     reader_block: str = ""
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.

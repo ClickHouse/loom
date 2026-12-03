@@ -151,9 +151,10 @@ from the tags the search legs already read with each hit:
   (served lower, or left in place for a question about which came first) stay where the
   search put them. Under `bodies` `unit` and `source`, `memory.search` spends the body
   budget on the rows in the order they are served; `search.query` spends it in rank order.
-  It orders `results` only: a `reader_block` (`render="reader"`, and `loom_search`'s
-  memory section) reads its rows in `memory.ask`'s evidence order, rank order or by date
-  for a question about time. A `tags` filter serves only the named kinds instead.
+  It orders `results` only: a `reader_block` (`render="reader"`) reads its rows in
+  `memory.ask`'s evidence order, rank order or by date for a question about time, and
+  `loom_search`'s memory section reads the leading home fact first, then rank order (all
+  by date for a question about time). A `tags` filter serves only the named kinds instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters when
   it is longer, under `bodies` `full` and `excerpt`, with `body_truncated: true` and its
@@ -173,11 +174,14 @@ from the tags the search legs already read with each hit:
   turn it on; `memory.search` and `memory.ask` leave it off, so a reader that answers from
   whole bodies keeps them.
 - A row served short, a summary served by its head or a `bodies` `unit` or `source` value
-  over the body budget, ends with `[cut here: <its next> reads the whole record]` in its
-  paragraph of `reader_block` (`render="reader"`), its excerpt cut so the two fit the
-  block's 2,000 characters a row, and in its `loom_search` line. For a governed definition
-  over the budget, `next` is the same `memory.search` with a larger `body_budget_tokens`. A
-  shared row, which no call reads, ends with `[cut here]` alone.
+  over the body budget or whose body no read returned, ends with
+  `[cut here: <its next> reads the whole record]` in its paragraph of `reader_block`
+  (`render="reader"`), its excerpt cut so the two fit the block's 2,000 characters a row,
+  and in its `loom_search` line. For a governed definition over the budget, `next` is the
+  same `memory.search` with a larger `body_budget_tokens`; under `search.query`, which
+  takes neither, it is empty. Any other shared row, and a record (`source: "record"`, a
+  row of `loom.memory_records`, which `memory.get` does not read), has an empty `next`,
+  since no call reads it, and ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance
 

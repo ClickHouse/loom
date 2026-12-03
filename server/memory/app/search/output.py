@@ -41,7 +41,8 @@ from server.memory.app.search.tiers import (
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
-from server.memory.domain.memory_kinds import kind_tags, marked, of_kind, serve_kinds_first
+from server.memory.domain.cut_mark import marked
+from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.observability import degradations as _degradations
 from server.settings import settings
 

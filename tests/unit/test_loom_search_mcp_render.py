@@ -230,7 +230,7 @@ def _payload(kind: str) -> dict[str, Any]:
         return base
     if kind in ("summaries", "summaries_no_block"):
         from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
-        from server.memory.domain.memory_kinds import marked
+        from server.memory.domain.cut_mark import marked
 
         hits = _summary_hits()
         base["memory"] = {"results": [h.model_dump() for h in hits]}
