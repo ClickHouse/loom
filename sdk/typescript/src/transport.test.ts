@@ -316,7 +316,7 @@ describe("Transport", () => {
     expect(err.retryAfterS).toBe(30);
   });
 
-  it("gives an op that waits out publishers 120 s under the default timeout, and a set timeout wins", async () => {
+  it("gives an op that waits out publishers its own timeout while timeoutMs is unset, and a set timeout wins", async () => {
     // The timeout each attempt runs under, from the transport's debug request line.
     const timeoutOf = async (op: string, timeoutMs?: number, callMs?: number): Promise<number> => {
       const lines: string[] = [];
@@ -325,8 +325,12 @@ describe("Transport", () => {
       await t.post(op, {}, { timeoutMs: callMs });
       return Number(/ waits \d+ of (\d+) ms /.exec(lines.join("\n"))?.[1]);
     };
-    for (const op of ["memory.redact", "erasure.request", "collection.delete"]) {
-      expect(await timeoutOf(op)).toBe(120_000);
+    for (const [op, ms] of [
+      ["memory.redact", 120_000],
+      ["erasure.request", 600_000],
+      ["collection.delete", 600_000],
+    ] as const) {
+      expect(await timeoutOf(op)).toBe(ms);
       expect(await timeoutOf(op, undefined, 5_000)).toBe(5_000);
       expect(await timeoutOf(op, 60_000)).toBe(60_000);
     }

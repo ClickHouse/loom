@@ -112,9 +112,12 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 ### Options
 
 `LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs` (each attempt's wait,
-60 s by default; left unset, `memory.redact`, `erasure.request` and
-`collection.delete` get 120 s, since they first wait out the publishers of what
-they remove), `retry`,
+60 s by default; while it is unset, `memory.redact` gets 120 s and
+`erasure.request` and `collection.delete` 600 s, since under the Postgres
+storage authority they first wait out the publishers of what they remove: 110 s
+with the server's default settings, longer on a server that raises
+`LOOM_PG_DELIVERY_LEASE_SECONDS` or `LOOM_CH_TIMEOUT_WRITE_S`, where callers set
+`timeoutMs`), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
