@@ -167,8 +167,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PG_STANDBY=0` (no synchronous standby) needs `LOOM_PG_STANDBY=0` in pytest's
   environment too, so the standby health test skips. A server given a longer
   `LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS` or
-  `LOOM_CH_TIMEOUT_WRITE_S` needs it in pytest's environment too: the fixtures that
-  redact derive their timeout from them (`tests/integration/_publisher_wait.py`).
+  `LOOM_CH_TIMEOUT_WRITE_S` needs it in pytest's environment too: the raw-HTTP `call`
+  fixtures that redact derive their timeout from them (`tests/integration/_publisher_wait.py`);
+  the tests that redact through an SDK use that SDK's own redaction timeout.
   Against a ClickHouse-authority server all but the tests that use the API alone skip.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
