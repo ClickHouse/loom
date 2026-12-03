@@ -258,6 +258,36 @@ async def test_a_label_is_among_the_principals_its_users_erasure_and_retraction_
     assert posted in mine
 
 
+async def test_a_label_a_trusted_caller_posts_for_a_person_is_the_persons_to_erase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A trusted caller acting for a person (`X-Loom-On-Behalf-Of`) runs as the person's
+    subject under the bearer's service account kind (`effective_auth` replaces only the
+    subject), so its label is stamped `process:<the person's spelling>`: the person's user
+    erasure matches it, and the trusted caller acting for the person retracts it."""
+    from server.auth import aliases, gateway
+    from server.erasure.app import saga_steps
+    from server.erasure.store.predicates import label_actors
+    from server.memory.app.provenance import label_actor
+    from server.settings import settings
+    from server.tasks.app import run as h
+    from tests.unit.principals import acting_as, principal
+
+    async def directory(org, subject, ch, *, verified=True):
+        return []
+
+    monkeypatch.setattr(aliases, "_rows", directory)
+    monkeypatch.setattr(settings, "trusted_callers", "sa:aggregator")
+    bearer = principal("writer", subject="sa:aggregator", org="o", namespaces=("n",))
+    assert bearer.is_service_account
+    with acting_as(gateway.effective_auth(bearer, "alice@example.com")):
+        posted = label_actor()
+        mine = await h._caller_actors("o")
+    assert posted == "process:alice@example.com"
+    assert posted in label_actors(await saga_steps.folded_spellings("o", "alice@example.com"))
+    assert posted in mine
+
+
 @pytest.mark.parametrize("labelled", [False, True])
 async def test_an_admin_finds_a_run_with_no_row_missing_only_without_labels(
     env, monkeypatch, labelled

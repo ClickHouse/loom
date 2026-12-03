@@ -141,11 +141,16 @@ last write, so the decay a boost fades by does not restart.
   equal under Unicode case folding (`straße@x.de` and `strasse@x.de`) are one principal,
   and their labels are retracted and erased together. The principal keeps the token's
   kind: a person's own token reaches the labels it posted (`human:<spelling>`), and a
-  trusted caller acting for the person (`X-Loom-On-Behalf-Of`) the ones posted through it
-  (`process:<spelling>`). A user erasure reaches both, and the labels an end user posted
-  (`human:user:<id>`). When the server cannot read those spellings, the call answers
-  `503 BACKEND_UNAVAILABLE` with "the caller's spellings could not be read; retry",
-  writes nothing, and is safe to resend.
+  service-account token under the person's spelling, such as a trusted caller acting for
+  them (`X-Loom-On-Behalf-Of`) or a `loom mint-token --subject <spelling>` token, reaches
+  every `process:<spelling>` label of that person, whichever such token posted it. A
+  person's own token does not reach the labels a trusted caller posted for them: it finds
+  none, and the call answers with zero counts, as for a run already retracted. The trusted
+  caller acting for them, or a namespace admin through `run_id`, cancels those; the window
+  form keeps to the caller's own labels, an admin's too. A user erasure reaches every
+  kind, and the labels an end user posted (`human:user:<id>`). When the server cannot read
+  those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the caller's spellings
+  could not be read; retry", writes nothing, and is safe to resend.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.

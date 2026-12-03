@@ -381,15 +381,16 @@ upgrade does not make older writers participate in those fences
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 72). As in step 10, a
     user erasure requested again also erases what the user wrote since. This counts the
     labels one user's principal is still on, for each spelling the erasure covers, where
-    `<person>`, `<end user>` and `<trusted caller>` are `human:<spelling>`,
-    `human:user:<spelling>` and `process:<spelling>` (a trusted caller acting for the user
-    through `X-Loom-On-Behalf-Of`), case-folded as a label stamps them
+    `<person>`, `<end user>` and `<service account>` are `human:<spelling>`,
+    `human:user:<spelling>` and `process:<spelling>` (a service-account token under the
+    user's spelling, such as a trusted caller acting for the user or a
+    `loom mint-token --subject <spelling>` token), case-folded as a label stamps them
     (`python3 -c 'print("human:<spelling>".casefold())'`). ClickHouse's `lowerUTF8` is not
     case folding: it keeps `ß`, and lowers a capital sigma at a word's end to `ς`.
 
     ```sql
     SELECT count() FROM loom.memory_usage_events
-    WHERE org = '<org>' AND actor IN ('<person>', '<end user>', '<trusted caller>')
+    WHERE org = '<org>' AND actor IN ('<person>', '<end user>', '<service account>')
     ```
 
 While a migration applies, the old build keeps serving: every migration is additive.
