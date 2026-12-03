@@ -3399,7 +3399,6 @@ export interface HelpGetInput {
 export interface HelpOutlineEntry {
   section: string;
   anchor: string;
-  heading?: string;
 }
 
 export interface HelpGetOutput {

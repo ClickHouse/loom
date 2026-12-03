@@ -195,9 +195,12 @@ export function Sources({
                 <li key={c.text} id={n && idPrefix ? `${idPrefix}-${n}` : undefined} className="source-row break-words">
                   {n !== undefined && <span className="text-text-muted">{`${n}. `}</span>}
                   {docs ? (
+                    // ExternalLink's markup, not the component: the header search loads this
+                    // file, and importing ExternalLink here moves it into the boot bundle.
                     <Tip content={detail} disabled={!detail}>
                       <Link href={docs} target="_blank" rel="noreferrer" size="sm">
                         {name} <span className="sr-only">(opens in a new tab)</span>
+                        <Icon name="popout" size="xs" aria-hidden="true" className="inline-block align-middle ml-1" />
                       </Link>
                     </Tip>
                   ) : open ? (

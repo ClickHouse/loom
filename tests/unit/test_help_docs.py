@@ -5,6 +5,7 @@ may read the agent guide."""
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def test_site_frontmatter_stays_out_of_the_title_outline_and_search(metadata: st
 def test_a_leading_rule_is_kept_when_it_does_not_open_yaml_metadata() -> None:
     text = "---\n\n# Sharing\n\nRead this first.\n\n---\n\n## Collections"
     sections = docs_index.split_page("features/sharing.md", text)
-    assert [s.heading for s in sections] == ["", "Sharing", "Collections"]
+    assert [s.section for s in sections] == ["", "Sharing", "Sharing > Collections"]
     assert sections[0].text == "---"
 
 
@@ -396,14 +397,18 @@ def test_every_shipped_section_longer_than_one_read_is_read_to_its_end() -> None
     docs.reset()
 
 
-def test_a_page_read_names_each_heading_as_the_page_writes_it(shipped_docs) -> None:
-    (shipped_docs / "features" / "links.md").write_text(
-        "# Links\n\nIntro.\n\n## See [the roles](roles.md)\n\nText.\n\nSetext\n------\n\nMore.\n"
-    )
-    docs.reset()
-    page = asyncio.run(docs.handle_help_get(HelpGetInput(path="features/links.md")))
-    assert [(e.heading, e.anchor) for e in page.sections] == [
-        ("Links", "links"),
-        ("See [the roles](roles.md)", "see-the-rolesrolesmd"),
-        ("Setext", "setext"),
+def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
+    # A help citation links its section on the docs site by this index's anchor. The index
+    # slugs a heading's Markdown and the site its rendered text; outside code spans the two
+    # differ only for a link or underscore emphasis.
+    mismatched = [
+        f"{path}: {first}"
+        for path, text in docs.pages(DOCS_DIR)
+        for section in docs_index.split_page(path, text)
+        if section.breadcrumb
+        and re.search(
+            r"\]\(|(?<!\w)_(?=\S).*?\S_(?!\w)",
+            re.sub(r"`[^`]*`", "", first := section.text.split("\n", 1)[0]),
+        )
     ]
+    assert mismatched == []

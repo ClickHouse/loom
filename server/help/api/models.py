@@ -67,9 +67,6 @@ class HelpOutlineEntry(BaseModel):
     section: str
     # Its heading's anchor on the rendered page.
     anchor: str
-    # Its heading as the page writes it, markup included: what a renderer matches to give
-    # the heading its anchor.
-    heading: str = ""
 
 
 class HelpGetOutput(BaseModel):

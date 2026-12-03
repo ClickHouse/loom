@@ -189,8 +189,9 @@ numbers it, then its **Sources**, one row per citation as the server checked it,
 same number, which in the text links to its row once the check ends, named as the reader
 knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
 or document citation found in Loom opening where the dashboard shows it, a help citation
-found in the build's docs linking its section on the docs site, and any citation not found reading "not confirmed"
-with why, and a label for the answer's [support](../architecture/assistant.md#support), none
+found in the build's docs linking its section on the docs site, and any citation not found
+reading "not confirmed" with why, and a label for the answer's
+[support](../architecture/assistant.md#support), none
 on an answer that makes no claim, such as a greeting or an abstention. While it answers, its
 working line names the latest call it made ("Read the audit"), or "Answering…" before the
 first; a call that failed or was refused reads "Couldn't read …", muted. Under the finished

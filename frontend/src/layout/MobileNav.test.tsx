@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MyNamespaceEntry } from "../api";
+import { DOCS_URL } from "../lib/docsLinks";
 import { useStore, viewHref, type View } from "../lib/state";
 import { useNewDialogs } from "../lib/newDialogs";
 import { MAIN, ADMIN_BASE, ADMIN_OPERATOR_ONLY } from "./Sidebar";
@@ -99,6 +100,9 @@ describe("MobileNav", () => {
       expect(link).toHaveAttribute("href", viewHref(m.id));
     }
     expect(within(sheet).getByRole("link", { name: "Settings" })).toHaveAttribute("href", viewHref("setup"));
+    const docs = within(sheet).getByRole("link", { name: "Documentation (opens in a new tab)" });
+    expect(docs).toHaveAttribute("href", DOCS_URL);
+    expect(docs).toHaveAttribute("target", "_blank");
   });
 
   it("navigates and closes when a sheet link is tapped", async () => {

@@ -14,9 +14,7 @@ import { CodeBlock } from "./CodeBlock";
  * keeping the page's heading outline its own.
  */
 export function AnswerText({ text, cite }: { text: string; cite?: CitationRenderer }) {
-  return (
-    <div className="space-y-2 text-sm text-text break-words">{renderBlocks(text, (line) => inline(line, cite))}</div>
-  );
+  return <div className="space-y-2 text-sm text-text break-words">{renderBlocks(text, cite)}</div>;
 }
 
 type Block =
@@ -104,8 +102,8 @@ function startsTable(lines: string[], i: number): boolean {
   return lines[i].includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]) && lines[i + 1].includes("-");
 }
 
-/** `text`'s blocks, each line's inline Markdown drawn by `spans`. */
-function renderBlocks(text: string, spans: (line: string) => ReactNode[]): ReactNode[] {
+/** `text`'s blocks, each line's inline Markdown drawn by `inline`. */
+function renderBlocks(text: string, cite?: CitationRenderer): ReactNode[] {
   return parseBlocks(text).map((b, k) => {
     switch (b.kind) {
       case "code":
@@ -116,7 +114,7 @@ function renderBlocks(text: string, spans: (line: string) => ReactNode[]): React
           <List key={k} className={`${b.ordered ? "list-decimal" : "list-disc"} pl-5 space-y-1`}>
             {b.items.map((item, j) => (
               <li key={j} className="whitespace-pre-wrap">
-                {spans(item)}
+                {inline(item, cite)}
               </li>
             ))}
           </List>
@@ -128,11 +126,11 @@ function renderBlocks(text: string, spans: (line: string) => ReactNode[]): React
           <div key={k} className="overflow-x-auto">
             <Table
               size="sm"
-              headers={b.header.map((h) => ({ label: spans(h) }))}
+              headers={b.header.map((h) => ({ label: inline(h, cite) }))}
               rows={b.rows.map((row, j) => ({
                 id: String(j),
                 items: Array.from({ length: width }, (_, c) => ({
-                  label: <span className="whitespace-normal">{spans(row[c] ?? "")}</span>,
+                  label: <span className="whitespace-normal">{inline(row[c] ?? "", cite)}</span>,
                 })),
               }))}
             />
@@ -142,7 +140,7 @@ function renderBlocks(text: string, spans: (line: string) => ReactNode[]): React
       default:
         return (
           <p key={k} className={`whitespace-pre-wrap${b.strong ? " font-semibold" : ""}`}>
-            {spans(b.text)}
+            {inline(b.text, cite)}
           </p>
         );
     }

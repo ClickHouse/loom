@@ -74,6 +74,10 @@ export const RAIL_GROUPS: NavGroup[] = [
 export const MAIN: NavItem[] = RAIL_GROUPS.flatMap((g) => g.items);
 export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "gear", scope: "namespace" };
 
+/** A rail entry that leaves the dashboard: its page opens in a new tab. */
+export type NavLink = Omit<NavItem, "id"> & { href: string };
+export const DOCS_LINK: NavLink = { label: "Documentation", icon: "book", href: DOCS_URL };
+
 // Admin drawer items. Review queue is added by `adminItems` for an admin of a memory
 // namespace, so it can be found with nothing pending or after a failed count.
 //
@@ -471,7 +475,7 @@ export function Sidebar() {
       </nav>
 
       <nav aria-label="Workspace" className={`border-t border-border ${NAV_LIST} ${collapsed ? "p-2" : "p-3"}`}>
-        <DocsLink collapsed={collapsed} />
+        <NavBtn item={DOCS_LINK} collapsed={collapsed} />
         <NavBtn
           item={SETTINGS_ITEM}
           active={view === "setup" || view === "connected-accounts"}
@@ -505,7 +509,7 @@ function GroupLabel({ children }: { children: string }) {
 }
 
 /** The scope read-out for an item's tooltip / title. */
-export function scopeHint(item: NavItem): string {
+export function scopeHint(item: NavItem | NavLink): string {
   if (item.hint) return item.hint;
   if (item.scope === "org") return "across every namespace";
   if (item.scope === "deployment") return "for every org on this Loom";
@@ -513,31 +517,35 @@ export function scopeHint(item: NavItem): string {
   return "";
 }
 
+/** A view's rail entry, or with `href` one that leaves the dashboard in a new tab. */
 function NavBtn({
   item,
-  active,
+  active = false,
   onActivate,
   collapsed,
 }: {
-  item: NavItem;
-  active: boolean;
-  onActivate: () => void;
+  item: NavItem | NavLink;
+  active?: boolean;
+  onActivate?: () => void;
   collapsed: boolean;
 }) {
   const hint = scopeHint(item);
   const hintId = useId();
+  const out = "href" in item;
   // Anchor (not button) so cmd/ctrl-click opens the view in a new tab,
   // middle-click works, and "Copy link" gives a usable URL.
   const anchor = (
     <a
-      href={viewHref(item.id)}
+      href={out ? item.href : viewHref(item.id)}
+      target={out ? "_blank" : undefined}
+      rel={out ? "noreferrer" : undefined}
       onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        if (out || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
         e.preventDefault();
-        onActivate();
+        onActivate?.();
       }}
       className={`${NAV_ITEM} ${collapsed ? "justify-center px-2!" : "justify-between"}`}
-      aria-label={collapsed ? collapsedName(item) : undefined}
+      aria-label={collapsed ? `${collapsedName(item)}${out ? " (opens in a new tab)" : ""}` : undefined}
       aria-current={active ? "page" : undefined}
       aria-describedby={hint ? hintId : undefined}
     >
@@ -551,8 +559,19 @@ function NavBtn({
         <span className={NAV_ICON}>
           <Icon name={item.icon} size="sm" aria-hidden="true" />
         </span>
-        {!collapsed && <span className="truncate">{item.label}</span>}
+        {!collapsed && (
+          <span className="truncate">
+            {item.label}
+            {out && (
+              <>
+                {" "}
+                <span className="sr-only">(opens in a new tab)</span>
+              </>
+            )}
+          </span>
+        )}
       </span>
+      {out && !collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
       {item.badge != null && item.badge > 0 && (
         <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} />
       )}
@@ -566,36 +585,9 @@ function NavBtn({
   );
 }
 
-/** Documentation: the docs site, in a new tab. */
-function DocsLink({ collapsed }: { collapsed: boolean }) {
-  return (
-    <Tip content="Documentation" side="right" disabled={!collapsed} describes={false}>
-      <a
-        href={DOCS_URL}
-        target="_blank"
-        rel="noreferrer"
-        className={`${NAV_ITEM} ${collapsed ? "justify-center px-2!" : "justify-between"}`}
-        aria-label={collapsed ? "Documentation (opens in a new tab)" : undefined}
-      >
-        <span className={`flex items-center min-w-0 ${NAV_GAP}`}>
-          <span className={NAV_ICON}>
-            <Icon name="book" size="sm" aria-hidden="true" />
-          </span>
-          {!collapsed && (
-            <span className="truncate">
-              Documentation <span className="sr-only">(opens in a new tab)</span>
-            </span>
-          )}
-        </span>
-        {!collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
-      </a>
-    </Tip>
-  );
-}
-
 /** A collapsed item's name: its label, and its badge's count, which the name would
  *  otherwise hide. */
-function collapsedName(item: NavItem): string {
+function collapsedName(item: NavItem | NavLink): string {
   if (!item.badge) return item.label;
   return item.badge >= 999 ? `${item.label}, attention required` : `${item.label}, ${item.badge}`;
 }
