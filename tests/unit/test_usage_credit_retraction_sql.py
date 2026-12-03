@@ -7,8 +7,6 @@ compensation as activity, and the erasure steps reach the labels' principal."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,11 +14,13 @@ from typing import Any
 import pytest
 
 from server.core import leases
+from server.core.ch import sequential_reads_active
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import LABEL_ACTOR
 from server.memory.app import run_feedback
 from server.memory.store import usage_credit
 from server.memory.workers import usage_fold
+from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -37,15 +37,9 @@ ALICE, BOB = "user:alice", "user:bob"
 @pytest.fixture
 def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr(run_feedback, "naive_utc_now", lambda: NOW)
-    # The claim as one process sees it: a lock per name (the lease table needs a Keeper).
-    locks: dict[str, asyncio.Lock] = {}
-
-    @asynccontextmanager
-    async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
-        async with locks.setdefault(name, asyncio.Lock()):
-            yield True
-
-    monkeypatch.setattr(leases, "holding", holding)
+    # Every claim on the lease table as Keeper keeps it (clickhouse-local has no Keeper).
+    table = FakeLockTable()
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
     return KeptCH(
         tmp_path,
         ddl("memory_usage_events"),
@@ -228,6 +222,10 @@ async def test_an_admin_and_a_writer_retracting_one_run_at_once_cancel_each_labe
         return rows
 
     monkeypatch.setattr(kept, "query_all", query_all)
+    # clickhouse-local answers synchronously, so on a loaded runner the first call can
+    # hold the claim past the 10 s the second waits for it.
+    take = leases.take
+    monkeypatch.setattr(leases, "take", lambda name, **kw: take(name, **{**kw, "wait_s": 120}))
     admin, writer = await asyncio.gather(
         _retract(kept, run_id="r1", ts_from=STARTED),
         _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE]),
@@ -479,15 +477,13 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
 
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
     claimed: list[str] = []
-    one_at_a_time = leases.holding
+    take = leases.take
 
-    @asynccontextmanager
-    async def holding(name: str, **kw: Any) -> AsyncIterator[bool]:
+    async def recorded(name: str, **kw: Any) -> leases.Lease | None:
         claimed.append(name)
-        async with one_at_a_time(name, **kw) as held:
-            yield held
+        return await take(name, **kw)
 
-    monkeypatch.setattr(leases, "holding", holding)
+    monkeypatch.setattr(leases, "take", recorded)
     await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
     sending, answer = asyncio.Event(), asyncio.Event()
     insert = kept.insert
@@ -521,6 +517,71 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
             (-1, "<erased>", "<erased>"),
             (1, "<erased>", "<erased>"),
         ]
+
+
+async def test_an_erasure_step_keeps_the_claim_while_its_mutation_runs_long(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step's claim is renewed for as long as its mutation runs: past the share of
+    the TTL that bounds a retraction's block, and past the TTL itself. A retraction
+    started meanwhile waits, and sends its compensation only once the step has finished."""
+    from server.erasure.app import saga_steps
+
+    lease = leases.cluster_lease
+
+    def short(name: str, *, ttl_s: float, **kw: Any) -> Any:
+        # A 1 s TTL: a `holding` claim's block ends at 0.4 s, an unrenewed key at 1 s.
+        return lease(name, ttl_s=1.0, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", short)
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    mutating, settled = asyncio.Event(), asyncio.Event()
+
+    async def long_mutation(org: str, namespace: Any) -> int:
+        mutating.set()
+        await settled.wait()
+        return 1
+
+    monkeypatch.setattr(steps_ledgers, "delete_usage_events_by_namespace", long_mutation)
+    sent_after_step: list[bool] = []
+    insert = kept.insert
+
+    async def recorded(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        sent_after_step.append(step.done())
+        await insert(table, rows, **kw)
+
+    monkeypatch.setattr(kept, "insert", recorded)
+    # A first retraction loads the op registry (about a second, as a server does at boot):
+    # a dry run does it here, so the load does not stall the step's renewals below.
+    assert (await _retract(kept, run_id="r7", ts_from=STARTED, dry_run=True)).events_written == 0
+    step = asyncio.create_task(saga_steps._step_delete_usage_events_by_ns("o", "n"))
+    await mutating.wait()
+    await asyncio.sleep(0.5)
+    retraction = asyncio.create_task(_retract(kept, run_id="r7", ts_from=STARTED))
+    await asyncio.sleep(1.5)
+    assert (sent_after_step, retraction.done(), step.done()) == ([], False, False)
+    settled.set()
+    assert await step == 1
+    assert (await retraction).events_written == 1
+    assert sent_after_step == [True]
+
+
+async def test_the_user_step_reads_its_namespaces_in_sequence(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scrub claims the namespaces this read names, so a replica behind the latest
+    label must not answer it."""
+    await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    read = kept.query_all
+    sequential: list[bool] = []
+
+    async def recorded(sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        sequential.append(sequential_reads_active())
+        return await read(sql, params)
+
+    monkeypatch.setattr(kept, "query_all", recorded)
+    assert await steps_ledgers.usage_label_namespaces("o", ["u42"], ch=kept) == ["n"]
+    assert sequential == [True]
 
 
 async def test_a_dry_run_counts_the_first_page_and_says_more_is_left(kept: KeptCH) -> None:

@@ -140,11 +140,15 @@ async def retract_credit(
     )
 
 
+def _claim_name(org: str, namespace: str) -> str:
+    return f"run.retract_credit/{org}/{namespace}"
+
+
 def _claim(
     org: str, namespace: str, *, wait_s: float, ch: Any = None, settle_writes: bool = False
 ) -> AbstractAsyncContextManager[bool]:
     return leases.holding(
-        f"run.retract_credit/{org}/{namespace}",
+        _claim_name(org, namespace),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
         wait_s=wait_s,
         ch=ch,
@@ -155,15 +159,24 @@ def _claim(
 @asynccontextmanager
 async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator[None]:
     """Each namespace's retraction claim, for an erasure step that rewrites its usage
-    events. A retraction holds it from its read until its compensation can no longer
-    land, so none lands after the step. BackendUnavailableError when a claim stays taken
-    past the wait: the step fails and the saga runs it again."""
+    events, renewed until the step's mutation has settled however long it runs. A
+    retraction holds it from its read until its compensation can no longer land, so none
+    lands after the step. BackendUnavailableError when a claim stays taken past the wait:
+    the step fails and the saga runs it again."""
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
-            if not await stack.enter_async_context(_claim(org, ns, wait_s=30)):
+            try:
+                await stack.enter_async_context(
+                    leases.cluster_lease(
+                        _claim_name(org, ns),
+                        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
+                        wait_s=30,
+                    )
+                )
+            except leases.LeaseBusy as e:
                 raise BackendUnavailableError(
                     f"a credit retraction is running in {ns}; retry the erasure"
-                )
+                ) from e
         yield
 
 

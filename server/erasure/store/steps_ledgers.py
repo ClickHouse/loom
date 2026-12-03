@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import lease_writes, leases, rmt_carry
+from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -234,12 +235,14 @@ USAGE_LABEL_SCRUB = f"UPDATE actor = '{ERASED}', run_id = if(run_id = '', '', '{
 async def usage_label_namespaces(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespaces holding a label the user posted under any of their spellings."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT DISTINCT namespace FROM loom.memory_usage_events "
-        f"WHERE org = {{org:String}} AND {LABEL_ACTOR}",
-        params={"org": org, "spellings": list(spellings)},
-    )
+    """The namespaces holding a label the user posted under any of their spellings, read
+    in sequence: a replica behind the latest label would leave its namespace unclaimed."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT namespace FROM loom.memory_usage_events "
+            f"WHERE org = {{org:String}} AND {LABEL_ACTOR}",
+            params={"org": org, "spellings": list(spellings)},
+        )
     return [str(r["namespace"]) for r in rows]
 
 

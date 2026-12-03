@@ -241,10 +241,14 @@ flowchart TD
   summed, and sets the principal and the run id to `<erased>` on the labels the user posted,
   as a person or as an end user, under any of the user's spellings. Each step first
   takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
-  namespace it rewrites (for a user, each namespace holding one of their labels). A
-  retraction holds that claim from its read until its compensating event can no longer
-  land, so none lands after the step. A claim still held after 30 seconds fails the step
-  with `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga.
+  namespace it rewrites (for a user, each namespace holding one of their labels, read with
+  sequential consistency) and renews it until its mutation has settled. A retraction holds
+  that claim from its read until its compensating event can no longer land, so none lands
+  after the step. A claim still held after 30 seconds fails the step with
+  `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga. A label the user posts
+  while the step runs, in a namespace that held none of theirs when the step read the
+  list, is a later call's new row, as after any step. A compensation that cancels it and
+  lands before the census is counted there, and the saga runs the step again.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule
