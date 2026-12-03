@@ -136,10 +136,10 @@ final's run reads it there.
    refresh the [release notes](#release-notes) there first. For a requested candidate soak, push
    `vX.Y.Z-rc.1` on the merge commit instead, without waiting: a candidate whose scan fails
    publishes nothing and costs only its number, and a candidate fix is tagged on its merge commit
-   the same way. Publish the final on the highest candidate's commit after the soak,
-   once a dispatch on that candidate's tag passed
-   (`gh workflow run docker-smoke.yml --ref vX.Y.Z-rc.N`): the final's images are built again,
-   uncached, so a CVE fixed during the soak fails its scan.
+   the same way. Publish the final on the highest candidate's commit after the soak, once a
+   dispatch on that candidate's tag passed
+   (`gh workflow run docker-smoke.yml -R ClickHouse/loom --ref vX.Y.Z-rc.N`): the final's images
+   are built again, uncached, so a CVE fixed during the soak fails its scan.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
@@ -362,9 +362,10 @@ A tag run that fails before `docker-tag` (a scan, a build) publishes nothing, an
 stays, since the repository's tag rules refuse moving or deleting one; so does a final that
 `check-tag` refused for standing off its highest candidate's commit. Create `release/X.Y` from
 the commit that should ship when the line has none (the tag's commit after a failed scan or
-build, the highest candidate's for a misplaced final), release the fix as the next patch there,
-and add the tag to `UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start
-from it and no upgrade rehearsal installs it. The entry reaches `main` too, whose next release
+build, the highest candidate's for a misplaced final), and release the fix as the next patch
+there. That patch's release pull request adds the tag to `UNRELEASED` in
+`scripts/release/prepare.py` before `prepare.py bump` runs, so that no release's notes start from
+it and no upgrade rehearsal installs it. The entry reaches `main` too, whose next release
 could otherwise start from the dead tag. When `main` still names the dead version, merge a branch
 at `release/X.Y`'s head into `main` with a merge commit, not a squash: `main` gets the entry and
 the version files naming the published patch, and a later merge of the line starts from this
