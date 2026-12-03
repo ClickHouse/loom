@@ -131,16 +131,17 @@ final's run reads it there.
    Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
    a one-commit pull request's squash title is otherwise its commit's subject, and only the
    release title makes the merge commit's docker-smoke run gate.
-3. After the release pull request merges, tag only a commit a gating docker-smoke run passed on:
-   that run builds and scans the commit the tag will name, as the tag run does, and a pushed
-   `vX.Y.Z` tag is never moved or deleted. A gating run (`scripts/gates/docker_smoke_gate.sh`) is a
-   push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
-   a dispatch; any other push run only warns on a scan finding.
+3. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
+   created within the six hours before the tag (a re-run keeps its creation time): that run builds
+   and scans the commit the tag will name, as the tag run does with a newer vulnerability database,
+   and a pushed `vX.Y.Z` tag is never moved or deleted. A gating run
+   (`scripts/gates/docker_smoke_gate.sh`) is a push titled `Release X.Y.Z`, with or without ` (#N)`,
+   a push to `release/X.Y`, a weekly run or a dispatch; any other push run only warns on a scan
+   finding.
    - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push the
-     final tag once it passed; a run created more than six hours before the tag is too old,
-     since the tag run's scan reads a newer vulnerability database, so dispatch as below. After any
-     failure other than a scan finding (a CVE the log names), use "Re-run failed jobs" on that run:
-     a re-run reads the same event and title, so the run still gates.
+     final tag once it passed; for a run too old, dispatch as below. After any failure other than a
+     scan finding (a CVE the log names), use "Re-run failed jobs" on that run: a re-run reads the
+     same event and title, so the run still gates.
    - With another title, a run too old, or after a scan fix merged to the target, name the target's
      commit and the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once
      a run dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
@@ -237,6 +238,7 @@ in seconds, before any build, and names the fix for each one it finds missing:
 | A `crates-io` environment and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
 | An `mcp-registry` environment                                                                                                                                 | the `mcp-registry` job                               |
 | The `pypi`, `npm`, `crates-io` and `mcp-registry` environments deploy only from `v*` tags, with no required reviewer                                          | nothing                                              |
+| The `npm-n8n` environment deploys only from `v*` and `n8n-v*` tags, with no required reviewer                                                                 | nothing                                              |
 | The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                  | nothing                                              |
 | `release/**` branches take changes only through pull requests and cannot be deleted or force-pushed                                                           | nothing                                              |
 

@@ -794,10 +794,9 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
         "If no v1.2.0 run passed its version job, the release run published nothing: add"
         " v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch from"
         ' the commit that should ship. Otherwise "Re-run failed jobs" on that run skips this'
-        " check; what it cannot"
-        " publish ships as the next patch, with v1.2.0 in UNRELEASED if the run published nothing:"
-        " a scan finding or a build that needs a fix, a refused ClickHouse downgrade, or a run past"
-        ' 30 days or after "Re-run all jobs"'
+        " check; what it cannot publish ships as the next patch, with v1.2.0 in UNRELEASED if"
+        " the run published nothing: a scan finding or a build that needs a fix, a refused"
+        ' ClickHouse downgrade, or a run past 30 days or after "Re-run all jobs"'
     )
     assert "refs/tags" not in error  # a v* tag is never deleted
     git_repo.git(tmp_path, "tag", "v1.2.0-rc.2")  # the fix soaked as rc.2: its commit is HEAD
