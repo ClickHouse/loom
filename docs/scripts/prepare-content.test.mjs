@@ -292,4 +292,5 @@ test("places the landing search after the lead paragraph", () => {
     '---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>\n\n## Start here\n',
   );
   assert.throws(() => landingWithSearch("Intro.\n\n# Docs\n\n- Set up Loom.\n"), /no paragraph under its title/);
+  assert.throws(() => landingWithSearch("Set up Loom.\n\n## Start here\n"), /no paragraph under its title/);
 });
