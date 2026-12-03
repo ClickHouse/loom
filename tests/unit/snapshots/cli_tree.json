@@ -3226,7 +3226,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print the report as JSON instead of text",
            "metavar": null
           },
           {
@@ -6326,7 +6326,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "Most changes to print, newest first (default: 50)",
            "metavar": null
           },
           {
@@ -7523,7 +7523,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Rows read per page (default: 200)",
        "metavar": null
       },
       {
@@ -12120,7 +12120,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "the store restored from a backup; the other store's records are run again in it. both is refused: later erasures and redactions are in neither backup",
        "metavar": null
       },
       {
