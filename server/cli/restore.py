@@ -31,7 +31,8 @@ def _add_reconcile_parser(sub: Any) -> None:
         "--restored",
         choices=["clickhouse", "postgres", "both"],
         required=True,
-        help="the store restored from a backup; the other store's records are run again in it",
+        help="the store restored from a backup; the other store's records are run again in it. "
+        "both is refused: later erasures and redactions are in neither backup",
     )
     p.add_argument(
         "--point",

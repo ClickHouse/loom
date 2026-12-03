@@ -12120,7 +12120,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "the store restored from a backup; the other store's records are run again in it",
+       "help": "the store restored from a backup; the other store's records are run again in it. both is refused: later erasures and redactions are in neither backup",
        "metavar": null
       },
       {
