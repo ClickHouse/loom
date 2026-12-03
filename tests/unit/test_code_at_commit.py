@@ -1,5 +1,5 @@
 # ruff: noqa: F811 — the `intel` fixture is imported from test_code_test_gate and named in signatures
-"""`at` on code.test_gate and code.tests_for: the head's rows, less the test files an
+"""`at_commit` on code.test_gate and code.tests_for: the head's rows, less the test files an
 older commit does not hold, checked on a real bare mirror in one batch."""
 
 from __future__ import annotations
@@ -261,14 +261,14 @@ _HISTORY_DIR = mirrors.history_dir  # before a fixture serves a mirror in its pl
         (CodeTestsForInput, {"facets": [{"kind": "setting", "name": "x"}]}),
     ],
 )
-def test_at_is_empty_or_four_to_forty_hex_chars(model, ask) -> None:
+def test_at_commit_is_empty_or_four_to_forty_hex_chars(model, ask) -> None:
     """git reads no shorter abbreviation: three characters are refused before any
     mirror read, not after a clone the read waits for."""
     for ok in ("", "abcd", "ABC1234", "f" * 40):
-        assert model(org="o", namespace="n", at=ok, **ask).at == ok
+        assert model(org="o", namespace="n", at_commit=ok, **ask).at_commit == ok
     for bad in ("a", "abc", "abcg", "f" * 41):
         with pytest.raises(PydanticValidationError):
-            model(org="o", namespace="n", at=bad, **ask)
+            model(org="o", namespace="n", at_commit=bad, **ask)
 
 
 async def test_a_mirror_without_the_indexed_head_starts_its_fetch(mirror, monkeypatch) -> None:
@@ -452,9 +452,9 @@ async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(
     repo = _GateRepo(mirror["head"])
     now = await _gate(intel, repo, diff=_DIFF)
     assert [t["test_path"] for t in now.tests] == [GTEST, MAPPED]
-    assert now.unlinked == [] and now.at == {}
+    assert now.unlinked == [] and now.at_commit == {}
 
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"][:12].upper())
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"][:12].upper())
     # the static_call row's file came after the commit; the map row's file was there
     assert [(t["test_path"], t["why"]) for t in out.tests] == [(MAPPED, "test_map")]
     assert out.tests[0]["changed_since_at"] is True
@@ -464,7 +464,7 @@ async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(
         ("DB::A::f", True)
     ]
     assert [t["changed_since_at"] for t in out.touched_symbols] == [True]
-    assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 1}
+    assert out.at_commit == {"sha": mirror["old"], "head": mirror["head"], "dropped": 1}
     assert out.epistemic == "lower_bound" and "head_links" in out.causes
     # the map read held every row: no row past it went unchecked
     assert out.tests_capped is False and "truncated" not in out.causes
@@ -472,7 +472,7 @@ async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(
     assert out.by_hop_counts == {1: 1} and now.by_hop_counts == {1: 1, 2: 1}
     # the trace row tells the read at the merge from the read at the head, by the commit
     # resolved, not the abbreviation sent
-    assert traced == [{}, {"at": mirror["old"]}]
+    assert traced == [{}, {"at_commit": mirror["old"]}]
 
 
 class _MeasuredRepo(_Repo):
@@ -514,10 +514,10 @@ async def test_a_full_test_map_read_the_commit_left_rows_out_of_is_capped(intel,
         {"test_path": p, "src_path": SOURCE, "confidence": 0.8, "method": "include_graph"}
         for p in [MAPPED, STEADY, *later]
     ]
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
     assert [t["test_path"] for t in out.tests if t["why"] == "test_map"] == [STEADY, MAPPED]
     assert out.tests_total == len(out.tests) and out.tests_capped is True
-    assert "truncated" in out.causes and out.at["dropped"] == 199
+    assert "truncated" in out.causes and out.at_commit["dropped"] == 199
 
 
 async def test_a_full_neighbour_read_the_commit_left_rows_out_of_is_capped(intel, mirror) -> None:
@@ -526,7 +526,7 @@ async def test_a_full_neighbour_read_the_commit_left_rows_out_of_is_capped(intel
     repo = _GateRepo(mirror["head"])
     later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(250)]
     repo.neighbors = [{"path": p, "callees": 1} for p in [STEADY, *later]]
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
     assert repo.neighbor_limit == settings.code_test_neighbor_rows
     assert [(t["test_path"], t["why"]) for t in out.tests] == [
         (MAPPED, "test_map"),
@@ -534,7 +534,9 @@ async def test_a_full_neighbour_read_the_commit_left_rows_out_of_is_capped(intel
     ]
     assert out.tests_total == len(out.tests) and out.tests_capped is True
     # the later fix's test and every later neighbour read
-    assert "truncated" in out.causes and out.at["dropped"] == settings.code_test_neighbor_rows
+    assert (
+        "truncated" in out.causes and out.at_commit["dropped"] == settings.code_test_neighbor_rows
+    )
 
 
 async def test_untested_is_empty_at_an_older_commit(intel, mirror) -> None:
@@ -545,7 +547,7 @@ async def test_untested_is_empty_at_an_older_commit(intel, mirror) -> None:
     now = await _gate(intel, repo, diff=diff)
     assert [u["qualified_name"] for u in now.untested] == ["pkg.w::Widget::render"]
     assert now.epistemic == "measured"
-    out = await _gate(intel, repo, diff=diff, at=mirror["old"])
+    out = await _gate(intel, repo, diff=diff, at_commit=mirror["old"])
     assert out.untested == [] and out.untested_total == 0
     assert "no_coverage" in out.causes and out.epistemic == "lower_bound"
 
@@ -558,7 +560,7 @@ async def test_the_test_maps_coverage_rows_count_only_at_the_head(intel, mirror)
     row = {"test_path": STEADY, "src_path": SOURCE, "confidence": 0.9, "method": "coverage"}
     repo.map_rows.append(row)
     now = await _gate(intel, repo, diff=_DIFF)
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
     assert ("test_map", STEADY) in {(t["why"], t["test_path"]) for t in now.tests}
     assert STEADY not in {t["test_path"] for t in out.tests}
     # the mined row stays: only the coverage method is a run's
@@ -569,29 +571,31 @@ async def test_a_source_file_the_same_at_both_carries_no_flag(intel, mirror) -> 
     repo = _GateRepo(mirror["head"])
     for s in repo.symbols:
         s["path"] = OTHER
-    out = await _gate(intel, repo, files=[OTHER], at=mirror["old"])
+    out = await _gate(intel, repo, files=[OTHER], at_commit=mirror["old"])
     assert out.touched_symbols and all("changed_since_at" not in t for t in out.touched_symbols)
 
 
 async def test_the_callers_own_test_files_are_read_as_sent(intel, mirror) -> None:
     """A test the change adds is not at the commit and still obliges a run: the change is
-    the caller's, and neither it nor its count of left-out files is judged at `at`."""
+    the caller's, and neither it nor its count of left-out files is judged at `at_commit`."""
     repo = _GateRepo(mirror["head"])
-    out = await _gate(intel, repo, files=[SOURCE, "tests/test_new.py", GTEST], at=mirror["old"])
+    out = await _gate(
+        intel, repo, files=[SOURCE, "tests/test_new.py", GTEST], at_commit=mirror["old"]
+    )
     changed = [t["test_path"] for t in out.tests if t["why"] == "changed_test"]
     assert changed == [GTEST, "tests/test_new.py"]
     assert all("changed_since_at" not in t for t in out.tests if t["why"] == "changed_test")
     # GTEST's call chain stays too, so f is linked through the caller's own test file and
     # only g, which no test calls at any commit, is unlinked
     assert [u["qualified_name"] for u in out.unlinked] == ["DB::A::g"]
-    assert out.at["dropped"] == 0
+    assert out.at_commit["dropped"] == 0
 
 
 async def test_a_change_of_test_files_only_reads_nothing_of_the_head(intel, mirror) -> None:
-    out = await _gate(intel, _GateRepo(mirror["head"]), files=[GTEST], at=mirror["old"])
+    out = await _gate(intel, _GateRepo(mirror["head"]), files=[GTEST], at_commit=mirror["old"])
     assert [(t["test_path"], t["why"]) for t in out.tests] == [(GTEST, "changed_test")]
     assert "head_links" not in out.causes and out.epistemic == "lower_bound"
-    assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 0}
+    assert out.at_commit == {"sha": mirror["old"], "head": mirror["head"], "dropped": 0}
 
 
 def _map_row(test_path: str, src_path: str = SOURCE) -> dict[str, Any]:
@@ -607,37 +611,37 @@ def _map_row(test_path: str, src_path: str = SOURCE) -> dict[str, Any]:
 @pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
 async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror, width, full) -> None:
     """The head's full sha reads no mirror; an abbreviation of it resolves on the mirror
-    to the head, and both answer as the gate does without `at`, a full test-map and
-    neighbour read too: at the head `at` leaves nothing out."""
+    to the head, and both answer as the gate does without `at_commit`, a full test-map and
+    neighbour read too: at the head `at_commit` leaves nothing out."""
     repo = _GateRepo(mirror["head"])
     if full:
         later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(250)]
         repo.map_rows = [_map_row(p) for p in later]
         repo.neighbors = [{"path": p, "callees": 1} for p in later]
     now = await _gate(intel, repo, diff=_DIFF)
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["head"][:width])
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["head"][:width])
     assert out.tests == now.tests and out.unlinked == now.unlinked
     assert out.touched_symbols == now.touched_symbols and out.by_hop_counts == now.by_hop_counts
     assert out.causes == now.causes and "head_links" not in out.causes
     assert out.tests_capped == now.tests_capped
-    assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
+    assert out.at_commit == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
 
 
 async def test_a_full_read_the_commit_holds_every_row_of_is_not_capped(
     intel, mirror, monkeypatch
 ) -> None:
     """Both reads come back full, with more rows past them, and the commit holds every
-    row read: `at` cut nothing short, so neither `tests_capped` nor `truncated`."""
+    row read: `at_commit` cut nothing short, so neither `tests_capped` nor `truncated`."""
     monkeypatch.setattr(settings, "code_test_neighbor_rows", 2)
     repo = _GateRepo(mirror["head"])
     held = [_map_row((MAPPED, STEADY)[i % 2], f"src/s{i:03}.cpp") for i in range(TEST_MAP_ROWS)]
     repo.map_rows = [*held, _map_row(GTEST)]
     repo.neighbors = [{"path": p, "callees": 1} for p in (STEADY, MAPPED, GTEST)]
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    out = await _gate(intel, repo, diff=_DIFF, at_commit=mirror["old"])
     assert repo.neighbor_limit == 2
     assert {t["test_path"] for t in out.tests} == {MAPPED, STEADY}
     assert out.tests_capped is False and "truncated" not in out.causes
-    assert out.at["dropped"] == 1  # the later fix's test, off the call chain
+    assert out.at_commit["dropped"] == 1  # the later fix's test, off the call chain
 
 
 async def test_a_coverage_run_the_commit_does_not_contain_is_left_out(mirror) -> None:
@@ -722,21 +726,21 @@ async def test_tests_for_at_the_merge_reads_wide_and_leaves_out_later_files(
     monkeypatch.setattr(cc, "schedule_code_trace", lambda **kw: traced.append(kw["args"]))
 
     class _In(facets._Input):
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert [t["path"] for t in out.tests] == [MAPPED, STEADY]
     assert out.tests[0]["changed_since_at"] is True and "changed_since_at" not in out.tests[1]
     assert out.total == 2 and out.truncated is False
-    assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 1}
+    assert out.at_commit == {"sha": mirror["old"], "head": mirror["head"], "dropped": 1}
     # past the commit the read is the op's widest, cut to `limit` after the check
     assert repo.calls[0][3] == 500
 
     out = await cc.handle_code_tests_for(facets._Input())
-    assert [t["path"] for t in out.tests] == [GTEST, MAPPED] and out.at == {}
+    assert [t["path"] for t in out.tests] == [GTEST, MAPPED] and out.at_commit == {}
     assert repo.calls[1][3] == 2
     # the trace row tells the read at the merge from the read at the head
-    assert traced == [{"at": mirror["old"]}, {}]
+    assert traced == [{"at_commit": mirror["old"]}, {}]
 
 
 async def test_tests_for_at_the_merge_past_500_matches_keeps_total_an_upper_bound(
@@ -751,12 +755,12 @@ async def test_tests_for_at_the_merge_past_500_matches_keeps_total_an_upper_boun
     facets._patch(monkeypatch, repo)
 
     class _In(facets._Input):
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert [t["path"] for t in out.tests] == [MAPPED, STEADY]
     assert out.total == 102 and out.truncated is True
-    assert out.at["dropped"] == 498 and repo.calls[0][3] == 500
+    assert out.at_commit["dropped"] == 498 and repo.calls[0][3] == 500
 
 
 async def test_tests_for_at_the_merge_that_leaves_out_every_row_read_is_no_answer(
@@ -770,11 +774,11 @@ async def test_tests_for_at_the_merge_that_leaves_out_every_row_read_is_no_answe
     facets._patch(monkeypatch, _FacetRepo(later, total=600, head=mirror["head"]))
 
     class _In(facets._Input):
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert out.tests == [] and out.total == 100 and out.truncated is True
-    assert out.verdict == "" and out.abstain is False and out.at["dropped"] == 500
+    assert out.verdict == "" and out.abstain is False and out.at_commit["dropped"] == 500
 
 
 @pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
@@ -785,12 +789,12 @@ async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror
     facets._patch(monkeypatch, repo)
 
     class _In(facets._Input):
-        at = mirror["head"][:width]
+        at_commit = mirror["head"][:width]
 
     out = await cc.handle_code_tests_for(_In())
     now = await cc.handle_code_tests_for(facets._Input())
     assert (out.tests, out.total, out.truncated) == (now.tests, now.total, now.truncated)
-    assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
+    assert out.at_commit == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
     assert repo.calls[0][3] == repo.calls[1][3] == 2
 
 
@@ -821,13 +825,13 @@ async def test_tests_for_closest_at_the_head_is_closest_without_at(monkeypatch, 
         closest = True
 
     class _In(_Now):
-        at = mirror["head"]
+        at_commit = mirror["head"]
 
     out = await cc.handle_code_tests_for(_In())
     now = await cc.handle_code_tests_for(_Now())
-    run = {"at", "took_ms", "trace_run_id"}
+    run = {"at_commit", "took_ms", "trace_run_id"}
     assert out.model_dump(exclude=run) == now.model_dump(exclude=run) and now.tests
-    assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
+    assert out.at_commit == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
     assert repo.calls == [("sharing", 400), ("sharing", 400)]
 
 
@@ -843,7 +847,7 @@ async def test_tests_for_closest_at_the_merge_reads_one_past_a_limit_above_400(
     class _In(facets._Input):
         closest = True
         limit = 450
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert repo.calls == [("sharing", 451)]
@@ -863,7 +867,7 @@ async def test_tests_for_at_the_merge_that_matches_nothing_gives_no_verdict(
     facets._patch(monkeypatch, repo)
 
     class _In(facets._Input):
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     now = await cc.handle_code_tests_for(facets._Input())
     out = await cc.handle_code_tests_for(_In())
@@ -891,7 +895,7 @@ async def test_tests_for_closest_at_the_merge_scores_only_the_files_it_held(
 
     class _In(facets._Input):
         closest = True
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert [t["path"] for t in out.tests] == [MAPPED, STEADY]
@@ -899,7 +903,7 @@ async def test_tests_for_closest_at_the_merge_scores_only_the_files_it_held(
     # one candidate more than the head's width (400, or `limit` when larger), to tell
     # whether more share a facet; `total` counts the candidates the commit held
     assert repo.calls == [("sharing", 401)]
-    assert out.total == 2 and out.truncated is False and out.at["dropped"] == 1
+    assert out.total == 2 and out.truncated is False and out.at_commit["dropped"] == 1
 
 
 async def test_tests_for_closest_at_the_merge_that_leaves_out_every_candidate_is_no_answer(
@@ -923,12 +927,12 @@ async def test_tests_for_closest_at_the_merge_that_leaves_out_every_candidate_is
     class _In(facets._Input):
         facets = [{"kind": k, "name": n} for k, n in asked]
         closest = True
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert repo.calls == [("sharing", 401)]
     assert out.tests == [] and out.total == 0 and out.truncated is True
-    assert out.verdict == "" and out.abstain is False and out.at["dropped"] == 400
+    assert out.verdict == "" and out.abstain is False and out.at_commit["dropped"] == 400
 
 
 async def test_tests_for_closest_at_the_merge_after_a_full_read_is_truncated(
@@ -950,13 +954,38 @@ async def test_tests_for_closest_at_the_merge_after_a_full_read_is_truncated(
 
     class _In(facets._Input):
         closest = True
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert repo.calls == [("sharing", 401)]
     assert [t["path"] for t in out.tests] == [STEADY, MAPPED]  # tied: by path
     assert out.total == 2 and out.truncated is True and out.verdict == ""
-    assert out.at["dropped"] == 398
+    assert out.at_commit["dropped"] == 398
+
+
+def test_over_http_an_unknown_commit_is_a_422_and_an_unreadable_mirror_a_503(
+    monkeypatch, mirror, tmp_path
+) -> None:
+    """The refusal and the retry reach a client as the transport serves them: a 422 that
+    names why, and a 503 whose `Retry-After` is the hint."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.transport.http import build_router
+
+    facets._patch(monkeypatch, _FacetRepo([_row(MAPPED)], total=1, head=mirror["head"]))
+    monkeypatch.setattr(settings, "auth_required", False)
+    app = FastAPI()
+    app.include_router(build_router())
+    client = TestClient(app)
+    ask = {"facets": [{"kind": "setting", "name": "dialect"}]}
+    r = client.post("/v1/code.tests_for", json={**ask, "at_commit": "d" * 40})
+    assert r.status_code == 422, r.text
+    assert "is not a commit the indexed head contains" in r.text
+    _serve(monkeypatch, str(tmp_path / "absent.git"), head=mirror["head"])
+    r = client.post("/v1/code.tests_for", json={**ask, "at_commit": mirror["old"]})
+    assert r.status_code == 503, r.text
+    assert r.headers["Retry-After"] == "30" and "git did not answer" in r.text
 
 
 def _glob(path: str, ordinal: int = 1) -> dict[str, Any]:
@@ -976,7 +1005,7 @@ async def test_tests_for_at_the_merge_leaves_out_a_later_glob_row(monkeypatch, m
     facets._patch(monkeypatch, repo)
 
     class _In(_Builds):
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     out = await cc.handle_code_tests_for(_In())
     assert [(t["path"], t.get("via", "")) for t in out.tests] == [
@@ -984,7 +1013,7 @@ async def test_tests_for_at_the_merge_leaves_out_a_later_glob_row(monkeypatch, m
         (STEADY, "glob:src/*.cpp"),
     ]
     assert out.tests[0]["changed_since_at"] is True and "changed_since_at" not in out.tests[1]
-    assert out.total == 2 and out.at["dropped"] == 1
+    assert out.total == 2 and out.at_commit["dropped"] == 1
 
 
 async def test_tests_for_undercounts_glob_rows_past_limit_at_the_head_and_at_an_older_commit(
@@ -1000,10 +1029,10 @@ async def test_tests_for_undercounts_glob_rows_past_limit_at_the_head_and_at_an_
     facets._patch(monkeypatch, repo)
 
     class _In(_Builds):
-        at = mirror["old"]
+        at_commit = mirror["old"]
 
     now = await cc.handle_code_tests_for(_Builds())
     out = await cc.handle_code_tests_for(_In())
     assert (len(now.tests), now.total, now.truncated) == (10, 10, False)
     assert (len(out.tests), out.total, out.truncated) == (10, 10, False)
-    assert out.at["dropped"] == 1 and GTEST not in {t["path"] for t in out.tests}
+    assert out.at_commit["dropped"] == 1 and GTEST not in {t["path"] for t in out.tests}

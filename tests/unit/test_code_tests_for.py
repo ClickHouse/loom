@@ -85,7 +85,7 @@ class _Input:
     facets = [{"kind": "setting", "name": "dialect"}]
     limit = 2
     closest = False
-    at = ""
+    at_commit = ""
 
 
 def _patch(monkeypatch, repo: _Repo) -> None:

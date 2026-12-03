@@ -97,12 +97,6 @@ def clones_here(cfg: Any) -> bool:
     return cfg is not None and history_enabled() and not _absent_reason(cfg)
 
 
-def fetches_here(cfg: Any) -> bool:
-    """Whether a read here fetches a commit `cfg`'s present mirror lacks
-    (`bootstrap.holds`), so a read turned away for it can be retried."""
-    return cfg is not None and bool(cfg.git_remote) and not network_refusal(cfg)
-
-
 def _present(cfg: Any) -> bool:
     return bool(cfg.git_dir) and os.path.isdir(cfg.git_dir)
 

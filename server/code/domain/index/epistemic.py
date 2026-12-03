@@ -62,7 +62,7 @@ CAUSE_UNMAPPED = "unmapped_changes"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
 CAUSE_NO_COVERAGE = "no_coverage"
-# code.test_gate only, with `at` older than the indexed head. The links and the touched
+# code.test_gate only, with `at_commit` older than the indexed head. The links and the touched
 # definitions are the head's, kept for the test files the commit holds. So a test or a
 # call added to one of them after the commit still links, as does a call added after it to
 # any file on the chain (only the test file's own change is flagged). A test the commit

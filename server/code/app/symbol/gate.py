@@ -55,7 +55,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    at = await at_commit.resolve(repo, org, ns, input.at, op="code.test_gate")
+    at = await at_commit.resolve(repo, org, ns, input.at_commit, op="code.test_gate")
     past = at is not None and at.past
 
     with code_span("test_gate.diff_parse") as sp:
@@ -173,7 +173,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         consumer=input.consumer,
         agent=input.agent,
         user_id=input.user_id,
-        args=answer_args(input, at=at.sha if at is not None else None),
+        args=answer_args(input, at_commit=at.sha if at is not None else None),
     )
     set_code_span_attributes(
         route="test_gate",
@@ -202,6 +202,6 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         by_hop_counts=by_hop_counts,
         epistemic="measured" if measured else "lower_bound",
         causes=causes,
-        at=seen.block(at) if at is not None else {},
+        at_commit=seen.block(at) if at is not None else {},
         trace_run_id=trace_run_id,
     )

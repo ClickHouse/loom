@@ -1078,7 +1078,9 @@ async def _facet_tests(
     seen = at_commit.FilesAt()
     if at is not None:
         paths = (str(r["path"]) for r in [*rows, *tests, *glob_hits])
-        seen = await at_commit.files_at(at, paths, op="code.tests_for")
+        with code_span("tests_for.at_commit") as sp:
+            seen = await at_commit.files_at(at, paths, op="code.tests_for")
+            span_attrs(sp, at_dropped=seen.dropped)
         held = seen.kept(tests, "path")
         total -= len(tests) - len(held)
         rows, tests, glob_hits = seen.kept(rows, "path"), held, seen.kept(glob_hits, "path")
@@ -1108,22 +1110,17 @@ async def handle_code_tests_for(input: Any) -> Any:
     pairs = _facet_pairs(list(input.facets))
     repo = CodeRepo()
     closest = bool(input.closest)
-    at = await at_commit.resolve(repo, org, ns, input.at, op="code.tests_for")
+    at = await at_commit.resolve(repo, org, ns, input.at_commit, op="code.tests_for")
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
         tests, total, seen, more = await _facet_tests(
             repo, org, ns, pairs, limit=input.limit, closest=closest, at=at
         )
-        span_attrs(
-            sp,
-            results=len(tests),
-            total=total,
-            at_dropped=seen.dropped if at is not None else None,
-        )
+        span_attrs(sp, results=len(tests), total=total)
     truncated = more or total > len(tests)
     verdict = ""
     uncovered_kinds: list[str] = []
     if not tests and not truncated:
-        # An empty page with matches left (`at` left out every row read) is no answer:
+        # An empty page with matches left (`at_commit` left out every row read) is no answer:
         # `truncated` says so. An empty answer names why: a kind none of the namespace's
         # lanes ever wrote = not covered for it (abstain; grep is the fallback), every
         # asked kind present but none carrying these names = an answer. The control is
@@ -1159,7 +1156,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         user_id=input.user_id,
         verdict=verdict,
         # `limit` is `top_k` and `closest` the route
-        args=answer_args(input, at=at.sha if at is not None else None),
+        args=answer_args(input, at_commit=at.sha if at is not None else None),
     )
     set_code_span_attributes(
         route="closest" if closest else "facets",
@@ -1179,7 +1176,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         abstain=verdict == "not_covered",
         uncovered_kinds=uncovered_kinds,
         as_of=await index_as_of(repo, org, ns),
-        at=seen.block(at) if at is not None else {},
+        at_commit=seen.block(at) if at is not None else {},
         tokens_returned=sum(len(p) + 24 for p in paths) // 4,
         took_ms=int((time.monotonic() - started) * 1000),
         trace_run_id=trace_run_id,

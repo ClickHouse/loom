@@ -140,9 +140,9 @@ def test_a_host_clones_an_entry_for_a_read_only_where_it_may(
 def test_a_read_fetches_a_missing_commit_into_a_present_mirror_only_where_it_may(
     monkeypatch, tmp_path, case, fetches
 ) -> None:
-    """`fetches_here` says whether a read a present mirror cannot answer yet can be
-    retried: the read fetches the commit only from a remote this host may reach, with
-    clone-on-read or without it (`bootstrap.holds`)."""
+    """`bootstrap.fetches_into` says whether `holds` fetches a commit a present mirror
+    lacks, so a read it cannot answer yet can be retried: only from a remote this host
+    may reach, with clone-on-read or without it."""
     from server.code.app.index import sandbox
     from tests.unit.code_fixtures import repo_config
 
@@ -155,8 +155,7 @@ def test_a_read_fetches_a_missing_commit_into_a_present_mirror_only_where_it_may
         git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
         source="registry" if case == "network_refused" else "config",
     )
-    assert mirrors.fetches_here(cfg) is fetches
-    assert mirrors.fetches_here(None) is False
+    assert bootstrap.fetches_into(cfg) is fetches
 
 
 @pytest.mark.asyncio

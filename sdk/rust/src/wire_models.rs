@@ -15576,7 +15576,7 @@ pub struct CodeTestGateOutput {
     #[serde(default = "default_827")]
     pub by_hop_counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_828")]
-    pub at: std::collections::HashMap<String, Value>,
+    pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_829")]
     pub trace_run_id: String,
 }
@@ -15643,7 +15643,7 @@ pub struct CodeTestGateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub at: Option<String>,
+    pub at_commit: Option<String>,
 }
 impl Default for CodeTestGateInput {
     fn default() -> Self {
@@ -15662,7 +15662,7 @@ impl CodeTestGateInput {
             diff: None,
             depth: None,
             limit: None,
-            at: None,
+            at_commit: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -15701,8 +15701,8 @@ impl CodeTestGateInput {
         self.limit = Some(limit.into());
         self
     }
-    pub fn at(mut self, at: impl Into<String>) -> Self {
-        self.at = Some(at.into());
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
         self
     }
     pub async fn send(
@@ -15888,7 +15888,7 @@ pub struct CodeTestsForOutput {
     #[serde(default = "default_845")]
     pub as_of: std::collections::HashMap<String, Value>,
     #[serde(default = "default_846")]
-    pub at: std::collections::HashMap<String, Value>,
+    pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_847")]
     pub tokens_returned: Integer,
     #[serde(default = "default_848")]
@@ -15948,7 +15948,7 @@ pub struct CodeTestsForInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub at: Option<String>,
+    pub at_commit: Option<String>,
 }
 impl CodeTestsForInput {
     pub fn new(facets: Vec<std::collections::HashMap<String, String>>) -> Self {
@@ -15961,7 +15961,7 @@ impl CodeTestsForInput {
             facets,
             limit: None,
             closest: None,
-            at: None,
+            at_commit: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -15992,8 +15992,8 @@ impl CodeTestsForInput {
         self.closest = Some(closest);
         self
     }
-    pub fn at(mut self, at: impl Into<String>) -> Self {
-        self.at = Some(at.into());
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
         self
     }
     pub async fn send(

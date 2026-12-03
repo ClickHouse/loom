@@ -1166,14 +1166,14 @@ async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
         (measured, "test_map"),
     ]
     out = await handle_code_test_gate(
-        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"], at=old)
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"], at_commit=old)
     )
     # the mirror holds `measured` at the commit: the read itself leaves the row out
     assert [(t["test_path"], t["why"]) for t in out.tests] == [
         ("tests/test_views.py", "static_call")
     ]
     assert "changed_since_at" not in out.tests[0]
-    assert out.at == {"sha": old, "head": head, "dropped": 1}
+    assert out.at_commit == {"sha": old, "head": head, "dropped": 1}
     assert "head_links" in out.causes and out.epistemic == "lower_bound"
 
 
@@ -1211,11 +1211,11 @@ async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
     now = await handle_code_tests_for(CodeTestsForInput(org=org, namespace=ns, facets=asked))
     assert [t["path"] for t in now.tests] == ["tests/test_later.py", "tests/test_views.py"]
     out = await handle_code_tests_for(
-        CodeTestsForInput(org=org, namespace=ns, facets=asked, at=old)
+        CodeTestsForInput(org=org, namespace=ns, facets=asked, at_commit=old)
     )
     assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
     assert "changed_since_at" not in out.tests[0]
-    assert out.total == 1 and out.at == {"sha": old, "head": head, "dropped": 1}
+    assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
 
 
 @pytest.mark.parametrize(

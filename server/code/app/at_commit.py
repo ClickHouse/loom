@@ -1,13 +1,13 @@
-"""`at` on `code.test_gate` and `code.tests_for`: the answer as of an older commit.
+"""`at_commit` on `code.test_gate` and `code.tests_for`: the answer as of an older commit.
 
 The index keeps one live version of each file, definition, edge and facet row: the
 indexed head's. A test the head holds may have come after the commit a reader asks
-about, as the regression test of a later fix does. A read `at` a commit keeps the head's
+about, as the regression test of a later fix does. A read at a commit keeps the head's
 rows and checks every test file they name against the namespace's mirror, in one
 `git cat-file --batch-check` at the commit and at the head. A file the commit does not
 hold is left out. One it holds with other content than the head's stays and carries
 `changed_since_at`: a test or a call added to it after the commit still links. A
-coverage run counts only at a commit `at` contains.
+coverage run counts only at a commit the asked one contains.
 
 The change a caller sends to `code.test_gate` is the caller's own and is read as sent,
 its hunks against the head's definitions: its test files are never left out, and its
@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.app.index import commit_coverage, gitrepo, mirrors
-from server.code.app.index.bootstrap import history_enabled
+from server.code.app.index.bootstrap import fetches_into, history_enabled
 from server.code.app.spans import code_span
 from server.code.app.symbol.test_links import Links
 from server.code.domain.index.repos import default_git_dir, repo_for_namespace
@@ -84,7 +84,7 @@ class FilesAt:
         return [{**r, CHANGED: True} if str(r.get(key) or "") in self.changed else r for r in rows]
 
     def block(self, at: AtCommit) -> dict[str, Any]:
-        """The response's `at`."""
+        """The response's `at_commit`."""
         return {"sha": at.sha, "head": at.head, "dropped": self.dropped}
 
 
@@ -93,18 +93,20 @@ def _retry(op: str, why: str) -> BackendUnavailableError:
     # the fetch of a missing head the refused read started, lands sooner
     wait = max(1, round(settings.code_bootstrap_mirror_retry_s / 2))
     return BackendUnavailableError(
-        f"{op}: `at` reads the namespace's git mirror: {why}", operation=op, retry_after_s=wait
+        f"{op}: `at_commit` reads the namespace's git mirror: {why}",
+        operation=op,
+        retry_after_s=wait,
     )
 
 
 def _refused(op: str, why: str) -> ValidationError:
-    return ValidationError(f"{op}: `at` reads the namespace's git mirror: {why}")
+    return ValidationError(f"{op}: `at_commit` reads the namespace's git mirror: {why}")
 
 
 async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
-    """The mirror `at` reads: the entry's, which `history_dir` clones when it is missing
-    and this host may, so those gaps are retried; else the scalar entry's mirror, for a
-    namespace of the scalar entry's org only, when this host holds it."""
+    """The mirror an `at_commit` read uses: the entry's, which `history_dir` clones when it
+    is missing and this host may, so those gaps are retried; else the scalar entry's mirror,
+    for a namespace of the scalar entry's org only, when this host holds it."""
     if cfg is not None:
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
@@ -133,7 +135,7 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
     with code_span(f"{op.removeprefix('code.')}.at_resolve"):
         head = str(await repo.get_state(org, ns, "git_head") or "")
         if not head:
-            raise ValidationError(f"{op}: at {at}: the namespace has no indexed head")
+            raise ValidationError(f"{op}: at_commit {at}: the namespace has no indexed head")
         if at == head.lower():
             return AtCommit(sha=head, head=head, git_dir="")
         cfg = repo_for_namespace(org, ns)
@@ -144,10 +146,13 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             raise _retry(op, "git did not answer") from e
         if head not in named:
             why = f"it does not hold the indexed head {head[:12]}"
-            raise _retry(op, f"{why} yet") if mirrors.fetches_here(cfg) else _refused(op, why)
+            fetched = cfg is not None and fetches_into(cfg)
+            raise _retry(op, f"{why} yet") if fetched else _refused(op, why)
         if at in ambiguous:
-            raise ValidationError(f"{op}: at {at} is ambiguous on the mirror; give more characters")
-        outside = ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
+            raise ValidationError(
+                f"{op}: at_commit {at} is ambiguous on the mirror; give more characters"
+            )
+        outside = ValidationError(f"{op}: at_commit {at} is not a commit the indexed head contains")
         sha = named.get(at, "")
         if not sha:
             raise outside
