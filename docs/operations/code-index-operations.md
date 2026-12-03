@@ -662,27 +662,26 @@ memory the workers process has. The full index of such a tree takes about an hou
   batch for `scip_apply`. With `--tier <producer>` it also records the command's exit as
   that compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
   command's output, stderr included, to stdout.
-- **TypeScript dependencies are automatic.** Fresh checkouts install dependencies
-  before compiler indexing, including development dependencies containing type
-  definitions. Loom uses npm, pnpm, Yarn (classic or modern) or Bun according to the
-  lockfile and disables lifecycle scripts and executable package-manager hooks. npm, pnpm,
-  Yarn classic and Bun enforce an existing lockfile. Modern Yarn keeps each locked
-  resolution that `package.json` still matches, resolves the rest, and may rewrite the
-  lockfile's format version and builtin patch hashes, so a lockfile from another Yarn
-  release installs. It checks the locked checksums only when their cache key matches the
-  shipped Yarn's (`10c0`), and recomputes them otherwise. Plain scripts without a package
-  manifest need no install. Dependency manifest/lockfile changes trigger a refresh before
-  the next index; a failed or interrupted install is retried without advancing the
-  compiler watermark.
-  Downloads need network access to the repository's package registry. A private package
-  registry, incompatible lockfile or generated types requiring a build can still need
-  project-specific configuration. `workers.status` names the failed installer and its
-  exit code, and the entry's tier-health record (`code.index_status`) holds the end of
-  the installer's output. Server credentials are not passed into the installer environment,
-  except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
-  The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
-  `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
-  fails the TypeScript pass even when the link points inside the repository.
+- **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
+  compiler indexing, including development dependencies containing type definitions. Loom
+  uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables
+  lifecycle scripts and executable package-manager hooks. npm, pnpm, Yarn classic and Bun
+  enforce an existing lockfile. Modern Yarn keeps each locked resolution that `package.json`
+  still matches, resolves the rest, and may rewrite the lockfile's format version and
+  builtin patch hashes, so a lockfile from another Yarn release installs. It checks the
+  locked checksums only when their cache key matches the shipped Yarn's (`10c0`), and
+  recomputes them otherwise. Plain scripts without a package manifest need no install.
+  Dependency manifest/lockfile changes trigger a refresh before the next index; a failed or
+  interrupted install is retried without advancing the compiler watermark. Downloads need
+  network access to the repository's package registry. A private package registry,
+  incompatible lockfile or generated types requiring a build can still need project-specific
+  configuration. `workers.status` names the failed installer and its exit code, and the
+  entry's tier-health record (`code.index_status`) holds the end of the installer's output.
+  Server credentials are not passed into the installer environment, except the variables
+  `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository. The server reads the
+  checkout's `package.json` (up to 1 MiB) and each install root's `yarn.lock` (up to 64 MiB)
+  only as regular files, never through a link; a symlinked one fails the TypeScript pass
+  even when the link points inside the repository.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
