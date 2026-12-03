@@ -494,13 +494,25 @@ def test_inserting_a_defaulted_field_renames_no_other_helper() -> None:
     assert {field: after[field] for field in base} == before
 
 
-def test_a_genuine_helper_name_collision_takes_a_suffix() -> None:
+def test_a_second_literal_for_the_same_struct_field_takes_a_suffix() -> None:
+    """One owner asked twice, with different values, gets a helper for each value."""
     em = gen.Emitter()
     first = em.default_attr("Contract", "value", {"default": 1}, "Integer")
     second = em.default_attr("Contract", "value", {"default": 2}, "Integer")
     assert first == 'default = "default_contract_value"'
     assert second == 'default = "default_contract_value_2"'
     assert set(em.defaults) == {"default_contract_value", "default_contract_value_2"}
+
+
+def test_two_struct_fields_flattening_alike_take_a_suffix() -> None:
+    """`FooBar.baz` and `Foo.bar_baz` both flatten to one name; the second keeps its own value."""
+    em = gen.Emitter()
+    em.model("FooBar", {"properties": {"baz": {"type": "integer", "default": 1}}}, request=False)
+    em.model("Foo", {"properties": {"bar_baz": {"type": "integer", "default": 2}}}, request=False)
+    assert default_attrs(em.declarations["FooBar"]) == {"baz": "default_foo_bar_baz"}
+    assert default_attrs(em.declarations["Foo"]) == {"bar_baz": "default_foo_bar_baz_2"}
+    assert set(em.defaults) == {"default_foo_bar_baz", "default_foo_bar_baz_2"}
+    assert em.defaults["default_foo_bar_baz"] != em.defaults["default_foo_bar_baz_2"]
 
 
 def changed_lines(before: str, after: str) -> int:
