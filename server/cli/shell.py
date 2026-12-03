@@ -20,6 +20,7 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli._paths import write_private
+from server.cli._transcripts import discover_sessions, format_bytes, parse_jsonl_session
 
 
 def _cmd_memory_search(args: argparse.Namespace) -> int:
@@ -151,7 +152,8 @@ def _http_error_line(e: urllib.error.HTTPError) -> str:
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Read a chat history file, POST each turn to conversation.append.
 
-    Two formats:
+    Three formats:
+      - .jsonl: Claude Code or Codex session transcript.
       - .json: an array of {role, content} objects.
       - .md (default): markdown with `# user` / `# assistant` H1 headers;
         content is everything between two headers.
@@ -160,6 +162,31 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     import re
     import time
     import urllib.request
+
+    if getattr(args, "discover", False):
+        summaries = discover_sessions()
+        if not summaries:
+            print("No Claude Code or Codex sessions found.")
+            return 0
+        for s in summaries:
+            srcs = ", ".join(s.sources)
+            span = (
+                s.earliest_date
+                if s.earliest_date == s.latest_date
+                else f"{s.earliest_date}..{s.latest_date}"
+            )
+            print(
+                f"{s.project}  [{srcs}]  {s.session_count} session(s)  "
+                f"{span}  {format_bytes(s.total_bytes)}"
+            )
+        return 0
+
+    if not args.namespace:
+        print("ERROR: --namespace is required unless --discover is set", file=sys.stderr)
+        return 2
+    if not args.file:
+        print("ERROR: --file is required unless --discover is set", file=sys.stderr)
+        return 2
 
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
@@ -177,10 +204,15 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     if not src.is_file():
         print(f"ERROR: file not found: {src}", file=sys.stderr)
         return 3
-    raw = src.read_text(encoding="utf-8")
 
     turns: list[dict[str, str]] = []
-    if src.suffix.lower() == ".json":
+    suffix = src.suffix.lower()
+    if suffix == ".jsonl":
+        session = parse_jsonl_session(src)
+        if session is not None:
+            turns = [{"role": t.role, "content": t.content} for t in session.turns]
+    elif suffix == ".json":
+        raw = src.read_text(encoding="utf-8")
         try:
             parsed = _json.loads(raw)
         except _json.JSONDecodeError as e:
@@ -198,6 +230,7 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
                 return 4
             turns.append({"role": str(item["role"]), "content": str(item["content"])})
     else:
+        raw = src.read_text(encoding="utf-8")
         # Markdown H1-split, permissive on case + leading whitespace.
         header_re = re.compile(r"^\s*#\s*(user|assistant|system|tool)\s*$", re.IGNORECASE)
         current_role: str | None = None
@@ -420,8 +453,8 @@ def _add_shell_client_parsers(sub: Any) -> None:
     p_ingest.add_argument("--org", default="", help="default: the token's org, else dev")
     p_ingest.add_argument(
         "--namespace",
-        required=True,
-        help="Namespace to ingest the thread into.",
+        default=None,
+        help="Namespace to ingest the thread into (required unless --discover).",
     )
     p_ingest.add_argument(
         "--agent",
@@ -436,10 +469,15 @@ def _add_shell_client_parsers(sub: Any) -> None:
     )
     p_ingest.add_argument(
         "--file",
-        required=True,
-        help="Path to the transcript file. Format: markdown with "
-        "alternating `# user` / `# assistant` H1 sections, OR JSON "
-        "array of {role, content} objects.",
+        default=None,
+        help="Path to the transcript file. Format: Claude Code or Codex .jsonl, "
+        "markdown with `# user` / `# assistant` H1 sections, OR JSON array of "
+        "{role, content} objects.",
+    )
+    p_ingest.add_argument(
+        "--discover",
+        action="store_true",
+        help="List local Claude Code and Codex sessions by project without writing anything.",
     )
     p_ingest.add_argument(
         "--dry-run",
