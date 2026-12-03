@@ -1754,7 +1754,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `tests_unnamed` | `int` | At least this many test files are left out of `tests` when every row is a lead: a `static_call` row at two or more hops or a `file_neighbor` row, as for a base class every test reaches through its subclasses. |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
-| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when more rows match than the test map's read (200 rows) or the file-neighbour read (`code_test_neighbor_rows`) takes and `at_commit` left some of those read… |
+| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when more rows match than the test map's read (200 rows) or the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`) takes and `at_commit` left some of those… |
 | `untested_capped` | `bool` | True when `limit` cut `untested` short of `untested_total`. |
 | `unlinked_capped` | `bool` | True when `limit` cut `unlinked` short of `unlinked_total`. |
 | `counts_floor` | `bool` | Same epistemic contract as code.callers: the graph is a floor, so a test missing from `tests` is one the index cannot see. |

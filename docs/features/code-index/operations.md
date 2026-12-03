@@ -704,8 +704,9 @@ never wrote.
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
 namespace's mirror; `at_commit` equal to the indexed head's full sha reads no mirror. A
-namespace with no indexed head, a commit the mirror places outside the indexed head, or an
-abbreviation that matches more than one object on the mirror and no single commit, is
+namespace with no indexed head, a commit the mirror places outside the indexed head, an
+abbreviation that matches more than one object on the mirror and no single commit, or
+hex that git reads as a branch or tag name whose commit's sha does not start with it, is
 refused with a validation error. An entry's mirror that is still cloning, retrying a
 failed clone or has not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE`
 with a retry hint when this host clones or fetches it (the entry names a remote this host

@@ -4,6 +4,7 @@ older commit does not hold, checked on a real bare mirror in one batch."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -233,6 +234,21 @@ async def test_an_abbreviation_of_several_objects_and_no_commit_is_refused_as_am
     _serve(monkeypatch, git_dir, head=head)
     with pytest.raises(ValidationError, match="is ambiguous on the mirror; give more"):
         await at_commit.resolve(_State(head), "o", "n", prefix, op="code.tests_for")
+
+
+async def test_a_branch_named_like_hex_is_not_the_commit_the_hex_abbreviates(mirror) -> None:
+    """git reads a ref name before an abbreviation, so on a mirror with a branch `beef` at
+    the merge, `beef` names the merge though its sha does not start with it: refused as an
+    unknown commit, never answered as of the branch's commit."""
+    git_dir, old, head = mirror["git_dir"], mirror["old"], mirror["head"]
+    name = next(h for h in ("beef", "cafe") if not old.startswith(h))
+    _git(Path(git_dir), "update-ref", f"refs/heads/{name}", old)
+    assert (await gitrepo.commit_ids(git_dir, (name,)))[0] == {name: old}
+    with pytest.raises(ValidationError, match="is not a commit the indexed head contains"):
+        await at_commit.resolve(_State(head), "o", "n", name, op="code.test_gate")
+    # the merge's own abbreviation, in either case, still resolves to it
+    got = await at_commit.resolve(_State(head), "o", "n", old[:8].upper(), op="code.test_gate")
+    assert got is not None and got.sha == old
 
 
 @pytest.mark.parametrize("reader", ["blob_ids_at", "commit_ids"])
@@ -724,6 +740,28 @@ async def test_a_run_whose_ancestry_git_does_not_answer_is_a_retry(mirror, monke
     with pytest.raises(BackendUnavailableError, match="git did not answer") as e:
         await at_commit.gate_inputs(at, links, [], [SOURCE], op="code.test_gate")
     assert e.value.extra["retry_after_s"] == 30
+
+
+async def test_one_read_runs_at_most_eight_ancestry_walks_at_once(mirror, monkeypatch) -> None:
+    """Forty coverage runs at distinct commits: each is an ancestry walk in its own git
+    process, and no more than eight of them run at once."""
+    running = peak = 0
+
+    async def walk(git_dir: str, commit: str, tip: str) -> bool:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", walk)
+    at = at_commit.AtCommit(mirror["old"], mirror["head"], mirror["git_dir"])
+    runs = {f"s{i}": {"executed": True, "commit": f"{i:040x}", "body": []} for i in range(1, 41)}
+    past, _, _ = await at_commit.gate_inputs(
+        at, Links(measured=runs), [], [SOURCE], op="code.test_gate"
+    )
+    assert past.measured == runs and peak == 8
 
 
 async def test_a_run_at_a_commit_the_mirror_lacks_is_left_out(mirror) -> None:

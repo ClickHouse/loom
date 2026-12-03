@@ -17,8 +17,9 @@ at the head carries the flag too.
 The commit must be one the indexed head contains, on the namespace's mirror; the indexed
 head's full sha needs no mirror. A namespace no entry indexes reads the scalar entry's
 mirror (`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror places outside
-the head, or an abbreviation that matches more than one object on it and no single commit,
-is refused with a validation error. An entry's mirror still cloning, retrying a failed
+the head, an abbreviation that matches more than one object on it and no single commit, or
+hex git reads as a ref to a commit whose sha does not start with it, is refused with a
+validation error. An entry's mirror still cloning, retrying a failed
 clone or not yet holding the indexed head answers `BackendUnavailableError`, a retry, when
 this host clones or fetches it: the read starts that clone or fetch. A read whose mirror
 nothing fetches into for it (the scalar entry's, or an entry's whose remote this host may
@@ -45,6 +46,9 @@ from server.settings import settings
 
 # The key a row whose file differs between the commit and the head carries.
 CHANGED = "changed_since_at"
+# A gate can name a coverage run per row, each an ancestry walk in its own git process.
+# not a setting: it bounds the processes one read starts, not a throughput to tune
+_ANCESTRY_WALKS_AT_ONCE = 8
 
 
 @dataclass(frozen=True)
@@ -126,7 +130,8 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
     """The commit `at` names, None for ''. The indexed head's full sha needs no mirror. A 422
     when the namespace has no indexed head or no mirror, the mirror places the commit
-    outside the head or matches the abbreviation to several objects and no single commit, or
+    outside the head, reads `at` as a ref to a commit it does not abbreviate or matches the
+    abbreviation to several objects and no single commit, or
     it lacks the head and this host fetches nothing into it; a 503 while an entry's mirror
     clones, retries a clone or fetches the head, and when a git call fails, as an ancestry
     walk that fails on two commits the mirror holds does."""
@@ -155,7 +160,9 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             )
         outside = ValidationError(f"{op}: at_commit {at} is not a commit the indexed head contains")
         sha = named.get(at, "")
-        if not sha:
+        # git reads a ref name before an abbreviation: a branch named `beef` is not the
+        # commit `beef` abbreviates
+        if not sha.startswith(at):
             raise outside
         placed = await commit_coverage.covered(git_dir, sha, head)
         if placed is None:  # the mirror holds both: the ancestry walk failed
@@ -189,9 +196,16 @@ async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]
     per distinct commit, remembered per pair (`commit_coverage.covered`). A commit the
     mirror lacks is not one, since the mirror holds all of `at`'s history: a run at a
     parsing commit a force push left off the head (an unchanged file keeps its parsing
-    commit). An unanswered question about a commit the mirror holds is a retry."""
+    commit). An unanswered question about a commit the mirror holds is a retry. At most
+    `_ANCESTRY_WALKS_AT_ONCE` git processes run at once."""
     wanted = list(dict.fromkeys(c for c in commits if c))
-    placed = await asyncio.gather(*(commit_coverage.covered(at.git_dir, c, at.sha) for c in wanted))
+    gate = asyncio.Semaphore(_ANCESTRY_WALKS_AT_ONCE)
+
+    async def walk(commit: str) -> bool | None:
+        async with gate:
+            return await commit_coverage.covered(at.git_dir, commit, at.sha)
+
+    placed = await asyncio.gather(*map(walk, wanted))
     unknown = [c for c, ok in zip(wanted, placed, strict=True) if ok is None]
     try:
         held = (await gitrepo.commit_ids(at.git_dir, unknown))[0] if unknown else {}
