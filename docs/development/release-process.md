@@ -41,7 +41,7 @@ branch name. Keep all three version components in the branch name. The pull requ
 | Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                                      | `main`                                                |
 | Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                                               | `release/X.Y`                                         |
 | Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                                               | `release/X.Y`                                         |
-| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                                                              | Receives backport and patch preparation pull requests |
+| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit, or the commit that should ship after a dead `vX.Y.0`                        | Receives backport and patch preparation pull requests |
 | Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix                                 | —                                                     |
 | Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, a scan fix after it, or the highest candidate's soaked commit | —                                                     |
 
@@ -49,8 +49,8 @@ Reserve `release/` for maintained `release/X.Y` lines. Check the repository's br
 creating a preparation branch. A refused update requires resolution under those rules; renaming a
 branch or changing its target does not resolve the refusal.
 
-Create the maintained line after publishing its first final release, or from a final tag whose run
-published nothing ([what the release workflow does](#what-the-release-workflow-does)). Preparation branches carry
+Create the maintained line after publishing its first final release, or, after a final tag whose run
+published nothing, from the commit that should ship ([what the release workflow does](#what-the-release-workflow-does)). Preparation branches carry
 the version bump and notes through their pull request; they do not become maintained lines. Keep
 published tags fixed. Select backports according to the [supported release lines](../operations/supported-versions.md#release-lines).
 
@@ -134,7 +134,9 @@ final's run reads it there.
    title, or after a scan fix merged to the target, dispatch `docker-smoke.yml` on the target and
    tag that run's `headSha` once it passed; when that commit is past the release pull request,
    refresh the [release notes](#release-notes) there first. For a requested candidate soak, push
-   `vX.Y.Z-rc.1` first and publish the final on the highest candidate's commit after the soak.
+   `vX.Y.Z-rc.1` first and publish the final on the highest candidate's commit after the soak, once
+   a dispatch on that candidate's tag passed (`gh workflow run docker-smoke.yml --ref vX.Y.Z-rc.N`):
+   the final's images are built again, uncached, so a CVE fixed during the soak fails its scan.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
@@ -359,9 +361,11 @@ stays, since the repository's tag rules refuse moving or deleting one; so does a
 the commit that should ship when the line has none (the tag's commit after a failed scan or
 build, the highest candidate's for a misplaced final), release the fix as the next patch there,
 and add the tag to `UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start
-from it and no upgrade rehearsal installs it. Then merge `release/X.Y`'s head into `main` with a
-merge commit, not a squash: `main` gets the fix, the `UNRELEASED` entry and the version files
-naming the published patch, and a later merge of the line starts from this one.
+from it and no upgrade rehearsal installs it. When `main` still names the dead version, merge
+`release/X.Y`'s head into `main` with a merge commit, not a squash: `main` gets the `UNRELEASED`
+entry and the version files naming the published patch, and a later merge of the line starts
+from this one. An older line's dead tag needs nothing on `main`, whose version is already
+higher.
 
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or

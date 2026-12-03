@@ -89,7 +89,7 @@ FOLLOWERS = [
     Pin("deploy/helm/loom/Chart.yaml", r'^appVersion: "(?P<v>[^"]+)"$'),
     # Install commands in the docs name the release, which the image serves through
     # `help.search`: a version PyPI or npm does not have fails the command.
-    Pin(_FRAMEWORKS, r"clickhouse-loom(?:\[[a-z0-9-]+\])?==(?P<v>\d+\.\d+\.\d+)", every=True),
+    Pin(_FRAMEWORKS, r"clickhouse-loom(?:\[[a-z0-9,-]+\])?==(?P<v>\d+\.\d+\.\d+)", every=True),
     Pin(_FRAMEWORKS, r"@clickhouse/loom@(?P<v>\d+\.\d+\.\d+)", every=True),
     Pin("docs/features/integrations/mcp-clients.md", r"--ref v(?P<v>\d+\.\d+\.\d+)$", every=True),
 ]

@@ -149,6 +149,26 @@ def test_a_doc_pin_on_another_version_is_refused_by_validate(tmp_path: Path) -> 
         prepare.validate(current, root)
 
 
+def test_every_install_pin_in_the_docs_is_one_the_bump_moves() -> None:
+    """An install command naming a version outside `PINS` would stay on the old one."""
+    install = re.compile(r"clickhouse-loom(?:\[[^\]]*\])?==\d|@clickhouse/loom@\d|--ref v\d")
+    moved: dict[str, set[int]] = {}
+    for pin in prepare.PINS:
+        text = (ROOT / pin.path).read_text()
+        found = re.finditer(pin.pattern, text, re.MULTILINE)
+        moved.setdefault(pin.path, set()).update(m.start("v") for m in found)
+    pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]
+    stray = []
+    for page in pages:
+        if "node_modules" in page.parts:
+            continue
+        path, text = page.relative_to(ROOT).as_posix(), page.read_text()
+        for m in install.finditer(text):
+            if m.end() - 1 not in moved.get(path, set()):  # the version's first digit
+                stray.append(f"{path}:{text.count(chr(10), 0, m.start()) + 1}")
+    assert not stray
+
+
 def test_a_version_already_tagged_is_refused(tmp_path: Path) -> None:
     root = _copy(tmp_path)
     git_repo.git(root, "init", "-q")
