@@ -2220,7 +2220,8 @@
           "files",
           "diff",
           "depth",
-          "limit"
+          "limit",
+          "at_commit"
         ],
         "trace": [
           "trace",

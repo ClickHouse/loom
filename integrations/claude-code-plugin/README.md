@@ -32,7 +32,7 @@ the profile answers with its default listing), and its `headersHelper`
 23 tools (save / revise / read / delete, the
 eight code tools, the ranged read and the pre-edit context, bisect candidates, PR check and blast
 radius, `loom_search`, `loom_op`), about 5k
-tokens per `tools/list` in the plugin's compact shapes, of which a session in an indexed checkout loads one schema up front (`loom_code_edit_context`) and any other session none; every other op runs through `loom_op {op, arguments}`. The
+tokens per `tools/list` in the plugin's compact shapes, of which a session loads none up front; every other op runs through `loom_op {op, arguments}`. The
 entry leaves out three tools whose op a hook runs for the session:
 `loom_context_pack` (SessionStart and the prompt hook load the pack),
 `loom_working_memory_set` (Stop and PreCompact write the note) and
@@ -452,8 +452,8 @@ host writes itself when a background command ends (it opens with
   decides this names the checkout's remotes and nothing of the prompt, and
   its answer is kept per server and per token: two sessions in one checkout
   that talk to different Looms never share it. The server says which host
-  each entry's repository is on; one that does not yet (it needs the next
-  server release) is trusted only for entries added by their remote, so
+  each entry's repository is on; one that does not (a server before 1.4.0)
+  is trusted only for entries added by their remote, so
   there an entry the operator configured gets `prompt_pack=on` to be
   searched.
 - **The one line that turns the pointers off** is `LOOM_PROMPT_PACK=off` in

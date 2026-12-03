@@ -8200,6 +8200,7 @@ class CodeTestGateInput(TypedDict, total=False):
     diff: NotRequired[str]
     depth: NotRequired[int]
     limit: NotRequired[int]
+    at_commit: NotRequired[str]
 
 
 class CodeTestGateBody(TypedDict, total=False):
@@ -8214,6 +8215,7 @@ class CodeTestGateBody(TypedDict, total=False):
     diff: NotRequired[str]
     depth: NotRequired[int]
     limit: NotRequired[int]
+    at_commit: NotRequired[str]
 
 
 class CodeTestGateOutput(TypedDict, total=False):
@@ -8234,6 +8236,7 @@ class CodeTestGateOutput(TypedDict, total=False):
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
     by_hop_counts: NotRequired[dict[str, int]]
+    at_commit: NotRequired[dict[str, Any]]
     trace_run_id: NotRequired[str]
 
 
@@ -8289,6 +8292,7 @@ class CodeTestsForInput(TypedDict, total=False):
     facets: Required[list[dict[str, str]]]
     limit: NotRequired[int]
     closest: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeTestsForBody(TypedDict, total=False):
@@ -8302,6 +8306,7 @@ class CodeTestsForBody(TypedDict, total=False):
     facets: Required[list[dict[str, str]]]
     limit: NotRequired[int]
     closest: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeTestsForOutput(TypedDict, total=False):
@@ -8313,6 +8318,7 @@ class CodeTestsForOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     uncovered_kinds: NotRequired[list[str]]
     as_of: NotRequired[dict[str, Any]]
+    at_commit: NotRequired[dict[str, Any]]
     tokens_returned: NotRequired[int]
     took_ms: NotRequired[int]
     trace_run_id: NotRequired[str]
