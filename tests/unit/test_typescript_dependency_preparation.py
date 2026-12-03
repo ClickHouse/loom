@@ -97,7 +97,7 @@ def test_lockfile_selects_the_shipped_manager_and_disables_scripts(
     if tool == "yarn-modern":
         assert env["YARN_ENABLE_SCRIPTS"] == "false"
         assert env["YARN_RC_FILENAME"].startswith(".loom-indexer-")
-        assert "--immutable" in command
+        assert "--no-immutable" in command
     else:
         assert "--ignore-scripts" in command
     if tool == "pnpm":
