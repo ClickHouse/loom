@@ -1160,7 +1160,7 @@ and set the variable.
     origin. A server that does not send it is taken at its word only for an entry added
     by its remote, which is named `owner/name` on GitHub and `host/owner/name` on any
     other host. An entry the operator configured is named freely, so on such a server it
-    is not searched under `auto` (this needs the next server release); `prompt_pack` `on`
+    is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
     alias of the SSH configuration (`git@work:owner/name`) is not recognised;
     `/loom:loom-status` shows the host it read.
