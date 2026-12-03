@@ -773,7 +773,7 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
     error = prepare.check_tag("1.2.0", tmp_path)
     assert error and "v1.2.0 is not on v1.2.0-rc.1's commit" in error
     assert error.endswith(
-        "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch on the commit that should ship;"
+        "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch from the commit that should ship;"
         " when it published part, the next patch ships the rest"
     )
     assert "refs/tags" not in error  # a v* tag is never deleted

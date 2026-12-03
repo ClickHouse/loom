@@ -26,7 +26,7 @@ The server reads its version from `server/__init__.py` only; the OpenAPI documen
 | `tests/unit/test_release_version.py`           | every surface reports the server's version, and `server.json` keeps the registry listing's shape                                      |
 | `npm run check:version` (TypeScript SDK)       | its four version sources agree                                                                                                        |
 | `tests/unit/test_codex_plugin.py`              | both plugin manifests carry one version, and `MIN_SERVER_VERSION` is no newer than the server's version                               |
-| `tests/unit/test_release_prepare.py`           | every file `prepare.py` bumps names the server's version                                                                              |
+| `tests/unit/test_release_prepare.py`           | every file `prepare.py` bumps names the server's version, and every install command in `docs/` and `README.md` is one the bump moves  |
 | `prepare.py check`, `check-tag`, `check-chart` | the release's `version` job ([step 1](#what-the-release-workflow-does)): one version everywhere, the candidate order, the chart moved |
 
 Two plugin pull requests that bump to the same number merge without a conflict, and the second ships nothing to clients the first already updated. Check the plugin version on `main` before bumping.
@@ -134,9 +134,11 @@ final's run reads it there.
    title, or after a scan fix merged to the target, dispatch `docker-smoke.yml` on the target and
    tag that run's `headSha` once it passed; when that commit is past the release pull request,
    refresh the [release notes](#release-notes) there first. For a requested candidate soak, push
-   `vX.Y.Z-rc.1` first and publish the final on the highest candidate's commit after the soak, once
-   a dispatch on that candidate's tag passed (`gh workflow run docker-smoke.yml --ref vX.Y.Z-rc.N`):
-   the final's images are built again, uncached, so a CVE fixed during the soak fails its scan.
+   `vX.Y.Z-rc.1` there instead, once that gating run passed, and tag a candidate fix on a gating
+   run's commit the same way. Publish the final on the highest candidate's commit after the soak,
+   once a dispatch on that candidate's tag passed
+   (`gh workflow run docker-smoke.yml --ref vX.Y.Z-rc.N`): the final's images are built again,
+   uncached, so a CVE fixed during the soak fails its scan.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
@@ -361,11 +363,11 @@ stays, since the repository's tag rules refuse moving or deleting one; so does a
 the commit that should ship when the line has none (the tag's commit after a failed scan or
 build, the highest candidate's for a misplaced final), release the fix as the next patch there,
 and add the tag to `UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start
-from it and no upgrade rehearsal installs it. When `main` still names the dead version, merge
-`release/X.Y`'s head into `main` with a merge commit, not a squash: `main` gets the `UNRELEASED`
-entry and the version files naming the published patch, and a later merge of the line starts
-from this one. An older line's dead tag needs nothing on `main`, whose version is already
-higher.
+from it and no upgrade rehearsal installs it. The entry reaches `main` too, whose next release
+would otherwise start from the dead tag. When `main` still names the dead version, merge a branch
+at `release/X.Y`'s head into `main` with a merge commit, not a squash: `main` gets the entry and
+the version files naming the published patch, and a later merge of the line starts from this
+one. Otherwise a one-line pull request adds the entry. `release/X.Y` itself is never deleted.
 
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or
@@ -460,10 +462,12 @@ A run that stopped in `clickhouse` published nothing.
   [a tag run that published nothing](#what-the-release-workflow-does).
 - **A downgrade during the soak**: a final carrying its candidate's release is checked too, so a
   patch to an older line published during the soak with a newer release stops it. Two ways out:
-  - the final published nothing and its tag stays: release the next patch from that tag, adding
-    the final's tag to `UNRELEASED` as above. Its tag push resolves `latest`; when that is older
-    than the release the error names, dispatch the patch with that release:
-    `gh workflow run release.yml --ref vX.Y.<Z+1> -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`;
+  - the final published nothing and its tag stays: release the next patch from that tag's commit,
+    adding the final's tag to `UNRELEASED` as above, and soak its `vX.Y.<Z+1>-rc.1` first, as the
+    dead final was soaked. The candidate's tag push resolves `latest`; when that is older than the
+    release the error names, dispatch the candidate with that release:
+    `gh workflow run release.yml --ref vX.Y.<Z+1>-rc.1 -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`,
+    and the patch's final keeps it;
   - or dispatch the final with `-f allow_clickhouse_downgrade=true` and accept the downgrade for
     that patch's installs.
 

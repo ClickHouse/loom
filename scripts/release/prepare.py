@@ -274,7 +274,7 @@ def refuse_tagged(version: str, root: Path = ROOT) -> None:
 
 _NEXT_PATCH = (
     "When v{final}'s run published nothing, add v{final} to UNRELEASED in"
-    " scripts/release/prepare.py and release the next patch on the commit that should ship;"
+    " scripts/release/prepare.py and release the next patch from the commit that should ship;"
     " when it published part, the next patch ships the rest"
 )
 
