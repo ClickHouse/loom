@@ -938,8 +938,11 @@ in.
   line share it; the model call takes two to three seconds on a provider's
   smallest model, and the server pays for it. `LOOM_PROMPT_PACK_TIMEOUT_MS`
   does not bound such a request: an install that set it lower to keep
-  prompts quick, or higher for a slow link, sets this variable too. Under
-  Claude Code the launcher stops waiting for the hook's answer a second
+  prompts quick, or higher for a slow link, sets this variable too. Set
+  under about 2,900 ms plus what the repository lookup and the search take,
+  it leaves no time for a pick: the server starts one only with 2,600 ms of
+  its deadline left, and such a request then gets the ranking with no word.
+  Under Claude Code the launcher stops waiting for the hook's answer a second
   before its own exit (above): 15,000 ms where the request bound is its
   3,000 ms floor.
   Neither bound holds past that, and the server's deadline is taken from the

@@ -813,6 +813,25 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   assert.equal(JSON.parse(quick.bodies[0]).deadline_ms, 60000);
 });
 
+test("a bug report's repository lookup has the pick's bound too, whatever the other bound says", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  // No lookup is cached, and each answer is held 800 ms: past the other bound, set low,
+  // and past the least a lookup is given. The report's lookup, status and search fit in 6,000 ms.
+  const slow = await listening(t, { repos: [LISTED], stall: 800 });
+  assert.match(sent(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }, report)), /src\/parser\.py:10-14 combine/);
+  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  // A question's lookup keeps its own bound: it is given up, and no search follows.
+  const plain = await listening(t, { repos: [LISTED], stall: 800 });
+  assert.deepEqual(await plain.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
+  assert.deepEqual(plain.seen, ["/v1/code.repos"]);
+  // The pick's bound set low, the other at its 2,500 ms: an answer held 1,500 ms is past
+  // the report's bound, so its lookup is given up before the status is asked for.
+  const away = await listening(t, { repos: [LISTED], stall: 1500 });
+  assert.deepEqual(await away.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "500" }, report), SILENT);
+  assert.deepEqual(away.seen, ["/v1/code.repos"]);
+  assert.equal(away.entry().unresolved, true);
+});
+
 test("a search answer injects only its places to edit, one pointer per place", async (t) => {
   const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
   const prompt = "How are nested record prefixes combined before validation?";

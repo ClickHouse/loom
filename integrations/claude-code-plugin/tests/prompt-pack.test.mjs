@@ -844,6 +844,8 @@ test("the hook sends the shared request and builds the shared block for every ca
     if (issueShaped(c.query)) sent.rerank = PICK;
     if ("report" in body) sent.report = body.report;
     assert.deepEqual(body, sent, c.name);
+    // The bound is chosen from the lookup, before there is a body: one rule for both.
+    assert.equal(pickAsked(lookup, ""), body.rerank === PICK, c.name);
     assert.ok(body.query.length <= 2000, c.name);
     const reply =
       typeof c.reply?.results === "string" ? { ...c.reply, results: BLOCKS.results[c.reply.results] } : c.reply;
@@ -912,15 +914,16 @@ test("the pick is asked for every bug report and for no other request", () => {
   assert.equal(asked.rerank, PICK);
   // the pick is the one model call a prompt asks for: no model-backed leg beside it
   assert.equal(asked.llm_legs, "none");
-  assert.equal(pickAsked(asked), true);
+  assert.equal(pickAsked({ op: "code.search", prompt: report }, ""), true);
   assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), asked);
   // a question is not a bug report: the server would not pick for it, and the request names no reranker
   const plain = searchBody(repo, "where do we retry s3 uploads", { token: "" });
   assert.deepEqual(plain, { ...asked, query: plain.query, rerank: "none" });
-  assert.equal(pickAsked(plain), false);
-  // a typed lookup has no pick
-  const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "" });
+  assert.equal(pickAsked({ op: "code.search", prompt: "where do we retry s3 uploads" }, ""), false);
+  // a typed lookup has no pick, whatever its name reads as
+  const typed = lookupBody(repo, { op: "code.callers", name: "crash_upload" }, { token: "" });
   assert.equal("rerank" in typed, false);
+  assert.equal(pickAsked({ op: "code.callers", name: "crash_upload" }, ""), false);
   // the status check's question is no bug report: its test search waits for no model call
   assert.equal(searchBody(repo, TEST_QUERY, { token: "" }).rerank, "none");
 });

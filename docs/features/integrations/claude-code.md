@@ -1270,7 +1270,9 @@ picked order. Any other prompt is searched with no pick.
   to three seconds more for the model call, and the server pays for about 7,000 input
   tokens. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that
   set it lower to keep prompts quick, or higher for a slow link, sets this variable
-  too.
+  too. Set under about 2.9 s plus what the repository lookup and the search take, it
+  leaves no time for a pick: the server starts one only with 2.6 s of its deadline
+  left, and the bug report then gets the ranking with no word.
 - **Under Claude Code the launcher's wait ends both bounds.** The launcher that runs
   the hook stops waiting for its answer after twice the hooks' request bound plus nine
   seconds: 15 s where the request bound is its 3 s floor. Neither bound holds past

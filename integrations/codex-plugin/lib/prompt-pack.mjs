@@ -277,6 +277,10 @@ function cardRequest(p) {
   return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
 }
 
+/** The query of the per-prompt code.search: the request in one line, redacted,
+ *  2,000 characters at most. */
+const promptQuery = (prompt, token) => redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+
 /** Body for the per-prompt code.search. The query is redacted: code.search
  *  keeps it in loom.code_search_trace. The request names no model-backed leg,
  *  and no reranker but the listwise pick for a query that reads as a bug
@@ -286,7 +290,7 @@ function cardRequest(p) {
  *  the pick only where the deployment names a pick model
  *  (LOOM_CODE_SEARCH_PICK_MODEL): elsewhere the server ranks as for "none". */
 export function searchBody(repo, prompt, { topK = 3, token } = {}) {
-  const query = redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+  const query = promptQuery(prompt, token);
   return {
     org: repo.org,
     namespace: repo.namespace,
@@ -351,8 +355,11 @@ export function issueShaped(query) {
   );
 }
 
-/** Whether a search body asks for the listwise pick. */
-export const pickAsked = (body) => body?.rerank === PICK;
+/** Whether a prompt's lookup (`codeLookup`) asks for the listwise pick: a search
+ *  whose query reads as a bug report. It reads the prompt alone, so the hook
+ *  knows the prompt's bound before it looks the repository up. */
+export const pickAsked = (lookup, token) =>
+  lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
 
 // The server's bounds on `deadline_ms` (tests/fixtures/search-intent.json holds both
 // sides to them). It reads 1 to 199 as the smaller, 0 as no deadline, and refuses a

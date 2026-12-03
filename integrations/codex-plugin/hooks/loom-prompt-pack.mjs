@@ -42,6 +42,16 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
+// A search whose query reads as a bug report (twelve words or more, or a word
+// such as `error` or `crash`) asks the server's pick model
+// (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
+// of the prompt's bound, less 300 ms and 60,000 ms at most, as the server's
+// deadline, so a pick that would run late is skipped or cut and the ranking
+// comes back without it. The model says one word, which decides what is sent
+// (`pointerBlock` in lib/prompt-pack.mjs). `high` or `medium`: at most 3 of its
+// picks, and none when the first is no place to edit. `low`: none. No word (no
+// pick model, a pick skipped, cut or failed): the answer as any other prompt's.
+//
 //   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
@@ -49,29 +59,16 @@
 //                                   reads 0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what a prompt that does not read as a bug report
-//                                   waits for the pointers at most: the repository lookup
-//                                   and the answer share it. A bug report has the next
-//                                   bound instead, whatever this one says
-//   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 the bound of a prompt that reads as a bug report
-//                                   (twelve words or more, or a word such as `error` or
-//                                   `crash`), on every server. Its search asks the
-//                                   server's pick model (LOOM_CODE_SEARCH_PICK_MODEL) to
-//                                   choose the pointers and carries what is left of this
-//                                   bound, less 300 ms and 60,000 ms at most, as the
-//                                   server's deadline, so a pick that would run late is
-//                                   skipped or cut and the ranking comes back without it.
-//                                   Under Claude Code the launcher (loom-record) stops
-//                                   waiting for this hook's answer after twice the
-//                                   request bound plus nine seconds, 15,000 ms at that
-//                                   bound's floor: neither bound holds past that, and a
-//                                   pick still running then is no answer. The model says
-//                                   one word. `high` (it is confident of its first pick)
-//                                   or `medium` (one of its picks probably is the place):
-//                                   at most 3 are sent, and none when the first pick is
-//                                   no place to edit, one rule for both words by choice.
-//                                   `low`: none. No word (no pick model, a pick skipped,
-//                                   cut or failed): the answer is sent as any other
-//                                   prompt's
+//                                   waits for the pointers at most: the repository lookup,
+//                                   the answer and the test line share it
+//   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 that bound for a prompt that reads as a bug
+//                                   report, in place of the one above and on every
+//                                   server. The server starts a pick only with 2,600 ms
+//                                   of its deadline left: under about 2,900 ms plus what
+//                                   the lookup and the search take, no pick is made
+// Under Claude Code the launcher (loom-record) stops waiting for this hook's answer
+// after twice the request bound plus nine seconds, 15,000 ms at that bound's floor:
+// neither bound holds past that, and a pick still running then is no answer.
 
 import {
   envNumber,
@@ -104,13 +101,14 @@ import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 // `auto`, `on` or `off`; off too in a mode without the code plane.
 const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
 // The user's prompt waits on this lookup; pointers that arrive later help no one. The
-// bound of a prompt that asks for no pick.
+// bound of a prompt that asks for no pick: its repository lookup, answer and test line.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
 // Unset, the gate is the index's own low-risk label.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
 // A prompt the listwise pick is asked for waits for the server's model call: its bound
-// in place of the one above, on a server with no pick model too.
+// in place of the one above, from the repository lookup on and on a server with no pick
+// model too.
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
@@ -133,9 +131,9 @@ const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-hea
  *  asks itself where there is no such answer, and once where the lookup the
  *  session made as it started went unanswered, so the one prompt of a
  *  headless run is not left without pointers. A lookup that fails leaves the
- *  prompt unsent. */
-async function indexedRepo(root) {
-  const lookup = { consumer: CONSUMER, timeoutMs: TIMEOUT_MS };
+ *  prompt unsent. `timeoutMs` is the prompt's bound. */
+async function indexedRepo(root, timeoutMs) {
+  const lookup = { consumer: CONSUMER, timeoutMs };
   if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
   const last = lastLookup(root);
   const stands = last && Date.now() - last.ts < CACHE_TTL_MS && !(last.unresolved && START_LOOKUPS.has(last.by));
@@ -185,11 +183,12 @@ function renderLookup(lookup, body, response, repo) {
 
 /** The test line for the pointers of a search answer that were sent, or "":
  *  for the file `checkPointer` reads from them, inside what is left of the
- *  prompt's bound. The test gate's library is loaded only for a prompt that has
- *  such a file, and the test is noted so the gate does not name it again. */
-async function testLine(pointers, body, prompt, root, payload, started) {
+ *  prompt's bound, which ends at `until`. The test gate's library is loaded only
+ *  for a prompt that has such a file, and the test is noted so the gate does not
+ *  name it again. */
+async function testLine(pointers, prompt, root, payload, until) {
   const rel = checkPointer(pointers, prompt);
-  const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = until - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
   const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
@@ -209,7 +208,6 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
-  // One bound for the pointers: the repository lookup and the answer share it.
   const started = Date.now();
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
@@ -217,6 +215,11 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // One bound for the pointers, chosen before any request: the repository lookup, the
+  // answer and the test line share it.
+  const pick = pickAsked(lookup, token);
+  const bound = pick ? PICK_TIMEOUT_MS : TIMEOUT_MS;
+  const until = started + bound;
 
   const cwd = payload.cwd || process.cwd();
   const root = gitToplevel(cwd);
@@ -224,14 +227,14 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  const repo = await indexedRepo(root);
+  const repo = await indexedRepo(root, bound);
   if (!repo.indexed) {
     scheduleExit(0);
     return;
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token });
-  const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = until - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);
@@ -239,7 +242,7 @@ async function main() {
   }
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
-  if (pickAsked(body)) body.deadline_ms = pickDeadline(left);
+  if (pick) body.deadline_ms = pickDeadline(left);
   const res = await requestLookup(lookup.op, body, {
     token,
     serverUrl: resolveServerUrl(),
@@ -249,7 +252,7 @@ async function main() {
   const sent =
     lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
-  const check = TEST_LINE && text && sent ? await testLine(sent.pointers, body, prompt, root, payload, started) : "";
+  const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
   return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }
