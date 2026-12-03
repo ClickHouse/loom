@@ -261,8 +261,9 @@ flowchart TD
   The sweep of sagas past their attempts still can, when the copy checkpointed an
   earlier step at the budget before it stepped aside. A step whose mutation outlives its
   claim (its wait runs out, or it loses the lease) leaves the mutation running, and a
-  retraction refuses with `503` until it ends; one that keeps failing ends only when an
-  operator ends it ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A
+  retraction refuses with `503` until it ends; one that keeps failing ends only once an
+  operator fixes its cause or ends it
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A
   user's step rewrites only the namespaces it read, so a label the user posts in another
   one after that read is left alone. The census counts the user's labels across the org,
   so the saga runs the step again, and the rerun claims that namespace and rewrites the
@@ -430,14 +431,16 @@ SELECT table, mutation_id, latest_fail_reason FROM system.mutations
 WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
 ```
 
-Once the cause is fixed, end the mutation:
+Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
+finds nothing left to rewrite. If it cannot finish as submitted, end it with
+`KILL MUTATION`, and the saga's next run submits it again:
 
 ```sql
 KILL MUTATION WHERE database = 'loom' AND table = '<table>' AND mutation_id = '<id>'
 ```
 
-The next run of the saga submits it again: `erasure_recovery` runs it while the saga has
-attempts left, and `loom erasure-re-verify --resume` resumes a saga marked `failed`.
+`erasure_recovery` runs the saga again while it has attempts left, and
+`loom erasure-re-verify --resume` resumes a saga marked `failed`.
 
 ### Operations
 

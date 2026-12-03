@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.ch import get_client, sequential_reads
-from server.core.datetimes import UNIX_EPOCH, to_naive_utc
+from server.core.datetimes import UNIX_EPOCH, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1107,7 +1107,7 @@ async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRe
     # A credit time is a whole second, and each bound is bound as one: `since` starts at
     # its second, and an `until` inside a second ends after it (rounded down,
     # `credited_at < until` would miss a label credited earlier in that second).
-    since = since.replace(microsecond=0)
+    since = to_naive_utc_second(since)
     if until.microsecond:
         until = until.replace(microsecond=0) + timedelta(seconds=1)
     return await run_feedback.retract_credit(

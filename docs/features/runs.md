@@ -124,9 +124,9 @@ last write, so the decay a boost fades by does not restart.
   `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
   ledger row nor a label of the run, the call answers as not found. A user erasure writes
   `<erased>` as the run of the labels it scrubs, so a run named `<erased>` answers as not
-  found to the run form; the window form reaches its labels. When the server cannot read
-  the caller's grants to tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`,
-  writes nothing, and is safe to resend.
+  found to the run form; the window form still reaches the caller's own labels on a run a
+  client named so. When the server cannot read the caller's grants to tell whether it is
+  an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and is safe to resend.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,
@@ -168,7 +168,7 @@ last write, so the decay a boost fades by does not restart.
   label without its cancellation. A call that cannot read ClickHouse's mutation queue
   answers the same way with "could not read the mutation queue; retry". A mutation that
   keeps failing stays in the queue, so every call that is not a dry run answers `503`
-  until an operator ends it, as
+  until an operator fixes its cause or ends it, as
   [retention and erasure](memory/retention-and-erasure.md#a-mutation-that-keeps-failing)
   describes.
 - `dry_run=true` reports the counts and writes nothing, without waiting for another
