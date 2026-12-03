@@ -730,9 +730,13 @@ in.
   the row's. The call is the `memory.get` that names the citation's
   namespace and key, or a `#`-prefix of the key: a row with a source
   resource is cited `memory:<namespace>/<key>#<resource>`. Any other mark at
-  the end of a line is the record's own text, and a record's own text can
-  pass for the pack's mark only when its 1,200-character clip ends exactly
-  at a mark naming a `#`-prefix of its key. A cap with no room for that
+  the end of a line is the record's own text. A record's own text can pass
+  for the pack's mark only when its 1,200-character clip ends exactly at a
+  mark naming the citation's namespace and the record's key, or a
+  `#`-prefix of the key: the call it names then reads a row of that key,
+  which can be another writer's or session's, within the token's read
+  scope, so it can send the read to another row of the key but reads
+  nothing the token cannot. A cap with no room for that
   record's labels adds nothing. The pack lists the records that state code
   as it was before a change their own session made (the cause of a bug it
   fixed, its fix record), each with the commit that holds that change when

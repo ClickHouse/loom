@@ -518,9 +518,12 @@ that serves it, and give it a `viewer` token in any case. On it:
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
   missing `agent` until the call names the writer, a search hit's `agent`. The listing
   offers `agent`, `user_id` and `session_id` on every memory read, each naming the search
-  hit's own field (an assistant result is not lean, so a hit carries its `agent` and
-  `session_id`), and `agent` on `mentor.brief`. `memory.get` falls back to the row under
-  any agent.
+  hit's own field, and `agent` on `mentor.brief`. An assistant result is not lean, so a
+  hit on a row of `loom.memory` carries its writer's `agent` and its `session_id`; its
+  `user_id` is empty unless the search's point read fills it, and a hit served short names
+  it in `next`. A shared hit's `agent` is `_shared`, and `memory.get` reads no shared
+  copy. `memory.get` falls back to the key's row under any agent of the caller's user, so a
+  read named by a shared hit's fields reads that row or none.
 - **Reads do not record usage.** `memory.search` runs with `auto_touch: false` and
   `memory.ask` with `reinforce: false`, whatever the call sends, so an investigation does
   not raise the recall counts that rank results; `memory.ask` also runs with

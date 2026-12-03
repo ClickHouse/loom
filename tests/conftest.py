@@ -241,6 +241,7 @@ def mint_test_token():
         ttl_seconds: int = 600,
         subject: str = "test-suite",
         read_user_id: str | None = None,
+        read_scope: str | None = None,
     ) -> str:
         return mint_token(
             subject=subject,
@@ -250,6 +251,7 @@ def mint_test_token():
             ttl_seconds=ttl_seconds,
             is_service_account=True,
             read_user_id=read_user_id,
+            read_scope=read_scope,
         )
 
     return _mint

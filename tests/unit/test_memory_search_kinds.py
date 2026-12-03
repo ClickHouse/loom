@@ -939,6 +939,67 @@ def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budg
     assert payload["memory"]["reader_block"].endswith(" [cut here]")
 
 
+def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
+    search_state, monkeypatch
+):
+    """A later page reads its governed definitions' bodies again under `unit`, so one over
+    the budget gets memory.search's hint there too; search.query empties it, as on the
+    first page, and the definition ends with the mark alone."""
+    from server.memory.app import search_pages as sp
+    from server.memory.app.search import term_leg
+    from server.memory.domain.cut_mark import rest_mark
+
+    term = _hit("glossary/ttl", 0.9, text="TTL: " + "the time a row lives. " * 1000, ns="ns")
+    term.governed = True
+    term._row_identity = (SHARED_AGENT, "-", "-")
+    content = sp.encode_page(
+        query="q",
+        top_k=1,
+        candidates_total=1,
+        tail=[term],
+        namespaces_searched=["ns"],
+        namespaces_skipped=[],
+    )
+
+    async def load_page(*a: Any, **k: Any) -> dict[str, Any]:
+        return json.loads(content)
+
+    async def refresh_parked(org: str, ns: str, query: str, hits: list[Any], **_: Any) -> Any:
+        return hits  # the definition still served as parked
+
+    monkeypatch.setattr(sp, "load_page", load_page)
+    monkeypatch.setattr(term_leg, "refresh_parked", refresh_parked)
+    _stub_loom_search_legs(monkeypatch, [])
+    page = sp.make_handle(sp.page_blob_key(content), 0)
+    payload = _sections([], page=page, namespace_scope="this", top_k=1, bodies="unit")
+    (row,) = payload["memory"]["results"]
+    assert row["memory_key"] == "glossary/ttl" and row["body_truncated"] is True
+    assert row["next"] == "" and rest_mark(row) == " [cut here]"
+
+
+def test_a_row_an_earlier_pass_cut_short_and_then_served_whole_names_no_call(monkeypatch):
+    """The iterative retry's pass can leave a row short with its `next`; when the parent
+    pass serves the row whole, its `next` names nothing to read."""
+    import server.memory.store as repo
+    from server.memory.app.search.payload import _expand_unit_bodies
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [
+            SimpleNamespace(memory_key=k, value="the whole value", sensitivity="") for k in keys
+        ]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    row = _hit("release/checklist", 0.6, ns="ns")
+    row._row_identity = ("release-bot", "-", "s1")
+    row.body_truncated = True
+    row.next = 'memory.get(namespace="ns", memory_key="release/checklist", agent="release-bot")'
+    settled = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="q", bodies="unit", body_budget_tokens=200
+    )
+    asyncio.run(_expand_unit_bodies([row], settled))
+    assert (row.content_excerpt, row.body_truncated, row.next) == ("the whole value", False, "")
+
+
 # Rows whose call the text around it would break: context.pack cites a row with a source
 # resource `memory:<ns>/<key>#<resource>`, `escape_data` writes `<` and `>` as entities, and
 # `one_item` breaks a line at U+2028.

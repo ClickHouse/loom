@@ -143,3 +143,17 @@ async def test_a_passage_holding_a_credential_is_not_served(monkeypatch):
     hits = [_hit("a")]
     served, _ = await h._expand_source_bodies(hits, _inp())
     assert served == 0 and hits[0].content_excerpt == "fact a"
+
+
+@pytest.mark.asyncio
+async def test_a_fact_the_unit_step_left_short_and_served_its_passage_names_no_call(monkeypatch):
+    """`unit` runs first: a fact over its budget keeps the clip, with `body_truncated` and
+    the memory.get in `next`. When its passage fits, the passage is served in its place, a
+    whole body, so `next` names nothing to read."""
+    links = [{"namespace": "ns", "memory_key": "a", "evidence_id": "e1"}]
+    monkeypatch.setattr(h, "get_client", lambda: _FakeCH(links, [{"eid": "e1", "body": "T" * 200}]))
+    hit = _hit("a")
+    hit.body_truncated, hit.next = True, 'memory.get(namespace="ns", memory_key="a", agent="w")'
+    served, over = await h._expand_source_bodies([hit], _inp())
+    assert (served, over) == (1, 0)
+    assert (hit.content_excerpt, hit.body_truncated, hit.next) == ("T" * 200, False, "")

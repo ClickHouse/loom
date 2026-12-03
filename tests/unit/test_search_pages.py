@@ -284,7 +284,7 @@ async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatc
     no leg stamps tags on, is clipped as on the first page, and `none` blanks every row."""
     constraint, plain = _hit("c", 0.8, ns="n"), _hit("x", 0.5, ns="n")
     chunk, digest = _hit("chunk:s1:0", 0.4, ns="n"), _hit("digest/1", 0.3, ns="n")
-    chunk.source, digest.source = "chunk", "digest"
+    chunk.source, digest.source = "chunk", "summary"
     rows = [constraint, plain, chunk, digest]
     for row in rows:
         row.content_excerpt = "never " * 100

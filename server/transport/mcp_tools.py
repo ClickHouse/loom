@@ -237,7 +237,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "default": "excerpt",
                         "description": (
                             "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
-                            "summary its head), unit (whole values within body_budget_tokens), "
+                            "summary its head), unit (whole values within 4,000 tokens), "
                             "or none (keys, scores). More via memory.get."
                         ),
                     },
@@ -341,8 +341,12 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
 
 # The identity arguments an assistant read lists: the other toolsets hide them, since the
 # caller's own identity fills in, but the assistant writes nothing and reads other writers'
-# rows, so it names the row a search hit showed it. Its results are not lean, so a hit
-# carries its writer's `agent` and its `session_id`, also when it is served whole.
+# rows, so it names the row a search hit showed it. Its results are not lean, so a hit on
+# a row of loom.memory carries its writer's `agent` and its `session_id`, also when it is
+# served whole. Its `user_id` is empty unless the pool's point read fills it, and a hit
+# served short names it in `next`. A shared hit's `agent` is `_shared`: memory.get reads
+# no shared copy, so a read named by it misses, then falls back to the key's row under any
+# agent of the caller's user.
 _ASSISTANT_IDENTITY_ARGS: dict[str, str] = {
     "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
     "user_id": "The user the row belongs to: a search hit's `user_id`.",

@@ -361,8 +361,8 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any
     return dict(r.json())
 
 
-# Every toolset that lists `loom_memory_get`.
-_TOOLSETS = ("core", "coding", "atomic", "assistant")
+# Every toolset that lists `loom_memory_get`, a union included.
+_TOOLSETS = ("core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant")
 
 
 def _mcp(base: str, token: str, toolset: str, method: str, params: dict[str, Any]) -> Any:
@@ -389,25 +389,20 @@ def _mcp_get(base: str, token: str, toolset: str, call_text: str) -> dict[str, A
     return dict(_mcp(base, token, toolset, "tools/call", params))
 
 
-def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: str) -> None:
+def test_a_read_scoped_token_follows_each_summary_to_its_row(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     """Under a token pinned to one user, an own-user token and an own-session token, each
     summary served short names a memory.get that reads its own row with the same token:
     over HTTP, and over MCP on every toolset with exactly the arguments the hint names.
     search.query takes no user or session, so the unpinned tokens read through
     memory.search."""
-    from server.auth.jwt import mint_token
-
     org, ns = unique_org("short-summary"), f"ss-{uuid.uuid4().hex[:8]}"
 
     def mint(**claims: Any) -> str:
-        return mint_token(
-            subject=f"sa:short-summary-{uuid.uuid4().hex[:6]}",
-            org=org,
-            namespaces=[ns],
-            roles=["writer"],
-            ttl_seconds=900,
-            is_service_account=True,
-            **claims,
+        subject = f"sa:short-summary-{uuid.uuid4().hex[:6]}"
+        return str(
+            mint_test_token(org=org, namespaces=[ns], ttl_seconds=900, subject=subject, **claims)
         )
 
     query = "lightweight update of TTL columns"

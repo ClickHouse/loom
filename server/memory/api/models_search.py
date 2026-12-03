@@ -179,8 +179,9 @@ class MemorySearchInput(BaseModel):
     # agent loop re-reads many of the same keys within minutes; keeping what
     # it saw lets it stop paying for them. Empty = unchanged.
     exclude_keys: list[str] = Field(default_factory=list, max_length=200)
-    # The first page's rows whose `kind:<name>` tag names one of these come first, each
-    # group in rank order, without changing which rows are served; empty = rank order.
+    # The first page's rows whose `kind:<name>` tag names one of these come first, around
+    # the rows that keep their places (rows placed by something other than rank, rows the
+    # stale-code move placed), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, tool tips, code-location trivia, probes, one-moment

@@ -433,7 +433,8 @@ async def _expand_unit_bodies(
         cost = max(1, len(text) // 4)
         if spent + cost <= budget:
             h.content_excerpt = text
-            h.body_truncated = False
+            # whole: a `next` an earlier pass left (the retry's) names nothing to read
+            h.body_truncated, h.next = False, ""
             spent += cost
             returned += 1
             tokens += cost
@@ -582,7 +583,8 @@ async def _expand_source_bodies(
             continue
         try:
             h.content_excerpt = text
-            h.body_truncated = False
+            # served its passage: the `next` the unit step left names nothing to read
+            h.body_truncated, h.next = False, ""
             h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
         except Exception:  # noqa: BLE001
             continue

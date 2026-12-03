@@ -560,15 +560,9 @@ def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
 
 
-if __name__ == "__main__" and "--write" in sys.argv:
-    mp = pytest.MonkeyPatch()
-    FIXTURE.parent.mkdir(exist_ok=True)
-    FIXTURE.write_text(json.dumps(_record(_make_harness(mp)), indent=1) + "\n", encoding="utf-8")
-    mp.undo()
-    print(f"wrote {FIXTURE}")
-
-
-@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "assistant"])
+@pytest.mark.parametrize(
+    "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
+)
 def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
     harness: Any, monkeypatch: pytest.MonkeyPatch, toolset: str
 ) -> None:
@@ -608,3 +602,41 @@ def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
             )
         )
     assert read == [("alice", "pr-bot", "s1"), ("alice", "pr-bot", "s2")]
+
+
+def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_copy(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared hit's `agent` is `_shared`, which no row of loom.memory carries, and its copy
+    is in loom.shared, which memory.get does not read. On the assistant toolset a read named
+    by the hit's own fields misses under `_shared`, then reads the key's row under any agent
+    of the caller's user: another row of the key, or none."""
+    import server.memory.store as memory_repo
+    import server.transport.mcp_call as mcp_call
+
+    read: list[tuple[str, str, str]] = []
+
+    async def get_by_key(identity: Any, key: str, **_: Any) -> None:
+        read.append((identity.namespace, identity.agent, key))
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    args = {"namespace": "alice", "memory_key": "pr/7", "agent": "_shared", "session_id": "-"}
+    asyncio.run(
+        mcp_call._call_tool(
+            1,
+            {"name": "loom_memory_get", "arguments": args},
+            auth=_principal(),
+            client_name="claude-code",
+            mcp_session_id="s-shared",
+            toolset="assistant",
+        )
+    )
+    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7")]
+
+
+if __name__ == "__main__" and "--write" in sys.argv:
+    mp = pytest.MonkeyPatch()
+    FIXTURE.parent.mkdir(exist_ok=True)
+    FIXTURE.write_text(json.dumps(_record(_make_harness(mp)), indent=1) + "\n", encoding="utf-8")
+    mp.undo()
+    print(f"wrote {FIXTURE}")
