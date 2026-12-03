@@ -104,6 +104,20 @@ PYEOF
   fi
 fi
 
+# indexed_no_file <run> <status>: whether run <run> is confirmed empty, as
+# scip-typescript 0.4.0 reports a process whose projects matched no input file:
+# exit 1, no output, that report on stdout and nothing on stderr. A process that
+# throws while indexing prints the same report, then its stack on stderr. A
+# project whose tsconfig fails to load (an unknown option, an unresolvable
+# extends) prints its diagnostics on stdout before the same report, so stdout
+# must hold nothing else: that project has files the index would lose.
+indexed_no_file() {
+  local part="$WORK/index.part.$1"
+  [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] \
+    && grep -q '^[[:space:]]*error: no files got indexed\.' "$part.log" \
+    && ! grep -qvE '^[[:space:]]*(error: no files got indexed\..*)?$' "$part.log"
+}
+
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit.
@@ -161,11 +175,6 @@ JSONEOF
   fi
   local ws=()
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
-  # One indexer process per member: scip-typescript walks every target in a
-  # single process and shares its source-file cache across them, so passing
-  # the whole umbrella as arguments keeps the same heap growth the root
-  # pass already hits. Isolated runs drop that cache between members.
-  local parts=() target part i=0
   if [[ ${#targets[@]} -eq 0 ]]; then
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the
@@ -180,57 +189,120 @@ JSONEOF
     fi
     return
   fi
-  # A member whose indexer fails leaves the others: its files go to the converter
-  # as failed, so the server keeps their rows and marks them stale. With
-  # SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or when every
-  # member failed, the pass fails.
-  local indexed=() failed=() rc
-  for target in "${targets[@]}"; do
-    part="$WORK/index.part.$i.scip"
+  # One indexer process per project: scip-typescript shares its source-file
+  # cache across every target of a process, so one process over the umbrella
+  # keeps the heap growth of the root pass. It also indexes each referenced
+  # project inside the process of every member that reaches it; the plan runs
+  # each project of the closures once instead, a project with references
+  # through a generated config without them, and gives the merge each run once
+  # per member whose process would have indexed it, in that order. A project
+  # whose documents the merge would drop for every such member does not run.
+  #
+  # A member whose indexer fails leaves the others: the files it would have given
+  # the merge go to the converter as failed, so the server keeps their rows and
+  # marks them stale. A shared project of the closures is not one member's to
+  # lose, so its failure fails the pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a
+  # member killed by a signal, or a pass whose every member failed, the pass
+  # fails too.
+  local plan kind run own arg i runs=() owns=() parts=() merge_args=() known_args=() t rc
+  local -a pair_run=() pair_member=() failed_runs=() run_ok=()
+  for t in "${ALL_PROJECTS[@]}"; do
+    known_args+=(--known-project "$t")
+  done
+  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
+  while IFS=$'\t' read -r kind run arg own; do
+    case "$kind" in
+      config) on_exit "rm -f $(printf %q "$run")" ;;
+      index)
+        runs[run]=$arg
+        owns[run]=$own
+        ;;
+      merge)
+        # One merge input per (run, member) pair: the merge keeps the documents
+        # that member's own process would have indexed from that run.
+        pair_run+=("$run")
+        pair_member+=("$arg")
+        ;;
+    esac
+  done <<<"$plan"
+  for run in "${!runs[@]}"; do
     rc=0
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2 || rc=$?
-    i=$((i + 1))
-    if [[ $rc -ne 0 ]]; then
-      echo ">> member $target failed (exit $rc)" >&2
-      # Above 128 the indexer was killed by a signal (a V8 heap abort is 134, a
-      # SIGKILL 137), not stopped by its sources: the pass fails, so the watermark
-      # stays and the next pass retries the member. scip-typescript's own errors
-      # (a tsconfig it cannot load, no file indexed) and an uncaught exception exit 1.
-      [[ $rc -gt 128 ]] && exit "$rc"
-      [[ "${SCIP_STOP_ON_FAILED_DOCUMENT:-0}" == "1" ]] && exit "$rc"
-      failed+=("$target")
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" \
+      >"$WORK/index.part.$run.log" 2>"$WORK/index.part.$run.err" || rc=$?
+    cat "$WORK/index.part.$run.log" "$WORK/index.part.$run.err" >&2
+    if [[ $rc -eq 0 ]]; then
+      run_ok[run]=1
       continue
     fi
-    parts+=("$part")
-    indexed+=("$target")
+    # A referenced project that matches no file was harmless inside a member's
+    # process; alone it is an empty part, which the merge reads as empty.
+    if [[ "${owns[run]}" == 0 ]]; then
+      if indexed_no_file "$run" "$rc"; then
+        echo ">> ${runs[run]} indexed no file — read as empty" >&2
+        run_ok[run]=1
+        continue
+      fi
+      # An internal project of the closures: its documents are the input of more
+      # than one member's merge, so a failure here is not one member's to lose.
+      echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
+      exit "$rc"
+    fi
+    echo ">> ${runs[run]} failed (exit $rc)" >&2
+    # Above 128 the indexer was killed by a signal (a V8 heap abort is 134, a
+    # SIGKILL 137), not stopped by its sources: the pass fails, so the watermark
+    # stays and the next pass retries the run. scip-typescript's own errors
+    # (a tsconfig it cannot load, no file indexed) and an uncaught exception exit 1.
+    [[ $rc -gt 128 ]] && exit "$rc"
+    [[ "${SCIP_STOP_ON_FAILED_DOCUMENT:-0}" == "1" ]] && exit "$rc"
+    failed_runs+=("$run")
   done
-  if [[ ${#indexed[@]} -eq 0 ]]; then
+  # A member survives when one run its merge reads from succeeded. The partial
+  # output of a failed run is not merged, so a killed process cannot write rows.
+  local surviving=" "
+  for i in "${!pair_run[@]}"; do
+    if [[ "${run_ok[${pair_run[i]}]:-0}" == 1 ]]; then
+      case " $surviving " in
+        *" ${pair_member[i]} "*) ;;
+        *) surviving="$surviving${pair_member[i]} " ;;
+      esac
+    fi
+  done
+  if [[ -z "${surviving// /}" ]]; then
     echo ">> every member failed — no delta" >&2
     exit 1
   fi
-  # Always merge so a single member that followed project references
-  # also drops documents it does not own.
-  local merge_args=() t
-  for t in "${indexed[@]}"; do
-    merge_args+=(--project "$t")
+  for i in "${!pair_run[@]}"; do
+    case " ${failed_runs[*]} " in
+      *" ${pair_run[i]} "*) continue ;;
+    esac
+    merge_args+=(--project "${pair_member[i]}")
+    parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
-  for t in "${ALL_PROJECTS[@]}"; do
-    merge_args+=(--known-project "$t")
-  done
-  if [[ ${#failed[@]} -gt 0 ]]; then
-    # Every file a failed member owns: the converter lists only the delta's own as
-    # skipped (`DeltaStream.tail`) and needs the rest to know which references
-    # lost their definition.
+  if [[ ${#failed_runs[@]} -gt 0 ]]; then
+    # Every file a failed run's members own: the converter lists only the delta's
+    # own as skipped (`DeltaStream.tail`) and needs the rest to know which
+    # references lost their definition.
     git_paths ls-files -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
-    for t in "${failed[@]}"; do
-      merge_args+=(--failed-project "$t")
+    local failed_members=" "
+    for i in "${!pair_run[@]}"; do
+      case " ${failed_runs[*]} " in
+        *" ${pair_run[i]} "*) ;;
+        *) continue ;;
+      esac
+      case " $failed_members " in
+        *" ${pair_member[i]} "*) continue ;;
+      esac
+      failed_members="$failed_members${pair_member[i]} "
+      merge_args+=(--failed-project "${pair_member[i]}")
     done
     merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
   fi
+  # Always merge so a member's run that followed project references also
+  # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
-    "${merge_args[@]}" "${parts[@]}"
+    "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
 cd "$CHECKOUT"

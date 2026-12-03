@@ -66,6 +66,13 @@ class ScipFile(BaseModel):
     deleted: bool = False
     symbols: list[ScipSymbol] = Field(default_factory=list)
     edges: list[ScipEdge] = Field(default_factory=list)
+    # TypeScript references to a term whose definition the converted index does not hold
+    # (a member the pass did not index): the converter cannot tell an arrow-function const
+    # from a plain one, so it lists the edge it would write for a function apart from
+    # `edges`. The apply moves one into `edges` when the stored compiler-tier row of its
+    # target is a function. A build that does not know the list ignores it and writes no
+    # such edge. Absent from the wire when empty.
+    held_edges: list[ScipEdge] = Field(default_factory=list)
 
 
 # Producer capabilities a delta may declare. `ctor_calls`: a FULL index converted with
@@ -120,6 +127,7 @@ class ScipApplyStats(BaseModel):
     edges_new: int = 0
     edges_tombstoned: int = 0
     edges_dropped_declarations: int = 0
+    edges_dropped_unresolved: int = 0  # held on the target's kind, which is not a function
     files_skipped_out_of_scope: int = 0
     files_skipped_excluded: int = 0  # the entry's path denylist
 
@@ -404,6 +412,7 @@ async def _apply_files(
     reads, else file by file."""
     # A pass that lost its workers' lease writes no further round.
     pass_context.check_stop()
+    await _settle_held_edges(repo, org, ns, files, stats)
     if _has_round_reads(repo):
         await _apply_round(repo, org, ns, commit, files, stats)
         return
@@ -411,6 +420,28 @@ async def _apply_files(
         pass_context.check_stop()
         await _apply_file(repo, org, ns, commit, f, stats)
         stats.files += 1
+
+
+def _target_key(edge: ScipEdge) -> tuple[str, str]:
+    return edge.to_qualified_name, symbol_id(edge.to_qualified_name, edge.to_signature)
+
+
+async def _settle_held_edges(
+    repo: Any, org: str, ns: str, files: list[ScipFile], stats: ScipApplyStats
+) -> None:
+    """The edges a round holds on their target's kind (`ScipFile.held_edges`): one read of
+    the targets' stored compiler-tier kinds, then the edge joins its file's `edges` when its
+    target is a function. A target the store does not hold, or holds as anything else, takes
+    its edge with it, as a full pass writes no edge to it."""
+    keys = sorted({_target_key(e) for f in files for e in f.held_edges})
+    if not keys:
+        return
+    kinds = await repo.scip_kinds_for_keys(org, ns, keys)
+    for f in files:
+        kept = [e for e in f.held_edges if kinds.get(_target_key(e)) == "function"]
+        stats.edges_dropped_unresolved += len(f.held_edges) - len(kept)
+        f.edges = [*f.edges, *kept]
+        f.held_edges = []
 
 
 async def _publish(repo: Any, table: str, rows: list[dict[str, Any]]) -> None:

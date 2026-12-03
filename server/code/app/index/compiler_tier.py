@@ -18,7 +18,7 @@ import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
@@ -676,6 +676,42 @@ def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
         str(bare),
         f"+{target}:{SCIP_HEAD_REF}",
     ]
+
+
+class GitBudget(TypedDict, total=False):
+    """`git`'s time budget, forwarded by a helper that runs several git jobs."""
+
+    timeout_s: float
+    retries: int
+
+
+async def update_submodules(checkout: Path, cfg: RepoConfig, **budget: Unpack[GitBudget]) -> None:
+    """Check the submodules out at their pins. `update` fetches from the URL a submodule
+    was first initialized with, so the URLs are synced from the checked-out .gitmodules:
+    the top level's first, then, once it is at its pins, the nested ones' from their
+    parents' new trees. A submodule three levels down that moved syncs a pass later."""
+    for recursive in ((), ("--recursive",)):
+        await git(
+            checkout,
+            "submodule",
+            "sync",
+            *recursive,
+            "--quiet",
+            **budget,
+        )
+        await git(
+            checkout,
+            "submodule",
+            "update",
+            "--init",
+            *recursive,
+            "--quiet",
+            network=True,
+            token=cfg.github_token,
+            remote=cfg.git_remote,
+            proxy_identity=cfg.git_proxy_identity,
+            **budget,
+        )
 
 
 async def git(

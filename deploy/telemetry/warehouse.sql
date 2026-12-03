@@ -440,24 +440,12 @@ LEFT JOIN (
     )
 ) AS candidate USING (installation_id, range_days);
 
--- Sum each installation's users (`measured`) on its last active day in the window.
--- `day` is the last complete UTC day of the window.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
 WITH
     toDate(now('UTC')) AS today_utc,
-    scoped_activity AS (
-        SELECT *,
-               day >= today_utc - range_days AS in_window,
-               max(day) OVER (PARTITION BY installation_id, range_days) AS last_active_day
-        FROM loom_product_analytics.loom_adoption_installation_domains AS activity
-        WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
-    ),
-    -- Each installation's users: its signed-up users from its latest complete day in the
-    -- window that reports them, else the distinct contact addresses at domains with requests
-    -- on its latest complete day that names any. Without either the count is unknown.
-    -- Signed-up users count each owner once per org, restricted namespaces included; contacts
-    -- count each address once, standard namespaces only. A domain row can add both kinds.
+    -- Each installation contributes its latest signed-up user count in the window,
+    -- falling back to contact addresses from its latest complete day that names any.
     measured AS (
         SELECT installation_id, range_days,
                coalesce(argMaxOrNullIf(registered_users, day, isNotNull(registered_users)),
@@ -466,38 +454,46 @@ WITH
         ARRAY JOIN [30, 90, 365] AS range_days
         WHERE day >= today_utc - range_days AND day < today_utc
         GROUP BY installation_id, range_days
-    )
+    ),
+    installation_activity AS (
+        SELECT activity.domain AS domain, activity.range_days AS range_days,
+               activity.installation_id AS installation_id,
+               any(measured.installation_users) AS users,
+               sumIf(activity.successful_requests, activity.day >= today_utc - activity.range_days) AS requests,
+               min(activity.day) AS first_seen,
+               max(activity.day) AS last_seen,
+               argMax(activity.reported_at, activity.day) AS last_reported_at,
+               argMax(tuple(loom_version, (clickhouse_hosting, clickhouse_version),
+                   (postgres_hosting, postgres_version)), activity.day) AS versions
+        FROM loom_product_analytics.loom_adoption_installation_domains AS activity
+        LEFT JOIN measured USING (installation_id, range_days)
+        WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
+        GROUP BY activity.domain, activity.range_days, activity.installation_id
+    ),
+    installation.requests > 0 AS is_active
 SELECT
     domain,
     range_days,
-    sumOrNull(daily.active_accounts) AS active_accounts,
+    sumOrNullIf(installation.users, is_active) AS active_accounts,
     if(isNull(active_accounts), NULL, today_utc - 1) AS day,
-    sum(daily.account_reporting_installations) AS account_reporting_installations,
-    sumIf(daily.successful_requests, daily.in_window) AS successful_requests,
-    uniqExactArrayIf(daily.active_installation_ids, daily.in_window) AS active_installations,
-    argMaxOrNullIf(daily.loom_version, daily.day, daily.in_window) AS loom_version,
-    argMaxIf(daily.clickhouse_versions, daily.day, daily.in_window) AS clickhouse_versions,
-    argMaxIf(daily.postgres_versions, daily.day, daily.in_window) AS postgres_versions,
-    min(daily.day) AS first_seen,
-    maxOrNullIf(daily.day, daily.in_window) AS last_seen
-FROM (
-    WITH
-        scoped_activity.in_window AND scoped_activity.day = last_active_day AS count_installation,
-        measured.installation_users AS installation_users
-    SELECT
-        domain, range_days, scoped_activity.day AS day, in_window,
-        sumOrNullIf(installation_users, count_installation) AS active_accounts,
-        countIf(count_installation AND isNotNull(installation_users)) AS account_reporting_installations,
-        sum(scoped_activity.successful_requests) AS successful_requests,
-        groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
-        argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,
-        arraySort(groupUniqArray((clickhouse_hosting, clickhouse_version))) AS clickhouse_versions,
-        arraySort(groupUniqArrayIf((postgres_hosting, postgres_version),
-            postgres_hosting != '' OR postgres_version != '')) AS postgres_versions
-    FROM scoped_activity
-    LEFT JOIN measured USING (installation_id, range_days)
-    GROUP BY domain, range_days, scoped_activity.day, in_window
-) AS daily
+    countIf(is_active AND isNotNull(installation.users)) AS account_reporting_installations,
+    sum(installation.requests) AS successful_requests,
+    countIf(is_active) AS active_installations,
+    argMaxOrNullIf(installation.versions.1,
+        (installation.last_seen, installation.last_reported_at, installation.installation_id), is_active) AS loom_version,
+    arraySort(groupUniqArrayIf(installation.versions.2, is_active)) AS clickhouse_versions,
+    arraySort(groupUniqArrayIf(installation.versions.3,
+        is_active AND installation.versions.3 != ('', ''))) AS postgres_versions,
+    min(installation.first_seen) AS first_seen,
+    maxOrNullIf(installation.last_seen, is_active) AS last_seen,
+    -- Unassigned activity can include reports from before the domain-sharing notice.
+    arraySort(entry -> (-toInt128(entry.successful_requests), entry),
+        groupArrayIf(CAST((installation.users, installation.requests, installation.versions.1,
+            installation.versions.2, installation.versions.3, installation.first_seen, installation.last_seen),
+            'Tuple(active_accounts Nullable(UInt64), successful_requests UInt64, loom_version String,
+                clickhouse Tuple(String, String), postgres Tuple(String, String), first_seen Date, last_seen Date)'),
+            is_active AND domain != '-')) AS installations
+FROM installation_activity AS installation
 GROUP BY domain, range_days
 HAVING successful_requests > 0;
 

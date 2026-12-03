@@ -50,6 +50,7 @@ _ts_projects = _load_harness_module("scip_ts_projects")
 project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
 posix_path = _ts_projects.posix_path
+scope_specificity = _ts_projects.scope_specificity
 _converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
 _top_level_records = _converter._top_level_records
@@ -58,23 +59,14 @@ _document_path_bytes = _converter._document_path_bytes
 _METADATA, _DOCUMENT, _EXTERNAL_SYMBOL = 1, 2, 3
 
 
-def _scope_specificity(project: str) -> int:
-    """Longer directory scopes win. The root scope '.' has length 1, which
-    would otherwise tie a one-character member directory such as 'a'."""
-    scope = project_scope(project)
-    if scope in (".", ""):
-        return 0
-    return len(scope)
-
-
 def _preferred_owners(projects: list[str], relpath: str) -> list[str]:
     """The owners of `relpath` with the longest scope: one member, or sibling
     explicit tsconfigs that share a directory."""
     owners = [project for project in projects if project_owns(project, relpath)]
     if not owners:
         return []
-    best_scope = max(_scope_specificity(project) for project in owners)
-    return [project for project in owners if _scope_specificity(project) == best_scope]
+    best_scope = max(scope_specificity(project) for project in owners)
+    return [project for project in owners if scope_specificity(project) == best_scope]
 
 
 def _preferred_owner(projects: list[str], relpath: str) -> str | None:

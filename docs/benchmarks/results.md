@@ -31,6 +31,123 @@ the scorer counted. “All” means the complete published split; “sample” o
 the stated selection. Answer scores are comparable only when reader and judge are held
 constant; retrieval scores are not answer accuracy or issue-resolution rates.
 
+### Scoped glossary retrieval on BGE-small
+
+A reader with grants in two namespaces requested evidence for a shared report in one of them.
+The reporting fixture contained four short source documents. Both arms used hybrid search
+and could return two passages totalling at most 240 characters. The glossary arm also looked
+up exact aliases and searched for their reviewed source passages. The [run records](../../bench/results/glossary_retrieval.jsonl)
+include the expected and observed locators, text, glossary revisions and client elapsed times.
+The deployment used local BGE-small (384 dimensions) and ClickHouse 26.11.2.4 on one host.
+
+| Query state                      | All required, off / on | Extra or wrong passages, off / on |
+| -------------------------------- | ---------------------: | --------------------------------: |
+| Alias absent from source         |              0/6 · 6/6 |                            12 · 6 |
+| Two applicable meanings          |              6/6 · 6/6 |                             0 · 0 |
+| No alias in question             |              6/6 · 6/6 |                             6 · 6 |
+| Alias after glossary replacement |              6/6 · 6/6 |                             6 · 6 |
+
+Complete retrieval rose from 18/24 to 24/24. Extra passages fell from 24 to 18.
+Client p95 (nearest rank) rose from 566.676 to 1,234.636 ms, including all glossary
+and source lookups. Eighteen enabled requests returned a glossary-marked passage.
+The six repeats per state alternated arm order. Grouping pairs by their three distinct
+question texts gives a 95% paired bootstrap interval of 0 to +50 percentage points for
+complete retrieval (10,000 resamples, seed 7). All six gains came from one alias.
+
+Keep the option experimental. This fixture tests passage retrieval using fixed labels.
+It provides no answer-quality, production-latency or independent-corpus estimate.
+The untimed checks covered the reviewed chunk in a multi-chunk source, clarification
+when alternatives exceeded the budget, grant revocation, source replacement and erasure.
+If a source is erased before its independently owned glossary link, the curator must still
+remove the stored link. See the [setup and reproduction command](./running.md#scoped-glossary-retrieval).
+
+### Dashboard panel and alert aliases
+
+The [code dashboard](../../deploy/dashboards/code_plane.json) supplies all 22 panels and
+all seven named alerts. The indexed passages contain the existing panel titles and alert
+conditions, in dashboard order, in one document. A glossary entry maps an ID or alert
+name to its exact panel title and chunk. The original question goes to hybrid search;
+the glossary arm also searches for the title. The ablation repeats the question in that
+extra search while retaining the source restriction, verification and ranking.
+
+The [59 primary questions](../../bench/fixtures/glossary_dashboard_queries.jsonl) and
+gold panel IDs were fixed before the run. The IDs, titles and alert names come from Loom.
+The templates, paraphrases, two-panel requests and incidental uses of ordinary words
+were authored for this experiment. Labels reflect that author's interpretation. No user
+traffic, independent human relevance judgments or generated answers were used.
+
+The [primary run](../../bench/results/glossary_dashboard.jsonl) and
+[curation follow-up](../../bench/results/glossary_dashboard_curation.jsonl) include the
+model and build manifest, exact passages, labels, returned tile order and client timings.
+Both used local BGE-small (384 dimensions) with a two-passage, 240-character budget.
+See the [reproduction commands](./running.md#dashboard-alias-experiment).
+
+All 1,062 timed queries completed. Each arm saw each question six times in balanced
+order. Complete-hit outcomes repeated on all six passes. The table counts distinct
+questions with every required panel in the returned context.
+
+| Question type                    | Questions | Hybrid | Glossary | Repeat-question ablation |
+| -------------------------------- | --------: | -----: | -------: | -----------------------: |
+| Panel ID in a question           |        22 |     17 |       22 |                       18 |
+| Description in ordinary language |        22 |     22 |       22 |                       22 |
+| Alert name alone                 |         7 |      3 |        7 |                        4 |
+| Two panels requested             |         4 |      1 |        4 |                        1 |
+| Incidental use of a panel ID     |         4 |      4 |        4 |                        4 |
+| Total                            |        59 |     47 |       59 |                       49 |
+
+Against hybrid, the glossary gained 12 questions and tied on 47. Against the ablation it
+gained ten and tied on 49. For the 55 single-panel questions, the mean paired gain over
+hybrid was 16.4 percentage points (tile-cluster bootstrap 95% interval +7.4 to +25.9;
+22 tiles, 10,000 resamples, seed 1457). The four two-panel questions appear in the
+table only, as they span clusters. This interval describes this dashboard and question mix.
+
+| Per timed request                        |    Hybrid |  Glossary | Repeat-question ablation |
+| ---------------------------------------- | --------: | --------: | -----------------------: |
+| First passage relevant                   |   258/354 |   318/354 |                  282/354 |
+| Extra passages, total                    |       372 |       306 |                      342 |
+| Off-gold glossary-marked passages, total |         0 |        24 |                        0 |
+| Clarifications                           |         0 |         0 |                       18 |
+| Median client latency (ms)               |   592.791 | 1,228.345 |                1,148.992 |
+| p95 client latency (ms)                  | 1,607.709 | 2,546.830 |                2,402.473 |
+
+The enabled arm made 354 glossary reads (median 66 ms) and 246 additional source
+searches (median 566 ms). Latencies include loopback HTTP on a single local deployment.
+
+All four incidental questions illustrate a failure that complete-hit scoring hides.
+For example, a query about agents spending too much on models targets `llm_spend`.
+Hybrid ranked the spending panel first. The glossary promoted the unrelated `agents`
+panel with a valid reviewed link and moved spending to second. Source identity was
+correct; the endorsement was irrelevant to the question. This occurred on all six passes.
+
+After observing those four cases, we changed just the glossary entries for `agents` and
+`errors` in a separate run. We accepted the quoted ID and the form “agents panel” or
+“errors panel”. We replayed all 59 questions and added [twelve frozen follow-up
+questions](../../bench/fixtures/glossary_dashboard_followup.jsonl), six direct references
+and six incidental mentions. Each policy saw each of the 71 questions twice.
+
+| Across all 142 requests per policy           | Literal ID | Qualified spelling |
+| -------------------------------------------- | ---------: | -----------------: |
+| Complete context                             |        139 |                137 |
+| First passage relevant                       |        115 |                129 |
+| Off-gold glossary-marked passages            |         20 |                  0 |
+| HTTP 409 responses (counted as unsuccessful) |          3 |                  3 |
+
+All six errors reported `SESSION_PROTECTION_REQUIRED`. Their cause was not isolated.
+On the 136 pairs with two successful responses, complete contexts changed from 136 to
+134, and relevant first passages from 112 to 126. All ten incidental questions moved
+their intended panel to first on both passes. Of the six new direct references, “Where
+is the panel called agents?” lost its target from the top two on both passes. Bare
+“errors” and “Open the panel called errors.” lost first place. Only the two quoted
+references retained their glossary endorsements. These twelve questions were written
+after diagnosing the first run, before running either follow-up policy.
+
+Keep glossary expansion experimental. Literal expansion helped with the dashboard's
+machine identifiers, especially when the canonical search string was the exact title of
+the gold passage. The plain-language questions already had full context with hybrid.
+Restricting generic aliases traded direct lookups for fewer misleading endorsements.
+One dashboard, author-labelled prompts and one embedder give no estimate of the balance
+in real report traffic. The earlier reporting fixture supplies the lifecycle tests.
+
 ### Published benchmark protocol index
 
 Use this table to establish exactly what each published number measures before comparing
@@ -41,6 +158,7 @@ reproduction command.
 
 | Benchmark                                                                             | Exact task                                                                                                                                                                                                                 | Corpus and evaluation size                                                                                                                                                                                                                                         | Loom path and search depth                                                                                                                                                                                                                                                                                     | Success definition or comparison                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Dashboard aliases](#dashboard-panel-and-alert-aliases)                               | Find the panels that explain a user question; supply gold annotations only to the scorer.                                                                                                                                  | All 22 panels and seven alerts in the shipped code dashboard. Seed 1457. 59 authored questions plus 12 follow-ups.                                                                                                                                                 | Scoped hybrid knowledge search, top two passages within 240 characters; versioned links read as the same viewer.                                                                                                                                                                                               | Compare hybrid, canonical-term expansion and original-question expansion by exact passage, first rank, extra and off-gold marked passages, and latency. Follow-up compares two alias lists. No reader or judge model.                                                                                                                                     |
 | [LoCoMo conversational QA](#locomo-conversational-qa)                                 | Answer questions about facts, events, relationships and time across long conversations; abstain on adversarial questions.                                                                                                  | All 10 conversations; 1,986 questions: 1,540 answerable and 446 adversarial.                                                                                                                                                                                       | Conversations ingested with `memory.set_from_messages`; `memory.ask`, or `memory.search` top 10 followed by fixed `gpt-4.1-mini`.                                                                                                                                                                              | `gpt-4.1`-judged answer accuracy for categories 1–4; correct abstention for category 5, which published LoCoMo comparisons normally exclude.                                                                                                                                                                                                              |
 | [LongMemEval-S](#longmemeval-s)                                                       | Answer questions requiring information distributed across many earlier sessions and retrieve the supporting evidence.                                                                                                      | All 500 questions; about 47 sessions in each question's history.                                                                                                                                                                                                   | Histories ingested with `memory.set_from_messages`; `memory.ask`, or `memory.search` top 200 followed by `gpt-5`; supporting-session recall scored at 30.                                                                                                                                                      | Official LongMemEval judge; `memory.ask` is Loom's product flow, not a standard leaderboard configuration; the fixed-reader arm is reported separately.                                                                                                                                                                                                   |
 | [MemBench](#membench)                                                                 | Answer multiple-choice questions about events the agent observed or participated in.                                                                                                                                       | Two scenarios; 140 questions per scenario, covering seven question types.                                                                                                                                                                                          | Scenario memories ingested, then answered with `memory.ask`.                                                                                                                                                                                                                                                   | Exact multiple-choice accuracy; no LLM judge or external baseline.                                                                                                                                                                                                                                                                                        |
