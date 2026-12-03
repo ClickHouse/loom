@@ -366,10 +366,10 @@ Gemini CLI also installs Loom as an extension, which asks for the MCP URL and, f
 server, a token (leave it empty for a single-user server):
 
 ```bash
-gemini extensions install https://github.com/ClickHouse/loom --ref v1.3.0-rc.1
+gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.0
 ```
 
-The command pins a release candidate that contains the extension manifest. An unpinned
+The command pins a release that contains the extension manifest. An unpinned
 install follows the repository's latest release; `--ref <tag-or-branch>` selects a
 different revision. The extension also installs Loom's two agent skills, `loom` and
 `loom-code`. `gemini extensions config clickhouse-loom` changes the two values later; a
