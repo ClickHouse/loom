@@ -28,20 +28,40 @@ def _repo(path: Path, file: str) -> str:
     return _git(path, "rev-parse", "HEAD")
 
 
-@pytest.mark.asyncio
-async def test_a_submodule_moved_to_another_remote_is_fetched_from_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    old = tmp_path / "old"
+def _fork(tmp_path: Path) -> tuple[Path, Path, str]:
+    """(old remote, its fork, a commit only the fork has)."""
+    old, new = tmp_path / "old", tmp_path / "new"
     _repo(old, "a")
-    # the new remote is a fork: the old history plus a commit only the fork has
-    new = tmp_path / "new"
     _git(tmp_path, "clone", "-q", str(old), str(new))
     (new / "b").write_text("b")
     _git(new, "add", "b")
     _git(new, "commit", "-qm", "b")
-    fork_only = _git(new, "rev-parse", "HEAD")
+    return old, new, _git(new, "rev-parse", "HEAD")
 
+
+def _move(repo: Path, sub: str, fork: Path, pin: str) -> None:
+    """`repo` moves its submodule `sub` to `fork` and pins `pin`, which only the fork has."""
+    _git(repo, "config", "-f", ".gitmodules", f"submodule.{sub}.url", fork.as_uri())
+    _git(repo / sub, "fetch", "-q", fork.as_uri(), "main")
+    _git(repo / sub, "checkout", "-q", pin)
+    _git(repo, "add", ".gitmodules", sub)
+    _git(repo, "commit", "-qm", f"move {sub}")
+
+
+@pytest.fixture
+def plain_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tier's git jobs run as plain git: the sandbox is not what is tested."""
+
+    async def git(cwd: Path, *args: str, **_: Any) -> None:
+        _git(cwd, *args)
+
+    monkeypatch.setattr(compiler_tier, "git", git)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("plain_git")
+async def test_a_submodule_moved_to_another_remote_is_fetched_from_it(tmp_path: Path) -> None:
+    old, new, fork_only = _fork(tmp_path)
     top = tmp_path / "top"
     _repo(top, "readme")
     _git(top, "submodule", "add", "-q", old.as_uri(), "sub")
@@ -50,35 +70,19 @@ async def test_a_submodule_moved_to_another_remote_is_fetched_from_it(
     _git(tmp_path, "clone", "-q", str(top), str(checkout))
     _git(checkout, "submodule", "update", "--init", "-q")
 
-    # the repository moves the submodule to the fork and pins the fork's commit
-    _git(top, "config", "-f", ".gitmodules", "submodule.sub.url", new.as_uri())
-    _git(top / "sub", "fetch", "-q", new.as_uri(), "main")
-    _git(top / "sub", "checkout", "-q", fork_only)
-    _git(top, "add", ".gitmodules", "sub")
-    _git(top, "commit", "-qm", "move sub")
+    _move(top, "sub", new, fork_only)
     _git(checkout, "pull", "-q", "--no-recurse-submodules")
 
-    async def git(cwd: Path, *args: str, **_: Any) -> None:
-        _git(cwd, *args)
-
-    monkeypatch.setattr(compiler_tier, "git", git)
     await compiler_tier.update_submodules(checkout, repo_config())
     assert _git(checkout / "sub", "rev-parse", "HEAD") == fork_only
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("plain_git")
 async def test_a_nested_submodule_moved_with_its_parent_is_fetched_in_the_same_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    old = tmp_path / "old"
-    _repo(old, "a")
-    new = tmp_path / "new"
-    _git(tmp_path, "clone", "-q", str(old), str(new))
-    (new / "b").write_text("b")
-    _git(new, "add", "b")
-    _git(new, "commit", "-qm", "b")
-    fork_only = _git(new, "rev-parse", "HEAD")
-
+    old, new, fork_only = _fork(tmp_path)
     # mid has the nested submodule; top pins mid
     mid = tmp_path / "mid"
     _repo(mid, "m")
@@ -93,19 +97,11 @@ async def test_a_nested_submodule_moved_with_its_parent_is_fetched_in_the_same_p
     _git(checkout, "submodule", "update", "--init", "--recursive", "-q")
 
     # mid moves its leaf to the fork, and top pins that mid
-    _git(mid, "config", "-f", ".gitmodules", "submodule.leaf.url", new.as_uri())
-    _git(mid / "leaf", "fetch", "-q", new.as_uri(), "main")
-    _git(mid / "leaf", "checkout", "-q", fork_only)
-    _git(mid, "add", ".gitmodules", "leaf")
-    _git(mid, "commit", "-qm", "move leaf")
+    _move(mid, "leaf", new, fork_only)
     _git(top / "mid", "pull", "-q", "--no-recurse-submodules")
     _git(top, "add", "mid")
     _git(top, "commit", "-qm", "bump mid")
     _git(checkout, "pull", "-q", "--no-recurse-submodules")
 
-    async def git(cwd: Path, *args: str, **_: Any) -> None:
-        _git(cwd, *args)
-
-    monkeypatch.setattr(compiler_tier, "git", git)
     await compiler_tier.update_submodules(checkout, repo_config())
     assert _git(checkout / "mid" / "leaf", "rev-parse", "HEAD") == fork_only

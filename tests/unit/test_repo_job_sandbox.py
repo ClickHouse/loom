@@ -877,7 +877,7 @@ async def test_scip_full_moves_its_checkout_as_sandboxed_jobs(tmp_path: Path, mo
     assert "token" not in fetch[1]
     # the URLs are synced from the target's .gitmodules, locally, before each update
     assert [a[:2] for a, _ in steps] == [("submodule", "sync"), ("submodule", "update")] * 2
-    assert not any("network" in kw for a, kw in steps if a[1] == "sync")
+    assert not any(kw.get("network") or kw.get("token") for a, kw in steps if a[1] == "sync")
     submodules = steps[-1]
     assert submodules[1]["network"] is True and submodules[1]["retries"] == 1
     assert submodules[1]["token"] == "ghs_test"

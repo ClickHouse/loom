@@ -139,7 +139,7 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
     ]
     assert not any(kw.get("network") or kw.get("token") for c, kw in subs if c[1] == "sync")
     # the submodule pins come with the entry's token, so a private submodule is fetched
-    sub = subs[3][1]
+    sub = subs[-1][1]
     assert sub["token"] == "ghs_test" and sub["remote"] == "https://github.com/o/private"
     assert sub["proxy_identity"] == "acme.widgets-indexer"
 
