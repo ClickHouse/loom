@@ -1016,25 +1016,28 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
 
 
 async def _caller_actors(org: str) -> list[str]:
-    """Every spelling of the caller's principal a label may carry, lower-cased as
-    `label_actor` stamps it: the token's, and each one the directory ties to it. A
-    directory read that fails refuses with a 503: read as the token's spelling alone,
-    the retraction would leave the labels under the person's other spelling credited
-    and answer 200."""
-    from server.auth.aliases import lowered, verified_spellings
-    from server.memory.app.provenance import label_actor
-    from server.memory.domain.trust import PROCESS_PREFIX, actor_for, subject_of
+    """Every spelling of the caller's principal a label may carry, case-folded as
+    `label_actor` stamps it: the token's, and each one the directory ties to it. The
+    directory is read under the token's own spelling, as for grants. A directory read
+    that fails refuses with a 503: read as the token's spelling alone, the retraction
+    would leave the labels under the person's other spelling credited and answer 200."""
+    from server.auth.aliases import verified_spellings
+    from server.memory.app.provenance import label_actor, writer_actor
+    from server.memory.domain.trust import PROCESS_PREFIX, actor_for, fold_principal, subject_of
 
-    me = label_actor()
-    subject = subject_of(me)
+    actor = writer_actor()
+    subject = subject_of(actor)
     if not subject:
-        return [me]
+        return [label_actor()]
     try:
+        # The token's subject first, then each spelling the directory ties to it.
         spellings = await verified_spellings(org, subject)
     except Exception as e:  # a failed read refuses, never narrows the scope
         raise BackendUnavailableError("the caller's spellings could not be read; retry") from e
-    sa = me.startswith(PROCESS_PREFIX)
-    return lowered([me, *(actor_for(s, is_service_account=sa) for s in spellings)])
+    sa = actor.startswith(PROCESS_PREFIX)
+    return list(
+        dict.fromkeys(fold_principal(actor_for(s, is_service_account=sa)) for s in spellings)
+    )
 
 
 async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedback.CreditRetraction:

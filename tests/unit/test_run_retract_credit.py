@@ -84,7 +84,8 @@ def env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(aliases, "_rows", directory)
-    monkeypatch.setattr(provenance, "label_actor", lambda: "human:alice")
+    # The token's actor: the labels' stamp (`label_actor`) and the retraction's reads follow it.
+    monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": "human:alice")
     monkeypatch.setattr(run_feedback, "retract_credit", retract)
     monkeypatch.setattr(h, "_now", lambda: NOW)
     with patch.object(h, "get_client", return_value=_FakeCH()):
@@ -199,6 +200,37 @@ async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monke
         actors = await h._caller_actors("o")
     assert posted == "human:alice@example.test"
     assert actors == ["human:alice@example.test", "human:alice"]
+
+
+@pytest.mark.parametrize(
+    ("subject", "user_id"),
+    [("Alice@Example.test", "Alice@Example.test"), ("Σ_ops", "Σ_ops"), ("user:Σ9", "Σ9")],
+)
+async def test_a_label_is_among_the_principals_its_users_erasure_and_retraction_match(
+    monkeypatch: pytest.MonkeyPatch, subject: str, user_id: str
+) -> None:
+    """The stamp, the user erasure's principals and the caller's own fold a principal
+    alike. A capital sigma lowers to `ς` at a word's end and to `σ` elsewhere, so a stamp
+    lowered with its prefix (`human:ς_ops`) and a spelling lowered before it was prefixed
+    (`human:σ_ops`) differ; case-folded, both are `σ`. An end user's token (`user:Σ9`)
+    stamps the principal its erasure (user id `Σ9`) builds as `human:user:<id>`."""
+    from server.auth import aliases
+    from server.erasure.app import saga_steps
+    from server.erasure.store.predicates import label_actors
+    from server.memory.app.provenance import label_actor
+    from server.tasks.app import run as h
+    from tests.unit.principals import acting_as, principal
+
+    async def directory(org, subject, ch, *, verified=True):
+        return []
+
+    monkeypatch.setattr(aliases, "_rows", directory)
+    token = principal("writer", subject=subject, org="o", namespaces=("n",), service_account=False)
+    with acting_as(token):
+        posted = label_actor()
+        mine = await h._caller_actors("o")
+    assert posted in label_actors(await saga_steps.folded_spellings("o", user_id))
+    assert posted in mine
 
 
 @pytest.mark.parametrize("labelled", [False, True])

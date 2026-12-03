@@ -137,7 +137,7 @@ last write, so the decay a boost fades by does not restart.
   narrows it.
 - The caller's own labels are those posted under any spelling of its principal: the
   token's subject and each spelling the directory ties to it (the login handle and the
-  verified email), in any case, since a label stamps its principal lower-cased. When the
+  verified email), in any case, since a label stamps its principal case-folded. When the
   server cannot read those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the
   caller's spellings could not be read; retry", writes nothing, and is safe to resend.
 - A second call over the same labels finds them at zero and writes nothing. A compensating

@@ -380,12 +380,15 @@ upgrade does not make older writers participate in those fences
     in `loom.memory_usage_events`, and a namespace erasure leaves the namespace's events
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 71). As in step 10, a
     user erasure requested again also erases what the user wrote since. This counts the
-    labels one user's principal is still on, for each spelling the erasure covers:
+    labels one user's principal is still on, for each spelling the erasure covers, where
+    `<person>` and `<end user>` are `human:<spelling>` and `human:user:<spelling>`
+    case-folded as a label stamps them (`python3 -c 'print("human:<spelling>".casefold())'`).
+    ClickHouse's `lowerUTF8` is not case folding: it keeps `ß`, and lowers a capital sigma
+    at a word's end to `ς`.
 
     ```sql
     SELECT count() FROM loom.memory_usage_events
-    WHERE org = '<org>'
-      AND actor IN (lowerUTF8('human:<spelling>'), lowerUTF8('human:user:<spelling>'))
+    WHERE org = '<org>' AND actor IN ('<person>', '<end user>')
     ```
 
 While a migration applies, the old build keeps serving: every migration is additive.

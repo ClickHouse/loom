@@ -49,6 +49,14 @@ def actor_for(subject: str, *, is_service_account: bool) -> str:
     return f"{PROCESS_PREFIX if is_service_account else HUMAN_PREFIX}{subject}"
 
 
+def fold_principal(actor: str) -> str:
+    """A usage label's principal as it is stamped and matched: case-folded, since a
+    subject is one principal in any case. `str.casefold` has no context rule, unlike
+    `str.lower` (a capital sigma lowers to `ς` at a word's end), so folding a prefixed
+    principal and prefixing a folded spelling give the same string."""
+    return actor.casefold()
+
+
 def subject_of(actor: str) -> str:
     """The principal an actor string (`actor_for`) names: its subject; '' for one of
     neither kind, and for a pipeline's own actor (`provenance.is_pipeline_actor`),

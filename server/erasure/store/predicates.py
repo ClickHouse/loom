@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from server.memory.domain.trust import HUMAN_PREFIX, fold_principal
+
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
@@ -188,17 +190,19 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
-# A usage label the user posted: its principal (`actor`, stamped lower-cased) is one of
+# A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:
     """The principals a label the user posted carries: each of the user's spellings, as a
-    person (`human:<spelling>`) and as an end user (`human:user:<id>`), lower-cased as
-    `label_actor` stamps them. Sorted: a mutation's tag hashes the values bound, so a
-    rerun whose spellings came in another order finds its own pending mutation."""
-    return sorted({f"{kind}{s.lower()}" for kind in ("human:", "human:user:") for s in spellings})
+    person (`human:<spelling>`) and as an end user (`human:user:<id>`), case-folded as
+    `label_actor` stamps them (`fold_principal`). Sorted: a mutation's tag hashes the
+    values bound, so a rerun whose spellings came in another order finds its own pending
+    mutation."""
+    kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}user:")
+    return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
 
 
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
