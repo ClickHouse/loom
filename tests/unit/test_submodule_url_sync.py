@@ -64,3 +64,48 @@ async def test_a_submodule_moved_to_another_remote_is_fetched_from_it(
     monkeypatch.setattr(compiler_tier, "git", git)
     await compiler_tier.update_submodules(checkout, repo_config())
     assert _git(checkout / "sub", "rev-parse", "HEAD") == fork_only
+
+
+@pytest.mark.asyncio
+async def test_a_nested_submodule_moved_with_its_parent_is_fetched_in_the_same_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = tmp_path / "old"
+    _repo(old, "a")
+    new = tmp_path / "new"
+    _git(tmp_path, "clone", "-q", str(old), str(new))
+    (new / "b").write_text("b")
+    _git(new, "add", "b")
+    _git(new, "commit", "-qm", "b")
+    fork_only = _git(new, "rev-parse", "HEAD")
+
+    # mid has the nested submodule; top pins mid
+    mid = tmp_path / "mid"
+    _repo(mid, "m")
+    _git(mid, "submodule", "add", "-q", old.as_uri(), "leaf")
+    _git(mid, "commit", "-qm", "leaf")
+    top = tmp_path / "top"
+    _repo(top, "readme")
+    _git(top, "submodule", "add", "-q", mid.as_uri(), "mid")
+    _git(top, "commit", "-qm", "mid")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(top), str(checkout))
+    _git(checkout, "submodule", "update", "--init", "--recursive", "-q")
+
+    # mid moves its leaf to the fork, and top pins that mid
+    _git(mid, "config", "-f", ".gitmodules", "submodule.leaf.url", new.as_uri())
+    _git(mid / "leaf", "fetch", "-q", new.as_uri(), "main")
+    _git(mid / "leaf", "checkout", "-q", fork_only)
+    _git(mid, "add", ".gitmodules", "leaf")
+    _git(mid, "commit", "-qm", "move leaf")
+    _git(top / "mid", "pull", "-q", "--no-recurse-submodules")
+    _git(top, "add", "mid")
+    _git(top, "commit", "-qm", "bump mid")
+    _git(checkout, "pull", "-q", "--no-recurse-submodules")
+
+    async def git(cwd: Path, *args: str, **_: Any) -> None:
+        _git(cwd, *args)
+
+    monkeypatch.setattr(compiler_tier, "git", git)
+    await compiler_tier.update_submodules(checkout, repo_config())
+    assert _git(checkout / "mid" / "leaf", "rev-parse", "HEAD") == fork_only

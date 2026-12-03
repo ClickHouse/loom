@@ -131,10 +131,15 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
     # each submodule's URL is synced from the target's .gitmodules, locally, before the
     # update fetches its pins: one moved to another remote is fetched from the new one
     subs = [(c, git_kwargs[i]) for i, c in enumerate(git_calls) if c[0] == "submodule"]
-    assert [c[1] for c, _ in subs] == ["sync", "update"]
-    assert not subs[0][1].get("network") and not subs[0][1].get("token")
+    assert [c[1:3] for c, _ in subs] == [
+        ("sync", "--quiet"),
+        ("update", "--init"),
+        ("sync", "--recursive"),
+        ("update", "--init"),
+    ]
+    assert not any(kw.get("network") or kw.get("token") for c, kw in subs if c[1] == "sync")
     # the submodule pins come with the entry's token, so a private submodule is fetched
-    sub = subs[1][1]
+    sub = subs[3][1]
     assert sub["token"] == "ghs_test" and sub["remote"] == "https://github.com/o/private"
     assert sub["proxy_identity"] == "acme.widgets-indexer"
 
