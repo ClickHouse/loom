@@ -8,7 +8,8 @@ access that follows the store's own permissions. The caller's view of today's so
 in [knowledge: document sources](../features/knowledge.md#document-sources); parsing is
 in [document extraction](document-extraction.md). Optional provider notifications
 request the same sync path; [source push](source-push.md) describes their setup,
-authentication and lifecycle.
+authentication and lifecycle. [The MCP source client](mcp-source-client.md) reads a
+remote MCP server for this layer.
 
 ## What changes
 

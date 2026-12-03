@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
-from typing import Any, Literal, TypeVar, get_args
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
 import anyio
@@ -40,8 +40,6 @@ class MCPSourceError(Exception):
     """Only a fixed code may cross the client boundary."""
 
     def __init__(self, code: ErrorCode) -> None:
-        if code not in get_args(ErrorCode):
-            code = "protocol"
         self.code = code
         super().__init__("MCP source " + code)
 
@@ -276,7 +274,9 @@ def _string(value: Any, maximum: int = 2048, *, empty: bool = False) -> str:
         size = len(value.encode())
     except UnicodeEncodeError:
         raise MCPSourceError("schema") from None
-    if size > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value):
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise MCPSourceError("schema")
+    if size > maximum:
         raise MCPSourceError("limit")
     return value
 
@@ -871,7 +871,12 @@ class MCPSourceClient:
                 transport=transport,
                 trust_env=False,
                 follow_redirects=False,
-                timeout=httpx.Timeout(self._config.limits.request_seconds),
+                # A server-to-client stream may stay quiet between requests, so reads
+                # wait out the session; ClientSession bounds each request's answer.
+                timeout=httpx.Timeout(
+                    self._config.limits.request_seconds,
+                    read=self._config.limits.timeout_seconds,
+                ),
             )
         )
         get_session_id: Callable[[], str | None] | None = None

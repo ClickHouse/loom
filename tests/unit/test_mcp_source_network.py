@@ -172,3 +172,49 @@ async def test_official_sdk_reads_over_verified_tls_and_sse(
         assert all(row[b"host"] == f"source.example:{port}".encode() for row in requests)
         assert all(row[b"authorization"] == f"Bearer {TOKEN}".encode() for row in requests)
         assert any(value.startswith(b"text/event-stream") for value in content_types)
+
+
+@pytest.mark.asyncio
+async def test_an_idle_session_stream_outlasts_the_request_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A stateful server opens its server-to-client stream after initialization and may
+    # leave it quiet longer than one request may take; only the session deadline ends it.
+    certificate, key = _certificate(tmp_path)
+    sdk = FastMCP(
+        "Synthetic stateful source",
+        stateless_http=False,
+        json_response=False,
+        transport_security=TransportSecuritySettings(allowed_hosts=["source.example:*"]),
+    )
+
+    @sdk.resource(RESOURCE, name="Selected document", mime_type="text/plain")
+    async def resource() -> str:
+        return BODY
+
+    async with _serve(sdk.streamable_http_app(), certificate, key) as port:
+        endpoint = f"https://source.example:{port}/mcp"
+
+        async def pin(url: str, *, schemes: Any) -> tuple[str, str, str, str]:
+            return "", f"https://127.0.0.1:{port}/mcp", f"source.example:{port}", "source.example"
+
+        async def authority() -> None:
+            return None
+
+        monkeypatch.setattr(source, "pinned_target", pin)
+        context = ssl.create_default_context(cafile=str(certificate))
+        config = source.MCPSourceConfig(
+            endpoint,
+            bearer_audience=endpoint,
+            approved_resource_ids=(RESOURCE,),
+            limits=source.MCPLimits(timeout_seconds=10, request_seconds=1, max_wire_bytes=4096),
+        )
+        async with source.MCPSourceClient(
+            config,
+            source.MCPBearer(TOKEN, endpoint),
+            validate_access=authority,
+            _transport=httpx.AsyncHTTPTransport(verify=context),
+        ) as client:
+            await client.list_resources()
+            await asyncio.sleep(1.5)
+            assert (await client.read(RESOURCE)).text == BODY
