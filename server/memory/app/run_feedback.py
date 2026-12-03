@@ -191,7 +191,8 @@ async def retractions_held(
     erasure's step keeps it while its mutation runs: the claims taken first are released
     and the step fails. Each claim's holder names `saga` (the erasure id; '' outside a
     saga), so a run of the saga that finds a claim held by another run of the same saga,
-    still in its mutation, can tell (`same_saga`)."""
+    still in its mutation, can tell (`same_saga`); a holder read that fails answers as
+    another holder's."""
     prefix = f"erasure/{saga}/" if saga else ""
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
@@ -206,7 +207,10 @@ async def retractions_held(
                     )
                 )
             except leases.LeaseBusy as e:
-                live = await leases.live_holder(name) if prefix else None
+                try:
+                    live = await leases.live_holder(name) if prefix else None
+                except leases.LeaseUnavailable:  # logged there; the claim is busy either way
+                    live = None
                 same = live is not None and live.startswith(prefix)
                 raise ClaimBusyError(ns, same_saga=same) from e
         yield

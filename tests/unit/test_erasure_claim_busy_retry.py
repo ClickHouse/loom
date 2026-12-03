@@ -118,6 +118,7 @@ async def test_a_saga_that_finds_a_claim_held_resumes_without_spending_an_attemp
         ("busy", "young", False),
         ("busy", "old", True),  # past the grace: a claim that stays busy ends abandoned
         ("store", "young", True),  # the lease store did not answer: the saga's own failure
+        ("unread", "young", False),  # busy, and who holds it could not be read: still busy
     ],
 )
 async def test_only_a_young_sagas_busy_claim_gives_its_attempt_back(
@@ -133,7 +134,13 @@ async def test_only_a_young_sagas_busy_claim_gives_its_attempt_back(
             raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
         return None
 
+    async def live_holder(name: str, **kw: Any) -> str | None:
+        if failure == "unread":
+            raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
+        return None
+
     monkeypatch.setattr(leases, "take", claim)
+    monkeypatch.setattr(leases, "live_holder", live_holder)
     grace = timedelta(seconds=saga.CLAIM_BUSY_GRACE_WAITS * settings.erasure_mutation_wait_s)
     requested_at = _now() - (grace + timedelta(minutes=1) if age == "old" else timedelta(0))
     row = _ledger_row(attempts=4, requested_at=requested_at, done=[])
