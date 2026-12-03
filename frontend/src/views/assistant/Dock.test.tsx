@@ -19,7 +19,7 @@ import { PANEL_DEFAULT } from "../../lib/assistantLayout";
 import { INDEX_KEY } from "../../lib/assistantStorage";
 import { axeViolations } from "../../test/axe";
 import { AssistantHeader } from "../../layout/AssistantHeader";
-import { NOT_SAVED, READINESS_POLL_MS, SETUP_DOCS, DockBody } from "./Dock";
+import { NOT_SAVED, READINESS_POLL_MS, SETUP_DOCS_URL, DockBody } from "./Dock";
 import { READINESS_TIMEOUT_MS } from "./readiness";
 import { OTHER_TAB, resetChat, useChat } from "./chatStore";
 import {
@@ -179,10 +179,9 @@ describe("reasons, worded per reader", () => {
     expect(await screen.findByRole("list", { name: "Starters" })).toBeInTheDocument();
     await waitFor(() => expect(useDock.getState().reason).toEqual({ kind: "not_configured" }));
     // Every reader gets the docs that say how an operator sets the service up.
-    await userEvent.click(within(body).getByRole("button", { name: "How to configure the assistant" }));
-    expect(useStore.getState().view).toBe("help");
-    expect(window.location.search).toContain(`page=${encodeURIComponent(SETUP_DOCS.page)}`);
-    expect(window.location.hash).toBe(`#${SETUP_DOCS.anchor}`);
+    expect(
+      within(body).getByRole("link", { name: "How to configure the assistant (opens in a new tab)" }),
+    ).toHaveAttribute("href", SETUP_DOCS_URL);
   });
 
   it.each<Who>(["platform", "nsAdmin", "viewer"])("failing, for a %s", async (who) => {
