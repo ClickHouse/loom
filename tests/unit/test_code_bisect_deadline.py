@@ -73,7 +73,7 @@ def test_a_slow_fix_blame_stops_at_the_deadline_not_its_own_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.code.app import blame as code_blame
-    from server.code.app.index import gitrepo
+    from server.code.app.index import gitrepo, mirrors
     from server.code.domain.index import fix_blame as fb
 
     class Repo:
@@ -86,8 +86,13 @@ def test_a_slow_fix_blame_stops_at_the_deadline_not_its_own_budget(
     async def slow_blame(inp: Any) -> Any:
         await asyncio.sleep(30)
 
+    async def served(cfg: Any, **_k: Any) -> tuple[str, str]:
+        return cfg.git_dir, ""
+
+    cfg = SimpleNamespace(git_dir="/mirror.git")
     monkeypatch.setattr(gitrepo, "run", run)
-    monkeypatch.setattr(code_blame, "repo_siblings", lambda org, ns: (None, None))
+    monkeypatch.setattr(code_blame, "repo_siblings", lambda org, ns: (cfg, [cfg]))
+    monkeypatch.setattr(mirrors, "history_dir", served)
     monkeypatch.setattr(code_blame, "handle_code_blame_range", slow_blame)
     monkeypatch.setattr(
         fb, "pre_image_ranges", lambda diff: [SimpleNamespace(path="src/a.cpp", start=1, end=2)]

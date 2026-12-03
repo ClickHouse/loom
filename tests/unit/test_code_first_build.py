@@ -442,13 +442,36 @@ async def test_every_missing_input_is_a_named_cause(wired) -> None:
 
 @pytest.mark.asyncio
 async def test_a_host_without_the_mirror_names_the_gap_in_causes(wired, monkeypatch) -> None:
-    async def _cloning(cfg, op, *, head=""):
+    async def _cloning(cfg, *, op="", head=""):
         return "", "no_git_mirror: cloning o/code-r"
 
-    monkeypatch.setattr(h, "history_git_dir", _cloning)
+    monkeypatch.setattr(h, "history_dir", _cloning)
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
     assert not out.mirror_known
     assert out.causes[-1] == "no_git_mirror: cloning o/code-r"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", NS), (ORG, "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, org, ns) -> None:
+    """ORG/NS is the scalar entry (`LOOM_CODE_*`). A namespace no entry indexes reads none
+    of its mirror and names why; the scalar entry's own namespace still reads it."""
+    import server.code.domain.index.repos as repos
+    from server.settings import settings
+    from tests.unit.code_fixtures import repo_config
+
+    _, git, _, _ = wired
+    scalar = repo_config(org=ORG, namespace=NS, git_dir="/mirror.git", git_branch="master")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [scalar])
+    monkeypatch.setattr(settings, "code_org", ORG)
+    monkeypatch.setattr(settings, "code_namespace", NS)
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=org, namespace=ns, sha=MERGE))
+    assert not out.mirror_known and git.calls == []
+    assert out.causes[-1] == "no_git_mirror: the namespace has no repository entry"
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    assert out.mirror_known and git.calls
 
 
 @pytest.mark.asyncio
