@@ -1272,6 +1272,34 @@ def test_a_retry_returns_the_report_after_its_target_or_link_is_gone(
     assert (again.report_id, again.version) == (second.report_id, 1)
 
 
+@pytest.mark.parametrize("change", ["own copy appears", "mirrored copy is gone"])
+def test_a_document_retry_returns_the_report_whichever_copy_is_there_now(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    body = {
+        "target_kind": "document",
+        "target_key": uri,
+        "target_version": 2,
+        "problem": "The $10 is wrong.",
+    }
+    first = _submit(**body)
+    assert store.rows[first.report_id]["target_copy"] == f"{MIRROR}/{SID_A}"
+    if change == "own copy appears":
+        copies.own(uri, "Q3 price: $12", 5)
+    else:
+        copies.mirrored.clear()
+    again = _submit(**body)
+    assert (again.report_id, again.version) == (first.report_id, 1)
+    # Nothing is filed against the other copy, and the report keeps the one it was about.
+    assert len(store.inserts) == 1
+    assert store.rows[first.report_id]["target_copy"] == f"{MIRROR}/{SID_A}"
+
+
 def test_a_whitespace_only_problem_is_refused(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

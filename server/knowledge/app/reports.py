@@ -251,7 +251,8 @@ def _report_id(row: dict[str, Any]) -> str:
     a retry without an Idempotency-Key still files one report. A memory target is the row
     its key was read in, named by that row's identity tuple: two reads that find one row
     file one report, and the same key in two users' rows is two targets. A document target
-    is the copy its address was read in."""
+    is its address: the copies visible at it change between a filing and its retry, so the
+    copy is bound in the row and never names the report."""
     basis = [
         row["org"],
         row["namespace"],
@@ -263,8 +264,6 @@ def _report_id(row: dict[str, Any]) -> str:
     ]
     if row["target_kind"] == "memory":
         basis += [row["agent"], row["user_id"], row["session_id"]]
-    elif row["target_kind"] == "document":
-        basis.append(row["target_copy"])
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
@@ -391,7 +390,8 @@ async def handle_knowledge_reports_submit(
     person = await _person(input.org)
     row = _first_version(input, person or input.agent, problem, evidence)
     # Read before the id: a memory key binds the report to the row memory.get finds it in,
-    # which may be another agent's or session's row of the same user, a document to its copy.
+    # which may be another agent's or session's row of the same user. A document's copy is
+    # bound too, but only a first filing stores it: a repeat returns the stored report.
     target = await _target_now(row, exact=False)
     if target is not None:
         row["target_copy"] = target.copy

@@ -73,13 +73,16 @@ target reads that copy alone, so a document that appears at the same address lat
 never taken for it.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
-(whitespace folded), for a memory target the found row's identity tuple and for a document
-its copy. The same reporter filing the same problem about the same target gets the same
-report back, with or without an Idempotency-Key, and two agents whose reads find one row
-file one report. A repeat returns the report as it stands, resolved or dismissed included:
-a maintainer reopens it. A repeat after its memory target is gone finds the report only
-when the key was in the row of the body's own tuple, since no read then says which row it
-was.
+(whitespace folded), and for a memory target the found row's identity tuple. A document's
+copy is not part of it: the copies visible at an address change between a filing and its
+retry, so a repeat finds the report after its copy is gone or another copy appears, and
+never files a second report against that other copy. The same reporter filing the same
+problem about the same target gets the same report back, with or without an
+Idempotency-Key, and two agents whose reads find one row file one report. A repeat returns
+the report as it stands, bound to the copy or row it was filed about, resolved or
+dismissed included: a maintainer reopens it. A repeat after its memory target is gone
+finds the report only when the key was in the row of the body's own tuple, since no read
+then says which row it was.
 
 ## Reading reports
 
