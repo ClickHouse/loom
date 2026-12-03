@@ -3,12 +3,12 @@ name: loom-code
 description: "Use before you grep or open files to answer a question about a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change touches. NOT for unindexed repositories."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # loom-code — the indexed answer before the grep reflex
 
-Loom version of this copy: 1.3.0
+Loom version of this copy: 1.4.0
 
 When a call this file names is refused as unknown or answers `ignored_args`,
 or the user asks whether this skill is current, read the server's `version`
