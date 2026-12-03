@@ -91,7 +91,10 @@ export interface TransportOptions {
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
-  /** Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request. Default 60 s. */
+  /**
+   * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
+   * Default 60 s; while unset, an op whose spec names a `clientTimeoutMs` gets that. Set, it applies to every op.
+   */
   timeoutMs?: number;
   /** The retry policy; every field optional, validated by name. */
   retry?: RetryOverride;
@@ -191,8 +194,10 @@ export class Transport {
   #provider: TokenProvider | undefined;
   /** Every non-credential header sent with each request. */
   private readonly headers: Record<string, string>;
-  /** Configured attempt timeout, also bounding durable Session state barriers. */
+  /** Each attempt's timeout, but for an op with a `clientTimeoutMs` while `timeoutMs` is unset; it also bounds durable Session state barriers. */
   readonly timeoutMs: number;
+  /** `timeoutMs` was not given, so an op's own `clientTimeoutMs` applies. */
+  private readonly timeoutUnset: boolean;
   /** The resolved retry policy. */
   readonly retry: RetryPolicy;
   readonly log: Logger;
@@ -233,6 +238,7 @@ export class Transport {
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
     this.timeoutMs = opts.timeoutMs ?? 60_000;
+    this.timeoutUnset = opts.timeoutMs === undefined;
     this.retry = resolveRetryPolicy(DEFAULT_RETRY_POLICY, opts.retry);
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
@@ -442,6 +448,7 @@ export class Transport {
       automatic: opts.capture !== undefined,
       idempotent: isGet || spec?.idempotent === true,
       deduplicated: spec?.idempotent === true && !spec.readOnly,
+      timeoutMs: opts.timeoutMs ?? (this.timeoutUnset ? spec?.clientTimeoutMs : undefined) ?? this.timeoutMs,
       startedAt: this.now(),
       sent: 0,
       bearer: "",
@@ -595,8 +602,7 @@ export class Transport {
   }
 
   private async postWithRetries<T>(ctx: AttemptContext): Promise<CallResult<T>> {
-    const { op, method, url, payload, headers, opts, policy } = ctx;
-    const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
+    const { op, method, url, payload, headers, opts, policy, timeoutMs } = ctx;
     const requestId = headers["X-Request-Id"] ?? "";
     let sleptMs = 0;
     const budgetLeft = () => policy.totalBackoffBudgetMs - sleptMs;
@@ -811,6 +817,8 @@ interface AttemptContext {
   idempotent: boolean;
   /** The server dedups its Idempotency-Key (idempotent, not read-only): a timeout may be retried. */
   deduplicated: boolean;
+  /** Per attempt: the call's own, the op's while the client set none (`clientTimeoutMs`), or the client's. */
+  timeoutMs: number;
   startedAt: number;
   /** HTTP attempts sent so far, across every 429 pacing round. */
   sent: number;
