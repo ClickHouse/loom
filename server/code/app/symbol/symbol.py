@@ -255,6 +255,15 @@ class _SymbolLegs:
             _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
         )
 
+    def drop_lead_unless_served(self, head: list[dict[str, Any]], units: list[CodeUnit]) -> None:
+        """Cancel the lead legs when `units` (after `min_fan_in`) leave out the definition
+        they read: `code_lead.fit` would withhold the block, so the call neither waits for
+        the legs nor is priced by them."""
+        picked = code_lead.lead_definition(head)
+        if self.lead is not None and not (picked and code_lead.served([picked], units)):
+            self.lead.cancel()
+            self.lead = None
+
     def cancel(self) -> None:
         for t in (
             self.hashes,
@@ -1033,6 +1042,7 @@ async def handle_code_symbol(
         if legs.brief is not None:
             brief, brief_stats = await legs.brief
         units = await _rank_by_fan_in(repo, org, ns, units, input, brief_stats)
+        legs.drop_lead_unless_served(head, units)
         _apply_enrichment(units, await legs.enrich)  # PRs, examples, lessons
         # the documents that cite the definition, beside it
         documented_in = await legs.documented_in
@@ -1091,7 +1101,7 @@ async def handle_code_symbol(
     )
     if matched_members:
         route = "edit_context_members"
-    shape = legs.shape if legs.shape != code_lead.LEAD_SHAPE or ran else ""
+    shape = legs.shape if ran else _served_shape(input, brief)
     note_budget_shape(shape)
     tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
@@ -1163,6 +1173,16 @@ def _call_shape(input: CodeSymbolInput, *, brief_started: bool) -> str:
     if input.near_paths or input.pr_number:
         return "ranked"
     return "uses_brief" if brief_started else code_lead.LEAD_SHAPE
+
+
+def _served_shape(input: CodeSymbolInput, brief: dict[str, Any]) -> str:
+    """The shape of a lookup whose lead legs did not run (`lead: false`, no time left, or
+    their definition filtered out), priced as without the block: a ranked lookup `ranked`,
+    one that serves the uses brief `uses_brief`, any other the op's base budget. A brief
+    withheld by `token_budget` or empty prices nothing."""
+    if input.near_paths or input.pr_number:
+        return "ranked"
+    return "uses_brief" if brief else ""
 
 
 def _symbol_trace(

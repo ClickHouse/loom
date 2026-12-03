@@ -125,14 +125,16 @@ to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
 The answers share what the latency budget of the call's shape leaves after the
 time already spent, less a reserve for the rest of the answer, and at most what
 `deadline_ms` leaves. In `code.grep` the reserve is the lessons read's own bound
-(`LOOM_CODE_ENRICH_TIMEOUT_S`, 0.5 s), so the lessons keep it however long the
-answers run. The shape is `lead`, 600 ms for `code.symbol` and 1000 ms for
-`code.grep`; a `code.symbol` lookup ranked by `near_paths` or `pr_number` keeps
-its `ranked` budget (3000 ms) and one that reads the uses brief its `uses_brief`
-budget (1500 ms). These budgets are not measured in production. Raise them with
-`LOOM_LATENCY_BUDGET_OVERRIDES` (`{"code.symbol": "2x"}` scales every shape) or
-`POST /v1/admin/budget.set`. A tracker statement of `changed_by` can keep
-running on the tracker's server after the wall; the answer does not wait for it.
+(`LOOM_CODE_ENRICH_TIMEOUT_S`, 0.5 s): the answers leave it its whole bound; it
+still ends where the `lead` budget does. A value near that budget leaves the
+answers no time, and `code.grep` serves no block. The shape is `lead`, 600 ms for
+`code.symbol` and 1000 ms for `code.grep`; a `code.symbol` lookup ranked by
+`near_paths` or `pr_number` keeps its `ranked` budget (3000 ms) and one that
+reads the uses brief its `uses_brief` budget (1500 ms). These budgets are not
+measured in production. Raise them with a multiplier in
+`LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A
+tracker statement of `changed_by` can keep running on the tracker's server after
+the wall; the answer does not wait for it.
 The answers' ClickHouse statements hold a bounded share of the pool
 (`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
 [statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
@@ -149,8 +151,8 @@ served:
 
 The uses brief and the definitions are fitted to `token_budget` first; a block
 that does not fit what they leave is withheld whole. When less than 0.1 s is left
-for the answers, none starts and the block is left out, so the call keeps its
-base budget. `lead: false` leaves the block out. `code.edit_context` has no
+for the answers, none starts and the block is left out, so the call keeps the
+budget it has without the block. `lead: false` leaves the block out. `code.edit_context` has no
 `lead` block; it reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For

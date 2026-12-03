@@ -227,6 +227,7 @@ _WHO = {"agent": "a", "user_id": "-"}
 _ROWS = [
     {"qualified_name": "A::f", "path": "src/a.cpp", "start_line": 3, "symbol_id": "s1"},
 ]
+_HANG = {op: "hang" for op in ("code.callers", "code.coverage_claim", "code.symbol_history")}
 
 
 class _Ops:
@@ -941,10 +942,46 @@ def test_every_budget_serves_the_definitions_lead_false_serves(monkeypatch, sort
 
 
 @pytest.mark.usefixtures("_intel_on")
-def test_a_block_whose_definition_is_not_served_is_left_out(monkeypatch):
-    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", min_fan_in=5)
-    assert len(seen) == 1 and not out.definitions and "lead" not in out.model_dump()
-    assert shape == lead.LEAD_SHAPE
+def test_a_block_whose_definition_min_fan_in_leaves_out_is_neither_waited_for_nor_priced(
+    monkeypatch,
+):
+    """The first reachable definition (fan-in 1) is filtered out and the other (fan-in 9)
+    served: the legs, which hang, are cancelled rather than waited for to the wall, and the
+    call keeps the base price."""
+    import time
+
+    import server.operations.registry  # noqa: F401  the server's boot import, not timed
+
+    monkeypatch.setattr(lead, "_ops", _Ops(**_HANG))
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 2.0)
+    began = time.perf_counter()
+    out, _seen, shape = _symbol(
+        monkeypatch, repo=_TwoRepo(), real_leads=True, name="DB::Foo::bar", min_fan_in=5
+    )
+    took = time.perf_counter() - began
+    assert [d.path for d in out.definitions] == ["src/Foo2.cpp"]
+    assert "lead" not in out.model_dump() and shape == "" and took < 1.0
+
+
+@pytest.mark.usefixtures("_intel_on")
+def test_a_lookup_whose_legs_did_not_run_is_priced_as_without_the_block(monkeypatch):
+    """`lead: false`, which the plugins send, and a wall under the floor price a lookup as
+    the op does without the block: `ranked` by the change at hand, `uses_brief` only when
+    the brief is served, the base budget for a brief `token_budget` withholds."""
+    monkeypatch.setattr(lead, "_ops", _Ops())
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: lead.MIN_LEG_WALL_S - 0.01)
+    for fields, expected in (
+        ({}, ""),
+        ({"near_paths": ["src/Foo.cpp"]}, "ranked"),
+        ({"pr_number": 7}, "ranked"),
+        ({"uses_brief": True}, "uses_brief"),
+        ({"uses_brief": True, "token_budget": 1}, ""),
+    ):
+        for off in ({"lead": False}, {}):
+            out, _seen, shape = _symbol(
+                monkeypatch, real_leads=True, name="DB::Foo::bar", **fields, **off
+            )
+            assert ("lead" in out.model_dump(), shape) == (False, expected), (fields, off)
 
 
 # ------------------------------------------------------------------ the lane
@@ -1470,7 +1507,6 @@ _GREP_DEF = {
     "path": "src/B.cpp",
     "start_line": 1,
 }
-_HANG = {op: "hang" for op in ("code.callers", "code.coverage_claim", "code.symbol_history")}
 
 
 def _grep_then_lessons(

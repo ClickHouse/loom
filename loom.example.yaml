@@ -2441,7 +2441,9 @@ settings:
   # [live]
   # code_egress_connect_timeout_s: 15.0
 
-  # Seconds one enrichment of a code result may take before it is left empty. [live]
+  # Seconds one enrichment of a code result may take before it is left empty. code.grep
+  # holds it back from its `lead` budget (1 s), so a value near that serves no `lead`
+  # block. [live]
   # code_enrich_timeout_s: 0.5
 
   # Incoming call sites read before ranking usage examples. The coverage lookup accepts
