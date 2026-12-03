@@ -1,7 +1,7 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { GrantRole, RequestOpts } from "../api";
 import { COLLECTIONS_PAGE } from "../lib/collections";
 
@@ -94,9 +94,10 @@ export interface CollectionDeleteResult {
 }
 
 /** Delete a collection with what it holds: a purging erasure of its namespace, then it
- *  leaves the directory and the tree, and its children become top-level. */
+ *  leaves the directory and the tree, and its children become top-level. The erasure runs
+ *  inside the call, so it gets the long-call bound. */
 export async function deleteCollection(org: string, namespace: string): Promise<CollectionDeleteResult> {
-  return post("/v1/collection.delete", { org, namespace });
+  return post("/v1/collection.delete", { org, namespace }, AbortSignal.timeout(LONG_CALL_MS));
 }
 
 /** POST /v1/collection.move (ADMIN): put a collection under `parent`, or "" to make it

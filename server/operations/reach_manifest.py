@@ -385,10 +385,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.share_agent": ("sdk_method",),
     "grants.unshare_agent": ("sdk_method",),
-    "help.get": (
-        "sdk_method",
-        "dashboard",
-    ),
+    "help.get": ("sdk_method",),
     "help.search": ("sdk_method",),
     "inbox.list": (
         "sdk_method",

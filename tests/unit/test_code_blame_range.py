@@ -854,3 +854,33 @@ async def test_a_host_without_the_mirror_names_the_clone_and_runs_no_git(
     assert "https://" not in out.window["error"]
     assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
     assert out.candidates == [] and git.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", NS), (ORG, "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, org, ns) -> None:
+    """ORG/NS is the scalar entry (`LOOM_CODE_*`). A namespace no entry indexes, in another
+    org or in the scalar entry's own, reads no mirror: the window names why and git never
+    runs. The scalar entry's own namespace still reads its mirror."""
+    _, git, _ = wired
+    monkeypatch.setattr(h.settings, "code_org", ORG)
+    monkeypatch.setattr(h.settings, "code_namespace", NS)
+    dirs: list[str] = []
+
+    async def _recorded(git_dir: str, *args: str, timeout_s: float = 20.0) -> str:
+        dirs.append(git_dir)
+        return await git(git_dir, *args, timeout_s=timeout_s)
+
+    monkeypatch.setattr(h.gitrepo, "run", _recorded)
+    window = {"path": PATH, "start_line": 10, "end_line": 12, "from_sha": BASE, "to_sha": TO}
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(stage="last_touched", org=org, namespace=ns, **window)
+    )
+    assert out.window["error"] == "no_git_mirror: the namespace has no repository entry"
+    assert out.verdict == "unknown" and out.candidates == [] and dirs == []
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(stage="last_touched", org=ORG, namespace=NS, **window)
+    )
+    assert out.window["error"] == "" and out.candidates and set(dirs) == {GIT}
