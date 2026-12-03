@@ -292,7 +292,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
 
     applied: list[tuple[str, bool]] = []
 
-    async def fake_apply_files(repo, org, ns, commit, files, stats):
+    async def fake_apply_files(repo, org, ns, commit, files, stats, **_: Any):
         applied.extend((f.path, f.deleted) for f in files)
 
     monkeypatch.setattr(w, "git", fake_git)

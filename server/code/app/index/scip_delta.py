@@ -25,7 +25,11 @@ from pydantic import BaseModel, Field
 
 from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
-from server.code.domain.index.state import SCIP_STALE_PREFIX
+from server.code.domain.index.state import (
+    SCIP_APPLIED_PREFIX,
+    SCIP_STALE_PREFIX,
+    SCIP_UNAVAILABLE_PREFIX,
+)
 from server.code.store.index import CodeRepo, build_row
 from server.workers import pass_context
 
@@ -268,7 +272,13 @@ async def apply_delta(
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     reading = False
     refreshed: set[str] = set()
+    marked: set[str] = set()
     try:
+        # The tier's marks, read once: the rounds record the apply of a marked file
+        # (`_record_applied`), and `_mark_stale` empties the mark and the record of the
+        # files this delta applied. Both read the same set, so a record cannot outlive its
+        # mark. A read that fails here aborts the apply with the rounds' file released.
+        marked = await repo.scip_stale_marks(org, ns, tier)
         while True:
             reading = True
             batch = await asyncio.to_thread(next, rounds, None)
@@ -280,7 +290,7 @@ async def apply_delta(
             if not batch:
                 continue
             refreshed.update(f.path for f in batch)
-            await _apply_files(repo, org, ns, delta.commit, batch, stats)
+            await _apply_files(repo, org, ns, delta.commit, batch, stats, tier=tier, marked=marked)
             del batch  # freed before the next round is read
     finally:
         # a failed apply releases the read's file now; a read cancelled while it runs in
@@ -289,7 +299,7 @@ async def apply_delta(
             rounds.close()
     # a skipped file the entry would not keep is never marked: nothing would clear it
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
-    await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed)
+    await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
     if FEATURE_CTOR_CALLS in delta.features:
         check_held()
         await repo.set_state(
@@ -330,18 +340,24 @@ async def _mark_stale(
     commit: str,
     skipped: set[str],
     refreshed: set[str],
+    marked: set[str],
 ) -> None:
-    """One write of `tier`'s rows only (`SCIP_STALE_PREFIX`): each skipped file marked at
-    `commit`, and the mark of each file this delta applied or deleted emptied, as is the
-    mark of a file with no blob at `commit` (one the previous build deleted, which no
-    apply of this build names again). Another tier's marks are never read or written, so
-    tiers applying side by side keep both."""
+    """One write of `tier`'s rows only (`SCIP_STALE_PREFIX`, `SCIP_APPLIED_PREFIX`): each
+    skipped file marked at `commit`, and the mark of each file this delta applied or
+    deleted emptied, as is the mark of a file with no blob at `commit` (one the previous
+    build deleted, which no apply of this build names again) and the applied record of
+    each of those. A mark and the record that answers it end in the same insert, so no
+    retirement reads a record against a mark it was not written for. `marked` is the
+    tier's marks read once by the caller (`apply_delta`), before the rounds ran. Another
+    tier's marks are never read or written, so tiers applying side by side keep both."""
     refreshed -= skipped
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-    marked = await repo.scip_stale_marks(org, ns, tier)
+    applied = f"{SCIP_APPLIED_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped)
+    cleared = sorted((marked & refreshed) | gone)
     rows = {prefix + p: commit for p in sorted(skipped)}
-    rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})
+    rows.update({prefix + p: "" for p in cleared})
+    rows.update({applied + p: "" for p in cleared})
     if rows:
         check_held()
         await repo.set_states(org, ns, rows)
@@ -350,67 +366,99 @@ async def _mark_stale(
 async def retire_published_marks(
     repo: Any, org: str, ns: str, tier: str, watermark: str
 ) -> set[str]:
-    """Empty `tier`'s marks whose file an apply has published since the mark, and return
-    their paths. The previous build writes no marks, so its refresh of a marked file leaves
-    the mark counting; for an entry whose tier this build's worker runs, this is how such a
-    mark ends when the file never changes again. `code_scip_apply` never calls it, so a
-    namespace fed by uploads alone keeps the mark until this build applies the file. A file is
-    published only on positive evidence: the tier's `watermark` holds another blob of it than
-    the mark's commit, and the file's own rows record both of an apply's inserts at that
-    commit — a symbol row of it stamped with the commit, and, when the store holds any edge
-    row of the file, an edge row stamped with the same commit. Both builds stamp every apply
-    that way, an upload's and a worker's alike, and an apply that did not reach the file
-    writes no such row; a file an apply skipped or left unbuilt has none at the watermark's
-    commit, so its mark stays. One insert is not the other's record: an apply whose edge
-    insert raised leaves the file's symbol row stamped at the commit it was applying, and a
-    same-commit part or retry that moves the watermark to that commit makes the symbols
-    alone look like a finished apply, so the edge row is required where the file has edges.
-    Nothing is inferred from a batch's absence: a `code_scip_batches` record expires 30 days
-    on, and no row there is evidence of anything.
-    A tier that owes a retry (`<watermark>_retry`: a Go module that did not build, whose
-    files the watermark passed) keeps its marks, as does a read that fails. The Go tier also
-    keeps them while its durable record notes a dependency this host cannot fetch
-    (`tier_health:go`, state `unavailable`), since the worker passes such a module without a
-    retry, and a Go mark needs a compiler-tier row of the file written after it — every Go
-    mark of the entry, not only the unbuilt module's files, because the note keeps no
-    faithful set of the modules it names. A mirror that lacks the watermark's commit keeps
-    every mark, one that lacks a mark's commit that mark."""
+    """Empty `tier`'s marks whose file an apply of this build has published since the
+    mark, and return their paths.
+
+    A published file is one thing: the apply's own record, `scip_applied:<tier>:<path>`
+    holding the watermark's commit, written after both of the apply's inserts of the file
+    (`apply_delta`, `_record_applied`) and newer than the mark. Nothing here counts the
+    file's rows: an apply that rewrites a symbol row and leaves the edge set unchanged
+    writes no edge row at all (`_apply_round` skips an empty edge insert, `_diff_edges`
+    restamps no row it keeps), so `held > 0, stamped = 0` is the same shape a failed edge
+    insert leaves, and a count cannot tell them apart. The record can, and it is the only
+    thing asked for one file — one row per marked file the round carried, joined to the
+    mark by path and ordered by version, so a superseded version of either answers
+    nothing.
+
+    The tier's `watermark` must also hold another blob of the file than the mark's commit:
+    a file that did not change is not republished, and its mark is a statement about the
+    file as it stands. A mark whose commit is the watermark's is that same file.
+
+    A build that writes no marks writes no record: its refresh of a marked file leaves the
+    mark counting, and the mark ends when this build applies the file (`_mark_stale`) or,
+    for an entry whose tier this build's worker runs, here. `code_scip_apply` never calls
+    this, so a namespace fed by uploads alone keeps the mark until this build applies the
+    file. Nothing is inferred from a batch's absence: a `code_scip_batches` record expires
+    30 days on, and no row there is evidence of anything.
+
+    A tier that owes a retry (`<watermark>_retry`: the modules that did not build, whose
+    files the watermark passed) keeps the marks of those modules' files only, as does the
+    Go tier while its last pass lists a module it could not fetch
+    (`scip_unavailable:go`, written by `scip_go_delta._run_repo`): no apply covered those
+    files, so no record of them names the watermark. Every other module's files retire on
+    their record — the freeze names modules, not the entry. A read that fails keeps every
+    mark, and so does a mirror that lacks the watermark's commit, or a mark's commit.
+    """
     try:
         published = await _published(repo, org, ns, tier, watermark)
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
         return set()
     if published:
         check_held()
-        await repo.set_states(
-            org, ns, {f"{SCIP_STALE_PREFIX}{tier}:{p}": "" for p in sorted(published)}
-        )
+        await repo.clear_scip_marks(org, ns, tier, sorted(published))
     return published
 
 
-async def _dependency_unavailable(repo: Any, org: str, ns: str) -> bool:
-    """Whether the Go tier's durable record notes a module dependency this host cannot
-    fetch (`tier_health:go`, state `unavailable`). The worker passes such a module without
-    a retry, so no apply of the files in it can be taken as published; the record keeps the
-    module lines as printed and masked, clipped to their tail, so the pass keeps every Go
-    mark of the entry rather than guess which files the note names."""
-    from server.code.domain.index import tier_health
+def _module_dirs(raw: str, *, mapping: bool) -> set[str]:
+    """The module directories a JSON state row names: the keys of `<watermark>_retry`'s
+    map (dir -> base), or the items of `scip_unavailable`'s list. A row that is empty or
+    not of that shape names none: a sheet of text from another build is not a list of
+    modules, and reading it as one would freeze nothing."""
+    if not raw:
+        return set()
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return set()
+    if mapping:
+        if not isinstance(parsed, dict):
+            return set()
+        return {str(d) for d in parsed}
+    if not isinstance(parsed, list):
+        return set()
+    return {str(d) for d in parsed if isinstance(d, str)}
 
-    raw = str(await repo.get_state(org, ns, tier_health.state_key("go")) or "")
-    record = tier_health.parse("go", raw)
-    return record is not None and record.state == "unavailable"
+
+def _under_module(path: str, dirs: set[str]) -> bool:
+    """Whether `path` is one of `dirs`' files. The root module (".", "" or "/") holds
+    every path of the entry."""
+    for d in dirs:
+        d = d.strip("/")
+        if d in ("", ".") or path == d or path.startswith(d + "/"):
+            return True
+    return False
+
+
+async def _unbuilt_modules(repo: Any, org: str, ns: str, tier: str, watermark: str) -> set[str]:
+    """The module directories whose files the watermark passed without an apply this
+    build made: those that owe a retry (`<watermark>_retry`) and, for the Go tier, those
+    its last pass could not fetch (`scip_unavailable:go`). Both rows name modules, so the
+    freeze they justify is the modules' — an entry with one broken module still retires
+    every other module's marks."""
+    owed = str(await repo.get_state(org, ns, f"{watermark}_retry") or "")
+    unfetched = str(await repo.get_state(org, ns, f"{SCIP_UNAVAILABLE_PREFIX}{tier}") or "")
+    return _module_dirs(owed, mapping=True) | _module_dirs(unfetched, mapping=False)
 
 
 async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) -> set[str]:
-    """The marked paths `retire_published_marks` empties: the file's own rows carry the
-    watermark's commit in both of an apply's inserts (`scip_marks_retirable`), and its blob
-    differs from the mark's."""
+    """The marked paths `retire_published_marks` empties: the apply's own record of the
+    file holds the watermark's commit (`scip_marks_retirable`), its blob differs from the
+    mark's, and its module is not one the watermark passed unbuilt (`_unbuilt_modules`)."""
     target = str(await repo.get_state(org, ns, watermark) or "")
-    if not target or await repo.get_state(org, ns, f"{watermark}_retry"):
+    if not target:
         return set()
-    # A module the Go worker passed cannot have been applied, whatever the watermark says.
-    if tier == "go" and await _dependency_unavailable(repo, org, ns):
-        return set()
-    written = await repo.scip_marks_retirable(org, ns, tier, commit=target, rewritten=tier == "go")
+    gated = await _unbuilt_modules(repo, org, ns, tier, watermark)
+    written = await repo.scip_marks_retirable(org, ns, tier, commit=target)
     if not written:
         return set()
     from server.code.app.index import gitrepo
@@ -419,7 +467,9 @@ async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) ->
     cfg = repo_for_namespace(org, ns)
     if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, target):
         return set()
-    paths = sorted(p for p, at in written.items() if at != target)
+    paths = sorted(p for p, at in written.items() if at != target and not _under_module(p, gated))
+    if not paths:
+        return set()
     blobs = await gitrepo.blob_ids(
         cfg.git_dir, [(written[p], p) for p in paths] + [(target, p) for p in paths]
     )
@@ -428,19 +478,42 @@ async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) ->
     return {p for p, was, is_ in zip(paths, marked, now, strict=True) if was and was != is_}
 
 
+async def _record_applied(
+    repo: Any, org: str, ns: str, tier: str, commit: str, paths: list[str]
+) -> None:
+    """The round's last write: `scip_applied:<tier>:<path>` = `commit` for each of the
+    round's marked files. It runs after both of the round's inserts, in this coroutine, so
+    its presence is the record that neither raised — an insert that raised leaves none and
+    the mark stays (`retire_published_marks`). A file the round rewrote no row of is
+    recorded too: its apply did reach it, and that is exactly what the count of its rows
+    cannot say."""
+    if not paths:
+        return
+    check_held()
+    await repo.record_scip_applied(org, ns, tier, commit, paths)
+
+
 async def _apply_files(
-    repo: Any, org: str, ns: str, commit: str, files: list[ScipFile], stats: ScipApplyStats
+    repo: Any,
+    org: str,
+    ns: str,
+    commit: str,
+    files: list[ScipFile],
+    stats: ScipApplyStats,
+    *,
+    tier: str,
+    marked: set[str],
 ) -> None:
     """One round of files: one read and insert per table where the store has the round
     reads, else file by file."""
     # A pass that lost its workers' lease writes no further round.
     pass_context.check_stop()
     if _has_round_reads(repo):
-        await _apply_round(repo, org, ns, commit, files, stats)
+        await _apply_round(repo, org, ns, commit, files, stats, tier=tier, marked=marked)
         return
     for f in files:
         pass_context.check_stop()
-        await _apply_file(repo, org, ns, commit, f, stats)
+        await _apply_file(repo, org, ns, commit, f, stats, tier=tier, marked=marked)
         stats.files += 1
 
 
@@ -457,9 +530,13 @@ async def _apply_round(
     commit: str,
     files: list[ScipFile],
     stats: ScipApplyStats,
+    *,
+    tier: str,
+    marked: set[str],
 ) -> None:
-    """One round: the three reads once for every path, the per-file
-    key-diff unchanged, the rows of the round in one insert per table."""
+    """One round: the four reads once for every path, the per-file
+    key-diff unchanged, the rows of the round in one insert per table, and last the
+    round's record of the marked files it carried (`_record_applied`)."""
     paths = sorted({f.path for f in files})
     symbols = await repo.live_symbols_for_paths(org, ns, paths, "scip")
     edges = await repo.live_edges_for_paths(org, ns, paths, "scip")
@@ -490,6 +567,7 @@ async def _apply_round(
         await _publish(repo, "code_symbols", sink.symbols)
     if sink.edges:
         await _publish(repo, "code_edges", sink.edges)
+    await _record_applied(repo, org, ns, tier, commit, sorted(p for p in paths if p in marked))
 
 
 def _symbol_metadata(symbol: ScipSymbol) -> dict[str, Any]:
@@ -516,10 +594,13 @@ async def _apply_file(
     spans: list[tuple[str, int, int]] | None = None,
     fn_symbol_spans: list[tuple[int, int]] | None = None,
     sink: _RoundSink | None = None,
+    tier: str = "",
+    marked: set[str] | None = None,
 ) -> None:
-    """One file's key-diff. Alone it reads its own live rows and inserts;
-    inside a round (`_apply_round`) the live rows and chunk spans come in
-    and the rows go to `sink` for the round's insert."""
+    """One file's key-diff. Alone it reads its own live rows, inserts, and last records
+    the apply of a marked file (`_record_applied`); inside a round (`_apply_round`) the
+    live rows and chunk spans come in, the rows go to `sink` for the round's insert, and
+    the round records the file."""
     # ---- symbols ---------------------------------------------------------
     if existing is None:
         existing = await repo.live_symbols_for_path(org, ns, f.path, "scip")
@@ -588,6 +669,9 @@ async def _apply_file(
         sink.edges.extend(edge_rows)
     else:
         await _publish(repo, "code_edges", edge_rows)
+        await _record_applied(
+            repo, org, ns, tier, commit, [f.path] if f.path in (marked or ()) else []
+        )
 
 
 async def _diff_edges(

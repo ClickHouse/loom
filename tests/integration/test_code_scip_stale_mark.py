@@ -560,8 +560,8 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
     and moves the watermark; `PY_BAD` never changes again. An apply whose edge insert
     fails also writes `PY_OTHER`'s symbols, and `PY_OTHER` is the same at both commits.
     The next pass of this build's Python worker, with nothing to index, empties the mark
-    of `PY_BAD`, both of whose inserts the apply stamped with the watermark's commit, and
-    keeps the other, whose blob did not move."""
+    of `PY_BAD`, whose apply recorded it at the watermark's commit, and keeps the other,
+    whose blob did not move."""
     org, ns = unique_org("scip-stale-retire"), "code-stale-retire"
     git_dir, (first, second, _) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
@@ -592,15 +592,16 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
 
 
 @pytest.mark.asyncio
-async def test_a_mark_whose_apply_rewrote_no_row_keeps_itself(
+async def test_a_mark_whose_apply_rewrote_no_row_is_retired(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """This build applies `PY_BAD`, then a delta of the same commit skips it. The
-    previous build applies the next commit, which changes a function body alone: the
-    file's symbols and edges are the rows it already holds, so the apply rewrites none,
-    and it moves the watermark. The next pass of this build's Python worker keeps the
-    mark: no row of the file carries the new commit, so nothing records that an apply
-    published it there, and the mark ends when this build applies the file."""
+    """This build applies `PY_BAD`, then a delta of the same commit skips it. The next
+    apply changes a function body alone: the file's symbols and edges are the rows it
+    already holds, so it rewrites none, and it moves the watermark. No row of the file
+    carries the new commit — a count of rows is the shape an insert that raised leaves,
+    so it cannot say the apply finished — and the apply's own record does: the next pass
+    of this build's Python worker empties the mark. The predicate this replaces kept it
+    for good, which is the mark no later apply of the file was going to end."""
     org, ns = unique_org("scip-stale-body"), "code-stale-body"
     git_dir, (first, second, _) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
@@ -627,8 +628,8 @@ async def test_a_mark_whose_apply_rewrote_no_row_keeps_itself(
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
 
     await _python_pass(cfg, monkeypatch)
-    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
-    assert await repo.scip_stale_paths(org, ns, [PY_BAD]) == {PY_BAD}
+    assert await repo.scip_stale_marks(org, ns, "python") == set()
+    assert await repo.scip_stale_paths(org, ns, [PY_BAD]) == set()
 
 
 async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:

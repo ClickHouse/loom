@@ -72,8 +72,9 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each skipped file the entry keeps is marked under the applying tier, whatever its
-    suffix, and the mark of each file this delta applies or deletes is emptied. An
-    out-of-scope or refused path is never marked: no delta would clear it."""
+    suffix, and the mark of each file this delta applies or deletes is emptied, with the
+    applied record that answered it — one insert for both, so no record outlives its
+    mark. An out-of-scope or refused path is never marked: no delta would clear it."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     monkeypatch.setattr(scip_delta, "_indexable_prefixes", lambda *a: ("src/",))
     monkeypatch.setattr(
@@ -98,6 +99,8 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            "scip_applied:clang:src/a.cpp": "",
+            "scip_applied:clang:src/gone.cpp": "",
         },
     )
 
@@ -131,6 +134,8 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
             "scip_stale:clang:src/lost.cpp": "c" * 40,
             "scip_stale:clang:src/b.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            "scip_applied:clang:src/b.cpp": "",
+            "scip_applied:clang:src/gone.cpp": "",
         },
     )
 

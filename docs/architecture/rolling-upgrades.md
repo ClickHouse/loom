@@ -1047,29 +1047,39 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     build's harness wrote. In `tests/unit/test_code_scip_skipped_documents.py`, a
     converted upload with a skipped document fails under a worker that applies version 1
     only and applies with its mark under N's. N-1 neither reads nor empties a mark. A
-    round writes its symbols and its edges in separate inserts, so N-1's rows of the file
-    alone cannot show that its apply of the file completed, and a read keeps counting the
-    mark: after an N-1 retry whose edge insert failed, followed by an N-1 watermark write
-    over a window that does not carry the file, it reads stale and constructor coverage
-    incomplete. N empties the mark when it applies the file, once every round of that apply
-    has landed. Its next pass of the tier also empties a mark whose file a completed apply
-    published (`retire_published_marks` in `server/code/app/index/scip_delta.py`), on the
-    file's own record and nothing else: a compiler-tier symbol row of the file stamped
-    (`indexed_commit`) with the tier's watermark commit and, where the store holds a
-    compiler-tier edge row of the file, an edge row of it stamped with that same commit.
-    Every apply stamps its rows that way — N's and N-1's, an upload's and a worker's alike —
-    so a file the previous build applied after the mark carries that commit in both of the
-    apply's inserts, and another blob than the mark's, and the mark goes. One insert is no
-    record of the other: an apply whose edge insert raised leaves the file's symbol row
-    stamped at the commit it was applying, and a part or retry at that same commit — a second
-    batch that moves the watermark onto it — makes that symbol row the watermark's, so the
-    edge row is what shows both inserts landed. A file the tier writes no edge of is not
-    asked for one, and a file whose edges an apply left unchanged carries no edge row at the
-    new commit and keeps its mark. A file an apply skipped, and a file of a Go module its
-    worker could not fetch, carry no row at the watermark's commit at all, so their marks
-    stay; so does the mark of a file whose apply rewrote no row (a function body alone
-    changed), because no row of it carries the new commit, and it ends when N applies the
-    file. The pass reads `code_scip_batches` for nothing: that table expires a record 30 days
+    round writes its symbols and its edges in separate inserts, and an apply that rewrites a
+    symbol row while leaving the edge set unchanged writes no edge row at all (`_apply_round`
+    skips an empty edge insert, `_diff_edges` restamps no row it keeps), so N-1's rows of the
+    file alone cannot show that its apply of the file completed: what a finished apply of an
+    unchanged file leaves and what an edge insert that raised leaves are the same rows. A read
+    keeps counting the mark: after an N-1 retry whose edge insert failed, followed by an N-1
+    watermark write over a window that does not carry the file, it reads stale and
+    constructor coverage incomplete.
+
+    So the apply leaves its own record and N retires on that alone. At the end of every round
+    — after the round's symbol insert and its edge insert, in the same coroutine — N writes
+    one state row per marked file the round carried, `scip_applied:<tier>:<path>` holding the
+    commit (`SCIP_APPLIED_PREFIX`, `_record_applied` in
+    `server/code/app/index/scip_delta.py`). The row exists only for a round whose inserts both
+    returned; an insert that raised leaves none. It is written for a file the round rewrote no
+    row of too — a function body alone — because the record states that the apply reached the
+    file, and a count of the file's rows cannot. N empties the mark when it applies the file,
+    once every round of that apply has landed, and empties the record in the same insert
+    (`_mark_stale`): a mark and the record that answers it are written and emptied together,
+    so no retirement joins a record to a mark it was not written for. It is one narrow row per
+    marked file a round carried, not a row a file of the index, and nothing else writes it.
+
+    N's next pass of the tier also empties a mark whose file a completed apply published
+    (`retire_published_marks`), on that record and nothing else: `scip_applied` for the file's
+    tier and path, read `FINAL`, non-empty, holding the tier's watermark commit, and written
+    after the mark (`version` past the mark's). A superseded version of either row answers
+    nothing. A file the previous build applied holds no record — N-1 writes none — so its mark
+    ends when N applies the file, not on N-1's rows: the predicate this replaced retired it on
+    stamps that could not tell a finished apply from a failed insert, and a mark kept a pass
+    too long reads stale, where one retired on a partial apply hides the failure the mark
+    exists for. `tests/unit/test_code_scip_mark_retirement.py` applies every case.
+
+    The pass reads `code_scip_batches` for nothing: that table expires a record 30 days
     after it is created, so a row's absence there is evidence of nothing, and what an apply
     did is in the rows it wrote, which do not expire. A namespace whose compiler tier arrives
     by upload alone has no mirror to prove the refresh with:
@@ -1077,14 +1087,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     watermark but never runs the pass, so that namespace keeps the mark until N applies the
     file. A watermark written over a window with no change of the file still holds the
     mark's blob, so the failed retry above keeps its mark until N applies the file. The Go
-    worker passes a module it could not fetch without a retry, so while `tier_health:go`
-    notes that dependency (state `unavailable`) the pass retires no Go mark of the entry —
-    every mark, not only the unbuilt module's files, because that record keeps the module
-    lines as printed and masked, clipped to their tail, and names no faithful set of modules
-    to scope the freeze by — so a mark elsewhere in the entry ends when the note clears or
-    when N applies the file. A Go mark also needs a compiler-tier row of the file written
-    after the mark. The Go tier keeps its
-    marks while it owes a module retry (`scip_commit_go_retry`). A mirror that lacks the
+    worker passes a module it could not fetch without a retry and without a delta, so it
+    writes the modules it left unbuilt to `scip_unavailable:go` — a JSON list of their dirs,
+    unmasked, from the split the harness output already gives it (`_build`'s `unfetched`) —
+    before it moves the watermark, and the pass keeps the marks of those modules' files and no
+    others: a module that owes a retry (`scip_commit_go_retry`) is gated the same way, by its
+    own dir, and both rows name modules rather than the entry. The health record's note is not
+    read for this: it keeps the module lines as printed and masked, clipped to their tail, and
+    names no faithful set of modules to scope a freeze by. A Go file outside those modules
+    ends on its record like any other tier's, so one broken module no longer holds an entry's
+    every Go mark. A mirror that lacks the
     watermark's commit, or a read that fails, keeps every mark; one that lacks a mark's
     commit keeps that mark. A rollback and a roll
     forward do the same. A marked file that N-1 deletes is never applied by N again, so N's

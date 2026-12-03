@@ -7,7 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
+from server.code.domain.index.state import (
+    SCIP_APPLIED_PREFIX,
+    SCIP_STALE_PREFIX,
+    IndexState,
+    StateEntry,
+)
 from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
@@ -133,9 +138,10 @@ class CodeRepoBase:
             FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND NOT startsWith(state_key, {stale:String})
+              AND NOT startsWith(state_key, {applied:String})
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX, "applied": SCIP_APPLIED_PREFIX},
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -158,9 +164,14 @@ class CodeRepoBase:
             FROM loom.code_index_state FINAL
             WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
               AND NOT startsWith(state_key, {stale:String})
+              AND NOT startsWith(state_key, {applied:String})
             ORDER BY org, namespace, state_key
             """,
-            {"pairs": [(str(o), str(n)) for o, n in pairs], "stale": SCIP_STALE_PREFIX},
+            {
+                "pairs": [(str(o), str(n)) for o, n in pairs],
+                "stale": SCIP_STALE_PREFIX,
+                "applied": SCIP_APPLIED_PREFIX,
+            },
         )
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:
@@ -198,6 +209,44 @@ class CodeRepoBase:
                     "detail": detail,
                     "updated_at": now,
                     "version": versions[key],
+                }
+                for key, value in values.items()
+            ],
+        )
+
+    async def set_states_batch(
+        self, org: str, ns: str, values: dict[str, str], detail: str = ""
+    ) -> None:
+        """Several state rows of one namespace in one insert at one version, past every one
+        of their keys' newest rows: one read for the batch instead of one a key
+        (`set_states`). The floor is the batch's highest key, so it passes each key's own
+        newest row — the only thing a write needs — and a round of per-file records costs
+        one read rather than one a file. Empty values writes nothing.
+        """
+        if not values:
+            return
+        row = await self._ch.query_one(
+            """
+            SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(9))), max(version) + 1) AS v
+            FROM loom.code_index_state
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"org": org, "ns": ns, "keys": sorted(values)},
+        )
+        version = int(row["v"]) if row else 1
+        now = _now()
+        await self._ch.insert(
+            "loom.code_index_state",
+            [
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "state_key": key,
+                    "state_value": value,
+                    "detail": detail,
+                    "updated_at": now,
+                    "version": version,
                 }
                 for key, value in values.items()
             ],
