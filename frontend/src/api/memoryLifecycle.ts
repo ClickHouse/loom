@@ -1,6 +1,6 @@
 // The memory drawer's lifecycle actions and its Evidence and Links reads. Imported by the
 // lazy drawer directly, not through `api.ts`, so the boot chunk does not carry them.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity } from "../api";
 
 export type LockMode = "read_only" | "no_delete";
@@ -100,5 +100,11 @@ export async function redactMemoryVersion(
   versionText: string,
   reason: string,
 ): Promise<{ redacted: boolean; refused_head: boolean }> {
-  return post("/v1/memory.redact", { org, memory_id: memoryId, version: versionText, reason });
+  // Under the Postgres storage authority the redaction first waits until no server process can
+  // still be copying the version into ClickHouse, which can outlast the 60 s default.
+  return post(
+    "/v1/memory.redact",
+    { org, memory_id: memoryId, version: versionText, reason },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
