@@ -13,9 +13,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
-import { escape } from "html-escaper";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import sharp from "sharp";
 import { readSiteDates } from "./content-dates.mjs";
 import { withContentMetadata } from "./content-metadata.mjs";
 
@@ -23,7 +21,6 @@ const docs = dirname(fileURLToPath(import.meta.url));
 const root = dirname(docs);
 const repository = dirname(root);
 const content = join(root, ".blume-content");
-const docsMedia = join(root, "public", "docs-media");
 const locales = ["es", "ja", "ko", "pt-BR", "zh-CN"];
 const docsBlob = "https://github.com/ClickHouse/loom/blob/main/docs/";
 const docsSite = "https://loom.clickhouse.com/docs";
@@ -332,9 +329,8 @@ const excluded = new Set([
   "vercel.json",
 ]);
 
-async function prepareContent() {
+function prepareContent() {
   rmSync(content, { recursive: true, force: true });
-  rmSync(docsMedia, { recursive: true, force: true });
   for (const entry of readdirSync(root)) {
     if (!excluded.has(entry)) cpSync(join(root, entry), join(content, entry), { recursive: true });
   }
@@ -402,7 +398,6 @@ async function prepareContent() {
     text = rewriteSourceLinks(text, relative(content, file));
     writeFileSync(file, text);
   }
-  await prepareDocsLandingMedia();
 }
 
 /** The English landing page gets the docs search under its lead paragraph. The search needs
@@ -423,44 +418,6 @@ export function landingWithSearch(text) {
   const offset = lead?.position.end.offset ?? 0;
   const search = '<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>';
   return `${frontmatter}${body.slice(0, offset)}\n\n${search}\n\n${body.slice(offset)}`;
-}
-
-async function prepareDocsLandingMedia() {
-  const landing = join(content, "index.mdx");
-  const text = readFileSync(landing, "utf8");
-  const screenshot = /^!\[([^\n]*)\]\(assets\/screenshots\/document-search\.webp\)$/m;
-  const match = screenshot.exec(text);
-  if (!match) return;
-
-  const image = sharp(join(root, "assets", "screenshots", "document-search.webp"));
-  const { width, height } = await image.metadata();
-  const widths = [360, 480, 720, 960, 1080].filter((candidate) => candidate < width).concat(width);
-  mkdirSync(docsMedia, { recursive: true });
-  const candidates = await Promise.all(
-    widths.map(async (candidate) => {
-      const bytes = await image.clone().resize(candidate).webp().toBuffer();
-      const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
-      const name = `document-search-${candidate}.${hash}.webp`;
-      writeFileSync(join(docsMedia, name), bytes);
-      return { path: `/docs-media/${name}`, width: candidate };
-    }),
-  );
-  const fullSize = candidates.at(-1).path;
-  const srcset = candidates.map(({ path, width }) => `/docs${path} ${width}w`).join(", ");
-  const sizes = "(max-width: 48rem) calc(100vw - 3rem), 54rem";
-  const markup = `<img src="${fullSize}" srcset="${srcset}" sizes="${sizes}" alt="${escape(match[1])}" width="${width}" height="${height}" loading="lazy" decoding="async" data-zoom-src="/docs${fullSize}" />`;
-  const demo = /^\[([^\n]+)\]\((assets\/screenshots\/clip-assistant-answer\.webm)\)$/m;
-  const prepared = text
-    .replace(screenshot, () => markup)
-    .replace(demo, (_, label, media) =>
-      [
-        "<details>",
-        `<summary>${escape(label)}</summary>`,
-        `<video src="${media}" controls preload="none" muted playsinline width="100%" aria-label="Ask AI answering a question about refunds with cited sources"><a href="${media}">Download the cited-answer clip</a></video>`,
-        "</details>",
-      ].join("\n"),
-    );
-  writeFileSync(landing, prepared);
 }
 
 export function prepareLocalizedLandingDemo(text) {
@@ -708,4 +665,4 @@ export function rewriteSourceLinks(text, from) {
     .join("\n");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await prepareContent();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) prepareContent();
