@@ -113,6 +113,16 @@ async def test_verify_citations_sends_text_and_optional_commit_fields() -> None:
     assert body["limit"] == 50
 
 
+async def test_test_gate_sends_at_commit_only_when_given() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.test_gate(files=["src/a.cpp"])
+    await c.test_gate(files=["src/a.cpp"], at_commit="a" * 40)
+    unset, given = (body for _, body in ag.transport.calls)
+    assert unset == {"depth": 2, "limit": 30, "files": ["src/a.cpp"]}
+    assert given == {**unset, "at_commit": "a" * 40}
+
+
 async def test_review_brief_sends_tier_and_only_the_named_optionals() -> None:
     ag = _Agent()
     c = CodeClient(ag)  # type: ignore[arg-type]
