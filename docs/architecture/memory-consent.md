@@ -21,7 +21,7 @@ bounded and an incomplete check refuses the write.
 
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
 records refusal under the exact head's write fence. An unfinished erasure blocks the new
-intake it may reach while it captures fingerprints, and drains admitted sends before
+intake it may reach until it completes or is abandoned, and drains admitted sends before
 deleting content. A namespace erasure blocks writes to its own namespaces. A user erasure
 blocks every namespace of the organization: its refusals also bind the writers of derived
 copies, which its capture finds only as it runs. The policy read leaves out erasures of

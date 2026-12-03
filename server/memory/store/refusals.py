@@ -23,8 +23,8 @@ from server.memory.domain import refusals
 
 # Protocol constant: erasers acquire every stripe; every publisher acquires one.
 _STRIPES = 32
-# Unfinished erasures a policy read lists, past those of other single namespaces; a full
-# page holds back intake (`_wait_for_erasures`).
+# The most unfinished erasures one policy read lists, erasures of other single namespaces
+# left out; a full page holds back intake (`_wait_for_erasures`).
 # not a setting: it bounds one read, past which the check fails closed.
 _ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
