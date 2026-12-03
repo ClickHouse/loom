@@ -44,15 +44,16 @@ AGENT_LABEL_EVENT_TYPES: tuple[str, ...] = (USED_EVENT, ACTED_EVENT, HARM_EVENT)
 _USAGE_BUFFER: list[dict[str, Any]] = []
 _USAGE_BUFFER_LOCK: asyncio.Lock | None = None
 # The flushes between their swap and their inserts' answer, and the condition (on the
-# buffer's lock) each one's end notifies. Flushes run side by side; only a request's
-# drain waits, for those already in flight at its own swap, so a retraction never reads
-# before the labels the flush loop took are in.
+# buffer's lock) each one's end notifies. Flushes run side by side; only `labels_landed`
+# and the shutdown `drain` wait, for those already in flight at their own swap, so a
+# retraction never reads before the labels the flush loop took are in.
 _IN_FLIGHT: set[int] = set()
 _FLUSH_SEQ = itertools.count()
 _FLUSH_ENDED: asyncio.Condition | None = None
-# Label inserts that failed, ever. A drain compares it with its value at the swap: the
-# labels an earlier flush requeued may already be in a later flush, out of _LABEL_RETRY
-# but not landed.
+# Label inserts that failed, ever. `labels_landed` compares it with its value at the
+# swap: every flush that requeues or drops a label raises it under the lock, and a label
+# an earlier flush requeued may already be in a later flush, out of _LABEL_RETRY but not
+# landed.
 _LABEL_FAILURES = 0
 _USAGE_BUFFER_MAX = 100
 _USAGE_FLUSH_INTERVAL_S = 0.5
@@ -63,17 +64,17 @@ _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
 # its credit time too, or no later read nets it against its label). The server's own
 # events keep the projection, so a build ahead of its schema still records them.
 LABEL_COLUMNS = frozenset({"run_id", "actor"})
-# Labels whose insert failed. Every flush retries them, the one a request waits on
-# included (a retraction's drain needs them landed), but they never count toward the
-# buffer's bound: labels that keep failing (a table without their columns) cannot fill it.
+# Labels whose insert failed. Every flush retries them, `labels_landed`'s included (a
+# retraction needs them landed), but they never count toward the buffer's bound: labels
+# that keep failing (a table without their columns) cannot fill it.
 _LABEL_RETRY: list[dict[str, Any]] = []
 
 
 async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> bool:
     """Drain the usage-event buffer: one CH insert of the server's events, one of the
     agents' labels. No-op when empty. `background=False` for the flush a request waits
-    on (the buffer is full, a retraction reads right after). False when agents' labels
-    did not land and were queued again."""
+    on (the buffer is full). False when agents' labels did not land and were queued
+    again."""
     landed, _, _ = await _flush_once(ch, background=background)
     return landed
 
@@ -180,16 +181,11 @@ async def labels_landed(wait_s: float) -> bool:
     """Whether every label this process buffered has landed, those of a flush in flight
     when it swapped among them: a request that reads its own labels next reads them
     only on True. It flushes in the foreground and waits at most `wait_s`."""
-    landed, earlier, failures = await _flush_once(None, background=False)
-    # Read with no await after the wait: a label an earlier flush could not land is
-    # queued again, or already in a later flush that has not answered; either way it is
-    # not in.
-    return (
-        await _flushes_ended(earlier, wait_s)
-        and landed
-        and not _LABEL_RETRY
-        and _LABEL_FAILURES == failures
-    )
+    _, earlier, failures = await _flush_once(None, background=False)
+    # Read with no await after the wait. A label any flush since the swap could not land,
+    # this one's included, raised the count: it is queued again, or already in a later
+    # flush that has not answered, and either way not in.
+    return await _flushes_ended(earlier, wait_s) and _LABEL_FAILURES == failures
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts

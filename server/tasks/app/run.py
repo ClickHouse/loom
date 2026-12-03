@@ -25,8 +25,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.ch import get_client, sequential_reads
+from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.datetimes import naive_utc_now as _now
-from server.core.datetimes import to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -977,11 +977,11 @@ RETRACT_MAX_LABELS = 5000
 # clock, so a day covers one running behind (a compensation it wrote before the label's
 # own time would be missed, and the label cancelled again).
 RETRACT_CLOCK_SLACK = timedelta(days=1)
-# The earliest `since`: the read's bounds are DateTime, which starts at the epoch.
-RETRACT_SINCE_MIN = datetime(1970, 1, 2)
 # A run's read starts here: its labels can predate its ledger row (`X-Loom-Run-Id` and
 # `memory.outcome_run` name any id, and `run.begin` can take one later).
-_EPOCH = datetime(1970, 1, 1)
+_EPOCH = to_naive_utc(UNIX_EPOCH)
+# The earliest `since`: the read's bounds are DateTime, which starts at the epoch.
+RETRACT_SINCE_MIN = _EPOCH + RETRACT_CLOCK_SLACK
 
 
 async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractCreditOutput:

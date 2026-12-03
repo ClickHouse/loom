@@ -450,6 +450,42 @@ async def test_a_scrubbed_label_and_its_compensation_still_net_in_the_fold(
     assert int(ident["retractions"]) == 1
 
 
+@pytest.mark.parametrize(
+    "rewritten", ["event_count > 0", "event_count < 0"], ids=["label", "compensation"]
+)
+async def test_a_half_scrubbed_label_and_its_compensation_still_net_in_the_fold(
+    kept: KeptCH, rewritten: str
+) -> None:
+    """The scrub rewrites one part at a time, so a fold pass can read the retracted label
+    rewritten and its compensation not yet, or the other way round. They still net on
+    their kind and credit time, and the memory's clock stays at the credit that counts
+    (with the run and principal in the match, the label summed on its own and the clock
+    took its time)."""
+    await _memories(kept)
+    await _labels(
+        kept,
+        (M1, "used", 1, "r8", "process:sa-bot", "2026-01-04 10:00:00"),
+        (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"),
+    )
+    await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:U42"])
+    await kept.execute(
+        f"ALTER TABLE loom.memory_usage_events {steps_ledgers.USAGE_LABEL_SCRUB} "
+        f"WHERE actor = 'human:user:U42' AND {rewritten} SETTINGS mutations_sync = 2"
+    )
+    rows = await kept.query_all(
+        "SELECT event_count, actor FROM loom.memory_usage_events WHERE run_id != 'r8' "
+        "ORDER BY event_count"
+    )
+    assert len({r["actor"] for r in rows}) == 2  # half scrubbed
+    after = await _target(kept, M1)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 4, 10, 0, 0)
+    (ident,) = await kept.query_all(
+        usage_fold.IDENTITY_STATEMENT, params=usage_fold._scope_params([("o", "n", M1)])
+    )
+    assert int(ident["retractions"]) == 1
+    assert ident["last_credited"] == datetime(2026, 1, 4, 10, 0, 0)
+
+
 async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) -> None:
     """An end user's labels (`human:user:<id>`) and a person's under another spelling
     lose their principal and run id and keep their counts; nobody else's change."""

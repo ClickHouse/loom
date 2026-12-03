@@ -135,7 +135,11 @@ the decay a boost fades by does not restart.
   retracted finds that run at zero too.
 - A namespace's retractions run one at a time across all server processes, so two over
   overlapping labels never both cancel them. A call that waits more than 10 seconds for
-  another answers `503 OVERLOADED`, writes nothing, and is safe to resend.
+  another answers `503 OVERLOADED`, writes nothing, and is safe to resend. A call that
+  finds a mutation of the usage events still running, such as an erasure's in any
+  namespace, answers `503 BACKEND_UNAVAILABLE` with `Retry-After: 5` and writes nothing
+  too: while one rewrites a label's run and principal, a read could see the label without
+  its cancellation.
 - `dry_run=true` reports the counts and writes nothing, without waiting for another
   retraction in the namespace. One call cancels at most 5,000
   labels; `more=true` says some are left, and the next call continues. A dry run counts

@@ -348,6 +348,134 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
     assert claim["ttl_s"] == lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
 
 
+def _one_group() -> dict[str, Any]:
+    return {
+        "mid": "m1",
+        "event_type": "used",
+        "net": 1,
+        "run_id": "r1",
+        "actor": "user:alice",
+        "agent": "bot",
+        "consumer": "",
+        "credited_at": STARTED,
+        "n": 1,
+    }
+
+
+@pytest.mark.parametrize("pending", [1, 0, None], ids=["running", "done", "unreadable"])
+async def test_a_retraction_waits_out_a_mutation_of_the_usage_events(
+    monkeypatch: pytest.MonkeyPatch, pending: int | None
+) -> None:
+    """Under its claim and before its read, a retraction asks whether a mutation of
+    `loom.memory_usage_events` is still running (an erasure step's that outlived its
+    claim): one running, or a queue it cannot read, answers 503 with Retry-After and
+    reads and writes nothing; once none runs, it reads and cancels."""
+    from contextlib import asynccontextmanager
+
+    from server.core import leases
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import run_feedback
+
+    @asynccontextmanager
+    async def holding(name: str, **kw: Any):
+        yield True
+
+    asked: list[dict[str, Any]] = []
+
+    class _CH(_FakeCH):
+        async def query_one(self, sql, params=None):
+            assert "system.mutations" in sql
+            asked.append(params)
+            if pending is None:
+                raise RuntimeError("Code: 210. Connection refused")
+            return {"n": pending}
+
+    monkeypatch.setattr(leases, "holding", holding)
+    ch = _CH()
+    ch.all = [[_one_group()]]
+    retract = run_feedback.retract_credit(
+        "o", "n", ts_from=STARTED, run_id="r1", dry_run=False, limit=10, ch=ch
+    )
+    if pending == 0:
+        assert (await retract).events_written == 1
+        assert [r["event_count"] for _, rows, _ in ch.inserted for r in rows] == [-1]
+    else:
+        with pytest.raises(BackendUnavailableError) as e:
+            await retract
+        assert e.value.headers() == {"Retry-After": "5"}
+        assert ch.inserted == [] and ch.all == [[_one_group()]]
+    assert asked == [{"db": "loom", "name": "memory_usage_events"}]
+
+
+async def test_a_dry_run_reads_beside_a_running_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dry run writes nothing and takes no claim, so it never asks about mutations."""
+    from server.memory.app import run_feedback
+
+    class _CH(_FakeCH):
+        async def query_one(self, sql, params=None):
+            raise AssertionError("a dry run asked about mutations")
+
+    ch = _CH()
+    ch.all = [[_one_group()]]
+    done = await run_feedback.retract_credit(
+        "o", "n", ts_from=STARTED, run_id="r1", dry_run=True, limit=10, ch=ch
+    )
+    assert (done.used, done.events_written) == (1, 0)
+
+
+async def test_the_read_is_sequential_and_a_windows_is_caller_shaped() -> None:
+    """Both forms read with sequential consistency, so a retry on another replica sees
+    the compensations an earlier call committed; the window's read, whose breadth the
+    caller sets, also runs under the caller-shaped caps, and the run's does not."""
+    from server.core.ch import caller_shaped_var, sequential_reads_active
+
+    seen: list[tuple[bool, bool]] = []
+
+    class _CH(_FakeCH):
+        async def query_all(self, sql, params=None):
+            seen.append((sequential_reads_active(), caller_shaped_var.get()))
+            return []
+
+    await usage_credit.net_credit("o", "n", ts_from=STARTED, run_id="r1", limit=10, ch=_CH())
+    await usage_credit.net_credit(
+        "o", "n", ts_from=STARTED, since=STARTED, until=NOW, actors=["a"], limit=10, ch=_CH()
+    )
+    assert seen == [(True, False), (True, True)]
+
+
+async def test_a_window_past_the_caps_answers_422_and_says_how_to_narrow_it() -> None:
+    """A window whose read hits a caller-shaped cap is a 422 naming a later `since` or a
+    shorter window, as the runs page says; the run form's read is not caller-shaped, so
+    the same error is the server's."""
+    from server.core.ch import _raise_if_caller_cap
+    from server.memory.app import run_feedback
+
+    cap = RuntimeError("Code: 158. DB::Exception: Limit for rows exceeded")
+
+    class _CH(_FakeCH):
+        async def query_all(self, sql, params=None):
+            _raise_if_caller_cap(cap)  # as the client does with a cap's error
+            raise cap
+
+    with pytest.raises(ValidationError) as e:
+        await run_feedback.retract_credit(
+            "o",
+            "n",
+            ts_from=STARTED,
+            since=STARTED,
+            until=NOW,
+            actors=["a"],
+            dry_run=True,
+            limit=10,
+            ch=_CH(),
+        )
+    assert str(e.value).endswith("narrow it (a later since or a shorter window)")
+    with pytest.raises(RuntimeError):
+        await run_feedback.retract_credit(
+            "o", "n", ts_from=STARTED, run_id="r1", dry_run=True, limit=10, ch=_CH()
+        )
+
+
 async def test_a_compensation_left_unanswered_keeps_the_claim_until_it_cannot_land(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

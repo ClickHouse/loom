@@ -562,20 +562,22 @@ IDENTITY_STATEMENT = f"""
                 -- their newest time is the totals' last_recalled, which the clock already takes.
                 PREWHERE event_type != 'recall'
                 WHERE {_FOLD_SCOPE}
-                -- A label a compensation names (its copied keys are among the batch's
-                -- negative events') nets on its own, so a cancelled label adds no time; any
-                -- other event is never cancelled and sums once per memory and kind. The match
-                -- leaves out org and namespace: another scope's event of a shared id is at
-                -- most netted on its own too, which gives the same answer.
+                -- A credit time a compensation names (among the batch's negative events')
+                -- nets on its own, so a cancelled label adds no time; any other event is
+                -- never cancelled and sums once per memory and kind. The match is on the
+                -- kind and the credit time alone: a user erasure rewrites a label's run and
+                -- principal one part at a time, so a label and its compensation can differ
+                -- there for a while. It leaves out org and namespace too: another scope's
+                -- event of a shared id is at most netted on its own, which gives the same
+                -- answer.
                 GROUP BY org, namespace, memory_id, event_type,
-                         if((memory_id, event_type, credited_at, run_id, actor, agent, consumer)
-                                IN (SELECT memory_id, event_type, credited_at, run_id, actor,
-                                           agent, consumer
+                         if((memory_id, event_type, credited_at)
+                                IN (SELECT memory_id, event_type, credited_at
                                     FROM loom.memory_usage_events
                                     PREWHERE event_count < 0
                                     WHERE {_FOLD_SCOPE}),
-                            (credited_at, run_id, actor, agent, consumer),
-                            (toDateTime(0), '', '', '', ''))
+                            credited_at,
+                            toDateTime(0))
             )
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id

@@ -245,7 +245,9 @@ flowchart TD
   sequential consistency) and renews it until its mutation has settled. A retraction holds
   that claim from its read until its compensating event can no longer land, so none lands
   after the step. A claim still held after 30 seconds fails the step with
-  `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga. A label the user posts
+  `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga. A step whose mutation
+  outlives its claim (its wait runs out, or it loses the lease) leaves the mutation
+  running, and a retraction refuses with `503` until it ends. A label the user posts
   while the step runs, in a namespace that held none of theirs when the step read the
   list, is a later call's new row, as after any step. A compensation that cancels it and
   lands before the census is counted there, and the saga runs the step again.
