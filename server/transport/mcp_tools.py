@@ -350,16 +350,19 @@ _ASSISTANT_IDENTITY_ARGS: dict[str, str] = {
 }
 
 
-def _with_identity(schema: dict[str, Any], op: Operation) -> dict[str, Any]:
+def _with_identity(
+    schema: dict[str, Any], op: Operation, *, described: bool = True
+) -> dict[str, Any]:
     """`schema` with the op's identity arguments listed again, for a memory or mentor read.
     A code read's identity is the code plane's, and a namespace read's user narrows only
-    under its own `read_scope`, so neither lists them."""
+    under its own `read_scope`, so neither lists them. `described=False` lists them bare,
+    for a tool whose description already says what to pass."""
     props = schema.get("properties")
     if not isinstance(props, dict) or not op.name.startswith(("memory.", "mentor.")):
         return schema
     fields = op.input_model.model_fields
     named = {
-        arg: {"type": "string", "description": text}
+        arg: {"type": "string", "description": text} if described else {"type": "string"}
         for arg, text in _ASSISTANT_IDENTITY_ARGS.items()
         if arg in fields
     }
@@ -722,8 +725,9 @@ async def _tools_descriptor(
             input_schema = _with_identity(input_schema, op)
         elif op.name == "memory.get":
             # A search hit's `next` names the row's agent, user and session: one key holds a
-            # row per writer and session, and the key alone reads the newest.
-            input_schema = _with_identity(input_schema, op)
+            # row per writer and session, and the key alone reads the newest. The tool's
+            # description says to pass them, so they are listed bare.
+            input_schema = _with_identity(input_schema, op, described=False)
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(
                 input_schema,

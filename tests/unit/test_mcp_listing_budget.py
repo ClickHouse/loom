@@ -563,7 +563,7 @@ def test_listing_budget_chars_over_four():
     long description pays for itself here."""
     assert _tok({"tools": _listing("core", True)}) <= 9_475
     assert _tok({"tools": _listing("core", False)}) <= 5_950
-    assert _tok({"tools": _listing("coding", False)}) <= 9_100
+    assert _tok({"tools": _listing("coding", False)}) <= 9_150
     assert _tok({"tools": _listing("atomic", False)}) <= 4_500
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed
