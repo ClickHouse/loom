@@ -50,10 +50,11 @@ creating a preparation branch. A refused update requires resolution under those 
 branch or changing its target does not resolve the refusal.
 
 Create the maintained line after publishing its first final release, or, after a final tag whose run
-published nothing, from the commit that should ship
-([what the release workflow does](#what-the-release-workflow-does)). Preparation branches carry
-the version bump and notes through their pull request; they do not become maintained lines. Keep
-published tags fixed. Select backports according to the [supported release lines](../operations/supported-versions.md#release-lines).
+published nothing, from the commit that should ship ([what the release workflow
+does](#what-the-release-workflow-does)). Preparation branches carry the version bump and notes
+through their pull request; they do not become maintained lines. Keep published tags fixed. Select
+backports according to the [supported release
+lines](../operations/supported-versions.md#release-lines).
 
 ## Release notes
 
@@ -108,17 +109,16 @@ final's run reads it there.
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event schedule --branch main -L 1 --json conclusion,createdAt,headSha
    ```
 
-   Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and read
-   it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as the
-   release does, and a scheduled run's failure notifies only the last editor of its schedule. The
-   runs that gate a release build both images uncached and fail on a scan finding: a weekly or
-   dispatched run, a pull request or pushed commit titled `Release X.Y.Z`, with or without
-   ` (#N)` (the release pull request and its merge commit), and a pull request into a
-   `release/X.Y` line and a push there (`scripts/gates/docker_smoke_gate.sh`). On other pull
-   requests and pushes the scan warns. A red
-   scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
-   or a lock file) on `main` first. The base image's own packages move only with a new base-image
-   digest; a package an `apt-get install` layer adds moves with any uncached build.
+   Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and
+   read it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as
+   the release does, and a scheduled run's failure notifies only the last editor of its schedule.
+   The runs that gate a release build both images uncached and fail on a scan finding: a weekly or
+   dispatched run, a pull request or pushed commit titled `Release X.Y.Z`, with or without ` (#N)`
+   (the release pull request and its merge commit), and a pull request into a `release/X.Y` line and
+   a push there (`scripts/gates/docker_smoke_gate.sh`). On other pull requests and pushes the scan
+   warns. A red scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or
+   base-image digest, or a lock file) on `main` first. The base image's own packages move only with
+   a new base-image digest; a package an `apt-get install` layer adds moves with any uncached build.
 
 2. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from
@@ -147,14 +147,16 @@ final's run reads it there.
      waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
      candidate fix is tagged on its merge commit the same way.
    - After the soak, publish the final on the highest candidate's commit once a dispatch on that
-     candidate's tag passed (`gh workflow run docker-smoke.yml -R ClickHouse/loom --ref vX.Y.Z-rc.N`):
-     the final's images are built again, uncached, so a CVE fixed during the soak fails its scan.
+     candidate's tag passed, listed by the tag's commit as the code block does: the final's images
+     are built again, uncached, so a CVE fixed during the soak fails its scan.
 
    ```bash
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event,displayTitle   # push, Release X.Y.Z (#N), success
-   # Another title, or after a scan fix: name the commit, then dispatch.
-   git fetch origin <target> && sha=$(git rev-parse origin/<target>)
-   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref <target>
+   # Name the commit, then dispatch. Another title, or after a scan fix: the target.
+   git fetch origin <target> && sha=$(git rev-parse origin/<target>) && ref=<target>
+   # After a soak: the highest candidate's tag.
+   git fetch origin --tags && sha=$(git rev-parse 'vX.Y.Z-rc.N^{commit}') && ref=vX.Y.Z-rc.N
+   gh workflow run docker-smoke.yml -R ClickHouse/loom --ref "$ref"
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --json status,conclusion,createdAt   # completed, success: tag $sha
    git tag vX.Y.Z <commit>   # the merge commit, or $sha
    git push origin vX.Y.Z
@@ -171,18 +173,16 @@ A release candidate is a `vX.Y.Z-rc.N` tag, and makes a GitHub pre-release; the 
 other prerelease tag. The first candidate goes on the release pull request's merge commit, whose
 files name `X.Y.Z`, so the candidate's server already reports `X.Y.Z`; a later one, after a fix,
 goes on the fix's merge commit on the release target. The final `vX.Y.Z` tag goes on the
-highest-numbered candidate's
-commit after the soak. The final's bundle keeps the ClickHouse release of the highest-numbered
-candidate on that commit with a published bundle; its images are built again from the same
-commit, uncached, so an OS package may be newer than in the soaked image. A run of a
+highest-numbered candidate's commit after the soak. The final's bundle keeps the ClickHouse release
+of the highest-numbered candidate on that commit with a published bundle; its images are built again
+from the same commit, uncached, so an OS package may be newer than in the soaked image. A run of a
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
-numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
-tag stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a
-later dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's
-own run does not repeat
-that check and still finishes it; once that run can no longer be re-run (30 days after it, or
-after a "Re-run all jobs"), what the final did not publish ships as the next patch. The chart's
-`appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
+numbered below the highest-numbered candidate on the final's commit has nothing to run, and its tag
+stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
+dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's own run
+does not repeat that check and still finishes it; once that run can no longer be re-run (30 days
+after it, or after a "Re-run all jobs"), what the final did not publish ships as the next patch. The
+chart's `appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
 `extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
