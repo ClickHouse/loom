@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { escape } from "html-escaper";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import sharp from "sharp";
+import { gettingStartedOverview } from "../lib/documentation-routes.mjs";
 import { readSiteDates } from "./content-dates.mjs";
 import { withContentMetadata } from "./content-metadata.mjs";
 
@@ -373,6 +374,7 @@ async function prepareContent() {
     );
     if (prepared !== text) writeFileSync(file, prepared);
   }
+  prepareLandingSearch();
   promoteProcedurePages();
 
   const packagePath = fileURLToPath(import.meta.resolve("blume/package.json"));
@@ -402,6 +404,29 @@ async function prepareContent() {
     writeFileSync(file, text);
   }
   await prepareDocsLandingMedia();
+}
+
+function prepareLandingSearch() {
+  for (const locale of ["en", ...locales]) {
+    const directory = join(content, locale === "en" ? "" : locale);
+    const source = [join(directory, "index.md"), join(directory, `${gettingStartedOverview.slice(1)}.md`)].find(
+      existsSync,
+    );
+    if (!source) continue;
+
+    const text = readFileSync(source, "utf8");
+    const frontmatter = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(text)?.[0] ?? "";
+    // A translated page skips the codemod, so its provenance comment needs MDX's form here.
+    const body = text.slice(frontmatter.length).replace(/<!--([\s\S]*?)-->/g, "{/*$1*/}");
+    const lead = fromMarkdown(body).children.find(
+      (node) => node.type === "paragraph" && node.children.some((child) => child.type === "text" && child.value.trim()),
+    );
+    const offset = lead?.position.end.offset ?? 0;
+    const search = '<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>';
+    const rendered = `${frontmatter}${body.slice(0, offset)}\n\n${search}\n\n${body.slice(offset)}`;
+    writeFileSync(source.replace(/\.md$/, ".mdx"), rendered);
+    rmSync(source);
+  }
 }
 
 async function prepareDocsLandingMedia() {
