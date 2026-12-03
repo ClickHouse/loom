@@ -289,6 +289,7 @@ test("places the landing search after the lead paragraph", () => {
   const page = "---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n## Start here\n";
   assert.equal(
     landingWithSearch(page),
-    '---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>\n\n\n\n## Start here\n',
+    '---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>\n\n## Start here\n',
   );
+  assert.throws(() => landingWithSearch("Intro.\n\n# Docs\n\n- Set up Loom.\n"), /no paragraph under its title/);
 });

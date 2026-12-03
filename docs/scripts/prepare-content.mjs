@@ -405,16 +405,18 @@ function prepareLandingSearch() {
   rmSync(source);
 }
 
-/** A landing page with the docs search after its first paragraph of text. */
+/** A landing page with the docs search after the lead paragraph under its title, the
+ *  paragraph `theme.css` centres. A page without one fails the build. */
 export function landingWithSearch(text) {
   const frontmatter = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(text)?.[0] ?? "";
   const body = text.slice(frontmatter.length);
-  const lead = fromMarkdown(body).children.find(
-    (node) => node.type === "paragraph" && node.children.some((child) => child.type === "text" && child.value.trim()),
-  );
-  const offset = lead?.position.end.offset ?? 0;
+  const nodes = fromMarkdown(body).children;
+  const title = nodes.findIndex((node) => node.type === "heading" && node.depth === 1);
+  const lead = title >= 0 ? nodes[title + 1] : undefined;
+  if (lead?.type !== "paragraph") throw new Error("The docs landing page has no paragraph under its title.");
+  const offset = lead.position.end.offset;
   const search = '<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>';
-  return `${frontmatter}${body.slice(0, offset)}\n\n${search}\n\n${body.slice(offset)}`;
+  return `${frontmatter}${body.slice(0, offset)}\n\n${search}${body.slice(offset)}`;
 }
 
 export function prepareLocalizedLandingDemo(text) {
