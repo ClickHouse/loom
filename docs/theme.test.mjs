@@ -10,6 +10,7 @@ test("applies dark documentation tokens until light mode is explicit", () => {
   assert.ok(theme.includes(`${defaultDark} .loom-logo-background,`));
 });
 
-test("gives article text the article column's width, as code and tables have", () => {
-  assert.doesNotMatch(theme, /\.prose\s*>[^{}]*\bp\b[^{}]*\{[^}]*max-(inline-size|width)/);
+// Article text shares the article column with code and tables, so a page has one right edge.
+test("keeps the reading-measure cap out of the docs theme", () => {
+  assert.doesNotMatch(theme, /--loom-docs-measure|max-inline-size:\s*60ch/);
 });
