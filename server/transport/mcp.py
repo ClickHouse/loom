@@ -432,10 +432,7 @@ _SEND_ALONE = "Send this request individually"
 
 
 async def _dispatch_batch(
-    payload: list[Any],
-    dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
-    *,
-    auth: Any,
+    payload: list[Any], dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]]
 ) -> list[dict[str, Any]]:
     """Each entry of a JSON-RPC batch in turn, its answers in order.
 
@@ -447,16 +444,15 @@ async def _dispatch_batch(
     A live read is refused before it runs when other entries share the batch: its
     publication would have to outlast the entries after it, and two of them would
     each hold the source lock while waiting on the other."""
-    from server.transport.mcp_ledger import emit_token_refusal, one_refusal_row_each
+    from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
     with one_refusal_row_each():
         for i, req in enumerate(payload):
             private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
             if private is not None:
-                # Ledgered under the endpoint's verified token, like the batch's other
-                # refusals, with no arguments.
-                emit_token_refusal(private, auth, error_code="VALIDATION_FAILED")
+                # Refused for its framing before any dispatch, so like a single live
+                # notification or bad request id it writes no ledger row.
                 if "id" in req:
                     req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
                     responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
@@ -595,7 +591,7 @@ def attach(app: FastAPI) -> None:
 
         if isinstance(payload, list):
             invocation.mark_batch_request(auth)
-            responses = await _dispatch_batch(payload, _dispatch, auth=auth)
+            responses = await _dispatch_batch(payload, _dispatch)
             return responses if responses else _accepted(response)
 
         with request_tail.publication_group() as publication:

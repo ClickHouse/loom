@@ -404,7 +404,7 @@ def _live_entry(request_id: int, tool: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
 
 
-async def _batch(entries: list[dict], auth: object = None) -> tuple[list[dict], list[int]]:
+async def _batch(entries: list[dict]) -> tuple[list[dict], list[int]]:
     from server.core import request_tail, request_work
     from server.transport import mcp
 
@@ -417,7 +417,7 @@ async def _batch(entries: list[dict], auth: object = None) -> tuple[list[dict], 
     token = request_tail._tail.set(request_tail._Tail())
     try:
         with request_work.http_owner({"type": "http"}):
-            return await mcp._dispatch_batch(entries, dispatch, auth=auth), dispatched
+            return await mcp._dispatch_batch(entries, dispatch), dispatched
     finally:
         request_tail._tail.reset(token)
 
@@ -452,28 +452,26 @@ async def test_two_live_reads_in_a_batch_are_both_refused() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_batched_live_read_is_ledgered_and_a_notification_gets_no_answer(
+async def test_a_batched_live_read_writes_no_row_and_a_notification_gets_no_answer(
     monkeypatch,
 ) -> None:
     from server.transport import mcp_ledger
 
-    rows: list[tuple[str, object, str]] = []
+    # A framing refusal before dispatch writes no row, as for a single live request.
+    rows: list[tuple[str, str]] = []
     monkeypatch.setattr(
         mcp_ledger,
         "emit_token_refusal",
-        lambda op, auth, *, error_code, **_kw: rows.append((op, auth, error_code)),
+        lambda op, auth, *, error_code, **_kw: rows.append((op, error_code)),
     )
-    token = object()
     notification = {k: v for k, v in _live_entry(0, "direct").items() if k != "id"}
     output, dispatched = await _batch(
-        [notification, _live_entry(1, "loom_op"), {"jsonrpc": "2.0", "id": 7, "method": "ping"}],
-        token,
+        [notification, _live_entry(1, "loom_op"), {"jsonrpc": "2.0", "id": 7, "method": "ping"}]
     )
 
     assert dispatched == [7]
     assert [entry["id"] for entry in output] == [1, 7]
-    # Filed under the endpoint's verified token, whatever the entry's position.
-    assert rows == [("knowledge.source.live", token, "VALIDATION_FAILED")] * 2
+    assert rows == []
 
 
 def test_a_live_notification_has_no_request_id_to_refuse() -> None:

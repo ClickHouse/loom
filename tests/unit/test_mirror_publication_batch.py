@@ -61,7 +61,7 @@ async def test_every_marked_batch_position_has_one_constant_refusal(bag, positio
             await asyncio.sleep(0)
             return frame(index, {"ordinary": index})
 
-        output = await mcp._dispatch_batch([request(i) for i in range(3)], dispatch, auth=None)
+        output = await mcp._dispatch_batch([request(i) for i in range(3)], dispatch)
         assert [entry["id"] for entry in output] == [0, 1, 2]
         marked = output[position]
         assert "error" in marked or marked.get("result", {}).get("isError") is True
@@ -81,7 +81,7 @@ async def test_one_entry_array_keeps_the_checked_answer(bag):
         assert request_work.mark_mirrored()
         return expected
 
-    assert await mcp._dispatch_batch([request(1)], dispatch, auth=None) == [expected]
+    assert await mcp._dispatch_batch([request(1)], dispatch) == [expected]
 
 
 async def test_a_later_early_return_does_not_inherit_the_previous_entry_mark(bag):
@@ -96,7 +96,7 @@ async def test_a_later_early_return_does_not_inherit_the_previous_entry_mark(bag
         seen.append(request_work.mirror_marked())
         return {"jsonrpc": "2.0", "id": 2, "result": {}}
 
-    output = await mcp._dispatch_batch([request(1), request(2, "ping")], dispatch, auth=None)
+    output = await mcp._dispatch_batch([request(1), request(2, "ping")], dispatch)
     assert seen == [False]
     assert output[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
     assert not request_work.mirror_marked()
@@ -110,7 +110,7 @@ async def test_a_later_ordinary_tool_cannot_clear_the_outer_batch_mark(bag):
             assert request_work.mark_mirrored()
         return frame(entry["id"], {"ordinary": entry["id"]})
 
-    await mcp._dispatch_batch([request(1), request(2)], dispatch, auth=None)
+    await mcp._dispatch_batch([request(1), request(2)], dispatch)
     assert not request_work.mirror_marked()
     assert request_work.http_mirror_marked()
 
@@ -127,7 +127,6 @@ async def test_zero_mirror_batch_keeps_frames_notifications_and_body_fields(bag)
     output = await mcp._dispatch_batch(
         [request(1), {"jsonrpc": "2.0", "method": "notifications/initialized"}, request(3)],
         dispatch,
-        auth=None,
     )
     assert output == [ordinary, refusal]
     assert not request_work.mirror_marked()
@@ -143,7 +142,7 @@ async def test_marked_refusal_is_identical_across_batch_positions(bag):
                 assert request_work.mark_mirrored()
             return frame(entry["id"], {"content": "CHECKED-CONTENT"})
 
-        output = await mcp._dispatch_batch([request(i) for i in range(3)], dispatch, auth=None)
+        output = await mcp._dispatch_batch([request(i) for i in range(3)], dispatch)
         marked = {**output[position], "id": "same-id"}
         assert "error" in marked or marked.get("result", {}).get("isError") is True
         assert "CHECKED-CONTENT" not in json.dumps(marked)
@@ -178,7 +177,7 @@ async def test_required_entry_commit_precedes_the_next_call_without_ordinary_cle
     first = request(1)
     if notification:
         first.pop("id")
-    result = await mcp._dispatch_batch([first, request(2)], dispatch, auth=None)
+    result = await mcp._dispatch_batch([first, request(2)], dispatch)
     assert committed == [1, 2] and ordinary == []
     assert request_tail.required_active() and not bag.tail.closed
     assert len(result) == (1 if notification else 2)
@@ -207,7 +206,7 @@ async def test_required_entry_failure_prevents_the_next_dispatch_and_stays_fatal
         return frame(entry["id"], {"content": "CHECKED-CONTENT"})
 
     with pytest.raises(request_tail.RequiredTailError) as failed:
-        await mcp._dispatch_batch([request(1), request(2)], dispatch, auth=None)
+        await mcp._dispatch_batch([request(1), request(2)], dispatch)
     assert "private insert detail" not in str(failed.value)
     assert visited == [1] and attempts == ["required"] and ordinary == []
     assert bag.tail.required_failed and not request_tail.required_active()
@@ -229,7 +228,7 @@ async def test_ordinary_entries_keep_deferred_work_until_final_settlement(bag):
         return frame(entry["id"], {"ordinary": entry["id"]})
 
     expected = [frame(index, {"ordinary": index}) for index in (1, 2)]
-    assert await mcp._dispatch_batch([request(1), request(2)], dispatch, auth=None) == expected
+    assert await mcp._dispatch_batch([request(1), request(2)], dispatch) == expected
     assert ordinary == []
     await request_tail.settle(bag.tail)
     assert ordinary == ["ordinary"]
@@ -252,9 +251,7 @@ async def test_cancelled_entry_drain_joins_its_commit_before_propagating(bag):
             later_entries.append(entry["id"])
         return frame(entry["id"], {"content": "CHECKED-CONTENT"})
 
-    pending = asyncio.create_task(
-        mcp._dispatch_batch([request(1), request(2)], dispatch, auth=None)
-    )
+    pending = asyncio.create_task(mcp._dispatch_batch([request(1), request(2)], dispatch))
     try:
         await asyncio.sleep(0)
         assert not pending.done(), "the entry must wait for its required commit"
@@ -298,7 +295,7 @@ async def test_only_a_retained_single_frame_renews_its_publication_dependencies(
         entries.append(request(2))
     elif shape == "notification":
         entries[0].pop("id")
-    result = await mcp._dispatch_batch(entries, dispatch, auth=None)
+    result = await mcp._dispatch_batch(entries, dispatch)
     assert commits == ["event"]
     await request_tail.settle(bag.tail)
     await request_tail._publication_barrier(bag.tail)
