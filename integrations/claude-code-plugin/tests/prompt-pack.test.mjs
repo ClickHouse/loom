@@ -341,11 +341,11 @@ test("a picked answer is sent only when its first result is a place", () => {
   const ranked = [second, { ...first, kind: "class_skeleton" }, third];
   assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [second]);
   assert.deepEqual(places({ results: ranked }, { query, cap: 2 }), [second, third]);
-  // A model chose a picked answer's order: its places keep it, where an unpicked answer lists the first-ranked file's place first.
+  // The first pick's file leads as in an unpicked answer: a long first pick is sent as its method, ahead of another file's.
   const long = { path: "pkg/store.py", start_line: 10, end_line: 300, symbol: "Store", kind: "class_skeleton" };
   const method = { path: "pkg/store.py", start_line: 50, end_line: 90, symbol: "Store::put_object", kind: "function" };
   const unnamed = "objects are written twice when memory runs low";
-  assert.deepEqual(places({ results: [long, third, method] }, { query: unnamed, picked: true }), [third, method]);
+  assert.deepEqual(places({ results: [long, third, method] }, { query: unnamed, picked: true }), [method, third]);
   assert.deepEqual(places({ results: [long, third, method] }, { query: unnamed }), [method, third]);
 });
 

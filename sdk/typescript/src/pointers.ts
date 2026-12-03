@@ -485,10 +485,10 @@ function pointerOf(unit: PointerUnit): string {
 }
 
 /**
- * The pointers a search answer sends: the units that pass the place test, in rank order,
- * at most `cap`, and no range inside another. `query` is the text the search was asked
- * with (it says whether tests or documentation were asked for) and `text` the whole
- * prompt (it says what is named).
+ * The pointers a search answer sends: the units that pass the place test, at most `cap`,
+ * and no range inside another. `query` is the text the search was asked with (it says
+ * whether tests or documentation were asked for) and `text` the whole prompt (it says
+ * what is named).
  *
  * The first-ranked result's file leads: the first of the pointers in that file is listed
  * first, also when the unit sent for it ranks below another file's. The others keep rank
