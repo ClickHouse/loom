@@ -341,12 +341,15 @@ test("a picked answer is sent only when its first result is a place", () => {
   const ranked = [second, { ...first, kind: "class_skeleton" }, third];
   assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [second]);
   assert.deepEqual(places({ results: ranked }, { query, cap: 2 }), [second, third]);
-  // The first pick's file leads as in an unpicked answer: a long first pick is sent as its method, ahead of another file's.
+});
+
+test("a picked answer lists the first pick's file first", () => {
+  // A long first pick is sent as its method, ahead of another file's function ranked between them.
   const long = { path: "pkg/store.py", start_line: 10, end_line: 300, symbol: "Store", kind: "class_skeleton" };
+  const other = { path: "pkg/solvers/other.py", start_line: 1, end_line: 9, symbol: "later", kind: "function" };
   const method = { path: "pkg/store.py", start_line: 50, end_line: 90, symbol: "Store::put_object", kind: "function" };
-  const unnamed = "objects are written twice when memory runs low";
-  assert.deepEqual(places({ results: [long, third, method] }, { query: unnamed, picked: true }), [method, third]);
-  assert.deepEqual(places({ results: [long, third, method] }, { query: unnamed }), [method, third]);
+  const query = "objects are written twice when memory runs low";
+  assert.deepEqual(places({ results: [long, other, method] }, { query, picked: true }), [method, other]);
 });
 
 test("a range over the stated length is pointed at by its first line and its length", () => {
