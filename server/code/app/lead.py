@@ -101,6 +101,7 @@ LEAD_KINDS = frozenset(
         "fixture",
         "class",
         "struct",
+        "record",
         "interface",
         "trait",
         "enum",

@@ -25,6 +25,7 @@ from server.code.api.models_navigation import CodeEnclosingInput
 from server.code.api.models_read import CodeReadInput, CodeReadOutput
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import common, enrich, memory_links
+from server.code.app.lead import LEAD_SHAPE
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain import deadline as code_deadline
@@ -32,6 +33,8 @@ from server.code.domain.anchor import local_name
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
+from server.observability.budget_shape import current_budget_shape
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 Handler = Callable[[Any], Awaitable[Any]]
@@ -79,7 +82,8 @@ def _searched_namespace(input: Any) -> str:
 
 def _bound_s(input: Any, started: float) -> float:
     """Seconds the read may take: `code_enrich_timeout_s`, and no more than what is left
-    of the operation's own `deadline_ms`."""
+    of the operation's own `deadline_ms`; for a `code.grep` priced by its `lead` block, no
+    more than what is left of that budget, whose reserve its legs left for this read."""
     bound = settings.code_enrich_timeout_s
     if isinstance(input, CodeSearchInput):
         budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
@@ -89,6 +93,8 @@ def _bound_s(input: Any, started: float) -> float:
         budget = code_deadline.start(input.deadline_ms, started=started)
         if budget is not None:
             bound = min(bound, budget.left_ms() / 1000)
+        if current_budget_shape() == LEAD_SHAPE:
+            bound = min(bound, request_time_left_s("code.grep"))
     return bound
 
 

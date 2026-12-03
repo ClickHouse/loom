@@ -880,7 +880,8 @@ kind's share of the pool and never wait for a pool slot: a statement past the sh
 one that finds no slot free at once, raises `BusyError` before it is sent and the work
 reads as not done. Every claim caps the slots its caller's statements hold at once
 (`width`). For the `lead` block the share is an eighth of `LOOM_CH_POOL_MAXSIZE`, at
-least one slot, and one call's width half of it, at least one: at the default pool size
+least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one
+call's width half of it, at least one: at the default pool size
 (64) 8 slots and 4, so two calls fit; below 16 slots one call takes the whole share. A
 statement past its caller's width waits for one of that caller's slots. What is left of
 the lane's deadline caps each statement's bound (the class default or a

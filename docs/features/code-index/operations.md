@@ -124,10 +124,12 @@ to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
 
 The answers share what the latency budget of the call's shape leaves after the
 time already spent, less a reserve for the rest of the answer, and at most what
-`deadline_ms` leaves. The shape is `lead`, 600 ms for `code.symbol` and 1000 ms
-for `code.grep`; a `code.symbol` lookup ranked by `near_paths` or `pr_number`
-keeps its `ranked` budget (3000 ms) and one that reads the uses brief its
-`uses_brief` budget (1500 ms). These budgets are not measured. Raise them with
+`deadline_ms` leaves. In `code.grep` that reserve holds the lessons read, which
+stops where the budget ends. The shape is `lead`, 600 ms for `code.symbol` and
+1000 ms for `code.grep`; a `code.symbol` lookup ranked by `near_paths` or
+`pr_number` keeps its `ranked` budget (3000 ms) and one that reads the uses
+brief its `uses_brief` budget (1500 ms). These budgets are not measured in
+production. Raise them with
 `LOOM_LATENCY_BUDGET_OVERRIDES` (`{"code.symbol": "2x"}` scales every shape) or
 `POST /v1/admin/budget.set`. The tracker reads of `changed_by` keep the tracker
 client's own limits (`LOOM_TRACKER_LIVE_TIMEOUT_S`, 1.5 s), so one can run past

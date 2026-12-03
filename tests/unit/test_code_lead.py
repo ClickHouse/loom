@@ -68,6 +68,9 @@ def test_the_block_covers_the_first_reachable_definition_with_its_id():
         "symbol_id": "s1",
     }
     assert lead.lead_definition(rows[:3]) is None
+    # a Java record declaration
+    record = {"qualified_name": "a.Point", "path": "src/a/Point.java", "kind": "record"}
+    assert lead.lead_definition([rows[0], record])["symbol"] == "a.Point"
 
 
 def test_a_grep_leads_with_the_definition_its_pattern_names_as_a_whole_identifier():
@@ -1275,6 +1278,44 @@ def test_code_grep_caps_the_lead_at_the_callers_deadline_less_the_reserve(monkey
     assert 0 < seen[0]["cap_s"] <= 5.0 - lead.RESERVE_S
 
 
+def test_a_default_grep_whose_legs_run_to_the_wall_finishes_inside_its_priced_budget(
+    monkeypatch,
+):
+    """The lessons read after the handler stops where the `lead` price ends, in the reserve
+    the legs left it, though alone it may take `code_enrich_timeout_s`."""
+    import time
+
+    import server.operations.registry  # noqa: F401  the server's boot import
+    from server.code.app import result_lessons
+    from server.core import request_work
+    from server.observability.budget_shape import note_budget_shape
+
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 0.4)  # priced at 400 ms
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.5)
+    monkeypatch.setattr(settings, "code_result_lessons", True)
+
+    async def unanswered(*a: Any, **k: Any) -> list[str]:
+        await asyncio.sleep(10)
+        return []
+
+    monkeypatch.setattr(result_lessons.code_plane_reads, "lesson_namespaces", unanswered)
+
+    async def handler(input: CodeGrepInput) -> CodeGrepOutput:
+        note_budget_shape(lead.LEAD_SHAPE)
+        await asyncio.sleep(lead.wall_s("code.grep", time.monotonic()))  # legs to the wall
+        return CodeGrepOutput(matches=[], chunks_matched=0)
+
+    grep = result_lessons.WithLessons(handler, lambda input, out: ["src/a.py"])
+
+    async def go() -> float:
+        bag = request_work.begin()
+        await grep(CodeGrepInput(org="o", namespace="n", pattern="f("))
+        return time.perf_counter() - bag.began
+
+    # read to its own bound, the lessons would end the call at about 0.3 + 0.5 s
+    assert asyncio.run(go()) < 0.4 + 0.2
+
+
 def test_code_grep_leads_only_a_first_page_of_bodies(monkeypatch):
     for kw in ({"lead": False}, {"include_body": False}):
         out, seen, shape = _grep(monkeypatch, **kw)
@@ -1362,7 +1403,11 @@ def _built_inputs(tree: ast.AST) -> list[tuple[int, set[Any]]]:
     """(line, the fields it names) of every input built for either op: a constructor call,
     `CodeSymbolInput.model_validate({...})`, a by-name call `("code.symbol", {...})`, and a
     copy of an input parameter sent to another namespace (`model_copy(update={"namespace":
-    ...})`, a request of its own; a copy that keeps the namespace continues its caller's)."""
+    ...})`, a request of its own; a copy that keeps the namespace continues its caller's).
+    The fields of a dict held in a variable (`model_validate(args)`, `("code.symbol",
+    args)`, `model_copy(update=changes)`) cannot be read without running the code, so
+    those forms are not seen; a constructor with `**fields` names no `lead` and is
+    reported."""
     out: list[tuple[int, set[Any]]] = []
 
     def visit(node: ast.AST, inputs: frozenset[str]) -> None:
@@ -1404,6 +1449,24 @@ def _built_inputs(tree: ast.AST) -> list[tuple[int, set[Any]]]:
 
     visit(tree, frozenset())
     return out
+
+
+def test_the_caller_check_reads_each_literal_form_of_an_input():
+    source = (
+        "CodeSymbolInput(name='f', lead=False)\n"
+        "CodeGrepInput.model_validate({'pattern': 'f(', 'lead': False})\n"
+        "CodeSymbolInput.model_validate({'name': 'f'})\n"
+        "plan = [('code.grep', {'pattern': 'f('})]\n"
+        "CodeSymbolInput(**fields)\n"
+        "CodeSymbolInput.model_validate(args)\n"
+    )
+    assert _built_inputs(ast.parse(source)) == [
+        (1, {"name", "lead"}),
+        (2, {"pattern", "lead"}),
+        (3, {"name"}),
+        (4, {"pattern"}),
+        (5, {None}),
+    ]
 
 
 def test_every_caller_inside_loom_says_whether_it_wants_the_block():
