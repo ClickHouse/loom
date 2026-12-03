@@ -3,12 +3,12 @@ name: loom-status
 description: "Use when Loom seems quiet or wrong: a Loom tool answers unauthenticated or finds nothing the user says was saved, or the user asks if Loom, its token or this skill is current. Names one cause."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # loom-status — why is Loom quiet?
 
-Loom version of this copy: 1.3.0
+Loom version of this copy: 1.4.0
 
 When a call this file names is refused as unknown or answers `ignored_args`,
 or the user asks whether this skill is current, read the server's `version`

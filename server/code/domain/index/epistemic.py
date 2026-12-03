@@ -62,6 +62,9 @@ CAUSE_UNMAPPED = "unmapped_changes"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
 CAUSE_NO_COVERAGE = "no_coverage"
+# code.test_gate only, with `at_commit` older than the indexed head: the head's links,
+# filtered to the test files that commit holds (the operations page, `at_commit`).
+CAUSE_HEAD_LINKS = "head_links"
 CAUSES: tuple[str, ...] = (
     CAUSE_UNRESOLVED,
     CAUSE_AMBIGUOUS,

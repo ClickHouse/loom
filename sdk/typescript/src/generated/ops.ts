@@ -1956,6 +1956,7 @@ export interface CodeTestGateInput {
   diff?: string;
   depth?: number;
   limit?: number;
+  at_commit?: string;
 }
 
 export interface CodeTestGateOutput {
@@ -1976,6 +1977,7 @@ export interface CodeTestGateOutput {
   epistemic?: string;
   causes?: string[];
   by_hop_counts?: Record<string, number>;
+  at_commit?: Record<string, unknown>;
   trace_run_id?: string;
 }
 
@@ -2012,6 +2014,7 @@ export interface CodeTestsForInput {
   facets: Array<Record<string, string>>;
   limit?: number;
   closest?: boolean;
+  at_commit?: string;
 }
 
 export interface CodeTestsForOutput {
@@ -2023,6 +2026,7 @@ export interface CodeTestsForOutput {
   abstain?: boolean;
   uncovered_kinds?: string[];
   as_of?: Record<string, unknown>;
+  at_commit?: Record<string, unknown>;
   tokens_returned?: number;
   took_ms?: number;
   trace_run_id?: string;

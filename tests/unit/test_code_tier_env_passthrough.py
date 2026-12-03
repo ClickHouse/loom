@@ -6,8 +6,10 @@ forwarded value the job prints is masked before the server logs or records its o
 from __future__ import annotations
 
 import base64
+import itertools
 import logging
 import os
+import random
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -462,6 +464,33 @@ def test_copies_of_two_values_that_overlap_are_masked_whole() -> None:
     mask = sandbox.FORWARDED_MASK
     both = (*output_mask.spellings("abcd"), *output_mask.spellings("cdef"))
     assert output_mask.redact(b"[abcdef]", both, mask) == b"[" + mask + b"]"
+
+
+def test_spans_are_the_runs_of_bytes_any_copy_covers() -> None:
+    """Copies that overlap or touch, of one value or of several, are one span: checked
+    against the bytes each copy covers, on short outputs of two letters, and on a run
+    of overlapping copies of one value."""
+
+    def covered(output: bytes, secrets: list[bytes]) -> list[tuple[int, int]]:
+        hit = [False] * len(output)
+        for secret in filter(None, secrets):
+            for at in range(len(output) - len(secret) + 1):
+                if output.startswith(secret, at):
+                    hit[at : at + len(secret)] = [True] * len(secret)
+        runs, at = [], 0
+        for on, run in itertools.groupby(hit):
+            n = len(list(run))
+            if on:
+                runs.append((at, at + n))
+            at += n
+        return runs
+
+    rng = random.Random(0)
+    for _ in range(5000):
+        output = bytes(rng.choices(b"ab", k=rng.randint(0, 24)))
+        secrets = [bytes(rng.choices(b"ab", k=rng.randint(0, 4))) for _ in range(rng.randint(0, 3))]
+        assert output_mask.spans(output, secrets) == covered(output, secrets), (output, secrets)
+    assert output_mask.spans(b"a" * 2**21, [b"aa", b"a"]) == [(0, 2**21)]
 
 
 def test_a_value_of_one_or_two_bytes_is_masked_in_base64_only_whole() -> None:

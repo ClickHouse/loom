@@ -527,21 +527,13 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     return out
 
 
-def on_demand_upfront() -> set[str]:
-    """The ops a plugin connection that asks for on-demand loading still gets upfront
-    when the deployment names no list of its own: the pre-edit read, on a request
-    bound to a repository. The plugin's instruction block names that call for
-    definitions the agent can name, and an agent skips a call whose schema it has to
-    load. A request with no repository header comes from a checkout the index does
-    not hold, where setup writes no block: it loads nothing."""
-    return {"code.edit_context"} if current_code_scope() is not None else set()
-
-
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
     if loads_on_demand(profile):
-        return on_demand_upfront()
+        # Nothing asks this plugin's session for a first Loom call: no schema is
+        # read on every request of a session that may never make one.
+        return set()
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
@@ -655,10 +647,9 @@ def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> 
 
 def tools_follow_loading_header(schema_profile: str | None) -> bool:
     """Whether this connection's `tools/list` depends on the request's
-    `X-Loom-Tool-Loading` header, which with the repository header decides the
-    schemas a plugin connection's listing marks to load upfront (`loads_on_demand`,
-    `on_demand_upfront`). The headers are the request's, so no shared cache may keep
-    any answer."""
+    `X-Loom-Tool-Loading` header, which decides the schemas a plugin connection's
+    listing marks to load upfront (`loads_on_demand`). The header is the request's,
+    so no shared cache may keep either answer."""
     return names_plugin_profile(schema_profile)
 
 
