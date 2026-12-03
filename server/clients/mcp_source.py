@@ -283,7 +283,7 @@ def _string(value: Any, maximum: int = 2048) -> str:
 
 def _endpoint_url(url: str) -> httpx.URL:
     try:
-        _string(url, 2048)
+        _string(url)
         parts = urlsplit(url)
         if (
             parts.scheme != "https"
@@ -613,10 +613,7 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
     ) <= {*mapping.fixed_arguments, mapping.argument_name}:
         raise MCPSourceError("config")
     for name, fixed in mapping.fixed_arguments.items():
-        try:
-            _validate(properties[name], fixed, 16_384)
-        except MCPSourceError:
-            raise MCPSourceError("config") from None
+        _validate(properties[name], fixed, 16_384)
     if mapping.argument_name in mapping.fixed_arguments or (
         mapping.cursor_argument is not None
         and (
@@ -639,6 +636,43 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
                 raise MCPSourceError("config")
             for part in path:
                 _string(part, 128)
+
+
+def _schema_at(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] | None:
+    """The schema node at `path`, or None when the schema does not describe it; a path
+    through a node that is not an object can never match a value."""
+    node = schema
+    for key in path:
+        if node["type"] != "object":
+            raise MCPSourceError("config")
+        child = node.get("properties", {}).get(key)
+        if child is None:
+            return None
+        node = child
+    return node
+
+
+def _check_selectors(mapping: MCPToolMapping, *, rows: bool) -> None:
+    """Refuses a mapping whose output schema pins a selector to a value evidence cannot
+    use: a search's rows to a non-array, or an id, title, text, URI, revision or cursor
+    to a non-string. A part the schema leaves undescribed is checked on each reply."""
+    document = _schema_at(mapping.output_schema, mapping.items_path)
+    if document is not None and rows:
+        if document["type"] != "array":
+            raise MCPSourceError("config")
+        document = document["items"]
+    strings = [mapping.id_path, mapping.title_path, mapping.text_path, mapping.uri_path]
+    targets: list[tuple[dict[str, Any] | None, tuple[str, ...], tuple[str, ...]]] = [
+        (document, path, ("string",)) for path in strings if path is not None
+    ]
+    if mapping.revision_path is not None:
+        targets.append((document, mapping.revision_path, ("string", "null")))
+    if mapping.next_cursor_path is not None:
+        targets.append((mapping.output_schema, mapping.next_cursor_path, ("string", "null")))
+    for base, path, kinds in targets:
+        node = None if base is None else _schema_at(base, path)
+        if node is not None and node["type"] not in kinds:
+            raise MCPSourceError("config")
 
 
 def _checked_configuration(
@@ -678,8 +712,20 @@ def _checked_configuration(
             )
         ) or (config.search is not None and not config.search.items_path):
             raise MCPSourceError("config")
+        # One tool has one advertised schema, so both mappings of a shared tool must
+        # pin the same one.
+        search = config.search
+        if (
+            search is not None
+            and read is not None
+            and search.name == read.name
+            and (search.input_schema, search.output_schema)
+            != (read.input_schema, read.output_schema)
+        ):
+            raise MCPSourceError("config")
         for mapping in mappings:
             _validate_tool_mapping(mapping)
+            _check_selectors(mapping, rows=mapping is search)
         if len(config.approved_resource_ids) > config.limits.max_results:
             raise MCPSourceError("config")
         selected = frozenset(_string(identity) for identity in config.approved_resource_ids)
@@ -688,7 +734,7 @@ def _checked_configuration(
             for identity in selected:
                 try:
                     _resource_uri(identity)
-                except (MCPSourceError, ValueError):
+                except ValueError:
                     raise MCPSourceError("config") from None
         # Every part of the configuration is bounded above, so its hash needs no cap.
         fingerprint = hashlib.sha256(_canonical_json(asdict(config))).hexdigest()
@@ -1100,7 +1146,11 @@ class MCPSourceClient:
             items = []
             for resource in result.resources:
                 identity = _string(str(resource.uri))
-                title = _string(resource.title or resource.name)
+                try:
+                    title = _string(resource.title or resource.name)
+                except MCPSourceError:
+                    # A title Loom cannot show reads under the identity, not ending the page.
+                    title = identity
                 items.append(MCPEvidence(identity, identity, title))
                 self._resource_titles[identity] = title
             # A row left out of any page of a listing leaves the rest of that run partial.

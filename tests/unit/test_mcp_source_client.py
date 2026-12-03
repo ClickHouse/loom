@@ -103,7 +103,7 @@ async def synthetic_server(
 
     async def list_resources(ctx: Any, params: Any) -> types.ListResourcesResult:
         return types.ListResourcesResult(
-            resources=[types.Resource(uri=IDENTITY, name="One")],
+            resources=[types.Resource(uri=IDENTITY, name="One", title=state.get("resource_title"))],
             nextCursor=state["next"],
         )
 
@@ -1208,34 +1208,42 @@ async def test_status_cursor_null_schema_distinguishes_presence_from_omission(
             assert all(item.receipt is None for item in final.items)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cursor,schema",
+    "schema",
     [
-        (False, {"type": "boolean"}),
-        (17, {"type": "integer"}),
-        ([], {"type": "array", "maxItems": 1, "items": STRING}),
-        ({}, {"type": "object", "additionalProperties": False}),
-        ("", STRING),
+        {"type": "boolean"},
+        {"type": "integer"},
+        {"type": "array", "maxItems": 1, "items": STRING},
+        {"type": "object", "additionalProperties": False},
     ],
 )
-async def test_status_cursor_schema_admitted_invalid_values_refuse(
-    monkeypatch: pytest.MonkeyPatch, cursor: Any, schema: dict[str, Any]
+def test_a_cursor_the_schema_pins_to_a_non_string_is_refused_at_setup(
+    schema: dict[str, Any],
 ) -> None:
     conf = paginated_config()
     assert conf.search is not None
     conf.search.output_schema["properties"]["cursor"] = schema
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(conf)
+
+
+@pytest.mark.asyncio
+async def test_an_empty_cursor_the_schema_admits_is_refused_on_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conf = paginated_config()
+    assert conf.search is not None
+    conf.search.output_schema["properties"]["cursor"] = STRING
     async with synthetic_server(monkeypatch, tools=True) as state, client(conf) as remote:
         state["search_output_schema"] = conf.search.output_schema
-        state["paginate"], state["page_cursor"] = True, cursor
+        state["paginate"], state["page_cursor"] = True, ""
         with pytest.raises(source.MCPSourceError, match="schema"):
             await remote.search("alpha")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("parent,schema", [(None, {"type": "null"}), (17, {"type": "integer"})])
-async def test_status_cursor_malformed_nested_parent_never_counts_as_missing(
-    monkeypatch: pytest.MonkeyPatch, parent: Any, schema: dict[str, Any]
+@pytest.mark.parametrize("schema", [{"type": "null"}, {"type": "integer"}])
+def test_a_cursor_under_a_non_object_parent_is_refused_at_setup(
+    schema: dict[str, Any],
 ) -> None:
     conf = paginated_config()
     assert conf.search is not None
@@ -1244,11 +1252,27 @@ async def test_status_cursor_malformed_nested_parent_never_counts_as_missing(
     conf = replace(
         conf, search=replace(conf.search, output_schema=output, next_cursor_path=("page", "cursor"))
     )
-    async with synthetic_server(monkeypatch, tools=True) as state, client(conf) as remote:
-        state["search_output_schema"] = output
-        state["search_extra"] = {"page": parent}
-        with pytest.raises(source.MCPSourceError, match="schema"):
-            await remote.search("alpha")
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(conf)
+
+
+@pytest.mark.parametrize(
+    "selector,schema",
+    [
+        ("id", {"type": "integer"}),
+        ("title", {"type": "boolean"}),
+        ("uri", {"type": "null"}),
+    ],
+)
+def test_a_selector_the_schema_pins_to_a_non_string_is_refused_at_setup(
+    selector: str, schema: dict[str, Any]
+) -> None:
+    conf = paginated_config()
+    assert conf.search is not None
+    rows = conf.search.output_schema["properties"][conf.search.items_path[-1]]
+    rows["items"].setdefault("properties", {})[selector] = schema
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(conf)
 
 
 @pytest.mark.asyncio
@@ -1521,3 +1545,22 @@ def test_a_returned_string_refuses_control_characters_as_schema_and_size_as_limi
 ) -> None:
     with pytest.raises(source.MCPSourceError, match=f"^MCP source {code}$"):
         source._string(value)
+
+
+@pytest.mark.asyncio
+async def test_a_listed_title_loom_cannot_show_reads_under_the_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with synthetic_server(monkeypatch) as state, client() as remote:
+        state["resource_title"] = "Q3\nplan"
+        page = await remote.list_resources()
+    assert [(item.resource_id, item.title) for item in page.items] == [(IDENTITY, IDENTITY)]
+
+
+def test_a_tool_shared_by_search_and_read_must_pin_one_schema() -> None:
+    conf = config(tools=True)
+    assert conf.search is not None and conf.read is not None
+    shared = replace(conf, read=replace(conf.read, name=conf.search.name))
+    shared = replace(shared, approved_tools=(conf.search.name,))
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(shared)
