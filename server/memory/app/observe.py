@@ -431,16 +431,14 @@ async def handle_observe_crystallize(
         session_id=input.session_id,
     )
 
-    # One read and one write per slice of keys, where a round trip per row adds
-    # up to minutes on a long session. A strong read returns whole rows, which
-    # the version builder needs to carry every column forward. A slice fits one
-    # ClickHouse field twice over: as its keys, and as the read's
+    # One strong read (whole rows, for the version builder) and one write per slice.
+    # A slice fits one ClickHouse field as its keys and as the read's
     # (memory_id, version) pairs.
     enqueued = 0
-    for part in chunks(keys):
-        for batch in itertools.batched(part, _PAIRS_PER_FIELD):
+    for batch in itertools.batched(keys, _PAIRS_PER_FIELD):
+        for part in chunks(batch):
             heads = await memory_repo.get_many_by_keys(
-                identity, list(batch), scope=WHOLE_NAMESPACE, strong=True
+                identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
             version_rows = []
             for existing in heads:

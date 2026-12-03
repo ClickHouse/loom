@@ -259,11 +259,36 @@ async def test_crystallize_reads_a_large_flush_in_field_sized_slices(install_ch,
         )
     )
     assert [k for b in batches for k in b] == keys
+    assert len(batches) > 2, "a 120-character session id needs more than two slices"
     widest_pairs = [("6e4944f5-4215-48e7-bd69-36d08ac79a8d", 2**64 - 1)]
     for batch in batches:
         assert len(format_bind_value(batch, top_level=False).encode()) <= FIELD_BYTES
         pairs = format_bind_value(widest_pairs * len(batch), top_level=False)
         assert len(pairs.encode()) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_crystallize_reads_a_plugin_flush_at_the_cap_in_two_slices(install_ch, monkeypatch):
+    from server.memory import store as memory_repo
+
+    ch = install_ch(StubCH())
+    sid = "0f8fad5b-d9cb-469f-a165-70867728950e"  # the plugin's session ids are UUIDs
+    keys = [f"obs:{sid}:{i:08x}" for i in range(2000)]
+    ch.query_all_returns.append([{"memory_key": k} for k in keys])
+    sizes: list[int] = []
+
+    async def _fake_get_many_by_keys(identity, memory_keys, **kw):
+        sizes.append(len(memory_keys))
+        return []
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
+
+    await handle_observe_crystallize(
+        ObserveCrystallizeInput(
+            org="o", namespace="n", agent="a", session_id=sid, max_observations=2000
+        )
+    )
+    assert sizes == [1024, 976]
 
 
 @pytest.mark.asyncio
