@@ -1323,8 +1323,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   session, or an edit tool wrote a file the list would leave out: one outside
   the checkout, one git ignores, one of another repository inside it. The
   edit-tool calls are read from a Claude Code transcript; a Codex session's
-  list is sent without that check. The field needs the next server release;
-  an older server ignores it. The
+  list is sent without that check. A server before 1.4.0 ignores the field.
+  The
   hook removes the session's recalled-key stash, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;

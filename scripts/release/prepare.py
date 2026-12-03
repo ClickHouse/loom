@@ -32,6 +32,8 @@ from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 NOTES_FILE = ROOT / "release-notes.md"
+# release.yml reads the merged release pull request's notes up to this line.
+NOTES_END = "<!-- end release notes -->"
 TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?")
 FINAL = re.compile(r"\d+\.\d+\.\d+")
@@ -473,7 +475,7 @@ def notes(version: str, previous: str, pulls: list[dict[str, Any]], wire: str) -
     # and its own sections sit one level under it.
     body = wire.strip().split("\n", 1)[1].strip()
     body = re.sub(r"^(#+) ", r"#\1 ", body, flags=re.M)
-    out += [f"### What changed for clients since {previous}", "", body, ""]
+    out += [f"### What changed for clients since {previous}", "", body, "", NOTES_END]
     return "\n".join(out)
 
 

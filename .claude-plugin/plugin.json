@@ -1,6 +1,6 @@
 {
   "name": "loom-code-skill",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Code search and code intelligence for repositories in a Loom code index (the loom-code Agent Skill), what to save and how (loom-memory), why Loom is quiet (loom-status), and the loom Agent Skill: how an agent uses Loom. Skills only, no hooks.",
   "author": { "name": "ClickHouse" },
   "homepage": "https://loom.clickhouse.com/docs/",
