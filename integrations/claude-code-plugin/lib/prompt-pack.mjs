@@ -568,11 +568,16 @@ export const LONG_RANGE_LINES = 200;
 
 /**
  * The pointers a search answer sends: the units that pass the place test
- * (`isPlace`), in rank order, at most `cap`, and no range inside another. The
- * model re-reads the pointers on every later request, so a unit that fails
- * the test is not carried by one that passes. The test reads a unit's path
- * and kind: it does not say the fix is made there, and no rule here drops an
- * answer that holds only other places.
+ * (`isPlace`), at most `cap`, and no range inside another. The model re-reads
+ * the pointers on every later request, so a unit that fails the test is not
+ * carried by one that passes. The test reads a unit's path and kind: it does
+ * not say the fix is made there, and no rule here drops an answer that holds
+ * only other places.
+ *
+ * The first-ranked result's file leads: the highest-ranked of the pointers
+ * in that file is listed first, also when the unit sent for it ranks below
+ * another file's (a class sent as a method, a first result that is no place).
+ * The others keep rank order, as all do when that file has no pointer.
  *
  * A range and the ranges inside it (a class and its own methods) send one
  * pointer, chosen in two steps:
@@ -623,7 +628,9 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
   const sent = new Set(outermost.flatMap(byName).map(byLength));
   // No range inside another: two ranges that overlap without one holding the other can each choose a unit inside both.
   const apart = (unit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const chosen = ranked.filter((unit) => sent.has(unit) && apart(unit));
+  const lead = chosen.find((unit) => unit.path === results[0].path);
+  return (lead ? [lead, ...chosen.filter((unit) => unit !== lead)] : chosen).slice(0, cap);
 }
 
 export function pointerOf(unit) {
