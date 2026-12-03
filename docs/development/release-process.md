@@ -14,7 +14,7 @@ Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, th
 | Web app                       | `frontend/package.json` and `frontend/package-lock.json`                                                                                                                                                                                                                                |
 | Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom/SKILL.md`, `skills/loom-memory/SKILL.md`, `skills/loom-code/SKILL.md` and `skills/loom-status/SKILL.md`; the last three also state it under the title              |
 | Gemini CLI extension          | `gemini-extension.json`                                                                                                                                                                                                                                                                 |
-| Install commands in the docs  | every `clickhouse-loom==` and `@clickhouse/loom@` install in `docs/features/integrations/frameworks.md`, and the `--ref vX.Y.Z` in `docs/features/integrations/mcp-clients.md`                                                                                                          |
+| Install commands in the docs  | every `clickhouse-loom==`, `clickhouse-loom[<extras>]==` and `@clickhouse/loom@` install in `docs/features/integrations/frameworks.md`, and the `--ref vX.Y.Z` in `docs/features/integrations/mcp-clients.md`                                                                           |
 | Helm chart                    | `deploy/helm/loom/Chart.yaml`: `appVersion` (the default tag of the server and extractor images, and the chart's `app.kubernetes.io/version` label) and the chart's own `version`: a minor for a major or minor release, a patch for a patch release                                    |
 | Rust SDK                      | `sdk/rust/Cargo.toml` (its own version; bump it by hand when `sdk/rust/` has changed since the last published crate, and check it with `scripts/release/rust_sdk.py check-version`)                                                                                                     |
 | Claude Code and Codex plugins | `integrations/claude-code-plugin/.claude-plugin/plugin.json`, `integrations/codex-plugin/.codex-plugin/plugin.json` (their own version; bump it on a behaviour change to any file the plugin ships: `hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`) |
@@ -190,11 +190,11 @@ candidate tag after its final is refused. One on the final's commit is told to r
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its tag
 stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
 dispatch of the final or a "Re-run all jobs" on the final's run. "Re-run failed jobs" on the final's
-own run does not repeat that check; what such a re-run cannot publish ships as the next patch: a
-refused ClickHouse downgrade fails it again, a run older than 30 days cannot be re-run, and once a
-"Re-run all jobs" has run that check again no later re-run gets past it. The chart's `appVersion`
-names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to
-`X.Y.Z-rc.N`.
+own run does not repeat that check, but it cannot get past a scan finding or a build that needs a
+fix, a refused ClickHouse downgrade (it fails again), a run older than 30 days (it cannot be re-run)
+or a "Re-run all jobs" (it ran that check again). Each of those ships as the next patch, with
+`vX.Y.Z` in `UNRELEASED` if the run published nothing. The chart's `appVersion` names `X.Y.Z` too,
+so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
