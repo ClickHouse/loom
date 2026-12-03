@@ -35,6 +35,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsSubmitInput,
     KnowledgeReportsUpdateInput,
 )
+from server.knowledge.app import document_reads, source_access, source_documents
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
@@ -175,6 +176,23 @@ def _get(report_id: str) -> Any:
             KnowledgeReportsGetInput(org=ORG, namespace=NS, report_id=report_id)
         )
     )
+
+
+def _list(**kw: Any) -> list[Any]:
+    return asyncio.run(
+        reports_app.handle_knowledge_reports_list(
+            KnowledgeReportsListInput(org=ORG, namespace=NS, **kw)
+        )
+    ).reports
+
+
+def _known(monkeypatch: pytest.MonkeyPatch, known: set[str]) -> None:
+    """The document addresses the caller may know of are those in `known`."""
+
+    async def known_documents(org: str, namespace: str, uris: list[str]) -> set[str]:
+        return {u for u in uris if u in known}
+
+    monkeypatch.setattr(document_reads, "known_documents", known_documents)
 
 
 def test_the_migration_constant_names_the_table_s_file() -> None:
@@ -546,6 +564,61 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     _as(monkeypatch, "alice")
     own = _get(rid).report
     assert own.problem != "" and own.reason == ""
+
+
+def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "drive://plans/q3.md"
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (7, "a" * 64))
+    rid = _submit(target_kind="document", target_key=uri, target_version=7).report_id
+    # A mirrored document whose access list leaves maria out: neither get nor the queue
+    # names it or its revision, and a filter on its address finds nothing.
+    _target(monkeypatch, None)
+    _known(monkeypatch, set())
+    _as(monkeypatch, "maria", Role.ADMIN)
+    hidden = _get(rid).report
+    assert (hidden.target_key, hidden.target_version, hidden.target_version_text) == ("", 0, "0")
+    assert [(r.report_id, r.target_key, r.target_version) for r in _list()] == [(rid, "", 0)]
+    assert _list(target_key=uri) == []
+    # A maintainer who may know the document sees its address.
+    _known(monkeypatch, {uri})
+    assert _get(rid).report.target_key == uri
+    assert [r.target_key for r in _list(target_key=uri)] == [uri]
+    # Its reporter wrote the address, so always reads it.
+    _known(monkeypatch, set())
+    _as(monkeypatch, "alice")
+    assert _get(rid).report.target_key == uri
+
+
+def test_a_document_is_known_by_its_namespace_or_its_access_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = source_access.ReadPlan(ORG)
+    monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
+    reads: list[bool] = []
+
+    async def documents(org: str, ns: str, uris: list[str], *, include_superseded: bool) -> Any:
+        reads.append(include_superseded)
+        return [type("Row", (), {"source_uri": u})() for u in uris if u.startswith("kb://")]
+
+    monkeypatch.setattr("server.knowledge.store.documents.get_many_by_uris", documents)
+
+    async def mirrored(plan: Any, namespace: str, uri: str) -> Any:
+        return object() if uri == "drive://mine" else None
+
+    monkeypatch.setattr(source_documents, "get", mirrored)
+    uris = ["kb://deleted", "drive://mine", "drive://theirs", "kb://deleted"]
+    # A namespace's own document, deleted ones included, is known to its every reader.
+    assert asyncio.run(document_reads.known_documents(ORG, NS, uris)) == {"kb://deleted"}
+    assert reads == [True]
+    # A mirrored copy is known only where the caller's access list admits it.
+    plan.marked = True
+    assert asyncio.run(document_reads.known_documents(ORG, NS, uris)) == {
+        "kb://deleted",
+        "drive://mine",
+    }
 
 
 def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -194,21 +194,38 @@ def _changed(row: dict[str, Any], now: _Target | None) -> bool:
     )
 
 
+async def _known_documents(org: str, namespace: str, rows: list[dict[str, Any]]) -> set[str]:
+    """The addresses of the documents `rows` are about that the caller may know of: a
+    mirrored document's address belongs to its readers alone."""
+    from server.knowledge.app.document_reads import known_documents
+
+    uris = [r["target_key"] for r in rows if r["target_kind"] == "document"]
+    return await known_documents(org, namespace, uris) if uris else set()
+
+
+def _addressed(row: dict[str, Any], known: set[str]) -> bool:
+    """Whether the caller may read the report's target address: any memory key (the
+    namespace's readers read every one) or a document in `known`."""
+    return row["target_kind"] != "document" or row["target_key"] in known
+
+
 def _is_reporter(row: dict[str, Any], person: str) -> bool:
     """Whether the caller filed the report. With auth off no token names a caller, so every
     caller is its reporter, as every caller is a maintainer."""
     return not person or row["reporter"] == person
 
 
-def _summary(row: dict[str, Any]) -> KnowledgeReport:
+def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
+    """A report's row; `known` False leaves out its document's address and revision, which
+    a caller who may not know of the document does not read (`known_documents`)."""
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
         kind=row["kind"],
         state=row["state"],
         target_kind=row["target_kind"],
-        target_key=row["target_key"],
-        target_version=int(row["target_version"]),
+        target_key=row["target_key"] if known else "",
+        target_version=int(row["target_version"]) if known else 0,
         reporter=row["reporter"],
         assignee=row["assignee"],
         created_at=row["created_at"],
@@ -414,6 +431,12 @@ async def handle_knowledge_reports_get(
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row)
     readable = target is not None
+    # The reporter wrote the address; anyone else reads it only if they may know of it.
+    known = (
+        mine
+        or readable
+        or _addressed(row, await _known_documents(input.org, input.namespace, [row]))
+    )
     # Each reference and related report is served only while this caller reads it.
     cited = set(
         await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=bool(admin))
@@ -424,7 +447,7 @@ async def handle_knowledge_reports_get(
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read the target.
     detail = KnowledgeReportDetail(
-        **_summary(row).model_dump(),
+        **_summary(row, known=known).model_dump(),
         target_changed=_changed(row, target),
         problem=row["problem"] if mine or readable else "",
         suggested_correction=row["suggested_correction"] if mine or readable else "",
@@ -432,7 +455,7 @@ async def handle_knowledge_reports_get(
         evidence=[ref for ref in row["evidence"] if ref in cited],
         related=[i for i in row["related"] if i in related],
         reason=row["reason"] if readable else "",
-        resolution_revision=row["resolution_revision"],
+        resolution_revision=row["resolution_revision"] if known else "",
         target_readable=readable,
     )
     return KnowledgeReportsGetOutput(found=True, report=detail)
@@ -441,7 +464,8 @@ async def handle_knowledge_reports_get(
 async def handle_knowledge_reports_list(
     input: KnowledgeReportsListInput,
 ) -> KnowledgeReportsListOutput:
-    """The namespace's queue, newest change first, without anyone's words."""
+    """The namespace's queue, newest change first, without anyone's words. A row about a
+    document the caller may not know of carries no address."""
     rows = await reports_store.list_reports(
         input.org,
         input.namespace,
@@ -453,7 +477,13 @@ async def handle_knowledge_reports_list(
         reporter=input.reporter,
         limit=input.limit,
     )
-    return KnowledgeReportsListOutput(reports=[_summary(r) for r in rows])
+    known = await _known_documents(input.org, input.namespace, rows)
+    if input.target_key:
+        # A filter on an address the caller may not know of finds nothing, as on a missing one.
+        rows = [r for r in rows if _addressed(r, known)]
+    return KnowledgeReportsListOutput(
+        reports=[_summary(r, known=_addressed(r, known)) for r in rows]
+    )
 
 
 async def handle_knowledge_reports_update(

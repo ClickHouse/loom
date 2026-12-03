@@ -396,6 +396,24 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     )
 
 
+async def known_documents(org: str, namespace: str, source_uris: list[str]) -> set[str]:
+    """The source URIs among `source_uris` whose documents the caller may know of: the
+    namespace's own, deleted ones included, as `knowledge.get` serves them to every reader,
+    and mirrored copies the caller's access list admits now. Nothing is served."""
+    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.store import documents as documents_repo
+
+    uris = list(dict.fromkeys(source_uris))
+    plan = await source_access.prepare(org, [namespace])
+    rows = await documents_repo.get_many_by_uris(org, namespace, uris, include_superseded=True)
+    known = {row.source_uri for row in rows}
+    if plan.marked:
+        for uri in uris:
+            if uri not in known and await source_documents.get(plan, namespace, uri) is not None:
+                known.add(uri)
+    return known
+
+
 async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Read an ordinary document for mining without preparing a mirror leg."""
     return _get_output(await _ordinary_get_row(input), input.source_uri)

@@ -81,9 +81,17 @@ without the words written about it, which may quote it: the problem, the correct
 a maintainer's reason. The reporter still reads their own problem and correction.
 Evidence and related reports are served only while the caller reads what they point at.
 
+A mirrored document's address belongs to its readers ([document sources](document-sources.md)).
+An admin who may not know of a report's document sees no `target_key`, revision or
+resolution for it: `known_documents` (`server/knowledge/app/document_reads.py`) knows a
+document of the namespace, deleted ones included, and a mirrored copy the caller's
+access list admits now. The reporter wrote the address, so always reads it.
+
 `knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
 kind, target, assignee or reporter. Its rows carry no one's words and read no target, so
-they carry no `target_changed`: both are read one report at a time.
+they carry no `target_changed`: both are read one report at a time. A row about a
+document the admin may not know of carries no address, and a `target_key` filter finds
+no report about one.
 
 ## Maintainers' actions
 
