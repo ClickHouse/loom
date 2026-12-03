@@ -14,6 +14,7 @@ from typing import Any
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
+from server.core.vectors.code_tables import code_vector_table
 
 logger = logging.getLogger(__name__)
 
@@ -482,3 +483,18 @@ class StatusMixin(CodeRepoBase):
         surfaces read the same numbers through `table_counts`."""
         row = await self._chunk_embed_row(org, ns)
         return row["embeddable"], row["embedded"]
+
+    async def has_embedded_chunk(self, org: str, ns: str, model: str) -> bool:
+        """Whether one live chunk carries a vector under `model`, read in the table that
+        label's rows live in (`code_vector_table`)."""
+        row = await self._ch.query_one(
+            f"""
+            SELECT 1 AS one FROM {code_vector_table(model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}}
+              AND embedding_dim > 0 AND tombstoned_at IS NULL
+            LIMIT 1
+            """,
+            {"org": org, "ns": ns, "model": model},
+        )
+        return row is not None

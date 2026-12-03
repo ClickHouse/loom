@@ -310,8 +310,9 @@ async def _fix_blame_stage(
     `code.blame_range`, name the PR that wrote them; those PRs go first with `blamed_by_fix`.
     Bounded (a few ranges, a wall budget) and fail-open: the pool as it was, and a summary
     saying why."""
-    from server.code.app.blame import handle_code_blame_range, history_git_dir, repo_siblings
+    from server.code.app.blame import handle_code_blame_range, repo_siblings
     from server.code.app.index import gitrepo
+    from server.code.app.index.mirrors import history_dir
     from server.code.domain.index import fix_blame as fb
 
     summary: dict[str, Any] = {"fix_pr": fix_pr}
@@ -324,7 +325,7 @@ async def _fix_blame_stage(
             summary["skipped"] = "fix_not_in_ledger"
             return pool, summary
         cfg, _ = repo_siblings(org, ns)
-        git_dir, gap = await history_git_dir(cfg, "code.bisect_candidates")
+        git_dir, gap = await history_dir(cfg, op="code.bisect_candidates")
         if gap:
             summary["skipped"] = gap
             return pool, summary

@@ -474,9 +474,9 @@ def _served_model() -> str:
 
 
 def shared_key(model: str) -> str:
-    """The shared calibration's key: `model` and its embedding space's
-    fingerprint, so the same label at another width or endpoint is probed, not
-    adopted."""
+    """The key a calibration is stored under, the shared one and a namespace's:
+    `model` and its embedding space's fingerprint, so the same label at another
+    width or endpoint is probed, not adopted."""
     from server.core import embedding_space
 
     values = {**settings.model_dump(include=set(embedding_space.FIELDS)), "embedding_model": model}
@@ -632,12 +632,13 @@ def clear_ns_overrides() -> None:
 
 def namespace_calibration_row(org: str, namespace: str, c: CalibrationResult) -> dict[str, Any]:
     """One `loom.namespace_calibration_result` row (ReplacingMergeTree(version)) for
-    `c`: what `get_namespace_calibration` reads back. The nanosecond version makes a
-    re-run replace the prior result. `persist_namespace_calibration` writes it."""
+    `c`: what `get_namespace_calibration` reads back. `embedder_model` holds the
+    space's key (`shared_key`). The nanosecond version makes a re-run replace the
+    prior result. `persist_namespace_calibration` writes it."""
     return {
         "org": org,
         "namespace": namespace,
-        "embedder_model": c.embedder_model,
+        "embedder_model": shared_key(c.embedder_model),
         "similar_p10": c.similar_p10,
         "similar_p25": c.similar_p25,
         "similar_p50": c.similar_p50,
@@ -667,6 +668,45 @@ async def persist_namespace_calibration(org: str, namespace: str, c: Calibration
         "loom.namespace_calibration_result", [namespace_calibration_row(org, namespace, c)]
     )
     clear_ns_overrides()
+
+
+def _row_names_served_space(stored: str, served: str) -> bool:
+    """Whether a namespace row's `embedder_model` is the served embedding space's.
+
+    A fingerprinted value is compared by `shared_key`. A bare label is a row the build
+    before the fingerprint wrote: it keeps serving when the label is the served one, so
+    a replica of that build and this one read the same thresholds through a rolling
+    upgrade. Such a row cannot tell an endpoint or width change under the same label;
+    the next calibration of the namespace (`code.calibrate`, or the worker when it is
+    enabled) writes the fingerprinted value and ends that blind spot.
+    """
+    return stored in (shared_key(served), served)
+
+
+async def get_namespace_calibration_stored_key(org: str, namespace: str) -> str | None:
+    """`embedder_model` exactly as the namespace's row stores it — a bare served label
+    for a row written before the fingerprint, or `shared_key` — or None without a row.
+
+    `get_namespace_calibration` answers whether the row serves, which accepts a bare
+    label; the `code_calibration` worker asks this instead, so a row that does not
+    record its embedding space is probed and rewritten under the key.
+    """
+    try:
+        from server.core.ch import get_client
+
+        row = await get_client().query_one(
+            """
+            SELECT embedder_model
+            FROM loom.namespace_calibration_result FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+    except Exception as e:  # noqa: BLE001 — no row read: the worker may calibrate
+        log.debug("ns calibration key lookup failed (%s); treating as missing", e)
+        return None
+    return str(row["embedder_model"]) if row is not None else None
 
 
 async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResult | None:
@@ -720,7 +760,11 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
         _ns_negative_at[key] = (time.monotonic(), caller_text(e))
         return None
 
-    if row is None:
+    # A row written under another embedding space (another model, or the same label at
+    # another endpoint or width) describes another cosine scale: it reads as missing, so
+    # the cluster calibration serves until the namespace is recalibrated.
+    served = _served_model()
+    if row is None or not _row_names_served_space(str(row["embedder_model"]), served):
         _ns_overrides[key] = None
         _ns_negative_at[key] = (time.monotonic(), "")
         return None
@@ -741,7 +785,7 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
         abstain_threshold=float(row["abstain_threshold"]),
         conflict_threshold=float(row["conflict_threshold"]),
         duplicate_threshold=float(row["duplicate_threshold"]),
-        embedder_model=str(row["embedder_model"]),
+        embedder_model=served,
         is_fake=False,
     )
     _ns_overrides[key] = result

@@ -120,6 +120,10 @@ The declaration lives in the group's ops module, `server/<domain>/api/ops_<group
 | `skip_namespace_authz`        | no       | Skip the transport's namespace check for ops that act **on** a namespace (join, leave, register) or whose target only the handler can resolve (`memory.verify` by id, `erasure.request` by scope, `erasure.list` by caller role); the handler enforces its own rules. The role check still runs. |
 | `deployment_scoped`           | no       | The op reads facts about the deployment (build, registry, incidents), and at most an org-wide aggregate its handler authorizes; a namespace-scoped token passes with its best role.                                                                                                              |
 | `row_scoped`                  | no       | Addressed by an org-wide id; the handler authorizes the row's scope (`namespace_for_id` before the read, or `row_in_scope` after it) and hides a foreign row as not found.                                                                                                                       |
+| `client_timeout_s`            | no       | The attempt timeout, in seconds, the TypeScript SDK gives the op while its caller set none; 0 (default) keeps its 60 s. Set it (`PUBLISHER_WAIT_TIMEOUT_S`) when the handler can outlast that, as one that waits out publishers (`pg.wait_out`) can.                                             |
+
+The dashboard does not read `client_timeout_s`: a dashboard call to an op that sets it passes
+`AbortSignal.timeout(LONG_CALL_MS)` (`frontend/src/api.ts`).
 
 The op is **read-only** (MCP `readOnlyHint`, the `readonly` toolset) exactly when it is `idempotent`, `required_role == Role.VIEWER`, not `audit` and not `writes` (`Operation.read_only`). Clients that auto-approve read-only tools trust these flags.
 

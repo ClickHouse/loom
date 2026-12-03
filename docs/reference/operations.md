@@ -27,6 +27,7 @@ carries:
 | `skip_namespace_authz`                  | The op acts _on_ a namespace (join, leave, register) rather than in one, or its target is one only the handler can resolve (an id, an erasure scope); the handler enforces its own rules. The role check still runs.          |
 | `deployment_scoped`                     | The op reads facts about the deployment (build, registry, incidents), and at most an org-wide aggregate its handler authorizes; a namespace-scoped token passes with its best role.                                           |
 | `row_scoped`                            | The op is addressed by an org-wide id (`memory_id`, `erasure_id`, `pattern_id`). The handler authorizes the row's scope and hides a foreign row ([row-scoped operations](../architecture/security.md#row-scoped-operations)). |
+| `client_timeout_s`                      | The attempt timeout in seconds the TypeScript SDK gives the op while its caller set none; 0 keeps its 60 s.                                                                                                                   |
 
 [Adding an operation](../development/adding-an-operation.md) walks through declaring one.
 
