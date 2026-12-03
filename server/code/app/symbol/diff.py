@@ -499,12 +499,11 @@ def unmapped_lines(
     file with no definition row, or added where the new side holds no function or was not
     read, a line is in none. A line a hunk removes counts too when the hunk's header
     credits it to a definition the index holds no body extent for: no line number says
-    the definition holds it. A line the
-    diff carries no text of is never blank. A test file's lines are not counted: its
-    functions are leaves of the graph. Lines outside every definition are walked as
-    ranges, the definitions that hold the rest are found once per file and the lines it
-    adds by bisection, so the cost follows the file's extent and the diff's lines, not
-    what the hunk headers claim."""
+    the definition holds it. A line the diff carries no text of is never blank. A test
+    file's lines are not counted: its functions are leaves of the graph. Lines outside
+    every definition are walked as ranges, the definitions that hold the rest are found
+    once per file and the lines the diff adds by bisection, so the cost follows the
+    file's extent and the diff's lines, not what the hunk headers claim."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         by_path.setdefault(str(r["path"]), []).append(r)
