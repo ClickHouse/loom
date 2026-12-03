@@ -281,8 +281,8 @@ async def release_of_merges(
     if not wanted or not code_ns:
         return
     cfg = next((c for c in configured_repos() if c.org == org and c.namespace == code_ns), None)
-    # no mirror on this host (yet): the tracker's estimates stand
-    git_dir = (await history_dir(cfg))[0] if cfg is not None else ""
+    # no entry, or no mirror on this host (yet): the tracker's estimates stand
+    git_dir = (await history_dir(cfg))[0]
     if not git_dir:
         return
     shas = await code_index().merge_commits_of(org, code_ns, list(wanted))

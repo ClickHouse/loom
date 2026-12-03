@@ -853,6 +853,16 @@
           "type": "integer",
           "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each and no LLM call; under 20 usable probes it uses the fixed corpus."
         },
+        "code_calibration_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass."
+        },
+        "code_calibration_interval_seconds": {
+          "default": 3600,
+          "type": "integer",
+          "description": "Seconds between code calibration passes."
+        },
         "code_callers_candidate_min_confidence": {
           "default": 0.2,
           "type": "number",

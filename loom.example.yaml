@@ -3596,6 +3596,14 @@ settings:
   # Seconds between embedder calibration probes. [restart]
   # recalibration_interval_seconds: 604800
 
+  # Calibrate a code namespace once it is embedded and has no calibration under the
+  # served embedder (a first embed, or an embedder change); one namespace a pass.
+  # [restart]
+  # code_calibration_enabled: false
+
+  # Seconds between code calibration passes. [restart]
+  # code_calibration_interval_seconds: 3600
+
   # Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join
   # of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence
   # arrives a few rows a day. [restart]
