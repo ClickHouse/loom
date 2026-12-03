@@ -85,18 +85,18 @@ import { SDK_IDENT } from "./version.js";
 /**
  * Ops that under the Postgres storage authority first wait out the publishers of what
  * they remove: up to a delivery's lease and the insert bound after it, 110 s with the
- * server's default settings. The work after it has no fixed bound: a redaction's
- * mutations wait for every replica, and an erasure, which `collection.delete` runs
- * inline, may wait again before its ClickHouse steps. While `timeoutMs` is unset each
- * attempt of one gets the shipped proxy's 600 s read timeout, as the dashboard gives an
- * erasure.
+ * server's default settings. A redaction then waits for its mutations on every replica;
+ * an erasure, which `collection.delete` runs inline, waits for its memories' publishers
+ * and then its knowledge documents', up to 220 s, before its ClickHouse steps. While
+ * `timeoutMs` is unset each attempt of these ops gets 300 s, as long as Node's built-in
+ * fetch waits for response headers.
  */
 const PUBLISHER_WAIT_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "collection.delete",
   "erasure.request",
   "memory.redact",
 ]);
-const PUBLISHER_WAIT_TIMEOUT_MS = 600_000;
+const PUBLISHER_WAIT_TIMEOUT_MS = 300_000;
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -109,7 +109,7 @@ export interface TransportOptions {
   tokenProvider?: TokenProvider;
   /**
    * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
-   * Default 60 s; while unset, `memory.redact`, `erasure.request` and `collection.delete` get 600 s, since under
+   * Default 60 s; while unset, `memory.redact`, `erasure.request` and `collection.delete` get 300 s, since under
    * the Postgres storage authority they first wait out the publishers of what they remove. Set, it applies to every op.
    */
   timeoutMs?: number;
@@ -211,7 +211,7 @@ export class Transport {
   #provider: TokenProvider | undefined;
   /** Every non-credential header sent with each request. */
   private readonly headers: Record<string, string>;
-  /** Configured attempt timeout, also bounding durable Session state barriers. */
+  /** Each attempt's timeout, but for `PUBLISHER_WAIT_OPS` while `timeoutMs` is unset; it also bounds durable Session state barriers. */
   readonly timeoutMs: number;
   /** `timeoutMs` was not given, so an op in `PUBLISHER_WAIT_OPS` gets `PUBLISHER_WAIT_TIMEOUT_MS`. */
   private readonly timeoutUnset: boolean;

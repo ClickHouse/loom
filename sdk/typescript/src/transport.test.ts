@@ -326,7 +326,7 @@ describe("Transport", () => {
       return Number(/ waits \d+ of (\d+) ms /.exec(lines.join("\n"))?.[1]);
     };
     for (const op of ["memory.redact", "erasure.request", "collection.delete"]) {
-      expect(await timeoutOf(op)).toBe(600_000);
+      expect(await timeoutOf(op)).toBe(300_000);
       expect(await timeoutOf(op, undefined, 5_000)).toBe(5_000);
       expect(await timeoutOf(op, 60_000)).toBe(60_000);
     }

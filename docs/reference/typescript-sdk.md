@@ -120,13 +120,16 @@ the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `
 `idempotencyKey`, `requestId`, `signal` and `retry`.
 
 While `timeoutMs` is unset, `memory.redact`, `erasure.request` and
-`collection.delete` get 600 s per attempt, the shipped proxy's read timeout.
-Under the Postgres storage authority they first wait out the publishers of what
-they remove: up to 110 s with the server's default settings, longer on a server
-that raises `LOOM_PG_DELIVERY_LEASE_SECONDS` or `LOOM_CH_TIMEOUT_WRITE_S`. A
-redaction's mutations then wait for every replica, and an erasure may wait again
-before its ClickHouse steps. A client-wide `timeoutMs` applies to every op,
-these three included; a per-call `timeoutMs` changes one call alone.
+`collection.delete` get 300 s per attempt, as long as Node's built-in `fetch`
+waits for response headers. Under the Postgres storage authority they first wait
+out the publishers of what they remove: up to 110 s with the server's default
+settings, longer on a server that raises `LOOM_PG_DELIVERY_LEASE_SECONDS` or
+`LOOM_CH_TIMEOUT_WRITE_S`. A redaction's mutations then wait for every replica.
+An erasure waits for its memories' publishers and then its knowledge documents',
+up to 220 s, before its ClickHouse steps. A client-wide `timeoutMs` applies to
+every op, these three included; a per-call `timeoutMs` changes one call alone.
+On Node, an attempt longer than 300 s needs a `fetch` whose dispatcher waits as
+long for headers.
 
 ## Typed operations
 
