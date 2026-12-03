@@ -165,7 +165,7 @@ export async function moveKnowledge(
   for (let i = 0; i < sourceUris.length && !signal?.aborted; i += MOVE_MAX) {
     let r: KnowledgeMoved;
     try {
-      // Taking back a copy a concurrent write overtook waits out its publishers in the call.
+      // Taking back a copy a write or an erasure overtook, or a failed one, waits out its publishers in the call.
       r = await post<KnowledgeMoved>(
         "/v1/knowledge.move",
         { org: id.org, namespace: id.namespace, to_namespace: to, source_uris: sourceUris.slice(i, i + MOVE_MAX) },

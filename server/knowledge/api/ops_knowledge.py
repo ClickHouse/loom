@@ -135,7 +135,7 @@ knowledge_move = Operation(
     idempotent=True,  # a moved document is gone from where it was: a retry finds nothing
     required_role=Role.WRITER,
     audit=True,
-    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back a copy after a concurrent write
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back an overtaken or failed copy
 )
 
 knowledge_restore = Operation(
