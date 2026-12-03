@@ -86,7 +86,6 @@ from server.code.app.index.mirrors import history_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import blame_range as br
 from server.code.domain.index.coverage_claim import is_test_file
-from server.code.domain.index.repos import default_git_dir
 from server.code.domain.time_window import _iso, _parse_when
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
@@ -274,7 +273,7 @@ async def _mark_stage(
         records, stage.status = {}, "ledger_failed"
     first = bi.mark_bisect_candidates(pool, records=records, frames=frames, diff_kinds={})
     cfg, _siblings = cb.repo_siblings(org, ns)
-    git_dir, stage.reason = await cb.history_git_dir(cfg, "code.bisect_candidates")
+    git_dir, stage.reason = await history_dir(cfg, op="code.bisect_candidates")
     targets = (
         _diff_targets(pool, first, records, frames_or_paths=bool(frames or paths))
         if git_dir
@@ -319,8 +318,8 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
         logger.info("bisect: ledger merge commits unread (%s)", e)
         stored = {}
     cfg, _siblings = cb.repo_siblings(org, ns)
-    # no mirror here yet: the ledger's shas alone (history_dir starts the clone)
-    git_dir = (await history_dir(cfg))[0] if cfg is not None else default_git_dir()
+    # no entry, or no mirror here yet: the ledger's shas alone (history_dir starts the clone)
+    git_dir = (await history_dir(cfg))[0]
     branch = (cfg.git_branch if cfg is not None else "") or settings.code_git_branch
     try:
         ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")

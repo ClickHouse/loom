@@ -206,6 +206,23 @@ async def test_index_status_uses_repo_entry_branch_not_scalar() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"),
+    [("other-org", "code-clickhouse"), ("clickhouse", "code-unlisted")],
+    ids=["other_org", "same_org"],
+)
+async def test_index_status_of_a_namespace_no_entry_indexes_names_no_repository(
+    org: str, ns: str
+) -> None:
+    """The scalar entry's repository and branch (`LOOM_CODE_*`) belong to its own
+    namespace, not to one no entry indexes."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(org=org, namespace=ns))
+    assert (out.org, out.namespace, out.repo, out.branch) == (org, ns, "", "")
+
+
+@pytest.mark.asyncio
 async def test_index_status_survives_missing_clone(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.code.app.index.gitrepo as gitrepo
     from server.code.api.models_status import CodeIndexStatusInput

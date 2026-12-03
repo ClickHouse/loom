@@ -49,7 +49,6 @@ from server.code.app.index.sql_names import combinator_stems, registration_class
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
-from server.code.domain.index.repos import default_git_dir
 from server.code.store.index import CodeRepo
 from server.settings import settings
 
@@ -877,7 +876,7 @@ async def _git_legs(
     """The mirror reads a request may run, on one shared budget: the PR's
     merge commit (which becomes the default `at_commit`), the at_commit
     leg, the registration-string grep, the PR-diff leg. (at_commit, pr_diff)."""
-    git_dir, gap = await history_dir(cfg) if cfg is not None else (default_git_dir(), "")
+    git_dir, gap = await history_dir(cfg)
     head = str(as_of.get("commit") or "")
     budget = _GitBudget()
     pr: dict[str, Any] = {}

@@ -54,6 +54,9 @@ from server.settings import settings
 logger = logging.getLogger("loom.code_index.mirrors")
 
 NO_GIT_HISTORY = "no_git_history: this host keeps no git mirrors (LOOM_GIT_HISTORY=none)"
+# A namespace no repository entry indexes reads no mirror, the deployment's scalar
+# entry's included.
+NO_REPO_ENTRY = "no_git_mirror: the namespace has no repository entry"
 # The random wait before each warm-up clone, so replicas booting together spread out.
 _JITTER_S = 30.0
 # A mirror, checkout or lock file younger than this is never swept (an entry added a
@@ -111,12 +114,13 @@ async def present_dir(cfg: Any) -> str:
 
 async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
     """(git_dir, '') when this host's mirror of `cfg` can serve a history read, else
-    ('', what the read answers instead). A missing mirror's clone starts here; with
+    ('', what the read answers instead): `NO_REPO_ENTRY` when the namespace has no
+    entry (`cfg` None). A missing mirror's clone starts here; with
     `op` the read waits for it up to `code_mirror_clone_wait_s` or what is left of the op's
     budget. A present mirror that lacks `head` serves as it is and fetches its branch
     in the background."""
     if cfg is None:
-        return "", ""
+        return "", NO_REPO_ENTRY
     if not history_enabled():
         return "", NO_GIT_HISTORY
     if await asyncio.to_thread(_present, cfg):

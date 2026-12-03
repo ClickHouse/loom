@@ -185,6 +185,18 @@ async def _as_of(*_a: Any, **_k: Any) -> dict[str, Any]:
     return {"commit": "head0000", "status": "fresh"}
 
 
+def _entry() -> Any:
+    """o/n's repository entry; its mirror is the stubbed git's."""
+    from tests.unit.code_fixtures import repo_config
+
+    return repo_config(org="o", namespace="n", git_dir="/nonexistent/mirror.git")
+
+
+async def _served(cfg: Any, **_k: Any) -> tuple[str, str]:
+    """`mirrors.history_dir` on a host that holds the entry's mirror."""
+    return cfg.git_dir, ""
+
+
 def _run(repo: _Repo, text: str, **kw: Any) -> Any:
     from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.code.app import citations as h
@@ -424,9 +436,9 @@ def _run_git(
             patch.object(h, "CodeRepo", return_value=repo),
             patch.object(h, "index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
-            patch("server.code.domain.index.repos.repo_for_namespace", return_value=None),
+            patch("server.code.domain.index.repos.repo_for_namespace", return_value=_entry()),
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
-            patch.object(h, "default_git_dir", return_value="/nonexistent/mirror.git"),
+            patch.object(h, "history_dir", new=_served),
             patch.object(h, "_readable_namespaces", new=fake_namespaces),
             patch.object(h.gitrepo, "resolve_commit", new=fake_resolve),
             patch.object(h.gitrepo, "is_ancestor", new=fake_is_ancestor),
@@ -439,6 +451,50 @@ def _run_git(
         return out, calls
 
     return asyncio.run(go())
+
+
+@pytest.mark.parametrize(("org", "ns"), [("other-org", "code-a"), ("o", "n")])
+def test_a_namespace_no_entry_indexes_reads_no_mirror(monkeypatch, org: str, ns: str) -> None:
+    """o/code-a is the scalar entry (`LOOM_CODE_*`). A namespace no entry indexes runs no
+    git leg, on that entry's mirror or any: the commit leg says why."""
+    from server.code.api.models_verify import CodeVerifyCitationsInput
+    from server.code.app import citations as h
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "code-a")
+    scalar = repo_config(org="o", namespace="code-a", git_dir="/scalar/mirror.git")
+    dirs: list[str] = []
+
+    async def _git(git_dir: str, *_a: Any, **_k: Any) -> Any:
+        dirs.append(git_dir)
+        raise h.gitrepo.GitError("not run here")
+
+    async def go() -> Any:
+        with (
+            patch.object(h, "CodeRepo", return_value=_repo()),
+            patch.object(h, "index_as_of", new=_as_of),
+            patch.object(h, "schedule_code_trace", new=lambda **k: None),
+            patch("server.code.domain.index.repos.configured_repos", return_value=[scalar]),
+            patch.object(h.gitrepo, "resolve_commit", new=_git),
+            patch.object(h.gitrepo, "is_ancestor", new=_git),
+            patch.object(h.gitrepo, "run", new=_git),
+            patch.object(h.gitrepo, "show_file", new=_git),
+            patch.object(h.gitrepo, "grep_paths", new=_git),
+        ):
+            return await h.handle_code_verify_citations(
+                CodeVerifyCitationsInput(
+                    org=org, namespace=ns, text=f"{WH}:130 `sumMap`", at_commit="b41b780f"
+                )
+            )
+
+    out = asyncio.run(go())
+    assert out.at_commit == {
+        "requested": "b41b780f",
+        "known": False,
+        "error": "no_git_mirror: the namespace has no repository entry",
+    }
+    assert dirs == []
 
 
 def test_at_commit_leg_marks_changed_absent_and_short_files() -> None:

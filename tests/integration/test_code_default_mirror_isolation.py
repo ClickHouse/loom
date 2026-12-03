@@ -1,0 +1,106 @@
+"""A code read of a namespace no repository entry indexes reads no mirror, the
+deployment's scalar entry's (`LOOM_CODE_*`) included: from another org, and from a
+namespace of the scalar entry's own org. The scalar entry's own namespace reads the same
+mirror and finds the canary, so an empty answer cannot pass by accident.
+
+The test builds the scalar entry's mirror at its clone path under this checkout, so the
+server under test must run from this checkout on this host (as in CI)."""
+
+from __future__ import annotations
+
+import secrets
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._resources import unique_org
+
+ROOT = Path(__file__).resolve().parents[2]
+PATH = "src/window.py"
+NO_ENTRY = "no_git_mirror: the namespace has no repository entry"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    out = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return out.stdout.strip()
+
+
+@pytest.fixture
+def scalar_mirror(tmp_path: Path) -> Any:
+    """(org, namespace, base, to, nonce): a bare mirror at the scalar entry's clone path
+    whose second commit, squash-merged as PR 7, carries the nonce in its subject."""
+    from server.code.domain.index.repos import derived_git_dir
+    from server.settings import settings
+
+    repo = str(settings.code_repo).strip()
+    if not (settings.code_org and settings.code_namespace and repo):
+        pytest.skip("no scalar entry: set LOOM_CODE_ORG, LOOM_CODE_NAMESPACE and LOOM_CODE_REPO")
+    git_dir = Path(settings.code_git_dir or derived_git_dir(repo))
+    mirror = git_dir if git_dir.is_absolute() else ROOT / git_dir
+    if mirror.exists():
+        pytest.skip(f"{mirror} exists: the test builds the scalar entry's mirror itself")
+    nonce = f"canary{secrets.token_hex(6)}"
+    work = tmp_path / "work"
+    (work / "src").mkdir(parents=True)
+    _git(work, "init", "-q")
+    (work / PATH).write_text("a = 1\nb = 2\nc = 3\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "base")
+    base = _git(work, "rev-parse", "HEAD")
+    (work / PATH).write_text("a = 1\nb = 20\nc = 3\n")
+    _git(work, "commit", "-qam", f"{nonce} (#7)")
+    to = _git(work, "rev-parse", "HEAD")
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
+    try:
+        yield settings.code_org, settings.code_namespace, base, to, nonce
+    finally:
+        shutil.rmtree(mirror)
+
+
+def _blame(url: str, token: str, org: str, ns: str, base: str, to: str) -> httpx.Response:
+    body = {
+        "org": org,
+        "namespace": ns,
+        "stage": "last_touched",
+        "path": PATH,
+        "start_line": 1,
+        "end_line": 3,
+        "from_sha": base,
+        "to_sha": to,
+    }
+    headers = {"Authorization": f"Bearer {token}"}
+    r = httpx.post(f"{url}/v1/code.blame_range", json=body, headers=headers, timeout=60.0)
+    assert r.status_code == 200, r.text[:300]
+    return r
+
+
+@pytest.mark.parametrize("where", ["other_org", "same_org"])
+def test_a_namespace_no_entry_indexes_reads_no_mirror(
+    control_plane_url: str, mint_test_token: Any, scalar_mirror: Any, where: str
+) -> None:
+    org, ns, base, to, nonce = scalar_mirror
+    if where == "other_org":
+        caller_org, caller_ns = unique_org("mirror"), ns
+    else:
+        caller_org, caller_ns = org, f"code-unlisted-{secrets.token_hex(4)}"
+    caller = mint_test_token(org=caller_org, namespaces=[caller_ns], roles=["viewer"])
+    r = _blame(control_plane_url, caller, caller_org, caller_ns, base, to)
+    out = r.json()
+    assert out["window"]["error"] == NO_ENTRY, out["window"]
+    assert out["candidates"] == [] and nonce not in r.text
+
+    # Positive control: the scalar entry's own namespace reads the mirror.
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
+    r = _blame(control_plane_url, owner, org, ns, base, to)
+    assert [c["pr_number"] for c in r.json()["candidates"]] == [7] and nonce in r.text, r.text[:300]

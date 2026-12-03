@@ -522,16 +522,18 @@ def coverage_fields(counts: dict[str, int]) -> dict[str, Any]:
 def _adhoc_repo(org: str, ns: str) -> Any:
     """A RepoConfig-shaped stand-in for a namespace that has index rows but
     no repo entry (e.g. after LOOM_CODE_REPOS_JSON dropped it). Status still
-    renders; lag reads as unknown because there is no clone to compare."""
+    renders; lag reads as unknown because there is no clone to compare. It names
+    no repository or branch: the scalar entry's (`LOOM_CODE_*`) are not this
+    namespace's."""
     from server.code.domain.index.repos import RepoConfig
 
     return RepoConfig(
         org=org,
         namespace=ns,
-        repo=settings.code_repo,
+        repo="",
         git_dir="",
         git_remote="",
-        git_branch=settings.code_git_branch,
+        git_branch="",
         path_prefixes=(),
         github_token="",
     )

@@ -78,19 +78,6 @@ def _serve(
     monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: cfg)
 
 
-def _no_entry(monkeypatch: pytest.MonkeyPatch, default_dir: str) -> None:
-    """No entry indexes the namespace; `default_dir` is the scalar entry's mirror, in
-    org `o`."""
-
-    async def never(cfg: Any, **kw: Any) -> tuple[str, str]:
-        raise AssertionError("an entry's mirror read for a namespace no entry indexes")
-
-    monkeypatch.setattr(mirrors, "history_dir", never)
-    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: None)
-    monkeypatch.setattr(at_commit, "default_git_dir", lambda: default_dir)
-    monkeypatch.setattr(settings, "code_org", "o")
-
-
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """A bare mirror whose second commit adds GTEST and edits MAPPED and SOURCE, plus a
@@ -387,14 +374,9 @@ async def test_a_mirror_without_the_indexed_head_is_retried_only_where_a_read_fe
 
 
 @pytest.mark.parametrize("fails", ["cat_file", "merge_base"])
-@pytest.mark.parametrize("scalar", [False, True])
-async def test_a_git_call_that_fails_is_a_retry_not_a_refusal(
-    mirror, monkeypatch, fails, scalar
-) -> None:
+async def test_a_git_call_that_fails_is_a_retry_not_a_refusal(mirror, monkeypatch, fails) -> None:
     """A git call that times out says nothing about the commit: never "not a commit the
     indexed head contains" nor "does not hold the indexed head"."""
-    if scalar:
-        _no_entry(monkeypatch, mirror["git_dir"])
 
     async def timed_out(*a: Any, **k: Any) -> Any:
         raise gitrepo.GitError("git timed out after 20.0s")
@@ -447,37 +429,29 @@ async def test_at_the_indexed_head_reads_no_mirror(monkeypatch) -> None:
     assert at == at_commit.AtCommit(head, head, "") and not at.past
 
 
-async def test_a_namespace_no_entry_indexes_reads_the_scalar_mirror_in_its_org(
-    mirror, monkeypatch
+@pytest.mark.parametrize("org", ["o", "other"])
+async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
+    mirror, monkeypatch, org
 ) -> None:
-    _no_entry(monkeypatch, mirror["git_dir"])
-    repo = _State(mirror["head"])
-    at = await at_commit.resolve(repo, "o", "n", mirror["old"], op="code.test_gate")
-    assert at is not None and at.git_dir == mirror["git_dir"]
-    # another org's namespace reaches no mirror of the scalar entry's org
-    with pytest.raises(ValidationError, match="names no repository"):
-        await at_commit.resolve(repo, "other", "n", mirror["old"], op="code.test_gate")
+    """o/code-a is the scalar entry (`LOOM_CODE_*`), on the mirror the fixture built. A
+    namespace no entry indexes names no repository, in that entry's org or another, and
+    reads no mirror: not the scalar entry's either."""
+    from server.code.domain.index import repos
 
+    async def never(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a mirror read for a namespace no entry indexes")
 
-@pytest.mark.parametrize("case", ["history_off", "lacks_head", "not_cloned"])
-async def test_what_the_scalar_mirror_lacks_is_refused_not_retried(
-    mirror, monkeypatch, tmp_path, case
-) -> None:
-    """Nothing fetches into the scalar entry's mirror for a read, so a retry would get the
-    same answer: a 422, never a 503."""
-    _no_entry(
-        monkeypatch, str(tmp_path / "absent.git") if case == "not_cloned" else mirror["git_dir"]
-    )
-    if case == "history_off":
-        monkeypatch.setattr(settings, "git_history", "none")
-    head = "e" * 40 if case == "lacks_head" else mirror["head"]
-    why = {
-        "history_off": "LOOM_GIT_HISTORY=none",
-        "lacks_head": "does not hold the indexed head",
-        "not_cloned": "holds no mirror of the scalar entry's repository",
-    }[case]
-    with pytest.raises(ValidationError, match=why):
-        await at_commit.resolve(_State(head), "o", "n", mirror["old"], op="code.tests_for")
+    scalar = repo_config(org="o", namespace="code-a", git_dir=mirror["git_dir"])
+    monkeypatch.setattr(repos, "configured_repos", lambda: [scalar])
+    monkeypatch.setattr(at_commit, "repo_for_namespace", repos.repo_for_namespace)
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "code-a")
+    monkeypatch.setattr(mirrors, "history_dir", never)
+    monkeypatch.setattr(gitrepo, "commit_ids", never)
+    with pytest.raises(ValidationError, match="the namespace names no repository"):
+        await at_commit.resolve(
+            _State(mirror["head"]), org, "n", mirror["old"], op="code.test_gate"
+        )
 
 
 # ---- code.test_gate ----------------------------------------------------------------

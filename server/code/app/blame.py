@@ -53,7 +53,6 @@ from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
-from server.code.domain.index.repos import default_git_dir
 from server.code.store.index import CodeRepo
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -132,14 +131,6 @@ def repo_siblings(org: str, ns: str) -> tuple[Any, list[Any]]:
     if mine is None:
         return None, []
     return mine, [c for c in cfgs if c.org == org and c.git_dir == mine.git_dir]
-
-
-async def history_git_dir(cfg: Any, op: str, *, head: str = "") -> tuple[str, str]:
-    """`mirrors.history_dir` for a read of `op`, the scalar entry's mirror when no
-    entry indexes the namespace."""
-    if cfg is None:
-        return default_git_dir(), ""
-    return await mirrors.history_dir(cfg, op=op, head=head)
 
 
 async def _namespace_head(repo: CodeRepo, org: str, ns: str) -> str:
@@ -755,8 +746,8 @@ async def handle_code_blame_range(input: Any) -> Any:
         if cfg is not None and not (input.to_sha or input.to_version)
         else None
     )
-    git_dir, gap = await history_git_dir(cfg, "code.blame_range", head=head or "")
-    gh_repo = (cfg.repo if cfg is not None else "") or settings.code_repo
+    git_dir, gap = await mirrors.history_dir(cfg, op="code.blame_range", head=head or "")
+    gh_repo = cfg.repo if cfg is not None else ""
     path = input.path.strip().lstrip("/")
     start, end, truncated = br.clamp_range(input.start_line, input.end_line)
     stage = str(getattr(input, "stage", "") or intro.STAGE_INTRODUCED)
