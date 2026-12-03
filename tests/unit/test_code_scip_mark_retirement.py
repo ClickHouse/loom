@@ -310,6 +310,39 @@ async def test_a_superseded_record_version_does_not_retire(
     assert await repo.scip_stale_marks(ORG, NS, "clang") == {PATH}
 
 
+# (d') the record must be newer than the mark, not merely name the same commit
+
+
+@pytest.mark.parametrize(
+    ("mark_version", "record_version", "retires"),
+    [(2500, 3000, True), (3000, 2500, False)],
+    ids=["record-newer", "mark-newer"],
+)
+async def test_only_a_record_written_after_the_mark_answers_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    mark_version: int,
+    record_version: int,
+    retires: bool,
+) -> None:
+    """The same two rows, one version flipped: the mark is at C1, the record names the
+    watermark's C2, and the blobs differ, so `applied_at > marked` alone decides. A record
+    older than the mark is an apply of C2 that ran before a delta skipped the file at C1:
+    it says nothing about the skip, and the mark stays."""
+    ch, repo = _world(tmp_path, monkeypatch, {(C1, PATH): b"old", (C2, PATH): b"new"})
+    await ch.insert(
+        "loom.code_index_state",
+        _state(
+            _row(f"scip_stale:clang:{PATH}", C1, version=mark_version),
+            _row(f"scip_applied:clang:{PATH}", C2, version=record_version),
+            _row("scip_commit", C2, version=2000),
+        ),
+    )
+
+    assert await _retire(repo) == ({PATH} if retires else set())
+    assert await repo.scip_stale_marks(ORG, NS, "clang") == (set() if retires else {PATH})
+
+
 # (e) the Go freeze names modules
 
 
@@ -433,31 +466,41 @@ async def test_an_edge_insert_that_raised_leaves_no_record(
     assert await repo.scip_stale_marks(ORG, NS, "clang") == {PATH}
 
 
-async def test_the_record_is_the_rounds_last_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
-    """`scip_applied` is inserted after the round's symbols and its edges, in the same
-    coroutine: an insert of either that raised aborts before it."""
-    ch, repo = _world(tmp_path, monkeypatch, {(C1, PATH): b"old", (C2, PATH): b"two"})
+async def test_the_round_leaves_a_record_the_next_pass_retires_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+):
+    """The row the round writes, read back rather than inferred from a call order: a live
+    `scip_applied:clang:<path>` holding the apply's commit, newer than the mark it answers,
+    and the mark it retires on the next pass. That the write follows both of the round's
+    inserts is what `test_an_edge_insert_that_raised_leaves_no_record` pins, by making the
+    second one raise: a write before it would record a round that never landed."""
+    ch, repo = _world(tmp_path, monkeypatch, {(C1, PATH): b"old", (C2, PATH): b"new"})
     await _apply(repo, ScipDelta(commit=C1, skipped_files=[PATH]))
+    assert await repo.scip_stale_marks(ORG, NS, "clang") == {PATH}
+    # the previous build applies the file: rows and watermark, no marks it knows of
+    await _apply(
+        repo, ScipDelta(commit=C2, files=[_file(C2)]), watermark="scip_commit", previous=True
+    )
 
-    order: list[str] = []
-    insert_rows = CodeRepo.insert_rows
-    insert = ch.insert
+    def row(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        assert len(rows) == 1, rows
+        return rows[0]
 
-    async def record_insert_rows(self: CodeRepo, table: str, rows: list[dict[str, Any]]) -> None:
-        order.append(table)
-        await insert_rows(self, table, rows)
-
-    async def record_insert(table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
-        # the record is the non-empty row; `_mark_stale`'s clearing of it comes after
-        if table == "loom.code_index_state" and any(
-            str(r.get("state_key", "")).startswith("scip_applied:") and r.get("state_value")
-            for r in rows
-        ):
-            order.append("scip_applied")
-        await insert(table, rows, *a, **kw)
-
-    monkeypatch.setattr(CodeRepo, "insert_rows", record_insert_rows)
-    monkeypatch.setattr(ch, "insert", record_insert)
-    await _apply(repo, ScipDelta(commit=C1, files=[_file(C1)]))
-
-    assert order == ["code_symbols", "code_edges", "scip_applied"]
+    record = row(
+        await ch.query_all(
+            "SELECT state_value AS value, version AS at FROM loom.code_index_state FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND state_key = {k:String}",
+            {"o": ORG, "n": NS, "k": f"scip_applied:clang:{PATH}"},
+        )
+    )
+    mark = row(
+        await ch.query_all(
+            "SELECT version AS at FROM loom.code_index_state FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND state_key = {k:String}",
+            {"o": ORG, "n": NS, "k": f"scip_stale:clang:{PATH}"},
+        )
+    )
+    assert record["value"] == C2  # live, and naming the apply's own commit
+    assert record["at"] > mark["at"]  # written after the mark it answers
+    assert await _retire(repo) == {PATH}
+    assert await repo.get_state(ORG, NS, f"scip_applied:clang:{PATH}") == ""

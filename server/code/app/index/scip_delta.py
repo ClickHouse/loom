@@ -479,18 +479,20 @@ async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) ->
 
 
 async def _record_applied(
-    repo: Any, org: str, ns: str, tier: str, commit: str, paths: list[str]
+    repo: Any, org: str, ns: str, tier: str, commit: str, paths: list[str], marked: set[str]
 ) -> None:
     """The round's last write: `scip_applied:<tier>:<path>` = `commit` for each of the
-    round's marked files. It runs after both of the round's inserts, in this coroutine, so
-    its presence is the record that neither raised — an insert that raised leaves none and
-    the mark stays (`retire_published_marks`). A file the round rewrote no row of is
-    recorded too: its apply did reach it, and that is exactly what the count of its rows
-    cannot say."""
-    if not paths:
+    round's `paths` that is `marked` — the one place the record's paths are chosen, for a
+    round and for a file applied alone. It runs after both of the round's inserts, in this
+    coroutine, so its presence is the record that neither raised — an insert that raised
+    leaves none and the mark stays (`retire_published_marks`). A file the round rewrote no
+    row of is recorded too: its apply did reach it, and that is exactly what the count of
+    its rows cannot say."""
+    owed = sorted(p for p in paths if p in marked)
+    if not owed:
         return
     check_held()
-    await repo.record_scip_applied(org, ns, tier, commit, paths)
+    await repo.record_scip_applied(org, ns, tier, commit, owed)
 
 
 async def _apply_files(
@@ -567,7 +569,7 @@ async def _apply_round(
         await _publish(repo, "code_symbols", sink.symbols)
     if sink.edges:
         await _publish(repo, "code_edges", sink.edges)
-    await _record_applied(repo, org, ns, tier, commit, sorted(p for p in paths if p in marked))
+    await _record_applied(repo, org, ns, tier, commit, paths, marked)
 
 
 def _symbol_metadata(symbol: ScipSymbol) -> dict[str, Any]:
@@ -669,9 +671,7 @@ async def _apply_file(
         sink.edges.extend(edge_rows)
     else:
         await _publish(repo, "code_edges", edge_rows)
-        await _record_applied(
-            repo, org, ns, tier, commit, [f.path] if f.path in (marked or ()) else []
-        )
+        await _record_applied(repo, org, ns, tier, commit, [f.path], marked or set())
 
 
 async def _diff_edges(
