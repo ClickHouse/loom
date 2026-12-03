@@ -1071,7 +1071,7 @@ The repository [`Dockerfile`](../../Dockerfile) builds the server image every ru
 | `local-models`     | `bge-small`'s pinned files, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`)                                                               |
 | `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                             |
 | `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                       |
-| `node-builder`     | pinned Node, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                             |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                     |
 | runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,

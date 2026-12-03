@@ -208,9 +208,10 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           docker buildx prune -af >/dev/null
           df -h /
-      # The release refuses a fixed critical CVE, so a release pull request (titled
-      # "Release X.Y.Z"), one into a release/X.Y line, a push there, and a weekly or
-      # dispatched run fail on one; elsewhere a CVE new to the scan's database only warns.
+      # The release refuses a fixed critical CVE, so a pull request whose title starts
+      # with "Release " (the release pull request's), one into a release/X.Y line, a push
+      # there, and a weekly or dispatched run fail on one; elsewhere a CVE new to the
+      # scan's database only warns.
       - name: Scan the server image with the release's scan settings
         if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
