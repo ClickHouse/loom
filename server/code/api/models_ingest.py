@@ -163,8 +163,10 @@ class CodeCalibrateOutput(BaseModel):
     positives: int
     # Query/distractor pairs the thresholds were derived from.
     distractors: int
-    # Where the probes came from: `namespace` (its own documented functions) or
-    # `fixture` (the fixed corpus, for a namespace with too few documented functions).
-    probe_source: Literal["namespace", "fixture"]
-    # Language-and-directory strata the namespace probes were drawn from; 0 for the fixture.
-    strata: int
+    # Where the probes came from: `namespace` (its own documented functions) or `fixture`
+    # (the fixed corpus); None on a reply from a build without this field means unknown,
+    # not `fixture`.
+    probe_source: Literal["namespace", "fixture"] | None = None
+    # Language-and-directory strata the namespace probes were drawn from; 0 for the
+    # fixture; None on a reply from a build without this field means unknown, not the fixture.
+    strata: int | None = None

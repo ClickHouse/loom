@@ -404,9 +404,10 @@ Then:
   comment, and against a function from another directory. A namespace with fewer than 20
   usable documented functions is calibrated on
   `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image) instead;
-  `probe_source` in the reply says which. The abstain threshold is at most the probes'
-  10th-percentile query-to-function cosine: functions of one repository share its
-  vocabulary, so an unrelated one scores close to the right one, and the distractor
+  `probe_source` in a reply from this build says which; a reply from a build before
+  the field reads as unknown, not as `fixture`. The abstain threshold is at most the
+  probes' 10th-percentile query-to-function cosine: functions of one repository share
+  its vocabulary, so an unrelated one scores close to the right one, and the distractor
   percentile alone would abstain on many right answers. Run it for every code namespace,
   and again after a change of embedding model. A namespace
   without its own calibration (`calibration.get` reads `source: cluster`) reads code

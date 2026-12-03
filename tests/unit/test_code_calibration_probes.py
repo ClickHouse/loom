@@ -327,3 +327,21 @@ def test_code_calibrate_probes_is_bounded() -> None:
             CodeSettings(code_calibrate_probes=bad)
     assert CodeSettings(code_calibrate_probes=20).code_calibrate_probes == 20
     assert CodeSettings(code_calibrate_probes=1000).code_calibrate_probes == 1000
+
+
+def test_an_older_builds_reply_reads_as_unknown_not_as_the_fixture() -> None:
+    """A replica on the build before this one answers code.calibrate without the fields
+    this build added. The reply must read as unknown, not as the fixture's 0 strata."""
+    from server.code.api.models_ingest import CodeCalibrateOutput
+
+    reply = {
+        "noise_floor": 0.41,
+        "abstain_threshold": 0.46,
+        "rerank_skip_above": 0.72,
+        "embedder_model": "probe-test-embedder",
+        "positives": 120,
+        "distractors": 120,
+    }
+    output = CodeCalibrateOutput.model_validate(reply)
+    assert output.probe_source is None
+    assert output.strata is None
