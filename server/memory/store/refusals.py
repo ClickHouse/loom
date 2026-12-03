@@ -18,10 +18,16 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
+from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
 
-# Protocol constant: erasers acquire every stripe; every publisher acquires one.
+# Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
+# organization's too); a publisher one stripe of each of its scopes.
 _STRIPES = 32
+# The most unfinished erasures one policy read lists, erasures of other single namespaces
+# left out; a full page holds back intake (`_wait_for_erasures`).
+# not a setting: it bounds one read, past which the check fails closed.
+_ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
     "shared_refusal_permit", default=None
@@ -83,11 +89,12 @@ def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) 
 
 
 def erasure_fence_names(org: str, kind: str, value: str) -> list[str]:
-    return sorted(
-        _name(scope, n)
-        for scope in (_scope("org", org, ""), _scope(kind, org, value))
-        for n in range(_STRIPES)
-    )
+    """Every stripe of the erased scope. A user erasure takes the organization's too: its
+    `erased_identity` refusals bind writers its capture finds only as it runs."""
+    scopes = [_scope(kind, org, value)]
+    if kind == "user_id":
+        scopes.append(_scope("org", org, ""))
+    return sorted(_name(scope, n) for scope in scopes for n in range(_STRIPES))
 
 
 def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -> None:
@@ -281,9 +288,23 @@ def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str]
     return groups
 
 
+def _wait_for_erasures(rows: Sequence[Mapping[str, Any]], namespace: str) -> None:
+    """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
+    reach `namespace` (`scopes.may_cover`), or a full page of them."""
+    erasures = [r for r in rows if int(r["units"]) < 0]
+    if len(erasures) >= _ERASURE_ROWS or any(
+        may_cover(str(r["erasure_type"]), str(r["erasure_value"]), namespace) for r in erasures
+    ):
+        raise BackendUnavailableError(
+            "Memory intake waits for an unfinished erasure that may reach it"
+        )
+
+
+def _sizes(rows: Sequence[Mapping[str, Any]]) -> list[int]:
+    return [int(r["units"]) for r in rows if int(r["units"]) >= 0]
+
+
 def _candidate_batch(inspected: list[Any], sizes: list[int]) -> list[refusals.Fingerprint]:
-    if -1 in sizes:
-        raise BackendUnavailableError("Memory intake waits for the organization's erasure")
     found: set[refusals.Fingerprint] = set()
     for value in inspected:
         found.update(refusals.candidates(value, sizes))
@@ -312,14 +333,19 @@ async def _matches_clickhouse(
     scope = _CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE
     params = {"org": key[0], "ns": key[1], "uid": key[2], "max": _max_units(inspected)}
     lengths = await ch.query_all(
-        "SELECT DISTINCT toInt64(units) AS units FROM loom.memory_refusals "
+        # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
+        "SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, '' AS erasure_value "
+        "FROM loom.memory_refusals "
         "WHERE org={org:String} AND " + scope + " AND kind='literal' AND units <= {max:UInt32} "
-        "UNION ALL SELECT toInt64(-1) AS units FROM loom.erasure_requests FINAL "
+        "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
+        "FROM loom.erasure_requests FINAL "
         "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
-        "AND NOT startsWith(failure_reason, 'max_attempts (') LIMIT 1",
-        params=params,
+        "AND NOT startsWith(failure_reason, 'max_attempts (') "
+        "AND (scope_type != 'namespace' OR scope_value = {ns:String}) LIMIT {erasures:UInt32}",
+        params={**params, "erasures": _ERASURE_ROWS},
     )
-    candidates = _candidate_batch(inspected, [int(r["units"]) for r in lengths])
+    _wait_for_erasures(lengths, key[1])
+    candidates = _candidate_batch(inspected, _sizes(lengths))
     for batch in chunks(candidates):
         match = await ch.query_all(
             "SELECT 1 FROM loom.memory_refusals WHERE org={org:String} AND "
@@ -361,14 +387,17 @@ async def lock_postgres(
     forgetting: bool = False,
     erasure: tuple[str, str, str] | None = None,
 ) -> None:
-    """Lock scope admission before generation rows, including empty/new namespaces."""
+    """Lock scope admission before generation rows, including empty/new namespaces. An
+    erasure locks its scope exclusively; a user erasure also locks the organization
+    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers."""
     scopes: dict[str, bool] = {}
     orgs = {str(row["org"]) for row in rows}
     if erasure is not None:
         orgs.add(erasure[1])
+    exclusive_org = erasure is not None and erasure[0] == "user_id"
     # Every transaction takes organization locks first, including multi-namespace erasure.
     for org in sorted(orgs):
-        fn = "pg_advisory_xact_lock" if erasure is not None else "pg_advisory_xact_lock_shared"
+        fn = "pg_advisory_xact_lock" if exclusive_org else "pg_advisory_xact_lock_shared"
         await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", _scope("org", org, ""))
     for row in rows:
         org = str(row["org"])
@@ -386,14 +415,19 @@ async def _matches_postgres(
 ) -> bool:
     scope = _PG_ERASURE_SCOPE if erasure_only else _PG_SCOPE
     lengths = await conn.fetch(
-        "SELECT DISTINCT units::bigint AS units FROM loom.memory_refusals "
+        "SELECT DISTINCT units::bigint AS units, ''::text AS erasure_type, "
+        "''::text AS erasure_value "
+        "FROM loom.memory_refusals "
         "WHERE org=$1 AND " + scope + " AND kind='literal' AND units<=$4 "
-        "UNION ALL SELECT -1::bigint FROM loom.erasure_ledger "
-        "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL",
+        "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "
+        "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
+        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $5)",
         *key,
         _max_units(inspected),
+        _ERASURE_ROWS,
     )
-    candidates = _candidate_batch(inspected, [int(r["units"]) for r in lengths])
+    _wait_for_erasures(lengths, key[1])
+    candidates = _candidate_batch(inspected, _sizes(lengths))
     for start in range(0, len(candidates), 2000):
         batch = candidates[start : start + 2000]
         match = await conn.fetchval(
