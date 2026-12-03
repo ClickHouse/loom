@@ -792,8 +792,9 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
     assert error and "v1.2.0 is not on v1.2.0-rc.1's commit" in error
     assert error.endswith(
         "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch from the commit that should ship;"
-        ' when it published part, "Re-run failed jobs" on that run finishes it without this check,'
-        " and once the run can no longer be re-run the next patch ships the rest"
+        ' when it published part, "Re-run failed jobs" on the v1.2.0 run that published part'
+        " finishes it without this check, and once that run can no longer be re-run the next patch"
+        " ships the rest"
     )
     assert "refs/tags" not in error  # a v* tag is never deleted
     git_repo.git(tmp_path, "tag", "v1.2.0-rc.2")  # the fix soaked as rc.2: its commit is HEAD
