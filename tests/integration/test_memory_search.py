@@ -12,6 +12,7 @@ Verifies:
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import uuid
@@ -286,9 +287,14 @@ async def test_a_summary_served_short_names_the_get_that_reads_it(agent) -> None
         assert got["value"] == summaries[row["memory_key"]][1]
 
 
+def _get_args(call_text: str) -> dict[str, str]:
+    """The fields the `memory.get` in a hit's `next` names, each value a JSON string."""
+    return {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', call_text)}
+
+
 async def _follow(agent: Any, call_text: str) -> dict[str, Any] | None:
     """The `memory.get` a hit's `next` names, called with every field it names."""
-    call = dict(re.findall(r'(\w+)="([^"]*)"', call_text))
+    call = _get_args(call_text)
     return await agent.memory.get(
         call["memory_key"],
         agent_id=call.get("agent"),
@@ -409,7 +415,7 @@ def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: 
         return next(m for m in texts if m in row["content_excerpt"])
 
     def follow(token: str, row: dict[str, Any]) -> None:
-        call = dict(re.findall(r'(\w+)="([^"]*)"', row["next"]))
+        call = _get_args(row["next"])
         assert row["body_truncated"] is True, row
         got = _post(control_plane_url, token, "memory.get", {"org": org, "namespace": ns, **call})
         assert got["value"] == texts[marker_of(row)], row["next"]
@@ -425,7 +431,7 @@ def test_a_read_scoped_token_follows_each_summary_to_its_row(control_plane_url: 
     assert sorted(marker_of(r) for r in rows) == ["PR#136432", "PR#136433"]
     for row in rows:
         follow(pinned, row)
-    call = dict(re.findall(r'(\w+)="([^"]*)"', rows[0]["next"]))
+    call = _get_args(rows[0]["next"])
     res = _mcp_get(control_plane_url, pinned, {"namespace": ns, **call})
     assert res["structuredContent"]["value"] == texts[marker_of(rows[0])], res
 

@@ -97,13 +97,13 @@ block too. `explain=true` keeps everything.
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
    derives the floor from the embedder's calibration; 0 turns it off.
-2. **Home fact first** (`explain=true` keeps everything). When the lead memory hit is a home-namespace fact, or a home
-   fact is within 0.03 similarity of the lead, that fact goes first. The response then drops foreign memory hits more
-   than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign knowledge hits and the
-   conversation section. At most one transcript chunk stays as evidence. The comparison uses similarity, not rank,
-   because rank includes recency and reinforcement boosts. A fact the search ranks down because its code changed
-   (moved, or left in place with nothing below it to pass) never leads, even from the top, where another home fact
-   within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
+2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
+   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
+   drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
+   knowledge hits and the conversation section. At most one transcript chunk stays as evidence. The comparison uses
+   similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
+   its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
+   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 

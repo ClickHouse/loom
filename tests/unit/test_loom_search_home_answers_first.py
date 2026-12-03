@@ -113,7 +113,7 @@ def _laptop_payload() -> dict[str, Any]:
 
 
 def test_the_home_fact_answers_and_the_widening_is_withheld() -> None:
-    lead = answer_first(out := _laptop_payload(), "jdoe")
+    lead = answer_first(out := _laptop_payload(), "jdoe").row
     assert lead is out["memory"]["results"][0]
     assert [h["memory_key"] for h in out["memory"]["results"]] == ["what_i_test"]
     assert out["knowledge"]["results"] == [] and out["knowledge"]["embedding_model"] == "m"
@@ -160,7 +160,7 @@ def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
     chunk_leads["memory"]["results"].insert(
         0, {"memory_key": "chunk:z:0", "source": "chunk", "namespace": "jdoe", "similarity": 0.5}
     )
-    assert answer_first(chunk_leads, "jdoe") is None and "withheld" not in chunk_leads
+    assert answer_first(chunk_leads, "jdoe").row is None and "withheld" not in chunk_leads
     foreign_fact_leads = _laptop_payload()
     foreign_fact_leads["memory"]["results"][0]["namespace"] = "core-tracker"
     answer_first(foreign_fact_leads, "jdoe")
@@ -175,7 +175,7 @@ def test_no_home_fact_leading_means_nothing_is_withheld() -> None:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    assert answer_first(p := copy.deepcopy(empty), "jdoe") is None and p == empty
+    assert answer_first(p := copy.deepcopy(empty), "jdoe").row is None and p == empty
     assert withheld_note(empty) == ""
 
 
@@ -183,7 +183,7 @@ def test_explain_keeps_everything() -> None:
     full = _laptop_payload()
     p = copy.deepcopy(full)
     # the lead is named, and nothing is withheld or moved
-    assert answer_first(p, "jdoe", explain=True) is p["memory"]["results"][0] and p == full
+    assert answer_first(p, "jdoe", explain=True).row is p["memory"]["results"][0] and p == full
 
 
 def test_the_handler_applies_the_rule_before_it_counts_the_sections() -> None:
@@ -375,7 +375,7 @@ def test_a_home_fact_that_leads_from_below_the_top_row_goes_first_with_nothing_w
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    assert answer_first(p, "jdoe", explain=explain) is home
+    assert answer_first(p, "jdoe", explain=explain).row is home
     assert "withheld" not in p and p["memory"]["results"] == [home, foreign]
 
 
@@ -384,7 +384,7 @@ def test_explain_puts_the_lead_first_and_keeps_what_would_be_withheld() -> None:
     served = copy.deepcopy(p)
     answer_first(served, "jdoe")
     explained = copy.deepcopy(p)
-    lead = answer_first(explained, "jdoe", explain=True)
+    lead = answer_first(explained, "jdoe", explain=True).row
     keys = [h["memory_key"] for h in explained["memory"]["results"]]
     assert lead is explained["memory"]["results"][0] and "withheld" not in explained
     # the rows served without explain, in their order, with the withheld rows kept

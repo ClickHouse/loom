@@ -255,6 +255,18 @@ async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) 
     assert [len(r.content_excerpt) <= 200 for r in excerpt.results] == [True, True, True]
 
 
+def test_the_previous_build_reads_a_row_parked_with_its_tags() -> None:
+    """The previous build pops the extras it knows and validates the rest, `row_tags`
+    among them: the hit model ignores a field it does not declare."""
+    hit = _hit("pr/1", 0.8, ns="n")
+    hit._row_tags = ("kind:summary",)
+    row = json.loads(_encode(1, 1, [hit]))["hits"][0]
+    assert row["row_tags"] == ["kind:summary"]
+    for known in ("row_identity", "row_chunk", "row_version", "chunk_typed"):
+        row.pop(known, None)
+    assert _MemorySearchHit.model_validate(row).memory_key == "pr/1"
+
+
 async def _serve_page(monkeypatch: pytest.MonkeyPatch, content: str, **fields: Any) -> Any:
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search as h

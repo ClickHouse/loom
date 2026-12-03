@@ -30,7 +30,7 @@ from server.knowledge.app.source_access import ReadPlan, prepare
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import render_reader_block
-from server.memory.app.loom_search.answer_first import answer_first
+from server.memory.app.loom_search.answer_first import Lead, answer_first
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
@@ -470,8 +470,8 @@ async def search_sections(
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
         lead = answer_first(payload, namespace, explain=explain, moved=moved)
-        # A later page is served in its parked rank order.
-        served = _kinds_first(payload, models, [] if page else kinds_first, lead)
+        if not page:  # `kinds_first` does not reorder a later page
+            _serve_kinds_first(payload, models, kinds_first, lead)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
@@ -479,31 +479,39 @@ async def search_sections(
             # repository's rows are labelled, unless the search is addressed to it.
             label = "" if repo_namespace == namespace else repo_namespace
             payload["memory"]["reader_block"] = render_reader_block(
-                served, settled.query, label_namespace=label
+                _served_models(payload, models), settled.query, label_namespace=label
             )
         return payload
 
 
-def _kinds_first(
+def _served_models(
+    payload: dict[str, Any], models: dict[int, tuple[dict[str, Any], _MemorySearchHit]]
+) -> list[_MemorySearchHit]:
+    """The search models of the memory rows served (`models`, by the dumped row's id), in
+    the order they are served."""
+    return [models[id(d)][1] for d in payload["memory"].get("results") or []]
+
+
+def _serve_kinds_first(
     payload: dict[str, Any],
     models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
     kinds_first: list[str],
-    lead: dict[str, Any] | None,
-) -> list[_MemorySearchHit]:
-    """The search models of the memory rows kept (`models`, by the dumped row's id), in the
-    order they are served, with the rows of the named kinds first; the section's rows take
-    the same order. A row `keeps_served_place` names keeps its position, as does the home
-    fact `answer_first` leads with (`lead`, one of the section's row dicts)."""
-    memory = payload["memory"]
-    served = [models[id(d)][1] for d in memory.get("results") or []]
+    lead: Lead,
+) -> None:
+    """Serve the memory rows of the named kinds first, in place. A row `keeps_served_place`
+    names keeps its position, as do the home fact `answer_first` leads with and, under
+    `explain`, the rows it would have withheld, so `explain` serves the order served
+    without it with those rows in their places."""
     tags = kind_tags(kinds_first)
-    if not tags or not served:
-        return served
-    home = models[id(lead)][1] if lead is not None else None
+    rows = payload["memory"].get("results") or []
+    if not tags or not rows:
+        return
+    held = {id(models[id(d)][1]) for d in rows if d is lead.row or id(d) in lead.kept_by_explain}
+    served = serve_kinds_first(
+        [models[id(d)][1] for d in rows], tags, lambda m: id(m) in held or keeps_served_place(m)
+    )
     dump_of = {id(m): d for d, m in models.values()}
-    served = serve_kinds_first(served, tags, lambda m: m is home or keeps_served_place(m))
-    memory["results"] = [dump_of[id(m)] for m in served]
-    return served
+    payload["memory"]["results"] = [dump_of[id(m)] for m in served]
 
 
 def _note_code_of_served(memory: dict[str, Any]) -> None:

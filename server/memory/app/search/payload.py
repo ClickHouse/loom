@@ -277,17 +277,19 @@ def _get_call(h: Any, input: Any) -> str:
     names the row's namespace where it is not the addressed one, its agent, and its user
     and session where they are not '-'. A shared row, which no loom.memory identity holds,
     names its namespace only."""
-    args = [f'memory_key="{h.memory_key}"']
+    fields = [("memory_key", str(h.memory_key))]
     ns = str(getattr(h, "namespace", "") or "")
     if ns and ns != str(getattr(input, "namespace", "") or ""):
-        args.insert(0, f'namespace="{ns}"')
+        fields.insert(0, ("namespace", ns))
     who = getattr(h, "_row_identity", None)
     if who is not None and who[0] != SHARED_AGENT:
         agent, user_id, session_id = (str(v) for v in who)
-        args.append(f'agent="{agent}"')
-        for name, value in (("user_id", user_id), ("session_id", session_id)):
-            if value != SENTINEL:
-                args.append(f'{name}="{value}"')
+        fields.append(("agent", agent))
+        fields += [
+            (n, v) for n, v in (("user_id", user_id), ("session_id", session_id)) if v != SENTINEL
+        ]
+    # each value a JSON string, so a quote or a backslash in a user or session id stays in it
+    args = (f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in fields)
     return f"memory.get({', '.join(args)})"
 
 

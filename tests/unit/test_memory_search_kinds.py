@@ -187,6 +187,13 @@ def test_a_summary_names_the_identity_of_its_row_in_next(
     assert shared.next == 'memory.get(memory_key="d")'
 
 
+def test_a_quote_in_an_id_stays_in_the_get_named_in_next(excerpt_chars: int):
+    row = _hit("a", 0.9, "kind:summary", text=LONG_SUMMARY)
+    row._row_identity = ("writer", 'u"2\\', "-")
+    assert _apply_bodies([row], _input("full", True)) == 1
+    assert row.next == r'memory.get(memory_key="a", agent="writer", user_id="u\"2\\")'
+
+
 def test_a_summary_the_retry_pass_served_short_is_counted(excerpt_chars: int):
     """The iterative retry's pass clips its rows before they are merged: the merged
     summary is counted where it is served short."""
@@ -574,6 +581,33 @@ def test_loom_search_keeps_the_home_fact_that_leads_first_with_nothing_withheld(
     payload = _sections(["false_positive"], explain=explain)
     assert "withheld" not in payload
     assert _keys(payload["memory"]["results"]) == served
+
+
+@pytest.mark.parametrize("explain", [False, True])
+def test_explain_serves_the_kinds_first_order_with_the_rows_it_keeps_in_place(
+    monkeypatch, explain: bool
+):
+    """The foreign fact the home fact makes redundant is withheld, or under `explain` kept
+    in its place: the lesson is lifted over the same rows either way."""
+    stale = _hit("home/stale", 0.53, ns="ns")
+    stale.score_components = {"code_changed_places": -1.0}
+    stale._code_settled = True
+    rows = [
+        _hit("home/fact", 0.55, ns="ns"),
+        _hit("other/fact", 0.50, ns="other"),
+        stale,
+        _hit("home/a", 0.52, ns="ns"),
+        _hit("home/fp", 0.45, "kind:false_positive", ns="ns"),
+    ]
+    _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
+    keys = _keys(_sections(["false_positive"], explain=explain)["memory"]["results"])
+    assert [k for k in keys if k != "other/fact"] == [
+        "home/fact",
+        "home/stale",
+        "home/fp",
+        "home/a",
+    ]
+    assert ("other/fact" in keys) == explain
 
 
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):

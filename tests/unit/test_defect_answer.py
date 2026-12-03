@@ -4,6 +4,7 @@ tracker verdict narrows the other sections."""
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import pytest
@@ -137,8 +138,43 @@ def test_without_a_verdict_only_loom_output_goes() -> None:
 
 
 def test_explain_keeps_everything() -> None:
-    assert af.answer_first(p := _payload(), "jdoe", explain=True) is None
+    assert af.answer_first(p := _payload(), "jdoe", explain=True).row is None
     assert len(p["memory"]["results"]) == 5 and "withheld" not in p
+
+
+@pytest.mark.parametrize(
+    ("tracker", "would_withhold"),
+    [
+        (False, {"chunk:a:1", "m1", "m2", "m3", "m4", "weak", "chunk:3"}),
+        (True, {"chunk:a:1", "m4", "home", "weak", "chunk:2", "chunk:3"}),
+    ],
+)
+def test_explain_serves_every_row_unedited(
+    monkeypatch: pytest.MonkeyPatch, tracker: bool, would_withhold: set[str]
+) -> None:
+    """The precision floor, the chunk cap, the Loom-output rule and a leading verdict (which
+    clips a knowledge row) run on a copy: every section serves the rows it was given,
+    unedited, and only the home fact that leads moves first."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.3)
+    p = _payload(tracker)
+    home = {"memory_key": "home", "namespace": "jdoe", "source": "fact", "similarity": 0.6}
+    weak = {"memory_key": "weak", "namespace": "jdoe", "source": "fact", "similarity": 0.1}
+    chunks = [
+        {"memory_key": f"chunk:{i}", "namespace": "jdoe", "source": "chunk", "similarity": 0.59}
+        for i in (2, 3)
+    ]
+    p["memory"]["results"] += [home, weak, *chunks]
+    given = copy.deepcopy(p)
+    lead = af.answer_first(p, "jdoe", explain=True)
+    if not tracker:
+        rows = given["memory"]["results"]
+        given["memory"]["results"] = [rows[5], *rows[:5], *rows[6:]]
+    assert p == given
+    assert lead.row is (None if tracker else p["memory"]["results"][0])
+    rows = p["memory"]["results"]
+    assert {h["memory_key"] for h in rows if id(h) in lead.kept_by_explain} == would_withhold
 
 
 def test_loom_output_markers_are_real_plugin_strings() -> None:

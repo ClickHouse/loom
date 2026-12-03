@@ -21,7 +21,7 @@ Pure; no I/O.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 
 def _is_home_fact(h: Any, home_ns: str) -> bool:
@@ -189,6 +189,15 @@ def cap_chunks_behind_fact(
     return len(rows) - len(kept)
 
 
+class Lead(NamedTuple):
+    """What `answer_first` decided: the home fact that leads the memory section (one of its
+    row dicts), else None, and the ids of the memory rows it would have withheld that
+    `explain` keeps (none without `explain`, where those rows are gone)."""
+
+    row: dict[str, Any] | None = None
+    kept_by_explain: frozenset[int] = frozenset()
+
+
 def answer_first(
     payload: dict[str, Any],
     home_ns: str,
@@ -197,33 +206,34 @@ def answer_first(
     margin: float = 0.03,
     home_margin: float = HOME_MARGIN,
     moved: frozenset[int] = frozenset(),
-) -> dict[str, Any] | None:
+) -> Lead:
     """Withhold, in place, the sections of `payload` a leading home fact makes redundant
-    (see the module docstring). Foreign rows stay within `margin` of the lead's
-    similarity, home rows within `home_margin`. The rows kept are the same dict objects
-    (`search_sections` maps each back to its search model by id); a `withheld` dict is
-    added only when something was withheld. Returns the home fact that leads the memory
-    section (one of its row dicts), whether or not anything was withheld, else None. Under
-    `explain` nothing is withheld: the same lead goes first and every other row keeps its
-    place."""
+    (see the module docstring), and put that fact first whether or not anything was
+    withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
+    `home_margin`. The rows kept are the same dict objects (`search_sections` maps each
+    back to its search model by id); a `withheld` dict is added only when something was
+    withheld. Under `explain` nothing is withheld: the same lead goes first and every other
+    row keeps its place."""
     if explain:
-        if (payload.get("tracker") or {}).get("verdict"):
-            return None  # the verdict leads, and moves no memory row
-        # The rules run on a copy of each section: they replace a section's rows and edit
-        # none (only a leading verdict clips a row, and it returned above).
+        mem = payload.get("memory")
+        if not isinstance(mem, dict):
+            return Lead()
+        # The rules run on a copy of each section but knowledge, whose rows a leading
+        # tracker verdict clips; every other rule replaces a section's rows and edits none.
         trial = {k: dict(v) if isinstance(v, dict) else v for k, v in payload.items()}
+        trial.pop("knowledge", None)
         lead = answer_first(trial, home_ns, margin=margin, home_margin=home_margin, moved=moved)
-        if lead is not None:
+        if lead.row is not None:
             governed = _take_governed(payload)
-            rows = payload["memory"]["results"]
-            payload["memory"]["results"] = [lead] + [h for h in rows if h is not lead]
+            mem["results"] = [lead.row] + [h for h in mem["results"] if h is not lead.row]
             _restore_governed(payload, governed)
-        return lead
+        kept = {id(h) for h in trial["memory"].get("results") or []}
+        return Lead(lead.row, frozenset(id(h) for h in mem["results"] if id(h) not in kept))
     # No floor or rule below reads a governed definition: it leads the memory section.
     governed = _take_governed(payload)
-    lead = _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
+    row = _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
     _restore_governed(payload, governed)
-    return lead
+    return Lead(row)
 
 
 def _take_governed(payload: dict[str, Any]) -> list[dict[str, Any]]:
