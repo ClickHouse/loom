@@ -137,7 +137,8 @@ final's run reads it there.
    push titled `Release X.Y.Z`, with or without ` (#N)`, a push to `release/X.Y`, a weekly run or
    a dispatch; any other push run only warns on a scan finding.
    - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push
-     the final tag once it passed.
+     the final tag once it passed. After a failed job other than the scan, use "Re-run failed jobs"
+     on that run: its gate job passed and is not run again, so the run still gates.
    - With another title, or after a scan fix merged to the target, name the target's commit and
      the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once a run
      dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
@@ -163,7 +164,7 @@ final's run reads it there.
    # After a soak: the highest candidate's tag.
    git fetch origin --tags && sha=$(git rev-parse 'vX.Y.Z-rc.N^{commit}') && ref=vX.Y.Z-rc.N
    since=$(date -u +%Y-%m-%dT%H:%M:%SZ) && gh workflow run docker-smoke.yml -R ClickHouse/loom --ref "$ref"
-   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --created ">=$since" --json status,conclusion   # completed, success: tag $sha; none after a minute: the target moved
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --created ">=$since" --json status,conclusion   # completed, success: tag $sha; none after a minute on <target>: it moved
    git tag vX.Y.Z <commit>   # the merge commit, or $sha
    git push origin vX.Y.Z
    ```
@@ -187,9 +188,9 @@ numbered below the highest-numbered candidate on the final's commit has nothing 
 stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
 dispatch of the final or a "Re-run all jobs" on its run. "Re-run failed jobs" on the final's own run
 does not repeat that check; what such a re-run cannot publish ships as the next patch: a refused
-ClickHouse downgrade fails it again, and after 30 days or a "Re-run all jobs" the run can no longer
-be re-run. The chart's `appVersion` names `X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and
-`extractor.image.tag` to `X.Y.Z-rc.N`.
+ClickHouse downgrade fails it again, a run older than 30 days cannot be re-run, and once a "Re-run
+all jobs" has run that check again no later re-run gets past it. The chart's `appVersion` names
+`X.Y.Z` too, so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
