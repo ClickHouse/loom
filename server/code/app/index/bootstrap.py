@@ -503,6 +503,13 @@ async def mirror_ready(
     return await holds(cfg, want, fetchable=fetchable)
 
 
+def fetches_into(cfg: Any) -> bool:
+    """Whether `holds` fetches into `cfg`'s present mirror a commit it lacks: the entry
+    names a remote this host may reach. A read turned away for such a commit can be
+    retried."""
+    return bool(cfg.git_remote) and not network_refusal(cfg)
+
+
 async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
     """Whether the mirror of `cfg`, present on this host, holds `want` (any commit when
     empty); one that lacks it fetches the branch in the background (see `mirror_ready`)."""
@@ -523,7 +530,7 @@ async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
             return False  # nothing to fetch from, or a fetch is under way
         if len(_FOREIGN) > 1024:
             _FOREIGN.clear()
-        if network_refusal(cfg) or (fetchable is not None and not await fetchable()):
+        if not fetches_into(cfg) or (fetchable is not None and not await fetchable()):
             _FOREIGN[key] = (now + settings.code_bootstrap_mirror_retry_s, 0)
             return False
         if tries and not until:

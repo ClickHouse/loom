@@ -99,7 +99,9 @@ def test_public_components_and_shared_build_inputs_submit_affected_pages() -> No
         )
     )
     assert indexnow.urls_for({"docs/components/SiteFrame.astro": "M"}) == public_pages
+    assert indexnow.urls_for({"docs/lib/adoption-chart-series.mjs": "M"}) == public_pages
     assert indexnow.urls_for({"docs/lib/adoption-data.mjs": "M"}) == public_pages
+    assert indexnow.urls_for({"docs/lib/adoption-request.mjs": "M"}) == public_pages
     assert indexnow.urls_for({"docs/lib/adoption-data.test.mjs": "M"}) == []
     assert indexnow.urls_for({"docs/scripts/public-pages.json": "M"}) == public_pages
     assert indexnow.urls_for({"docs/scripts/home-locales.json": "M"}) == public_pages
@@ -175,16 +177,7 @@ def test_the_key_file_is_named_after_its_own_content_and_the_payload_points_at_i
 def test_a_change_to_the_build_submits_every_page() -> None:
     every = indexnow.every_page()
     assert SITE in every and SITE + "use-cases/" in every
-    for path in (
-        "mkdocs.yml",
-        "scripts/docs_site/overrides/main.html",
-        "scripts/docs_site/locales.py",
-        "scripts/docs_site/video_labels.py",
-        "scripts/docs_site/paths.py",
-        "scripts/docs_site/hooks.py",
-        "scripts/docs_site/requirements.txt",
-        "scripts/codegen/page_summary.py",
-    ):
+    for path in ("scripts/i18n/site.py",):
         assert indexnow.urls_for({path: "M"}) == every
     # Changing the submitter itself, or a file that only looks like a build input, renders
     # nothing differently.
@@ -238,7 +231,7 @@ def test_main_posts_only_the_changed_pages_and_posts_nothing_when_none_changed(
 
 
 def test_shared_language_route_mapping_is_a_render_input() -> None:
-    from scripts.docs_site import locales
+    from scripts.i18n import site
 
-    helper = Path(locales.page_path.__code__.co_filename).resolve().relative_to(ROOT)
+    helper = Path(site.page_path.__code__.co_filename).resolve().relative_to(ROOT)
     assert indexnow.urls_for({helper.as_posix(): "M"}) == indexnow.every_page()

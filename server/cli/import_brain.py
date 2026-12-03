@@ -186,8 +186,17 @@ def _add_brain_import_parser(sub: Any) -> None:
         help="Path to the workspace/brain dir (contains MEMORY.md "
         "and optionally memory/contexts/*.md)",
     )
-    p_brain.add_argument("--org", required=True)
-    p_brain.add_argument("--namespace", required=True)
+    p_brain.add_argument(
+        "--org",
+        required=True,
+        help="Org of the destination namespace.",
+    )
+    p_brain.add_argument(
+        "--namespace",
+        required=True,
+        help="Destination namespace for MEMORY.md profile sections and memory/contexts/*.md "
+        "knowledge docs (use a dedicated one so rollback = namespace.delete).",
+    )
     p_brain.add_argument(
         "--agent",
         default="default",

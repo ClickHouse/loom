@@ -418,10 +418,12 @@ def test_the_notes_group_entries_in_the_templates_order() -> None:
     ) in text
     assert "### Operator steps\n\n- #4: set Y\n" in text
     assert text.count("What changed for clients") == 1
-    # The wire diff's own sections sit under the notes' section.
+    # The wire diff's own sections sit under the notes' section, and the marker
+    # release.yml reads up to ends it.
     assert text.endswith(
         "### What changed for clients since v1.1.0\n\n"
-        "#### Changed operations\n- `memory.set`: field `x` added\n"
+        "#### Changed operations\n- `memory.set`: field `x` added\n\n"
+        "<!-- end release notes -->"
     )
 
 
@@ -968,6 +970,11 @@ def test_the_github_release_notes_start_at_the_previous_final() -> None:
         if step.get("id") == "publish-release"
     ]
     assert create["env"]["PREVIOUS_TAG"] == "${{ needs.version.outputs.previous }}"
+    assert job["outputs"]["previous_version"] == "${{ steps.checks.outputs.previous_version }}"
+    assert 'echo "previous_version=${previous#v}" >> "$GITHUB_OUTPUT"' in checks["run"]
+    # The outside check upgrades from that final.
+    outside = workflow["jobs"]["release-check"]["with"]
+    assert outside["previous_version"] == "${{ needs.version.outputs.previous_version }}"
 
 
 @pytest.mark.parametrize("outcome", ["absent", "draft", "lookup-error", "publish-error"])
@@ -1004,6 +1011,11 @@ fi
 """
     )
     gh.chmod(0o755)
+    # release_body.sh has its own tests (test_release_notes_step.py).
+    body = tmp_path / "scripts/release/release_body.sh"
+    body.parent.mkdir(parents=True)
+    body.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n')
+    body.chmod(0o755)
     calls = tmp_path / "calls"
     env = dict(
         os.environ,
@@ -1016,6 +1028,7 @@ fi
         GITHUB_OUTPUT=str(tmp_path / "output"),
         PRERELEASE="false",
         LATEST="true",
+        RUNNER_TEMP=str(tmp_path),
     )
     found = subprocess.run(
         ["bash", "-e", "-c", probe["run"]], env=env, cwd=tmp_path, capture_output=True
@@ -1030,7 +1043,7 @@ fi
         ["bash", "-e", "-c", publish["run"]], env=env, cwd=tmp_path, capture_output=True
     )
     assert result.returncode == int(outcome == "publish-error"), result.stderr
-    assets, edit = calls.read_text().splitlines()
+    *notes, assets, edit = calls.read_text().splitlines()
     assert edit.startswith("release edit v1.3.0 ")
     assert "--latest=true" in edit
     assert "--draft=false" in edit
@@ -1038,12 +1051,14 @@ fi
     if outcome == "draft":
         assert assets.startswith("release upload v1.3.0 ")
         assert "--clobber" in assets
+        assert notes == []
         assert "--notes" not in assets + edit
     else:
+        body = f"{tmp_path}/release-body.md"
+        assert notes == [f"{tmp_path}/reviewed-release-notes.md {body}"]
         assert assets.startswith("release create v1.3.0 ")
         assert "--draft --verify-tag" in assets
-        assert "--notes-start-tag v1.2.9" in assets
-        assert "--generate-notes" in assets
+        assert f"--notes-file {body}" in assets
 
 
 def test_a_tag_whose_files_name_another_release_is_an_error_on_the_server_file(

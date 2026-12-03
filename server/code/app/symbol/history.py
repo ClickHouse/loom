@@ -7,6 +7,7 @@ from typing import Any
 
 from server.code.api.models_history import CodeHistoryInput, CodeHistoryOutput
 from server.code.app.common import (
+    answer_args,
     new_trace_run_id,
     repo_relative,
     require_code_intel,
@@ -123,7 +124,9 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
         raise NotFoundError("no symbol or path resolved for history lookup")
 
     with code_span("history.prs", seeds=len(paths)) as sp:
-        rows = await repo.pr_history_for(org, ns, paths=paths, limit=input.limit)
+        rows = await repo.pr_history_for(
+            org, ns, paths=paths, limit=input.limit, offset=input.offset
+        )
         span_attrs(sp, results=len(rows))
     reviews = await _history_reviews(repo, org, ns, rows, paths, input.reviews_per_pr)
     trace_run_id = new_trace_run_id()
@@ -146,6 +149,7 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
         consumer=input.consumer,
         agent=input.agent,
         user_id=input.user_id,
+        args=answer_args(input, "offset"),
     )
     set_code_span_attributes(
         route="history_prs",

@@ -40,8 +40,7 @@ META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 # a `coding` connection whose URL asks for the compact profile, whose lists follow
 # the request's repository header (`mcp_tools.lists_follow_code_scope`), and on a
 # plugin connection, whose `tools/list` follows its `X-Loom-Tool-Loading` header
-# and, under it, the repository header (`mcp_tools.tools_follow_loading_header`):
-# those are `private`.
+# (`mcp_tools.tools_follow_loading_header`): those are `private`.
 LIST_TTL_MS = 300_000
 PRIMER_TTL_MS = 60_000
 

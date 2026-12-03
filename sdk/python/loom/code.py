@@ -497,6 +497,7 @@ class CodeClient:
         diff: str = "",
         depth: int = 2,
         limit: int = 30,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Pre-PR obligations for a change: `tests` to run in evidence order
         (each with `why`, and `run` or `run_unknown`), `untested` touched
@@ -504,12 +505,16 @@ class CodeClient:
         index links no test to, and `obligations` — true while `tests` or
         `untested` is non-empty. Pass the unified diff against the indexed
         revision to touch only the definitions its changed lines sit in;
-        files alone means every function in them."""
+        files alone means every function in them. `at_commit` (a commit the indexed
+        head contains) answers as of that commit: the test files it does not
+        hold are left out."""
         body: dict[str, Any] = {"depth": depth, "limit": limit}
         if files:
             body["files"] = files
         if diff:
             body["diff"] = diff
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.test_gate", body)
 
     async def trace(
@@ -649,12 +654,16 @@ class CodeClient:
         symbol_id: str = "",
         path: str = "",
         limit: int = 5,
+        offset: int = 0,
         reviews_per_pr: int | None = None,
     ) -> dict[str, Any]:
-        """The merged PRs that last touched a symbol or path; each row carries
-        up to `reviews_per_pr` (server default 3, max 10, 0 = none) human
-        review comments on that file and `review_count`."""
+        """The merged PRs that last touched a symbol or path, newest first: `limit`
+        (at most 50) of them after skipping `offset`; each row carries up to
+        `reviews_per_pr` (server default 3, max 10, 0 = none) human review comments
+        on that file and `review_count`."""
         body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "path": path, "limit": limit}
+        if offset:
+            body["offset"] = offset
         if reviews_per_pr is not None:
             body["reviews_per_pr"] = reviews_per_pr
         return await self._agent.transport.post("/v1/code.history", body)

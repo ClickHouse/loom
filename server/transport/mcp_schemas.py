@@ -402,9 +402,11 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            per deployment with LOOM_MCP_SCHEMA_PROFILE=full.
 # compact  — first paragraph + argument tree only.
 # plugin   — the compact shapes for a coding-agent plugin whose hooks carry the
-#            routing: every tool of the toolset stays listed with or without the
-#            repository header, and a toolset with a `coding` part gets startup
-#            instructions of one paragraph.
+#            routing: the listing is the same with or without the repository
+#            header, and a toolset with a `coding` part lists its roster without
+#            the tools its hooks and instructions make redundant
+#            (`mcp_tools.plugin_listing`), declares no
+#            resources and gets startup instructions of one paragraph.
 #            Only a URL names it (`?schema_profile=plugin`); a server that does
 #            not know the value answers with its default profile.
 #            A plugin installed for one plane adds `?mode=memory` or `?mode=code`
@@ -412,9 +414,8 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            plane alone, and its paragraph says that plane's sentence.
 #            A plugin that asks no session for a first Loom call sends
 #            `X-Loom-Tool-Loading: on-demand` (`loads_on_demand`): the listing
-#            then marks one schema to load upfront, the pre-edit read, on a
-#            request bound to a repository and none on any other, and the
-#            paragraph says nothing about the code tools.
+#            then marks no schema to load upfront, and the paragraph says
+#            nothing about the code tools.
 
 SCHEMA_PROFILES = ("standard", "full", "compact")
 DEFAULT_SCHEMA_PROFILE = "standard"
@@ -424,14 +425,18 @@ PLUGIN_PLANE_PROFILES = {"memory": "plugin-memory", "code": "plugin-code"}
 PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values())
 
 
+def names_plugin_profile(schema_profile: str | None) -> bool:
+    """Whether a URL's profile, with its mode folded in (`plugin_profile`), is a
+    coding-agent plugin's."""
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+
+
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
-# nothing tells every session to call a Loom tool, so a schema loaded upfront is read
-# on every request of a session that rarely calls it. Its instruction block names two
-# calls: the pre-edit read for two or more definitions the agent can name, which
-# replaces a locate round and a read round and so loads upfront in an indexed
-# checkout (`mcp_tools.on_demand_upfront`), and the search for code the agent's own
-# search misses, a task that names no file or symbol, or one its prompt hook's
-# pointers miss, which stays with the client's tool search.
+# nothing tells every session to call a Loom tool (its instruction block names the
+# search for code the agent's own search misses, a task that names no file or symbol,
+# or one its prompt hook's pointers miss, and the pre-edit read for two or more
+# definitions the agent can name), so a schema loaded upfront is read on every
+# request of a session that rarely calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
 
@@ -442,11 +447,10 @@ def set_tool_loading(value: object) -> None:
 
 
 def loads_on_demand(schema_profile: str | None) -> bool:
-    """Whether this request asks a plugin connection to load its tool schemas through
-    the client's tool search, all but the one `mcp_tools.on_demand_upfront` names.
-    Only a plugin profile reads the header: the other profiles' instructions name
-    their upfront tools whatever a client sends."""
-    return _ON_DEMAND.get() and str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    """Whether this request asks a plugin connection to load every tool schema through
+    the client's tool search. Only a plugin profile reads the header: the other
+    profiles' instructions name their upfront tools whatever a client sends."""
+    return _ON_DEMAND.get() and names_plugin_profile(schema_profile)
 
 
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:

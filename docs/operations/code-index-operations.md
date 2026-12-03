@@ -383,7 +383,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `--dialect-folder-pass`.
 - `backfill-prs` loads merged-PR history from GitHub, resumable by cursor and bounded by
   GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12), or from a Forgejo
-  host's API. `backfill-reviews`
+  host's API. With a token the `code_pr_history` worker walks a GitHub entry's window
+  too, `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an hour, so the command only fills
+  it sooner; on one token the two share GitHub's 30 searches a minute, and a rate limit
+  stops either until it runs again. `backfill-reviews`
   adds inline review comments, `backfill-assignees` requested reviewers, and
   `backfill-items` issues and PRs in any state.
 - **The worker does not start a first index for a configured entry.** An entry without a
@@ -437,7 +440,7 @@ cadence setting and default is in the [workers reference](../reference/workers.m
 | ---------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes. |
 | `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                               |
-| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub                                                                                                                                                                                                                                                                                                                                                                   |
+| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub or a Forgejo host, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`)                                                                                                                                                                                                                                                          |
 | `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                     |
 | `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                         |
 | `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                     |
@@ -670,10 +673,45 @@ memory the workers process has. The full index of such a tree takes about an hou
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its
   exit code, and the entry's tier-health record (`code.index_status`) holds the end of
-  the installer's output. Server credentials are not passed into the installer environment.
+  the installer's output. Server credentials are not passed into the installer environment,
+  except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
   The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
   `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
   fails the TypeScript pass even when the link points inside the repository.
+- **A variable a repository's configuration reads reaches a compiler tier only by name,
+  and only for an operator's repository.** Each tier sets its own variables (`PATH`,
+  `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
+  (and, in the Python tier, `SCIP_ENV_JSON`) from the worker. An `.npmrc` line such as
+  `//registry.example.com/:_authToken=${NPM_TOKEN}` then finds `NPM_TOKEN` unset, npm
+  sends the unexpanded `${NPM_TOKEN}` as its token, and the dependency install fails with
+  `E401`. `LOOM_CODE_TIER_ENV_PASSTHROUGH` is a comma-separated list of variable names
+  (`NPM_TOKEN,YARN_NPM_AUTH_TOKEN`). For a repository in `LOOM_CODE_REPOS_JSON`, the
+  harness of every compiler tier and the TypeScript dependency install get the worker's
+  own value of each named variable that is set. A self-registered repository gets none:
+  any signed-in org member can add one. A name the tier sets itself keeps the tier's
+  value, and the sandbox then replaces `HOME`, `TMPDIR` and, in a network job, the proxy
+  variables. Empty by default: nothing is forwarded. A forwarded value reads
+  `<forwarded-value>` in the server log, the tier-health record and `code.index_status`
+  wherever the job prints it: as it is, URL- or form-encoded, or base64-encoded, alone
+  or inside a Basic pair. In longer base64 text, such as a Basic pair, up to one base64
+  character at each end of the value also carries the bits around it and stays as
+  printed. A value of one or two bytes decides at most two characters there, which any
+  base64 text holds, so it cannot be masked: while a job carries one, its whole output
+  reads `output withheld: a forwarded value is too short to mask reliably` in the log,
+  the record, `code.index_status` and every error, and the failure's kind is still read
+  from the output as printed. Every copy of a short value is masked, so a named variable
+  that holds a flag or a port (`true`, `443`) masks those characters wherever the job's
+  output is shown, and one of one or two bytes (`1`) withholds it: name only
+  credentials. The tiers read the output as printed, inside the worker, to classify a
+  failure and to find the Go modules that would not build, so a value that spells part
+  of a tool's words (`mod`, `skip`) changes neither; the log, the record,
+  `code.index_status` and every error get the masked or withheld text alone. A
+  repository's `.npmrc` or `.yarnrc.yml` decides which host receives a named token,
+  and its build files can read a named
+  value and send it on in any form, so a named variable is as readable as the
+  repository's own files are writable: name only a credential scoped to the registries
+  those repositories need. In the sandbox the registry must resolve to a public address
+  (egress rules below).
 - **Repository files are size-checked before they are read.** The ingest asks the mirror
   for a file's size first: a file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is not read, and
   its `code_files` row records the reason (`code.index_errors`); 0 lifts the cap. Every
@@ -729,7 +767,9 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   `loom doctor` report `repo_sandbox_layout_refused`. The checkout (or the
   bare mirror, for a fetch) and the output directory are writable, the checkout's
   `.git` and the harness scripts are read-only, and `/tmp` and `HOME` are a fresh
-  directory removed after the job. No server environment, credentials, host `HOME`,
+  directory removed after the job. No server environment (beyond its own settings, a
+  compiler tier's job for an operator's repository carries the variables
+  `LOOM_CODE_TIER_ENV_PASSTHROUGH` names), credentials, host `HOME`,
   Docker socket or other host paths;
 - rlimits, set by `prlimit`: `LOOM_CODE_SANDBOX_CPU_SECONDS` (7200),
   `LOOM_CODE_SANDBOX_MEMORY_MB` (16384) and `LOOM_CODE_SANDBOX_MAX_FILE_MB` (32768),
@@ -1064,11 +1104,11 @@ reach. An entry in `LOOM_CODE_REPOS_JSON` needs no such setting.
 **The password.** It is in the environment of the one git process that uses it, read
 from the file for that job: not in an argument, a remote URL, a stored git config, a
 build's environment or a sandboxed job. Loom masks it in what git prints (as the file
-holds it, percent-encoded and in the header's base64 form) before that output is logged
-or recorded. That keeps it out of a build's sight, not out of its reach: on a host that
-uses the proxy, repository jobs are plain processes, so a compiler tier's build runs as
-Loom's user and can read the token file. Run compiler tiers there only for repositories
-you trust.
+holds it, URL- or form-encoded, and base64-encoded, the header's Basic pair whole)
+before that output is logged or recorded. That keeps it out of a build's sight, not
+out of its reach: on a host that uses the proxy, repository jobs are plain processes,
+so a compiler tier's build runs as Loom's user and can read the token file. Run
+compiler tiers there only for repositories you trust.
 
 **The CA bundles.** There are three.
 `LOOM_CODE_GIT_CA_FILE` (above) is git's `http.sslCAInfo` for the remotes with no proxy,
@@ -1238,7 +1278,14 @@ registry row records the namespace it was added from (`base_namespace`), which i
 ## Repairs
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
-change at the branch head; `--heal` re-ingests them without moving the watermark.
+change at the branch head; `--heal` re-ingests them without moving the watermark, then
+re-resolves the dependents of what it healed the way a commit does. It records each batch
+of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it
+heals them, as a reconciliation does, so a run stopped between a heal and that step, or
+whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
+even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait
+in `dependents_pending` for the worker's next reconcile, which drains them
+(`LOOM_CODE_RECONCILE_ENABLED`).
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
 (`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the

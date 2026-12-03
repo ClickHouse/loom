@@ -1433,7 +1433,7 @@ async def test_a_remote_check_runs_in_the_sandbox_without_the_servers_ssh_identi
         seen.update(argv=list(argv), env=dict(env))
         return SimpleNamespace()
 
-    async def _result(proc: Any, job: Any) -> Any:
+    async def _result(proc: Any, job: Any, secrets: Any) -> Any:
         return JobResult(0, b"abc123\trefs/heads/main\n", b"")
 
     monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/agent.sock")
