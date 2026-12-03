@@ -3,9 +3,10 @@
 `retire_published_marks` used to read the absence of a `failed` batch row as proof that
 nothing had failed, so a partial apply — symbols in, the edge insert raised, a later batch
 moving the watermark past that file — and a namespace whose batch records aged out both
-emptied the mark. Both read the same now: the file must hold a compiler-tier row stamped
-with the watermark's commit, an apply's own record that it wrote the file there, or every
-mark stays. Real SQL on clickhouse-local: the rows below are the tables' own definitions,
+emptied the mark. Both read the same now: the file must hold a compiler-tier symbol row
+stamped with the watermark's commit, and, when the store holds any compiler-tier edge row
+of it, an edge row stamped with that same commit — an apply's own record that both of its
+inserts wrote the file there — or every mark stays. Real SQL on clickhouse-local: the rows below are the tables' own definitions,
 and a retirement's write is its payload (the store insert needs a server this suite has
 not).
 """
@@ -219,6 +220,66 @@ def test_the_reapply_with_edges_empties_the_mark(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_symbol_stamp_alone_keeps_the_mark_of_a_file_that_holds_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A symbol row of the file stamped `C1` and the watermark at `C1` — a same-commit part
+    # or retry moved it there — while the file's edges still carry the mark's commit. The
+    # symbol insert landing is no record that the edge insert of that apply landed: the
+    # mark stays, and the file's edges are what the next apply has to stamp.
+    ch = _ch(
+        ("code_index_state", _mark("clang", C0)),
+        ("code_symbols", _symbol(stamped=C1)),
+        ("code_edges", _edge(stamped=C0)),
+        ("code_index_state", _watermark("scip_commit", C1)),
+    )
+    _mirror(monkeypatch, {(C0, PATH): b"old", (C1, PATH): b"new"})
+
+    assert (
+        asyncio.run(CodeRepo(ch).scip_marks_retirable(ORG, NS, "clang", commit=C1, rewritten=False))
+        == {}
+    )
+    assert _retire(ch) == set()
+    assert ch.writes == []
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_edge_stamp_alone_keeps_the_mark_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The mirror of the case above: a round publishes the file's edges and its symbol insert
+    # raises, so the symbols carry the mark's commit and the edges the watermark's. Neither
+    # insert stands for the other, so this mark stays too.
+    ch = _ch(
+        ("code_index_state", _mark("clang", C0)),
+        ("code_symbols", _symbol(stamped=C0)),
+        ("code_edges", _edge(stamped=C1)),
+        ("code_index_state", _watermark("scip_commit", C1)),
+    )
+    _mirror(monkeypatch, {(C0, PATH): b"old", (C1, PATH): b"new"})
+
+    assert _retire(ch) == set()
+    assert ch.writes == []
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_parser_tier_edge_of_the_file_is_no_edge_of_the_compiler_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The file holds an edge every indexed file has — the parser tier's — and the compiler
+    # tier wrote none of it (a header of declarations). Whether the file has edges is read
+    # from the compiler tier's rows: its apply had no edge to write, so its symbol row at the
+    # watermark is the whole record the file can carry and the mark goes.
+    ch = _ch(
+        ("code_index_state", _mark("clang", C0)),
+        ("code_symbols", _symbol(stamped=C1)),
+        ("code_edges", _edge(stamped=C0) | {"tier": "treesitter"}),
+        ("code_index_state", _watermark("scip_commit", C1)),
+    )
+    _mirror(monkeypatch, {(C0, PATH): b"old", (C1, PATH): b"new"})
+
+    assert _retire(ch) == {PATH}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_mark_with_no_row_at_the_watermarks_commit_keeps_itself(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -238,7 +299,10 @@ def test_a_mark_with_no_row_at_the_watermarks_commit_keeps_itself(
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_stamp_at_the_watermarks_commit_is_the_evidence_a_mark_needs() -> None:
+def test_a_file_with_no_edges_needs_only_its_symbol_stamp() -> None:
+    # A file the compiler tier writes no edge of (a header of declarations, a file of
+    # constants): its apply's edge insert had nothing to write, so its symbol row at the
+    # watermark is the whole record the file can carry, and it is enough.
     repo = CodeRepo(
         _ch(
             ("code_index_state", _mark("clang", C0)),

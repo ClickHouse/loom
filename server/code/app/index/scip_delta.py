@@ -356,19 +356,25 @@ async def retire_published_marks(
     mark ends when the file never changes again. `code_scip_apply` never calls it, so a
     namespace fed by uploads alone keeps the mark until this build applies the file. A file is
     published only on positive evidence: the tier's `watermark` holds another blob of it than
-    the mark's commit, and the file holds a compiler-tier symbol or edge row stamped with
-    that commit, which is an apply's own record that it wrote the file there. Both builds
-    stamp every apply that way, an upload's and a worker's alike, and an apply that did not
-    reach the file writes no such row; a file an apply skipped or left unbuilt has none at
-    the watermark's commit, so its mark stays. Nothing is inferred from a batch's absence: a
-    `code_scip_batches` record expires 30 days on, and no row there is evidence of anything.
+    the mark's commit, and the file's own rows record both of an apply's inserts at that
+    commit — a symbol row of it stamped with the commit, and, when the store holds any edge
+    row of the file, an edge row stamped with the same commit. Both builds stamp every apply
+    that way, an upload's and a worker's alike, and an apply that did not reach the file
+    writes no such row; a file an apply skipped or left unbuilt has none at the watermark's
+    commit, so its mark stays. One insert is not the other's record: an apply whose edge
+    insert raised leaves the file's symbol row stamped at the commit it was applying, and a
+    same-commit part or retry that moves the watermark to that commit makes the symbols
+    alone look like a finished apply, so the edge row is required where the file has edges.
+    Nothing is inferred from a batch's absence: a `code_scip_batches` record expires 30 days
+    on, and no row there is evidence of anything.
     A tier that owes a retry (`<watermark>_retry`: a Go module that did not build, whose
     files the watermark passed) keeps its marks, as does a read that fails. The Go tier also
     keeps them while its durable record notes a dependency this host cannot fetch
     (`tier_health:go`, state `unavailable`), since the worker passes such a module without a
-    retry, and a Go mark needs a compiler-tier row of the file written after it. A mirror
-    that lacks the watermark's commit keeps every mark, one that lacks a mark's commit that
-    mark."""
+    retry, and a Go mark needs a compiler-tier row of the file written after it — every Go
+    mark of the entry, not only the unbuilt module's files, because the note keeps no
+    faithful set of the modules it names. A mirror that lacks the watermark's commit keeps
+    every mark, one that lacks a mark's commit that mark."""
     try:
         published = await _published(repo, org, ns, tier, watermark)
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
@@ -384,7 +390,9 @@ async def retire_published_marks(
 async def _dependency_unavailable(repo: Any, org: str, ns: str) -> bool:
     """Whether the Go tier's durable record notes a module dependency this host cannot
     fetch (`tier_health:go`, state `unavailable`). The worker passes such a module without
-    a retry, so no apply of the files in it can be taken as published."""
+    a retry, so no apply of the files in it can be taken as published; the record keeps the
+    module lines as printed and masked, clipped to their tail, so the pass keeps every Go
+    mark of the entry rather than guess which files the note names."""
     from server.code.domain.index import tier_health
 
     raw = str(await repo.get_state(org, ns, tier_health.state_key("go")) or "")
@@ -394,7 +402,8 @@ async def _dependency_unavailable(repo: Any, org: str, ns: str) -> bool:
 
 async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) -> set[str]:
     """The marked paths `retire_published_marks` empties: the file's own rows carry the
-    watermark's commit (`scip_marks_retirable`), and its blob differs from the mark's."""
+    watermark's commit in both of an apply's inserts (`scip_marks_retirable`), and its blob
+    differs from the mark's."""
     target = str(await repo.get_state(org, ns, watermark) or "")
     if not target or await repo.get_state(org, ns, f"{watermark}_retry"):
         return set()

@@ -1054,27 +1054,36 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     incomplete. N empties the mark when it applies the file, once every round of that apply
     has landed. Its next pass of the tier also empties a mark whose file a completed apply
     published (`retire_published_marks` in `server/code/app/index/scip_delta.py`), on the
-    file's own record and nothing else: a compiler-tier symbol or edge row of the file
-    stamped (`indexed_commit`) with the tier's watermark commit. Every apply stamps its rows
-    that way — N's and N-1's, an upload's and a worker's alike — so a file the previous build
-    applied after the mark carries that commit and another blob than the mark's, and the
-    mark goes. A partial apply cannot carry it: an apply whose edge insert raises stamps the
-    commit it was applying, writes no watermark, and the commit the next batch moves the
-    watermark to leaves the file's rows at the failed one. A file an apply skipped, and a
-    file of a Go module its worker could not fetch, carry no row at the watermark's commit
-    at all, so their marks stay; so does the mark of a file whose apply rewrote no row (a
-    function body alone changed), because no row of it carries the new commit, and it ends
-    when N applies the file. The pass reads `code_scip_batches` for nothing: that table
-    expires a record 30 days after it is created, so a row's absence there is evidence of
-    nothing, and what an apply did is in the rows it wrote, which do not expire. A namespace
-    whose compiler tier arrives by upload alone has no mirror to prove the refresh with:
+    file's own record and nothing else: a compiler-tier symbol row of the file stamped
+    (`indexed_commit`) with the tier's watermark commit and, where the store holds a
+    compiler-tier edge row of the file, an edge row of it stamped with that same commit.
+    Every apply stamps its rows that way — N's and N-1's, an upload's and a worker's alike —
+    so a file the previous build applied after the mark carries that commit in both of the
+    apply's inserts, and another blob than the mark's, and the mark goes. One insert is no
+    record of the other: an apply whose edge insert raised leaves the file's symbol row
+    stamped at the commit it was applying, and a part or retry at that same commit — a second
+    batch that moves the watermark onto it — makes that symbol row the watermark's, so the
+    edge row is what shows both inserts landed. A file the tier writes no edge of is not
+    asked for one, and a file whose edges an apply left unchanged carries no edge row at the
+    new commit and keeps its mark. A file an apply skipped, and a file of a Go module its
+    worker could not fetch, carry no row at the watermark's commit at all, so their marks
+    stay; so does the mark of a file whose apply rewrote no row (a function body alone
+    changed), because no row of it carries the new commit, and it ends when N applies the
+    file. The pass reads `code_scip_batches` for nothing: that table expires a record 30 days
+    after it is created, so a row's absence there is evidence of nothing, and what an apply
+    did is in the rows it wrote, which do not expire. A namespace whose compiler tier arrives
+    by upload alone has no mirror to prove the refresh with:
     `code_scip_apply` (`server/code/workers/scip_apply.py`) writes its marks and moves its
     watermark but never runs the pass, so that namespace keeps the mark until N applies the
     file. A watermark written over a window with no change of the file still holds the
     mark's blob, so the failed retry above keeps its mark until N applies the file. The Go
     worker passes a module it could not fetch without a retry, so while `tier_health:go`
-    notes that dependency (state `unavailable`) the pass retires no Go mark, and a Go mark
-    also needs a compiler-tier row of the file written after the mark. The Go tier keeps its
+    notes that dependency (state `unavailable`) the pass retires no Go mark of the entry —
+    every mark, not only the unbuilt module's files, because that record keeps the module
+    lines as printed and masked, clipped to their tail, and names no faithful set of modules
+    to scope the freeze by — so a mark elsewhere in the entry ends when the note clears or
+    when N applies the file. A Go mark also needs a compiler-tier row of the file written
+    after the mark. The Go tier keeps its
     marks while it owes a module retry (`scip_commit_go_retry`). A mirror that lacks the
     watermark's commit, or a read that fails, keeps every mark; one that lacks a mark's
     commit keeps that mark. A rollback and a roll

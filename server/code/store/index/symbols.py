@@ -627,12 +627,20 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_marks_retirable(
         self, org: str, ns: str, tier: str, *, commit: str, rewritten: bool
     ) -> dict[str, str]:
-        """`tier`'s marks in force whose file holds a compiler-tier symbol or edge row
-        stamped with `commit` — an apply's own record that it wrote this file at that commit
-        — each path with the commit its mark holds; with `rewritten`, only those whose file
-        also holds a row written after the mark (`retire_published_marks`). What an apply did
-        not write is not evidence, and `code_scip_batches` expires: nothing here reads the
-        absence of a `failed` row as a sign that a file was published."""
+        """`tier`'s marks in force whose file an apply published at `commit`, each path with
+        the commit its mark holds; with `rewritten`, only those whose file also holds a row
+        written after the mark (`retire_published_marks`).
+
+        The evidence is the file's own record of both of an apply's inserts: a symbol row of
+        it stamped with `commit` and, when the store holds any edge row of the file at all,
+        an edge row of it stamped with that same commit. A file the tier writes no edge of is
+        not made to grow one — whether it has edges is read from the rows it holds. A file it
+        does write edges of keeps its mark while only one of the two inserts carries the
+        commit, which is what a partial apply leaves: its symbol insert lands stamped at the
+        commit, and a same-commit part or retry that moves the watermark to that commit makes
+        the symbol row alone look like a finished apply. What an apply did not write is not
+        evidence, and `code_scip_batches` expires: nothing here reads the absence of a
+        `failed` row as a sign that a file was published."""
         rows = await self._ch.query_all(
             """
             WITH marks AS (
@@ -643,24 +651,36 @@ class SymbolsMixin(CodeRepoBase):
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND startsWith(state_key, {mark:String}) AND state_value != ''
             ),
-            written AS (
-                SELECT path, max(version) AS rewritten,
-                       countIf(indexed_commit = {commit:String}) AS stamped
-                FROM (
-                    SELECT path, indexed_commit, version FROM loom.code_symbols
-                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
-                      AND path IN (SELECT path FROM marks)
-                    UNION ALL
-                    SELECT path, indexed_commit, version FROM loom.code_edges
-                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
-                      AND path IN (SELECT path FROM marks)
-                )
+            symbols_written AS (
+                SELECT path, countIf(indexed_commit = {commit:String}) AS stamped,
+                       max(version) AS rewritten
+                FROM loom.code_symbols
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                  AND path IN (SELECT path FROM marks)
+                GROUP BY path
+            ),
+            -- `held`: the file holds an edge row of this tier at all, at any version of it
+            -- (a tombstone too: the apply that wrote it wrote the file's edges)
+            edges_written AS (
+                SELECT path, count() AS held,
+                       countIf(indexed_commit = {commit:String}) AS stamped,
+                       max(version) AS rewritten
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                  AND path IN (SELECT path FROM marks)
                 GROUP BY path
             )
             SELECT marks.path AS path, marks.mark_commit AS mark_commit
-            FROM marks LEFT JOIN written ON written.path = marks.path
-            WHERE written.stamped > 0
-              AND ({rewritten:UInt8} = 0 OR written.rewritten > marks.marked)
+            FROM marks
+            LEFT JOIN symbols_written AS symbols ON symbols.path = marks.path
+            LEFT JOIN edges_written AS edges ON edges.path = marks.path
+            WHERE ifNull(symbols.stamped, 0) > 0
+              AND (ifNull(edges.held, 0) = 0 OR ifNull(edges.stamped, 0) > 0)
+              AND (
+                  {rewritten:UInt8} = 0
+                  OR greatest(ifNull(symbols.rewritten, 0), ifNull(edges.rewritten, 0))
+                     > marks.marked
+              )
             """,
             {
                 "org": org,

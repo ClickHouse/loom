@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import compiler_tier, scip_delta, scip_full
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import (
     ScipDelta,
     ScipEdge,
@@ -142,13 +143,16 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_by_the_previous_build_keeps_the_mark_until_this_build_applies_the_file(
+async def test_a_refresh_by_the_previous_build_keeps_the_mark_until_this_build_writes(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rollout or rollback order: this build marks a skipped file, then the previous
-    build, which writes no marks, applies the file and moves the watermark. Its rows
-    cannot show that both inserts landed, so the mark still counts. Once this build is
-    back and applies the file, the mark is emptied; a later skip marks it again."""
+    build, which writes no marks, applies the file and moves the watermark. Its rows are
+    a record that both of its inserts landed, and a read still counts the mark because a
+    read is no retirement: only a write of this build empties a mark — its own apply of
+    the file, or the pass of its tier's worker (`retire_published_marks`) — and the
+    previous build writes neither. Once this build is back and applies the file, the mark
+    is emptied; a later skip marks it again."""
     org, ns = unique_org("scip-stale-rollout"), "code-stale-rollout"
     repo = await _repo(ch_client, org, ns, [BAD])
     await _skip(repo, org, ns)
@@ -248,7 +252,7 @@ async def test_a_failed_full_run_then_a_delta_without_the_file_keeps_the_mark(
         files = [f.model_dump() for f in (_retry(), _other())]
         body = json.dumps({"delta_version": 1, "commit": "c" * 40, "files": files})
         await asyncio.to_thread(delta_path.write_text, body)
-        return 0, ""
+        return 0, "", Unmasked(b"")
 
     with monkeypatch.context() as full_run:
         full_run.setattr(scip_full, "move_checkout", no_move)
@@ -288,8 +292,8 @@ async def test_a_window_with_nothing_to_apply_keeps_the_mark(
     async def no_git(*a: Any, **kw: Any) -> None:
         return None
 
-    async def no_delta(*a: Any, **kw: Any) -> tuple[int, str]:
-        return 0, ""  # the harness writes no delta when no C++ file changed
+    async def no_delta(*a: Any, **kw: Any) -> tuple[int, str, Unmasked]:
+        return 0, "", Unmasked(b"")  # the harness writes no delta when no C++ file changed
 
     monkeypatch.setattr(
         delta_worker,
@@ -556,8 +560,8 @@ async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
     and moves the watermark; `PY_BAD` never changes again. An apply whose edge insert
     fails also writes `PY_OTHER`'s symbols, and `PY_OTHER` is the same at both commits.
     The next pass of this build's Python worker, with nothing to index, empties the mark
-    of `PY_BAD`, whose rows the apply stamped with the watermark's commit, and keeps the
-    other, whose blob did not move."""
+    of `PY_BAD`, both of whose inserts the apply stamped with the watermark's commit, and
+    keeps the other, whose blob did not move."""
     org, ns = unique_org("scip-stale-retire"), "code-stale-retire"
     git_dir, (first, second, _) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
