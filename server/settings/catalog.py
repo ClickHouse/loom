@@ -2144,9 +2144,7 @@ class ErasureSettings(BaseModel):
     erasure_reclaim_min_dead_bytes: int = 1073741824
     # Seconds one erasure step waits for its mutation (submitted with
     # mutations_sync=0, polled in system.mutations); past it the saga fails
-    # naming the mutation. A step that rewrites the usage events first waits as long
-    # for each namespace's credit-retraction claim, which another erasure's step holds
-    # while its mutation runs.
+    # naming the mutation.
     erasure_mutation_wait_s: int = 3600
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.

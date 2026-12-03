@@ -16,6 +16,7 @@ import server.memory.store as memory_repo
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.erasure.domain.failure_reason import CLAIM_BUSY_REASON
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -172,10 +173,10 @@ async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator
     """Each namespace's retraction claim, for an erasure step that rewrites its usage
     events, renewed until the step's mutation has settled however long it runs. A
     retraction holds it from its read until its compensation can no longer land, so none
-    lands after the step. Another erasure's step holds it for as long as its mutation
-    runs, so the wait is the mutation's (`erasure_mutation_wait_s`).
-    BackendUnavailableError when a claim stays taken past it: the step fails and the saga
-    runs it again."""
+    lands after the step. BackendUnavailableError with CLAIM_BUSY_REASON when a claim
+    stays taken past 30 s, as another erasure's step keeps it while its mutation runs: the
+    claims taken first are released, the step fails, and recovery runs the saga again
+    without counting the attempt."""
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
             try:
@@ -183,13 +184,11 @@ async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator
                     leases.cluster_lease(
                         _claim_name(org, ns),
                         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-                        wait_s=settings.erasure_mutation_wait_s,
+                        wait_s=30,
                     )
                 )
             except leases.LeaseBusy as e:
-                raise BackendUnavailableError(
-                    f"a credit retraction or another erasure holds {ns}'s claim; retry the erasure"
-                ) from e
+                raise BackendUnavailableError(f"namespace {ns}: {CLAIM_BUSY_REASON}") from e
         yield
 
 

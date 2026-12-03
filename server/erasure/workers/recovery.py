@@ -241,16 +241,18 @@ async def _recover_one(
 
     if request_row is not None and request_row.get("mirror_marked"):
         row["mirror_marked"] = True
+    # The attempts the saga left: one less when it found a claim held (CLAIM_BUSY_REASON).
+    attempts = int(request_row["attempts"]) if request_row is not None else new_attempts
 
     # Permanent-fail once attempts hit max and the Saga still didn't complete.
-    if new_attempts >= cfg.max_attempts and (out is None or out.status != "completed"):
+    if attempts >= cfg.max_attempts and (out is None or out.status != "completed"):
         from server.erasure.app.saga import verify_columns_from_output
 
         await _abandon(
             row=row,
             cfg=cfg,
             result=result,
-            attempts=new_attempts,
+            attempts=attempts,
             last_error=last_error,
             completed=completed_now,
             verify=verify_columns_from_output(out),

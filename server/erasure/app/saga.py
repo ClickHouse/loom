@@ -43,6 +43,7 @@ from server.erasure.app.saga_steps import (
     census_spellings,
     erased_scope,
 )
+from server.erasure.domain.failure_reason import CLAIM_BUSY_REASON
 from server.erasure.domain.receipts import audit_subject, receipt_version
 from server.erasure.domain.scopes import (
     applied_purge,
@@ -446,6 +447,10 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
+            if reason.endswith(CLAIM_BUSY_REASON):
+                # Another holder's work, not this saga's failure: the attempt is given
+                # back, so recovery runs the saga again however long that work runs.
+                row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,
                 status="failed",

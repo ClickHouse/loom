@@ -577,17 +577,17 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
-async def test_an_erasure_step_waits_out_another_holder_as_long_as_its_mutation_then_fails(
+async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees_its_claims(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: str
 ) -> None:
-    """Another erasure's step holds the namespace's claim for as long as its mutation runs,
-    so a step waits for the claim as long as for its own mutation
-    (`erasure_mutation_wait_s`). Still held after that, the step fails with
-    BACKEND_UNAVAILABLE before it writes anything, and the saga runs it again."""
+    """Another erasure's step holds a namespace's claim for as long as its mutation runs.
+    A step waits 30 s for each claim, in namespace order, then fails with
+    CLAIM_BUSY_REASON (an attempt recovery does not count) before it writes anything, and
+    the claims it took first are released."""
     from server.core.errors import BackendUnavailableError
     from server.erasure.app import saga_steps
+    from server.erasure.domain.failure_reason import CLAIM_BUSY_REASON
     from server.erasure.store import mutations
-    from server.settings import settings
 
     monkeypatch.setattr(mutations, "_default_client", lambda: kept)
     monkeypatch.setattr(steps_ledgers, "_default_client", lambda: kept)
@@ -596,32 +596,41 @@ async def test_an_erasure_step_waits_out_another_holder_as_long_as_its_mutation_
         return ["u42"]
 
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
-    monkeypatch.setattr(settings, "erasure_mutation_wait_s", 1)
     await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
-    other = await leases.take("run.retract_credit/o/n", ttl_s=60)  # the other step's claim
-    assert other is not None
-    waits: list[float] = []
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, run_id, actor, agent, ts) VALUES ('{M2}', 'o', 'n2', 'used', 1, "
+        "'r9', 'human:user:U42', 'bot', '2026-01-06 10:00:00')"
+    )
     take = leases.take
+    other = await take("run.retract_credit/o/n2", ttl_s=60)  # the other step's claim
+    assert other is not None
+    waits: list[tuple[str, float]] = []
 
     async def recorded(name: str, **kw: Any) -> leases.Lease | None:
-        waits.append(kw["wait_s"])
-        return await take(name, **kw)
+        waits.append((name, kw["wait_s"]))
+        return await take(name, **{**kw, "wait_s": 0.1})  # the 30 s, cut short
 
     monkeypatch.setattr(leases, "take", recorded)
     with pytest.raises(BackendUnavailableError) as busy:
         if scope == "namespace":
-            await saga_steps._step_delete_usage_events_by_ns("o", "n")
+            await saga_steps._step_delete_usage_events_by_ns("o", ["n2", "n"])
         else:
             await saga_steps._step_scrub_usage_labels_by_user("o", "U42")
-    assert busy.value.message == (
-        "a credit retraction or another erasure holds n's claim; retry the erasure"
-    )
-    assert waits == [1]
-    left = await kept.query_all("SELECT event_count, run_id, actor FROM loom.memory_usage_events")
-    assert [(r["event_count"], r["run_id"], r["actor"]) for r in left] == [
-        (1, "r7", "human:user:U42")
-    ]
+    assert busy.value.message == f"namespace n2: {CLAIM_BUSY_REASON}"
+    assert waits == [("run.retract_credit/o/n", 30), ("run.retract_credit/o/n2", 30)]
+    freed = await take("run.retract_credit/o/n", ttl_s=60)  # n's, taken first, released
+    assert freed is not None
+    await freed.release()
     await other.release()
+    left = await kept.query_all(
+        "SELECT namespace, event_count, run_id, actor FROM loom.memory_usage_events "
+        "ORDER BY namespace"
+    )
+    assert [(r["namespace"], r["event_count"], r["run_id"], r["actor"]) for r in left] == [
+        ("n", 1, "r7", "human:user:U42"),
+        ("n2", 1, "r9", "human:user:U42"),
+    ]
 
 
 @pytest.mark.parametrize("earlier", [True, False], ids=["one-namespace", "none"])

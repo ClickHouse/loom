@@ -238,21 +238,22 @@ flowchart TD
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it. A namespace erasure deletes
   the namespace's events. A user erasure keeps the counts, which the usage totals already
-  summed, and sets the principal and the run id to `<erased>` on the labels the user posted,
-  as a person or as an end user, under any of the user's spellings. Each step first
-  takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
+  summed, and sets the principal and the run id to `<erased>` on the labels the user
+  posted, as a person or as an end user, under any of the user's spellings. Each step
+  first takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
   namespace it rewrites (for a user, each namespace holding one of their labels, read with
   sequential consistency) and renews it until its mutation has settled. A retraction holds
   that claim from its read until its compensating event can no longer land, so none lands
-  after the step. Another erasure's step holds the claim for as long as its mutation
-  runs, so a step waits for each claim as long as for its own mutation,
-  `LOOM_ERASURE_MUTATION_WAIT_S`. A claim still held after that fails the step with
-  `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga. A step whose mutation
-  outlives its claim (its wait runs out, or it loses the lease) leaves the mutation
-  running, and a retraction refuses with `503` until it ends. A user's step rewrites only
-  the namespaces it read, so a label the user posts in another one after that read is
-  left alone. The census counts the user's labels across the org, so the saga runs the
-  step again, and the rerun claims that namespace and rewrites the label.
+  after the step. A claim still held after 30 seconds, as another erasure's step keeps it
+  for as long as its mutation runs, fails the step with `BACKEND_UNAVAILABLE` and releases
+  the claims it took first. `erasure_recovery` runs the saga again once its checkpoint is
+  5 minutes old and does not count that attempt, so another erasure's long mutation never
+  spends the attempts budget. A step whose mutation outlives its claim (its wait runs out,
+  or it loses the lease) leaves the mutation running, and a retraction refuses with `503`
+  until it ends. A user's step rewrites only the namespaces it read, so a label the user
+  posts in another one after that read is left alone. The census counts the user's labels
+  across the org, so the saga runs the step again, and the rerun claims that namespace and
+  rewrites the label.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule
@@ -391,7 +392,8 @@ ClickHouse and the Helm chart's dev ClickHouse keep `system.query_log` and
 
 After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
-then escalate. `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
+then escalate. An attempt that found a namespace's credit-retraction claim held is not
+counted. `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones, for the erasures a previous build
