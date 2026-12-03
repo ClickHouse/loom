@@ -194,10 +194,9 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
 
 
-# (org, ns) -> note. Sixty seconds per namespace; the count behind it is
-# `table_counts`' fingerprint-cached scan, held a minute while the entry is building and
-# ten otherwise (code_context).
-# (org, ns) -> (note, failed read's text or "")
+# (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
+# behind it is `table_counts`' fingerprint-cached scan, held a minute while the entry is
+# building and ten otherwise (code_context).
 _COVERAGE_NOTE_CACHE: TtlCache[tuple[str, str], tuple[str, str]] = TtlCache(60.0, maxsize=256)
 
 

@@ -478,6 +478,7 @@ async def _ledger_leg(
     ok = True
     for res in results:
         if isinstance(res, BaseException):
+            degradations.partial("code_index", "merge_ledger_unread", res)  # beside `failed`
             logger.info("blame_range: ledger read failed: %s", res)
             ok = False
             continue
@@ -584,11 +585,14 @@ async def _symbol_and_comments(
         repo.review_comments_for(org, ns, [path], limit=120, humans_only=True),
         return_exceptions=True,
     )
-    rows: list[dict[str, Any]] = [] if isinstance(got[0], BaseException) else list(got[0])
-    comments: list[dict[str, Any]] = [] if isinstance(got[1], BaseException) else list(got[1])
-    for name, res in (("functions", got[0]), ("review comments", got[1])):
+    halves: list[list[dict[str, Any]]] = []
+    for name, res in (("enclosing_function", got[0]), ("review_comments", got[1])):
         if isinstance(res, BaseException):
+            degradations.partial("code_index", f"{name}_unread", res)
             logger.info("blame_range: %s read failed: %s", name, res)
+            res = []
+        halves.append(list(res))
+    rows, comments = halves
     sym = intro.enclosing_symbol(rows, start, end)
     return (dict(sym) if sym else {}), comments
 

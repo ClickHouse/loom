@@ -324,14 +324,24 @@ error's kind only; the full text is in the server log.
   `code.ask` do not cache it, `code.map` does not keep its map, `memory.ask` stores no
   precedent, and `code.review_brief` serves the brief unstored (`stored: false`). Each
   judges the entries its own reads recorded, so one the request recorded before it does
-  not stop the cache. Some caches keep a fallback with its entries and name them on each
-  answer served from it: `code.index_status` and `code.repos` keep such a status for
-  `LOOM_CODE_STATUS_TTL_S`, the constructor-coverage and `overrides` probes,
-  `code.index_status`' symbol-stats and unit-risk counts, and the `as_of` block's lag
-  read keep a failed read for 30 seconds, the pending-extraction count for
-  `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S`, namespace health for
-  `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`, and each of `ops.incidents`' ClickHouse
-  sources for 5 seconds.
+  not stop the cache.
+- Some caches keep a fallback with its entries and name them on each answer served from
+  it, for:
+  - `LOOM_CODE_STATUS_TTL_S`: a `code.index_status` or `code.repos` status;
+  - 30 seconds: a failed constructor-coverage or `overrides` probe, `code.index_status`'
+    symbol-stats or unit-risk count, and `code.coverage`'s gap counts, which are not
+    published to other processes;
+  - 60 seconds: a failed lag read of the `as_of` block, and a block built from it
+    30 seconds more, so about 90 seconds in all; `code.search`'s coverage note;
+  - 300 seconds: `code.search`'s personalization directories and the `code.path_guards`
+    guard stage;
+  - `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_TTL_SECONDS`, `LOOM_MEMORY_SUMMARY_ENTITY_TTL_S`
+    and `LOOM_MEMORY_CALIBRATION_NAMESPACE_MISS_TTL_S`: `memory.search`'s key-axis
+    probe, summary-entity vocabulary and namespace calibration;
+  - `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S` and
+    `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`: the pending-extraction count and
+    namespace health;
+  - 5 seconds: each of `ops.incidents`' ClickHouse sources.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.

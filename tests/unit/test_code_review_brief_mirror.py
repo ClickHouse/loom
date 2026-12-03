@@ -248,9 +248,21 @@ class _LedgerlessRepo:
         return self.stored
 
     async def pr_merge_facts(
-        self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
+        self,
+        org: str,
+        ns: str,
+        *,
+        pr_number: int = 0,
+        merge_sha: str = "",
+        within_head: bool = True,
     ) -> dict[str, Any] | None:
         return None  # the PR predates the backfill horizon
+
+    # The build's reads answer: a failed one notes and leaves the brief unstored.
+    async def functions_for_paths(
+        self, org: str, ns: str, paths: list[str], *, limit: int = 400
+    ) -> list[dict[str, Any]]:
+        return []
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))

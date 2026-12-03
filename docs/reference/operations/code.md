@@ -1622,7 +1622,7 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 | --- | --- | --- |
 | `name` | `str` | The setting asked about, trimmed. |
 | `verdict` | `str` | known \| not_a_setting \| unknown |
-| `causes` | `list[str]` | control_failed \| no_declaration \| invalid_name \| history_unread |
+| `causes` | `list[str]` | control_failed \| declaration_unread \| no_declaration \| invalid_name \| history_unread \| randomization_unread \| tests_unread |
 | `declaration` | `dict[str, Any]` | {file, line, type, default, description, tier, alias} |
 | `tier` | `str` | The declaration's tier (production \| important \| beta \| experimental \| obsolete); '' without a declaration. |
 | `history` | `list[dict[str, Any]]` | [{version, old, new, reason, line}], newest release first |

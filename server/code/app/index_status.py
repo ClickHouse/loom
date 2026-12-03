@@ -982,14 +982,19 @@ async def _coverage_cached(
     """`repo.coverage` + `repo.coverage_gaps`, remembered per (org, ns) while the counts
     fingerprint of `state` matches and the entry is younger than the counts max age (60 s while
     an index builds, 10 min steady). The gap counts are None when their queries failed — the
-    page renders without the gaps row."""
+    page renders without the gaps row, nothing is published, and the entry is kept only
+    `PROBE_ERROR_TTL_S`, so the next read after it computes again."""
+    from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
     from server.code.store.index import counts_fingerprint
 
     key = (org, ns)
     fp = counts_fingerprint(state)
     hit = _coverage_cache.get(key)
     now = time.monotonic()
-    if hit is not None and hit[0] == fp and now - hit[1] < _counts_max_age_s(state):
+    max_age_s = _counts_max_age_s(state)
+    if hit is not None and hit[3] is None:
+        max_age_s = min(max_age_s, PROBE_ERROR_TTL_S)
+    if hit is not None and hit[0] == fp and now - hit[1] < max_age_s:
         if hit[3] is None:  # each page served from a failed gap read names it
             degradations.partial("code_index", "coverage_gaps_unread", hit[4])
         return hit[2], hit[3]
@@ -1006,7 +1011,7 @@ async def _coverage_cached(
         cov, gap_counts = published
     elif refresh is not None:
         cov, gap_counts = await refresh(org, ns, fingerprint=fp)
-    else:  # a repository without the publisher (test fakes): compute, keep
+    else:  # a repository without the publisher (test fakes): compute
         cov = await repo.coverage(org, ns)
         try:
             gap_counts = await repo.coverage_gaps(org, ns)
@@ -1016,8 +1021,8 @@ async def _coverage_cached(
             logger.warning("code.coverage: gap queries failed for %s/%s: %s", org, ns, e)
             gap_counts, failure = None, caller_text(e)
     if gap_counts is None:
-        # The gap queries failed, here or where the shared row was computed (which
-        # keeps no kind): the page renders without its gaps row.
+        # The gap queries failed here, or in the publisher (which keeps no kind): the page
+        # renders without its gaps row.
         degradations.partial("code_index", "coverage_gaps_unread", failure)
     if len(_coverage_cache) > 256:
         _coverage_cache.clear()

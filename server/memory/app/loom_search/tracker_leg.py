@@ -223,6 +223,7 @@ async def tracker_leg(
 
             out = await execute_duplicate_check(plan.duplicate)
             if out.tracker_unavailable:
+                degradations.partial("loom_search", "tracker_dropped", "tracker_unavailable")
                 return None
             return lean_tracker_section(out, defect_report_shape(query) or {})
     except Exception as e:  # noqa: BLE001 — fail open: the memory legs answer
@@ -258,7 +259,14 @@ async def _similar_section(
     results: list[dict[str, Any]] = []
     served: list[str] = []
     for namespace, output in zip(plan.namespaces, outputs, strict=True):
-        if isinstance(output, BaseException) or output.tracker_unavailable:
+        if isinstance(output, BaseException):
+            degradations.partial("loom_search", "tracker_dropped", output)
+            logger.info(
+                "loom_search tracker search failed on %s: %s", namespace, type(output).__name__
+            )
+            continue
+        if output.tracker_unavailable:
+            degradations.partial("loom_search", "tracker_dropped", "tracker_unavailable")
             continue
         served.append(namespace)
         for row in output.items:

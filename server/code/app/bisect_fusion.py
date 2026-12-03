@@ -138,8 +138,10 @@ async def _read_and_embed(
     )
     if isinstance(vector, customer.HOLDS):
         raise vector  # the org's model calls are held: the request answers that
-    for leg, failed in (("read", rows), ("embed", vector)):
+    for leg, failed in (("tracker", rows), ("embedder", vector)):
         if isinstance(failed, BaseException):
+            # the window's candidates are not fused in (its status says so too)
+            degradations.partial(leg, f"{window.replace(' ', '_')}_dropped", failed)
             logger.info("bisect fusion: %s %s failed: %s", window, leg, failed)
             return None
     return rows, vector

@@ -874,6 +874,7 @@ async def _merged_rows(
     rows = list(own)
     for ns, res in zip(extras, got, strict=True):
         if isinstance(res, BaseException):
+            degradations.partial("memory.for_file", "other_namespaces_dropped", res)
             log.debug("memory.for_file: extra namespace %s skipped: %s", ns, res)
             continue
         rows.extend(res)

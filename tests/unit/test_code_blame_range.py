@@ -17,6 +17,7 @@ import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
 from server.code.app.index.gitrepo import GitError
 from server.code.domain.index import blame_range as br
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
@@ -672,20 +673,40 @@ async def test_unresolved_window_and_ledger_failure_are_named(wired) -> None:
     assert not [c for c in git.calls if c[0] == "blame"]
 
     repo.fail_ledger = True
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=10,
-            end_line=12,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == ["code_index: merge_ledger_unread (RuntimeError)"]
     assert out.verdict == "candidates" and out.causes == ["ledger_failed"]
     assert out.legs["ledger"]["status"] == "failed" and out.epistemic == "exact"
     assert [c["evidence"] for c in out.candidates] == ["blame", "blame"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_function_or_comment_read_leaves_its_half_empty_and_named() -> None:
+    class _Down(_Repo):
+        async def functions_for_paths(self, org, ns, paths, *, limit=400, **_kw):
+            raise TimeoutError
+
+        async def review_comments_for(self, org, ns, paths, *, limit=30, humans_only=True):
+            raise RuntimeError("ch down")
+
+    with degradations.unit():
+        got = await h._symbol_and_comments(_Down(), ORG, NS, PATH, 10, 12)  # type: ignore[arg-type]
+        assert degradations.current() == [
+            "code_index: enclosing_function_unread (TimeoutError)",
+            "code_index: review_comments_unread (RuntimeError)",
+        ]
+    assert got == ({}, [])
 
 
 @pytest.mark.asyncio

@@ -109,6 +109,12 @@ async def _control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]:
         return False, probe
 
 
+# The reads `handle_code_setting_facts` gathers, in order, and what each answers when it
+# fails.
+_READS = ("control", "declaration", "history", "randomization", "tests")
+_UNREAD: tuple[Any, ...] = ((False, ""), None, [], [], ([], 0))
+
+
 async def handle_code_setting_facts(input: Any) -> Any:
     require_code_intel()
     started = time.monotonic()
@@ -127,25 +133,25 @@ async def handle_code_setting_facts(input: Any) -> Any:
             repo.grep_files(org, ns, name, path_prefix="tests/", limit=1),
             return_exceptions=True,
         )
-    control_ok, probe = (
-        cast(tuple[bool, str], gathered[0])
-        if not isinstance(gathered[0], BaseException)
-        else (False, "")
-    )
-    decl = gathered[1] if not isinstance(gathered[1], BaseException) else None
-    hist_rows = gathered[2] if not isinstance(gathered[2], BaseException) else []
-    rand_rows = gathered[3] if not isinstance(gathered[3], BaseException) else []
-    grep_res = gathered[4] if not isinstance(gathered[4], BaseException) else ([], 0)
-    for g in gathered:
+    got: list[Any] = []
+    unread: list[str] = []
+    for read, g, default in zip(_READS, gathered, _UNREAD, strict=True):
         if isinstance(g, BaseException):
-            logger.info("setting_facts read failed (open): %s", g)
-    facts.declaration = cast(sf.Declaration | None, decl)
-    facts.history = sf.parse_history(cast(list[dict[str, Any]], hist_rows), name)
-    facts.randomization = sf.parse_randomization(cast(list[dict[str, Any]], rand_rows), name)
-    facts.tests_total = int(cast(tuple[Any, int], grep_res)[1] or 0)
-    verdict, causes = sf.verdict_of(facts, control_ok=control_ok)
-    if isinstance(gathered[2], BaseException):
-        causes = [*causes, "history_unread"]
+            degradations.partial("code_index", f"setting_{read}_unread", g)
+            logger.info("setting_facts: %s read failed (open): %s", read, g)
+            unread.append(read)
+            g = default
+        got.append(g)
+    control_ok, probe = cast(tuple[bool, str], got[0])
+    facts.declaration = cast(sf.Declaration | None, got[1])
+    facts.history = sf.parse_history(cast(list[dict[str, Any]], got[2]), name)
+    facts.randomization = sf.parse_randomization(cast(list[dict[str, Any]], got[3]), name)
+    facts.tests_total = int(cast(tuple[Any, int], got[4])[1] or 0)
+    verdict, causes = sf.verdict_of(
+        facts, control_ok=control_ok, declaration_ok="declaration" not in unread
+    )
+    # the verdict names an unread control or declaration; the other reads only shrink it
+    causes = [*causes, *(f"{r}_unread" for r in unread if r not in ("control", "declaration"))]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,

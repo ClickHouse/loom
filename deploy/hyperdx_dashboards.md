@@ -435,20 +435,19 @@ and use a time-series tile if you need rate. For a windowed count prefer the
 
 Outcome is a five-value enum set in `memory/app/handlers._count_write`:
 
-| Outcome               | Means                                                                                                                                                                                        |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `created`             | first write to this `memory_key` — genuinely new knowledge                                                                                                                                   |
-| `updated`             | a new version of a key that already existed                                                                                                                                                  |
-| `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                                      |
-| `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                                              |
-| `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                                                   |
-| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT)                                                                                                                                        |
-| `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                                          |
-| `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED)                                                                                                                                        |
-| `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                                           |
-| `error`               | any other `HTTPException` — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal                         |
-| `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path                       |
-| `unknown`             | bulk/extract path only: the existing-key lookup failed (fail-open), so created-vs-updated is not knowable. Non-zero here means the panel below is under-reporting, not that nothing happened |
+| Outcome               | Means                                                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `created`             | first write to this `memory_key` — genuinely new knowledge                                                                                                             |
+| `updated`             | a new version of a key that already existed                                                                                                                            |
+| `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
+| `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
+| `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
+| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT)                                                                                                                  |
+| `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                    |
+| `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED)                                                                                                                  |
+| `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
+| `error`               | any other `HTTPException` — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal   |
+| `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path |
 
 The four refusal outcomes are mapped once at the handler boundary from the
 `code` in the raised `HTTPException` (`_WRITE_OUTCOME_BY_ERROR_CODE`), not

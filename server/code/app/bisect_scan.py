@@ -233,6 +233,7 @@ async def _linked_scan(
     out: list[dict[str, Any]] = []
     for t, got in zip(extra, found, strict=True):
         if isinstance(got, BaseException):
+            degradations.partial("tracker", "linked_tracker_dropped", got)
             logger.info("bisect: linked tracker %s failed: %s", t, got)
             continue
         for r in got[0]:

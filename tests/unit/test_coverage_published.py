@@ -122,41 +122,66 @@ def test_parse_shared_coverage_tolerates_garbage() -> None:
     assert (
         cr.parse_shared_coverage({"value": json.dumps({"cov": []}), "detail": "fp"}, "fp") is None
     )
-    cov, gaps = cr.parse_shared_coverage(
-        {"value": json.dumps({"cov": _COV, "gaps": None}), "detail": "fp"}, "fp"
-    ) or (None, None)
-    assert cov == _COV and gaps is None
+    # a row without its gap counts is no answer: the reader computes them
+    assert (
+        cr.parse_shared_coverage(
+            {"value": json.dumps({"cov": _COV, "gaps": None}), "detail": "fp"}, "fp"
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
-async def test_a_failed_gap_read_is_named_on_every_page_whichever_path_served_it() -> None:
-    """The publisher keeps a failed gap read as `gaps: null` beside the coverage. A page
-    computed here, one read from the shared row and one from the process memo each
-    render without the gaps row, and each names it."""
+async def test_a_failed_gap_read_publishes_nothing_and_is_computed_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed gap read is not published, so no process serves it until the counts
+    move. This process keeps it `PROBE_ERROR_TTL_S`, naming it on each page, then computes
+    again and publishes once the gaps read."""
+    from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
     from server.observability import degradations
+    from tests.unit.clock_fake import ManualClock
 
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(index_status.time, "monotonic", clock.monotonic)
+
+    class _NoGaps(_Repo):
+        down = True
+
+        async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
+            if self.down:
+                raise TimeoutError
+            return dict(_GAPS)
+
+    repo = _NoGaps()
+    state = _state(("h1", "s1", "p1"))
+    noted = []
+    for _ in range(2):  # computed, then from the memo
+        degradations.begin()
+        _, gaps = await index_status._coverage_cached(repo, "o", "n", state)
+        assert gaps is None
+        noted.append(degradations.current())
+    assert noted == [["code_index: coverage_gaps_unread"]] * 2
+    assert repo.computed == 1 and repo.published == []
+    repo.down = False
+    clock.advance(PROBE_ERROR_TTL_S)
+    degradations.begin()
+    _, gaps = await index_status._coverage_cached(repo, "o", "n", state)
+    assert gaps == _GAPS and repo.computed == 2 and degradations.current() == []
+    ((_, value, _),) = repo.published
+    assert json.loads(value)["gaps"] == _GAPS
+
+
+@pytest.mark.asyncio
+async def test_a_must_land_refresh_raises_on_a_failed_gap_read() -> None:
     class _NoGaps(_Repo):
         async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
             raise TimeoutError
 
     repo = _NoGaps()
-    state = _state(("h1", "s1", "p1"))
-    noted = []
-    for _ in range(2):  # computed and published, then from the memo
-        degradations.begin()
-        _, gaps = await index_status._coverage_cached(repo, "o", "n", state)
-        assert gaps is None
-        noted.append(degradations.current())
-    ((_, value, detail),) = repo.published
-    assert json.loads(value)["gaps"] is None
-    index_status.reset_repo_status_cache()
-    degradations.begin()  # another process: the shared row answers
-    _, gaps = await index_status._coverage_cached(
-        repo, "o", "n", dict(state, coverage={"value": value, "detail": detail})
-    )
-    assert gaps is None and repo.computed == 1
-    noted.append(degradations.current())
-    assert noted == [["code_index: coverage_gaps_unread"]] * 3
+    with pytest.raises(TimeoutError):
+        await repo.refresh_coverage("o", "n", fingerprint="fp", must_land=True)
+    assert repo.published == []
 
 
 @pytest.mark.asyncio

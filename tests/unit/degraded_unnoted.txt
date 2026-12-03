@@ -27,6 +27,8 @@ server/code/app/common.py::record_code_outcome::1                               
 server/code/app/common.py::record_code_shunt::1                                        telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/index/review_brief_build.py::build_for_merge::4                        write
+server/code/app/index/review_brief_build.py::build_for_open::3                         write
 server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # _lag_between notes git_mirror: lag_unknown
 server/code/app/index_status.py::_publish_status_snapshot::1                           write
 server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
@@ -86,7 +88,6 @@ server/memory/app/bulk_rows.py::_with_sensitivity_tag::1                        
 server/memory/app/bulk_set.py::_audit_bulk_write::1                                    write
 server/memory/app/bulk_set.py::_batched_peers::1                                       cache_fallback
 server/memory/app/bulk_set.py::_bulk_audit::1                                          write
-server/memory/app/bulk_set.py::_bulk_existing_lookup::1                                write
 server/memory/app/bulk_set.py::_bulk_follow_row_supersessions::1                       write
 server/memory/app/bulk_set.py::_bulk_identity_dupes::1                                 write
 server/memory/app/bulk_set.py::_bulk_intra_batch_pairs::1                              write
@@ -124,6 +125,7 @@ server/memory/app/conflicts.py::_substitution_verdict::1                        
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
 server/memory/app/conflicts.py::auto_reinforce_peer::1                                 write
+server/memory/app/conflicts.py::candidate_rows_many::gather::1                         cache_fallback
 server/memory/app/conflicts.py::prefetch_write_config::1                               cache_fallback
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
@@ -196,7 +198,6 @@ server/memory/app/inspect.py::_record_exposure::1                               
 server/memory/app/intent_marks.py::flush::1                                            write
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
-server/memory/app/loom_search/fanout.py::search_sections::1                            noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
@@ -209,7 +210,6 @@ server/memory/app/ops.py::handle_memory_outcome::1                              
 server/memory/app/ops.py::handle_memory_outcome::2                                     write
 server/memory/app/ops.py::handle_memory_outcome_run::1                                 write
 server/memory/app/path_lessons.py::_confirmed_omissions::1                             full_answer_fallback
-server/memory/app/pending_evidence.py::rank_pending_turns::1                           full_answer_fallback
 server/memory/app/period_digest.py::_source_memories::1                                logged_only_nonanswer
 server/memory/app/period_digest.py::_write_period::1                                   logged_only_nonanswer
 server/memory/app/period_digest.py::_write_period::2                                   logged_only_nonanswer
@@ -310,4 +310,5 @@ server/memory/app/triple_projections.py::_write_stated_relations::2             
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
+server/memory/app/value_updates.py::link_value_updates::gather::1                      cache_fallback
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write

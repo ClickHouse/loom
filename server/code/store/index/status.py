@@ -43,9 +43,9 @@ _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "
 
 def parse_shared_coverage(
     row: StateEntry | None, fingerprint: str
-) -> tuple[dict[str, Any], dict[str, int] | None] | None:
-    """The published coverage when the row's
-    fingerprint is the caller's; None otherwise (missing, stale, unparsable)."""
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """The published coverage and gap counts when the row's fingerprint is the
+    caller's; None otherwise (missing, stale, unparsable, or without its gap counts)."""
     if not row or str(row.get("detail") or "") != fingerprint:
         return None
     try:
@@ -55,8 +55,9 @@ def parse_shared_coverage(
     if not isinstance(parsed, dict) or not isinstance(parsed.get("cov"), dict):
         return None
     gaps = parsed.get("gaps")
-    counts = {str(k): int(v) for k, v in gaps.items()} if isinstance(gaps, dict) else None
-    return parsed["cov"], counts
+    if not isinstance(gaps, dict):
+        return None
+    return parsed["cov"], {str(k): int(v) for k, v in gaps.items()}
 
 
 def _coverage_embedded(raw: str | None) -> int | None:
@@ -99,16 +100,19 @@ class StatusMixin(CodeRepoBase):
         counts; a reader with no matching row calls it too, so the first cold
         open pays once for every process and colour. A cold computation reads
         about 1.2 GB and takes 4 s on a large repository; the row is a point
-        read. `must_land`: a failed write raises, for a caller that writes the
-        counts only once this row has landed."""
+        read. A failed gap read publishes nothing, so every process computes
+        again rather than serving no gaps until the counts move, and the gap
+        counts answer None. `must_land`: a failed gap read or write raises, for
+        a caller that writes the counts only once this row has landed."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         cov = await self.coverage(org, ns)
-        gaps: dict[str, int] | None
         try:
             gaps = await self.coverage_gaps(org, ns)
-        except Exception:  # noqa: BLE001 — the gap queries are additive
-            gaps = None
+        except Exception:  # the gap queries are additive; nothing is published
+            if must_land:
+                raise
+            return cov, None
         try:
             await self.set_state(
                 org,

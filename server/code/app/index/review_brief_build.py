@@ -74,6 +74,7 @@ async def build_brief(
             },
         )
     except Exception as e:  # noqa: BLE001 — every section fails open
+        degradations.partial("code.review_brief", "symbols_failed", e)
         logger.info("review_brief: code.impact failed for PR %s: %s", inp.pr_number, e)
         sections["symbols"] = failed_section("code.impact", e)
 
@@ -156,6 +157,7 @@ async def _function_rows(inp: BriefInputs, repo: Any, paths: list[str]) -> list[
     try:
         return list(await repo.functions_for_paths(inp.org, inp.ns, wanted, limit=400))
     except Exception as e:  # noqa: BLE001 — decoration; the sections degrade
+        degradations.partial("code_index", "function_rows_unread", e)
         logger.info("review_brief: functions_for_paths failed for PR %s: %s", inp.pr_number, e)
         return []
 
@@ -186,6 +188,7 @@ async def _symbols_section(
         try:
             await _decorate_callers(rows, inp, repo, fn_rows or [])
         except Exception as e:  # noqa: BLE001 — counts are decoration
+            degradations.partial("code_index", "caller_counts_unread", e)
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
@@ -224,6 +227,7 @@ async def _decorate_callers(
         try:
             stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
         except Exception as e:  # noqa: BLE001 — fan-in is decoration on decoration
+            degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
     for r in rows:
         sid = ids.get((r["path"], r["qualified_name"]), "")
@@ -276,6 +280,7 @@ async def _tests_section(
     epistemic = "lower_bound"
     for (kind, subject), res in zip(subjects, results[: len(subjects)], strict=True):
         if isinstance(res, BaseException):
+            degradations.partial("code.review_brief", "coverage_claim_failed", res)
             causes.append(f"coverage_claim:{type(res).__name__}")
             continue
         tests = list(res.get("tests") or [])
@@ -292,6 +297,7 @@ async def _tests_section(
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
+            degradations.partial("code.review_brief", "test_home_failed", res)
             causes.append(f"test_home:{type(res).__name__}")
         else:
             rows.append(
@@ -338,6 +344,7 @@ async def _settings_section(
     causes: list[str] = []
     for (name, source), res in zip(settings, results, strict=True):
         if isinstance(res, BaseException):
+            degradations.partial("code.review_brief", "setting_facts_failed", res)
             causes.append(f"setting_facts:{type(res).__name__}")
             continue
         rand = dict(res.get("randomized_in_ci") or {})
@@ -379,6 +386,7 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     causes: list[str] = []
     for name, res in zip(names, results, strict=True):
         if isinstance(res, BaseException):
+            degradations.partial("code.review_brief", "symbol_history_failed", res)
             causes.append(f"symbol_history:{type(res).__name__}")
             continue
         s = dict(res.get("summary") or {})
@@ -446,6 +454,7 @@ async def _blame_section(
     exact = True
     for (p, s, e), res in zip(ranges, results, strict=True):
         if isinstance(res, BaseException):
+            degradations.partial("code.review_brief", "blame_range_failed", res)
             causes.append(f"blame_range:{type(res).__name__}")
             exact = False
             continue
@@ -494,6 +503,7 @@ async def _tracker_section(
     try:
         status, rows = await reader(inp.org, inp.ns, inp.pr_number, touched)
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
+        degradations.partial("code.review_brief", "tracker_failed", e)
         return failed_section("tracker", e)
     if status != SERVED:
         return section(
@@ -532,6 +542,7 @@ async def _risk_section(
     try:
         fit = await risk_fit.stored_fit(repo, inp.org, inp.ns)
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
+        degradations.partial("code.review_brief", "risk_failed", e)
         return failed_section("risk_fit", e)
     if fit is None:
         return no_fit
@@ -658,7 +669,8 @@ async def build_for_merge(
         head = ""
         try:
             head = str(await repo.get_state(org, ns, "git_head") or "")
-        except Exception:  # noqa: BLE001 — an unread head is blank; the brief still serves
+        except Exception as e:  # noqa: BLE001 — served with a blank indexed_commit, not stored
+            degradations.partial("code_index", "head_unread", e)
             head = ""
         inp = BriefInputs(
             org=org,
@@ -706,6 +718,7 @@ async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
     try:
         facts = await repo.pr_merge_facts(org, ns, pr_number=int(pr_number), within_head=False)
     except Exception as e:  # noqa: BLE001 — the prior falls back to the base rate
+        degradations.partial("code_index", "pr_author_unread", e)
         logger.info("review_brief: ledger facts read failed for PR %s: %s", pr_number, e)
         facts = None
     return str((facts or {}).get("author") or "")
@@ -762,7 +775,8 @@ async def build_for_open(
         head = ""
         try:
             head = str(await repo.get_state(org, ns, "git_head") or "")
-        except Exception:  # noqa: BLE001 — an unread head is blank; the brief still serves
+        except Exception as e:  # noqa: BLE001 — served with a blank indexed_commit, not stored
+            degradations.partial("code_index", "head_unread", e)
             head = ""
         inp = BriefInputs(
             org=org,

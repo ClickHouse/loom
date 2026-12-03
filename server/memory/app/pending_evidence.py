@@ -61,7 +61,7 @@ def rank_pending_turns(
     """The pending turns most lexically related to the question. Score is
     the count of shared content words (then the shared fraction of the
     question's words); a turn under `min_overlap` shared words is not
-    evidence. Pure; malformed payloads are skipped."""
+    evidence. A malformed payload is skipped and noted."""
     q_tokens = _tokens(question)
     if not q_tokens:
         return []
@@ -69,7 +69,8 @@ def rank_pending_turns(
     for b in batches:
         try:
             data = json.loads(b.get("payload") or "{}")
-        except Exception:  # noqa: BLE001 — a malformed batch is not evidence
+        except Exception as e:  # noqa: BLE001 — a malformed batch is not evidence
+            degradations.partial("memory.ask", "pending_batch_dropped", e)
             continue
         msgs = data.get("messages") or []
         if not isinstance(msgs, list):

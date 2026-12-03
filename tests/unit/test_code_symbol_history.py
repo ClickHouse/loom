@@ -360,3 +360,32 @@ async def test_two_rows_of_one_definition_are_not_ambiguous(wired) -> None:
         CodeSymbolHistoryInput(org=ORG, namespace=NS, name="loadDataParts")
     )
     assert out.ambiguous is False
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_side_or_issue_read_that_raised_is_named(
+    wired, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A side that raised names no namespace, and is unavailable all the same."""
+    from server.observability import degradations
+
+    class _Broken(_Source):
+        async def prs_facts(self, org, ns, numbers, *, names=None):
+            raise RuntimeError("boom")
+
+    async def _no_items(self, org, ns, numbers):
+        raise TimeoutError
+
+    wired["src"] = _Broken()
+    monkeypatch.setattr(_Repo, "items_by_number", _no_items)
+    with degradations.unit():
+        out = await h.handle_code_symbol_history(
+            CodeSymbolHistoryInput(org=ORG, namespace=NS, name="x")
+        )
+        notes = degradations.current()
+    assert out.tracker_unavailable and out.causes == ["tracker_unavailable"]
+    assert out.tracker_namespace == "" and out.prs[0]["linked_issues"] == [{"number": 100}]
+    assert notes == [
+        "code_index: issue_facts_unread (TimeoutError)",
+        "tracker: symbol_facts_unread (RuntimeError)",
+    ]

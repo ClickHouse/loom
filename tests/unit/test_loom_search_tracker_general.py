@@ -82,6 +82,24 @@ async def test_empty_tracker_results_add_no_section(trackers: AsyncMock) -> None
     assert await _run("retention decision", org="o") is None
 
 
+async def test_a_tracker_whose_search_raised_is_dropped_and_named(trackers: AsyncMock) -> None:
+    from server.observability import degradations
+
+    served = trackers.side_effect
+
+    async def search(input: Any) -> TrackerSimilarOutput:
+        if input.namespace == "tracker-one":
+            raise TimeoutError
+        return await served(input)
+
+    trackers.side_effect = search
+    with degradations.unit():
+        result = await _run("what did we decide about retention?", org="o", top_k=2)
+        assert degradations.current() == ["loom_search: tracker_dropped (TimeoutError)"]
+    assert result is not None and result["namespaces"] == ["tracker-two"]
+    assert [r["namespace"] for r in result["results"]] == ["tracker-two"]
+
+
 async def test_timeout_covers_namespace_discovery(
     trackers: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

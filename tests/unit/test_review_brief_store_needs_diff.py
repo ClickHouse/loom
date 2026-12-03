@@ -209,3 +209,41 @@ def test_the_ingest_stores_each_brief_by_its_own_notes(monkeypatch: pytest.Monke
 
     assert asyncio.run(pass_()) == ["rerank: input_order_kept (x)"]
     assert [rows[0]["pr_number"] for _, rows in repo.inserted] == [9]
+
+
+def test_a_brief_whose_head_read_failed_names_it_and_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Merged and open: stored with a blank `indexed_commit`, it would be served later
+    without the head it was built at."""
+
+    class _NoHead(_Repo):
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            raise TimeoutError
+
+    repo = _NoHead()
+    _noting_build(monkeypatch, noting=set())
+    common: dict[str, Any] = {"git_dir": "/x", "title": "t", "changed_paths": ["a.cpp"]}
+
+    async def both() -> tuple[list[dict[str, Any]], list[str]]:
+        degradations.begin()
+        merged = await rbb.build_for_merge(
+            repo, "acme", "code-widgets", pr_number=7, merge_sha="m" * 40, call=_none, **common
+        )
+        opened = await rbb.build_for_open(
+            repo,
+            "acme",
+            "code-widgets",
+            pr_number=8,
+            head_sha="h" * 40,
+            base_sha="b" * 40,
+            call=_none,
+            diff="diff --git a/x b/x\n",
+            **common,
+        )
+        return [merged, opened], degradations.current()
+
+    (merged, opened), notes = asyncio.run(both())
+    assert repo.inserted == []
+    assert merged["stored"] is False and opened["stored"] is False
+    assert notes == ["code_index: head_unread (TimeoutError)"]  # one note per kind

@@ -166,13 +166,6 @@ class _BulkWriteState:
     existing_rows: dict[str, Any] = field(default_factory=dict)
     # Under Postgres, each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
-    # Whether the batched lookup below actually succeeded. It is fail-open
-    # (log-and-continue), so on a ClickHouse hiccup `existing_ids` is empty and every entry
-    # would look new, emitting N `created` ticks for a re-ingest of an unchanged corpus: the
-    # exact false signal the counter exists to remove, during an incident when the panel is
-    # trusted. MUST be initialised here, before the lookup: initialising it after the lookup
-    # would clobber the success assignment and classify every batch as `unknown`.
-    existing_lookup_ok: bool = False
     # Under the Postgres authority: the scope generations the verdicts are reached at.
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
     # Each memory type's (conflict threshold, reach), read once per call.
@@ -216,10 +209,9 @@ class _BulkWriteState:
     retyped: list[str] = field(default_factory=list)
     skipped_pinned: list[str] = field(default_factory=list)
     skipped_locked: list[str] = field(default_factory=list)
-    # Write outcomes for `loom.memory.writes`: created / updated / unknown.
+    # Write outcomes for `loom.memory.writes`: created / updated.
     n_created: int = 0
     n_updated: int = 0
-    n_unknown: int = 0
     # The write's clock: a row's expiry is settled against it at build and at replay.
     now_utc: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Keys of a step built without a vector whose labels the replay changed: its row lands
@@ -684,10 +676,7 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
         ):
             # It was built and counted as a write of a key the batch had already seen.
             res.version, res.memory_id = 0, ""
-            if state.existing_lookup_ok:
-                state.n_updated -= 1
-            else:
-                state.n_unknown -= 1
+            state.n_updated -= 1
         if step.outcome in (StepOutcome.UNCHANGED, StepOutcome.RELABEL):
             # The same bytes again: a restatement, whether or not it changes a label.
             _note_restatement(state, str(row["memory_id"]))
@@ -909,11 +898,7 @@ async def _bulk_build_rows(
         # corpus re-extracting the same keys: the same false signal the counter exists to
         # remove, with the opposite sign. `existing_ids` is the same lookup the pin and
         # skip-gate checks use.
-        if not state.existing_lookup_ok:
-            # Unknown, not "new". Counting these as `created` would fabricate
-            # learning volume during an incident.
-            state.n_unknown += 1
-        elif entry.memory_key in state.existing_ids or entry.memory_key in state.built:
+        if entry.memory_key in state.existing_ids or entry.memory_key in state.built:
             # A key an earlier entry of this batch built is a new version, not a creation.
             state.n_updated += 1
         else:

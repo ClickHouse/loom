@@ -156,6 +156,26 @@ async def test_lookup_failure_is_fail_open(harness) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_live_row_read_refuses_the_batch_and_writes_nothing(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the live rows a read-only key would be overwritten and a pinned one unpinned,
+    so a failed read refuses the batch with a retryable error before any write."""
+    from server.core.errors import BackendUnavailableError
+
+    async def _down(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("Code: 241. DB::Exception: memory limit")
+
+    ch = _StubCH(keeper=None)
+    events = harness(ch)
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _down)
+    with pytest.raises(BackendUnavailableError, match="nothing was written") as raised:
+        await mem_extract.handle_memory_bulk_set(_input())
+    assert raised.value.status_code == 503 and raised.value.headers() == {"Retry-After": "1"}
+    assert ch.insert_calls == [] and events == []
+
+
+@pytest.mark.asyncio
 async def test_session_scope_restores_the_old_gate(
     harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -597,6 +617,6 @@ async def test_under_postgres_the_lookup_holds_a_deleted_head_apart_from_the_liv
     inp.entries.append(_BulkSetEntry(memory_key="gone", memory_type="semantic", value="back"))
     state = bulk_rows._BulkWriteState()
     await bulk_set._bulk_existing_lookup(object(), inp, state)
-    assert asked["include_tombstoned"] is True and state.existing_lookup_ok
+    assert asked["include_tombstoned"] is True
     assert set(state.existing_rows) == {"live"} == set(state.existing_ids)
     assert set(state.deleted_heads) == {"gone"}

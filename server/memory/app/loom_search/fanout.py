@@ -439,13 +439,13 @@ async def search_sections(
                 i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m)
             )
             payload["memory"] = drop_flagged_hits(memory)
-        if not isinstance(know_result, Exception):
+        if isinstance(know_result, Exception):
+            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
+        else:
             try:
                 payload["knowledge"] = await _published_knowledge(know_result, plan, agent)
             except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
-                know_result = error
-        if isinstance(know_result, Exception):
-            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
+                payload["knowledge"] = {"error": _leg_error("knowledge", error), "results": []}
         payload["profile"] = (
             {"error": _leg_error("profile", profile_rows), "results": []}
             if isinstance(profile_rows, Exception)

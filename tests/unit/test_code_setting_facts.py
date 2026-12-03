@@ -13,6 +13,7 @@ import server.code.app.settings as h
 from server.code.api.models_conventions import CodeSettingFactsInput
 from server.code.app.ttl_cache import clear_all
 from server.code.domain.index import setting_facts as sf
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -244,11 +245,32 @@ async def test_unknown_name_is_not_a_setting_only_with_the_control_green(wired) 
 @pytest.mark.asyncio
 async def test_one_failing_read_is_named_not_fatal(wired) -> None:
     wired(_Repo(history_fails=True))
-    out = await h.handle_code_setting_facts(
-        CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
-    )
+    with degradations.unit():
+        out = await h.handle_code_setting_facts(
+            CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
+        )
+        assert degradations.current() == ["code_index: setting_history_unread (RuntimeError)"]
     assert out.verdict == "known" and out.causes == ["history_unread"] and out.history == []
     assert out.randomized_in_ci["randomized"]
+
+
+class _DeclarationFails(_Repo):
+    async def grep_chunks(self, org, ns, pattern, **kw):
+        if "zz_definitely_missing" in pattern:
+            raise RuntimeError("boom")
+        return await super().grep_chunks(org, ns, pattern, **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_declaration_read_is_not_a_negative(wired) -> None:
+    """The control is green, but an unread declaration proves nothing: unknown, named."""
+    wired(_DeclarationFails())
+    with degradations.unit():
+        out = await h.handle_code_setting_facts(
+            CodeSettingFactsInput(org=ORG, namespace=NS, name="zz_definitely_missing")
+        )
+        assert degradations.current() == ["code_index: setting_declaration_unread (RuntimeError)"]
+    assert out.verdict == "unknown" and out.causes == ["declaration_unread"] and out.control["ok"]
 
 
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:

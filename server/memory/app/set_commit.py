@@ -96,8 +96,6 @@ def count_write(namespace: str, outcome: str) -> None:
       refused   rejected / blacklisted / too_large / precondition_failed
       failed    error            (infrastructure; see handle_memory_set)
       bulk-only unchanged        (byte-identical restatement)
-                unknown          (the existing-key lookup failed, so
-                                  created-vs-updated is not knowable)
 
     Keep this list in step with `_WRITE_OUTCOME_BY_ERROR_CODE`, the instrument
     description in `observability/metrics`, and the table in

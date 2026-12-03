@@ -32,7 +32,8 @@ class CodeSettingFactsOutput(BaseModel):
     name: str
     # known | not_a_setting | unknown
     verdict: str = "unknown"
-    # control_failed | no_declaration | invalid_name | history_unread
+    # control_failed | declaration_unread | no_declaration | invalid_name | history_unread |
+    # randomization_unread | tests_unread
     causes: list[str] = Field(default_factory=list)
     # {file, line, type, default, description, tier, alias}
     declaration: dict[str, Any] = Field(default_factory=dict)
