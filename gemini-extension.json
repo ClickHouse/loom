@@ -1,6 +1,6 @@
 {
   "name": "clickhouse-loom",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Shared long-term memory, document search and a code index for Gemini CLI from a self-hosted ClickHouse Loom server, over MCP.",
   "mcpServers": {
     "loom": {
