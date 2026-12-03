@@ -146,8 +146,8 @@ index_workspace() {
       echo ">> project $proj is not in the tree — skipped" >&2
       continue
     }
-    # A directory that holds no tracked file is a project the commit removed,
-    # kept on disk by untracked files such as a stub a killed pass left behind.
+    # A directory with no tracked file has nothing the commit holds to index;
+    # untracked files, such as a stub a killed pass left behind, can keep it on disk.
     if [[ -z "$(git ls-files -- "$proj" | head -n 1)" ]]; then
       echo ">> project $proj has no tracked file — skipped" >&2
       continue
