@@ -235,6 +235,38 @@ async def test_crystallize_marks_pending_observations_ready(install_ch, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_crystallize_reads_a_large_flush_in_field_sized_slices(install_ch, monkeypatch):
+    """At the 2000-row cap with a long session id, neither the keys nor the read's
+    (memory_id, version) pairs go over one ClickHouse field."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+    from server.memory import store as memory_repo
+
+    ch = install_ch(StubCH())
+    sid = "s" * 120
+    keys = [f"obs:{sid}:{i:08x}" for i in range(2000)]
+    ch.query_all_returns.append([{"memory_key": k} for k in keys])
+    batches: list[list[str]] = []
+
+    async def _fake_get_many_by_keys(identity, memory_keys, **kw):
+        batches.append(list(memory_keys))
+        return []
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
+
+    await handle_observe_crystallize(
+        ObserveCrystallizeInput(
+            org="o", namespace="n", agent="a", session_id=sid, max_observations=2000
+        )
+    )
+    assert [k for b in batches for k in b] == keys
+    widest_pairs = [("6e4944f5-4215-48e7-bd69-36d08ac79a8d", 2**64 - 1)]
+    for batch in batches:
+        assert len(format_bind_value(batch, top_level=False).encode()) <= FIELD_BYTES
+        pairs = format_bind_value(widest_pairs * len(batch), top_level=False)
+        assert len(pairs.encode()) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
 async def test_crystallize_no_pending_is_noop(install_ch):
     ch = install_ch(StubCH())
     ch.query_all_returns.append([])

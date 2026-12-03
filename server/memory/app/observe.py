@@ -18,11 +18,13 @@ for the same tool call collapses onto the same RMT key.
 
 from __future__ import annotations
 
+import itertools
 import re
 from datetime import datetime
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -45,6 +47,9 @@ from server.memory.domain.observation_tags import (
 )
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.rows import version_over
+
+# A (memory_id, version) pair renders in at most 64 bytes with its ", ".
+_PAIRS_PER_FIELD = FIELD_BYTES // 64
 
 # Episodic rows are replay fodder for the extractor, not durable facts;
 # truncate hard so a long tool_output can't bloat the extraction prompt.
@@ -426,25 +431,30 @@ async def handle_observe_crystallize(
         session_id=input.session_id,
     )
 
-    # One read and one write for the batch: a long session holds hundreds
-    # of pending rows, and a round trip per row takes minutes. A strong read
-    # returns whole rows, which the version builder needs to carry every
-    # column forward.
-    heads = await memory_repo.get_many_by_keys(identity, keys, scope=WHOLE_NAMESPACE, strong=True)
-    version_rows = []
-    for existing in heads:
-        new_tags = list(existing.tags or [])
-        if CRYSTALLIZE_READY_TAG not in new_tags:
-            new_tags.append(CRYSTALLIZE_READY_TAG)
-        version_rows.append(
-            memory_repo.build_memory_version_row(
-                existing,
-                version=version_over(existing),
-                tags=new_tags,
+    # One read and one write per slice of keys, where a round trip per row adds
+    # up to minutes on a long session. A strong read returns whole rows, which
+    # the version builder needs to carry every column forward. A slice fits one
+    # ClickHouse field twice over: as its keys, and as the read's
+    # (memory_id, version) pairs.
+    enqueued = 0
+    for part in chunks(keys):
+        for batch in itertools.batched(part, _PAIRS_PER_FIELD):
+            heads = await memory_repo.get_many_by_keys(
+                identity, list(batch), scope=WHOLE_NAMESPACE, strong=True
             )
-        )
-    if version_rows:
-        await memory_repo.insert_versions_over_heads(version_rows, heads, ch=ch)
-    enqueued = len(version_rows)
+            version_rows = []
+            for existing in heads:
+                new_tags = list(existing.tags or [])
+                if CRYSTALLIZE_READY_TAG not in new_tags:
+                    new_tags.append(CRYSTALLIZE_READY_TAG)
+                version_rows.append(
+                    memory_repo.build_memory_version_row(
+                        existing,
+                        version=version_over(existing),
+                        tags=new_tags,
+                    )
+                )
+            await memory_repo.insert_versions_over_heads(version_rows, heads, ch=ch)
+            enqueued += len(version_rows)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)
