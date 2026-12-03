@@ -146,10 +146,11 @@ index_workspace() {
       echo ">> project $proj is not in the tree — skipped" >&2
       continue
     }
-    # A directory with no tracked file has nothing the commit holds to index;
-    # untracked files, such as a stub a killed pass left behind, can keep it on disk.
+    # A directory with no file tracked here or in a submodule has nothing the commit
+    # holds to index; untracked files, such as a stub a killed pass left behind, can
+    # keep it on disk.
     # The assignment stops the pass under set -e when git cannot read the checkout.
-    tracked=$(git ls-files -- "$proj")
+    tracked=$(git ls-files --recurse-submodules -- "$proj")
     if [[ -z "$tracked" ]]; then
       echo ">> project $proj has no tracked file — skipped" >&2
       continue
