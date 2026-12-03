@@ -39,7 +39,7 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 ## Build the block
 
-These SDK methods and the `loom pointers` command need Loom 1.4.0 or later: install the
+These SDK methods and the `loom pointers` command need Loom 1.4.1 or later: install the
 [Python SDK](../reference/python-sdk.md#install) (`python -m loom pointers`) or the
 [TypeScript SDK](../reference/typescript-sdk.md#install).
 
@@ -162,7 +162,10 @@ lists the answer's places to edit:
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
   its first line and its length.
-- Entries keep the index's order, and a span is listed once.
+- The highest-ranked place in the file of the answer's first result is listed first,
+  also when that result is no place itself or is sent as a definition ranked below
+  another file's. The other entries keep the index's order, as all do when that file has
+  no place. A span is listed once.
 - Paths are relative to the repository root, after the checkout prefix when one is
   given, and the lines are those of the indexed commit.
 
