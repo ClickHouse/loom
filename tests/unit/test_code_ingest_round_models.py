@@ -348,6 +348,8 @@ _PATH_PARAM_REVIEWED = {
     "pr_history_in_window": "PR tables, never written by the ingest",
     "prs_overlapping_paths": "PR tables, never written by the ingest",
     "prs_touching_in_window": "PR tables, never written by the ingest",
+    "record_scip_applied": "writes code_index_state rows keyed by path; reads no table",
+    "clear_scip_marks": "writes code_index_state rows keyed by path; reads no table",
 }
 
 
