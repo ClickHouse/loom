@@ -55,7 +55,7 @@ from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import IDENTITY_KEYS
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
-from server.transport.lean_results import mcp_op_result, search_reply_is_places
+from server.transport.lean_results import search_reply_is_places
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
@@ -343,7 +343,9 @@ async def _call_tool(
         genai.set_identity(operation=op.name, capture_level="off")
 
     # The replay cache is read only for an admitted caller.
-    replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
+    replay, idem_scope, idem_body_hash = await _idempotency_gate(
+        call, name, client_idem_key, toolset=toolset
+    )
     if replay is not None:
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
@@ -706,7 +708,7 @@ def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
 
 
 async def _idempotency_gate(
-    call: _AdmittedCall, name: str, client_key: str
+    call: _AdmittedCall, name: str, client_key: str, *, toolset: str | None = None
 ) -> tuple[dict[str, Any] | None, Scope | None, str | None]:
     """The replay decision (`gates.idempotency_check`) for the call's key,
     rendered: a response ends the call (IDEMPOTENT_CONFLICT or
@@ -753,7 +755,9 @@ async def _idempotency_gate(
             replay.body_hash,
         )
     if replay.hit is not None:
-        cached = mcp_op_result(op.name, replay.hit.body, arguments, None)
+        from server.transport.mcp_outcome import _result_body
+
+        cached = _result_body(call, replay.hit.body, toolset=toolset)
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_mcp_event(

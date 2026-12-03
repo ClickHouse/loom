@@ -53,6 +53,7 @@ def _http_rows(op: Any, payload: Any, identity: dict[str, str]) -> None:
             input_obj=payload,
             elapsed_ms=0,
             response_body={},
+            cache_body={},
             idem=(None, None),
             replay_headers={},
         )

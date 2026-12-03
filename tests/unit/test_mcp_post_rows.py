@@ -33,6 +33,7 @@ def _call(**kw: Any) -> None:
         input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}),
         elapsed_ms=500,
         response_body={"ok": True},
+        cache_body={"ok": True},
         idem=(idempotency.Scope(key="k", org="o", subject="x"), "h"),
         replay_headers={"X-Loom-Transport": "mcp"},
     )
@@ -131,6 +132,7 @@ def test_an_op_s_audit_subject_replaces_the_input_in_its_audit_row(
             input_obj=body,
             elapsed_ms=1,
             response_body={"ok": True},
+            cache_body={"ok": True},
             idem=(None, None),
             replay_headers={},
         )
@@ -163,6 +165,7 @@ def test_an_audit_subject_that_raises_never_fails_the_call(
             input_obj=SimpleNamespace(model_dump=lambda mode: {}),
             elapsed_ms=1,
             response_body={},
+            cache_body={},
             idem=(None, None),
             replay_headers={},
         )

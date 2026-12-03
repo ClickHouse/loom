@@ -67,6 +67,7 @@ def _audited_subject(monkeypatch: pytest.MonkeyPatch, op_name: str, body: Any) -
             input_obj=body,
             elapsed_ms=1,
             response_body={},
+            cache_body={},
             idem=(None, None),
             replay_headers={},
         )

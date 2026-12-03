@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import difflib
 from functools import lru_cache
-from typing import Any
+from typing import Any, get_args
 from urllib.parse import quote
 
 from pydantic import AliasChoices, AliasPath, BaseModel
+
+from server.operations.payloads import response_field, response_type
 
 # Keys the transports read off the raw arguments themselves (consumer,
 # traffic class, explain for the MCP lean shape, and the idempotency key MCP
@@ -228,19 +230,45 @@ def _note(op_name: str, keys: list[str]) -> None:
     )
 
 
-def response_body(op: Any, args: Any, result: Any) -> Any:
-    """The dumped result a transport returns, with `ignored_args` /
-    `did_you_mean` when the call carried keys the op does not read."""
+def _integer_types(model: Any, data: Any) -> Any:
+    """Restore declared integers from stored JSON without validating opaque content."""
+    annotation = response_type(model, data)
+    nullable_int = get_args(model) in ((int, type(None)), (type(None), int))
+    if isinstance(data, str) and (annotation is int or nullable_int):
+        try:
+            return int(data)
+        except ValueError:
+            return data
+    if isinstance(data, dict):
+        out = {}
+        for key, value in data.items():
+            child, opaque = response_field(model, data, key)
+            out[key] = value if opaque else _integer_types(child, value)
+        return out
+    if isinstance(data, list):
+        child, opaque = response_field(model, data, 0)
+        return [value if opaque else _integer_types(child, value) for value in data]
+    return data
+
+
+def full_response_body(op: Any, args: Any, result: Any) -> Any:
+    """The full JSON result and argument feedback, before transport encoding."""
     from server.core.request_work import flag_response
-    from server.transport.epoch_nulls import scrub
 
     body = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
-    body = scrub(op.output_model, body)  # a zero date is "never"
+    body = _integer_types(op.output_model, body)
     block = ignored_block(op, args)
     if block:
         _note(op.name, block["ignored_args"])
     body = attach(body, block)
     return flag_response(body) if isinstance(body, dict) else body
+
+
+def response_body(op: Any, args: Any, result: Any) -> Any:
+    """Encode a fresh or cached full result for HTTP."""
+    from server.transport.epoch_nulls import scrub
+
+    return scrub(op.output_model, full_response_body(op, args, result))
 
 
 def header_value(op: Any, args: Any, result: Any) -> str:

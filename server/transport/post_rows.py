@@ -74,14 +74,15 @@ async def post_handler_rows(
     input_obj: Any,
     elapsed_ms: int,
     response_body: Any,
+    cache_body: Any,
     idem: tuple[Scope | None, str | None],
     replay_headers: dict[str, str],
 ) -> None:
     """The rows one successful call leaves, for either transport. `org` /
     `namespace` are the tenant the gate authorized (the request's, else the
     plane default a code.* / tracker.* op was admitted under); the audit and
-    budget rows name it. `response_body` and `replay_headers` are what a
-    replay of this call's idempotency key answers with."""
+    budget rows name it. Audit hooks read `response_body`; `cache_body`
+    keeps the full result before transport encoding for the receiving transport."""
     from server.observability.budgets import effective_budget_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
 
@@ -136,7 +137,7 @@ async def post_handler_rows(
                     body_hash=idem_body_hash,
                     operation=op.name,
                     status_code=200,
-                    response_body=response_body,
+                    response_body=cache_body,
                     response_headers=replay_headers,
                 ),
             )

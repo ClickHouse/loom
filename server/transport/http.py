@@ -75,8 +75,8 @@ from server.transport._common import (
     validation_errors,
     validation_note,
 )
+from server.transport.arg_check import full_response_body, named_argument_error
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import named_argument_error
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.post_rows import post_handler_rows
 
@@ -720,7 +720,8 @@ async def _finish_success(
         },
     )
 
-    response_body = arg_response_body(op, raw_body, result)  # + ignored_args
+    cache_body = full_response_body(op, raw_body, result)
+    response_body = arg_response_body(op, raw_body, cache_body)  # + ignored_args
 
     # The budget-violation, audit and replay rows, in one concurrent round.
     await post_handler_rows(
@@ -734,6 +735,7 @@ async def _finish_success(
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,
+        cache_body=cache_body,
         idem=idem,
         replay_headers={"X-Schema-Version": SCHEMA_VERSION},
     )
@@ -818,7 +820,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         _stamp_admitted_tenant(op, call)
         replay = await _idempotency_gate(op, request, response, call, target, payload)
         if replay.hit is not None:
-            return replay.hit.body
+            return arg_response_body(op, raw_body, replay.hit.body)
 
         await _grant_capture_level(call)
 

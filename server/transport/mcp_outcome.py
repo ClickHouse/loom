@@ -15,6 +15,7 @@ from server.core.naming import present
 from server.observability import genai
 from server.operations.payloads import response_field
 from server.transport._common import ledger_identity
+from server.transport.arg_check import full_response_body
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
@@ -123,15 +124,12 @@ async def _success_response(
     *,
     toolset: str | None = None,
 ) -> dict[str, Any]:
-    """Phase 9 of `_call_tool` (success path): the wire-safe full result,
+    """Phase 9 of `_call_tool` (success path): the full result,
     the post-handler rows (budget, audit, idempotency — they keep the full
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
-    result_dict = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
-    result_dict = _coerce_bigints(result_dict, op.output_model)
-    if isinstance(result_dict, dict):
-        result_dict = request_work.flag_response(result_dict)
+    result_dict = full_response_body(op, arguments, result)
 
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
@@ -150,7 +148,8 @@ async def _success_response(
         actor=(auth.subject if auth is not None else ANONYMOUS_ACTOR),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
-        response_body=result_dict,
+        response_body=_coerce_bigints(result_dict, op.output_model),
+        cache_body=result_dict,
         idem=idem,
         replay_headers={"X-Loom-Transport": "mcp"},
     )
@@ -163,14 +162,7 @@ async def _success_response(
     # for clients that prefer typed access. Both carry the
     # lean shape (hits and content, not ranking) unless the call said
     # explain=true; the ledger and idempotency store above keep the full one.
-    lean_dict = mcp_op_result(op.name, result_dict, arguments, mentor_hint, toolset=toolset)
-    from server.transport.namespace_resolve import RESOLVED
-
-    resolved = RESOLVED.get()
-    if resolved and isinstance(lean_dict, dict):
-        lean_dict = {**lean_dict, "namespace_resolved": resolved}
-    if isinstance(lean_dict, dict):  # a non-home default says so
-        lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+    lean_dict = _result_body(call, result_dict, mentor_hint, toolset=toolset)
     return request_work.flag_response(
         _ok(
             req_id,
@@ -183,6 +175,26 @@ async def _success_response(
             ),
         )
     )
+
+
+def _result_body(
+    call: _AdmittedCall,
+    result: Any,
+    hint: tuple[str, str] | None = None,
+    *,
+    toolset: str | None = None,
+) -> Any:
+    """Encode a fresh or cached full result for this MCP caller."""
+    wire = _coerce_bigints(result, call.op.output_model)
+    lean_dict = mcp_op_result(call.op.name, wire, call.arguments, hint, toolset=toolset)
+    from server.transport.namespace_resolve import RESOLVED
+
+    resolved = RESOLVED.get()
+    if resolved and isinstance(lean_dict, dict):
+        lean_dict = {**lean_dict, "namespace_resolved": resolved}
+    if isinstance(lean_dict, dict):  # a non-home default says so
+        lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+    return lean_dict
 
 
 def _handler_failed(

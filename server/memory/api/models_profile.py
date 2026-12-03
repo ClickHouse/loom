@@ -16,6 +16,7 @@ from pydantic import BaseModel, field_validator
 
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
+from server.operations.payloads import Payload
 
 # Matches the SDK constant.
 DEFAULT_CHAR_LIMIT = 8192
@@ -154,7 +155,7 @@ class ProfileSchemaOutput(BaseModel):
     # False when the namespace has no profile schema.
     found: bool
     # The schema as the admin set it, in their key order; {} when not found.
-    json_schema: dict[str, Any] = {}
+    json_schema: Payload[dict[str, Any]] = {}
     # SHA-256 of the schema's properties (not its titles or order), which each profile names.
     schema_sha256: str = ""
     # The actor (`human:<subject>` or `process:<subject>`) that last set or cleared it;
@@ -177,7 +178,7 @@ class ProfileStructuredOutput(BaseModel):
     status: Literal["ready", "stale", "pending", "no_schema"]
     # Every property of the schema, null where the memories do not settle it ({} under
     # `no_schema`).
-    profile: dict[str, Any] = {}
+    profile: Payload[dict[str, Any]] = {}
     # When the build read the profile's sources (a lock or unlock of the key keeps it);
     # None when no row holds it (pending, or ready for a user with no facts).
     built_at: datetime | None = None

@@ -175,12 +175,15 @@ def test_native_tool_uses_authenticated_mcp_and_revocation(monkeypatch):
 
         assert current_ledger_run() == "answer-owned"
         assert current_auth().subject == principal.subject
+        assert inp.memory_key == "one"
+        assert inp.agent == "writer"
         seen.append((inp.org, inp.namespace))
         return _Out()
 
     op = replace(
         mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
         name="memory.get",
+        input_model=mcp_call.TOOLS_BY_NAME["loom_memory_get"].input_model,
         handler=handler,
         idempotent=True,
         required_role=Role.VIEWER,
@@ -209,11 +212,15 @@ def test_native_tool_uses_authenticated_mcp_and_revocation(monkeypatch):
     async def scenario():
         nonlocal revoked
         native = tools.Tools("acme", "n", "alice", "answer-owned")
-        result = await native.call("loom_memory_get", {"memory_key": "one"}, origin="host_context")
+        result = await native.call(
+            "loom_memory_get", {"memory_key": "one", "agent": "writer"}, origin="host_context"
+        )
         assert result.result == {"ok": True} and seen == [("acme", "n")]
         revoked = True
         with pytest.raises(AssistantUpstreamError):
-            await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+            await native.call(
+                "loom_memory_get", {"memory_key": "two", "agent": "writer"}, origin="model_tool"
+            )
         assert len(seen) == 1
 
     asyncio.run(scenario())
@@ -423,6 +430,7 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
         operation = replace(
             mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
             name=name,
+            input_model=mcp_call.TOOLS_BY_NAME["loom_" + name.replace(".", "_")].input_model,
             handler=handler,
             idempotent=True,
             required_role=Role.VIEWER,
@@ -516,6 +524,7 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
         assert current_auth().subject == principal.subject
         assert current_ledger_run() == state.run_id
         assert (inp.org, inp.namespace) == ("acme", "n")
+        assert inp.auto_touch is False
         entered.append(inp.query)
         children.append(cost_accumulator.current())
         async with _http._build(
@@ -531,6 +540,7 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
     operation = replace(
         mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
         name="memory.search",
+        input_model=mcp_call.TOOLS_BY_NAME["loom_memory_search"].input_model,
         handler=handler,
         idempotent=True,
         required_role=Role.VIEWER,

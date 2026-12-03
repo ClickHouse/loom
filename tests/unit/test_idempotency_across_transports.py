@@ -9,6 +9,9 @@ conflict instead of its stored answer. Both hash the op's validated input
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import replace
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -23,6 +26,7 @@ import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
 from server.operations.base import Operation, Role
+from server.operations.payloads import Payload
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
@@ -124,10 +128,116 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "owners": owners,
         "running": running,
         "checked": checked,
+        "rows": rows,
     }
 
 
 BODY = {"org": "o", "namespace": "n", "agent": "a", "text": "hi"}
+
+
+class _BigOut(BaseModel):
+    calls: int
+    version: int
+    value: Payload[Any]
+    recipe: str = "server diagnostics"
+    updated_at: datetime | None = datetime(1970, 1, 1)
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_stored_mcp_integer_is_encoded_for_the_receiving_transport(env, monkeypatch, transport):
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=_BigOut)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    env["http"] = TestClient(app)
+    payload = {"integer": str(2**60), "nested": {"integer": 2**60}}
+    key = idempotency.scoped_key("stored", org="o", subject="alice", operation=op.name)
+    env["rows"][key] = (
+        idempotency.request_hash(_In(**BODY)),
+        {"calls": 1, "version": str(2**60), "value": payload, "mirrored": True},
+    )
+    if transport == "http":
+        response = _http(env, BODY, "stored")
+        assert response.headers["X-Idempotent-Replay"] == "true"
+        body = response.json()
+    else:
+        response = _mcp(env, BODY, "stored")
+        assert response["_meta"]["idempotentReplay"]
+        body = response["structuredContent"]
+        assert json.loads(response["content"][0]["text"]) == body
+    assert body["version"] == (2**60 if transport == "http" else str(2**60))
+    assert body["value"] == payload
+    assert body["mirrored"] is True
+    assert env["ran"] == []
+
+
+@pytest.mark.parametrize("first_transport", ["http", "mcp"])
+@pytest.mark.parametrize("retry_transport", ["http", "mcp"])
+@pytest.mark.parametrize("explain", [False, True])
+def test_replay_uses_the_receiving_transports_encoding(
+    env, monkeypatch, first_transport, retry_transport, explain
+):
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    payload = {
+        "recipe": "retained",
+        "created_at": "1970-01-01",
+        "empty": {},
+        "null": None,
+        "integer": 2**60,
+    }
+
+    async def handler(inp):
+        env["ran"].append(inp.text)
+        return _BigOut(calls=len(env["ran"]), version=2**60, value=payload)
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=_BigOut, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    env["http"] = TestClient(app)
+    body = {**BODY, "explain": explain}
+
+    def call(transport, key):
+        if transport == "http":
+            response = _http(env, body, key)
+            assert response.status_code == 200
+            return response.json(), response.headers.get("X-Idempotent-Replay") == "true"
+        response = _mcp(env, body, key)
+        assert response["isError"] is False
+        assert json.loads(response["content"][0]["text"]) == response["structuredContent"]
+        return response["structuredContent"], response.get("_meta", {}).get("idempotentReplay")
+
+    first, _ = call(first_transport, "cross")
+    cached_key = idempotency.scoped_key("cross", org="o", subject="alice", operation=op.name)
+    cached = env["rows"][cached_key][1]
+    assert cached["version"] == 2**60
+    assert cached["updated_at"] == "1970-01-01T00:00:00"
+    assert cached["recipe"] == "server diagnostics"
+    assert cached["value"] == payload
+    replay, hit = call(retry_transport, "cross")
+    assert hit
+    assert first["calls"] == replay["calls"] == 1
+    assert len(env["ran"]) == 1
+    fresh, _ = call(retry_transport, "fresh")
+    assert fresh["calls"] == 2
+    expected_version = str(2**60) if retry_transport == "mcp" else 2**60
+    assert replay["version"] == fresh["version"] == expected_version
+    assert replay["value"] == fresh["value"] == payload
+    for answer in (replay, fresh):
+        assert answer["updated_at"] is None
+        if retry_transport == "mcp" and not explain:
+            assert "recipe" not in answer
+        else:
+            assert answer["recipe"] == "server diagnostics"
 
 
 def _http(env: dict[str, Any], body: dict[str, Any], key: str) -> Any:
