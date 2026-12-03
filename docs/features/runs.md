@@ -122,9 +122,10 @@ last write, so the decay a boost fades by does not restart.
   answers as not found. A namespace admin cancels every principal's labels, and also
   reaches labels whose run has no ledger row in the namespace, since `X-Loom-Run-Id` and
   `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
-  ledger row nor a label of the run, the call answers as not found; so does `<erased>`,
-  the run a user erasure writes on the labels it scrubs. When the server cannot read the
-  caller's grants to tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`,
+  ledger row nor a label of the run, the call answers as not found. A user erasure writes
+  `<erased>` as the run of the labels it scrubs, so a run named `<erased>` answers as not
+  found to the run form; the window form reaches its labels. When the server cannot read
+  the caller's grants to tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`,
   writes nothing, and is safe to resend.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
@@ -139,19 +140,19 @@ last write, so the decay a boost fades by does not restart.
 - The caller's own labels are those posted under any spelling of its principal: the
   token's subject and each spelling the directory ties to it (the login handle and the
   verified email), in any case, since a label stamps its principal case-folded. Names
-  equal under Unicode case folding (`straße@x.de` and `strasse@x.de`) are one principal,
-  and their labels are retracted and erased together. The principal keeps the token's
-  kind: a person's own token reaches the labels it posted (`human:<spelling>`), and a
-  service-account token under the person's spelling, such as a trusted caller acting for
-  them (`X-Loom-On-Behalf-Of`) or a `loom mint-token --subject <spelling>` token, reaches
-  every `process:<spelling>` label of that person, whichever such token posted it. A
-  person's own token does not reach the labels a trusted caller whose token is a service
-  account posted for them, and cancels none of them. The trusted caller acting for them,
-  or a namespace admin through `run_id`, cancels those; the window form keeps to the
-  caller's own labels, an admin's too. A user erasure reaches every kind, an end user's
-  (`human:user:<id>`) among them. When the server cannot read those spellings, the call
-  answers `503 BACKEND_UNAVAILABLE` with "the caller's spellings could not be read;
-  retry", writes nothing, and is safe to resend.
+  equal under Unicode case folding (`straße@example.test` and `strasse@example.test`)
+  are one principal, and their labels are retracted and erased together. The principal
+  keeps the token's kind: a person's own token reaches the labels it posted
+  (`human:<spelling>`), and a service-account token under the person's spelling, such as
+  a trusted caller acting for them (`X-Loom-On-Behalf-Of`) or a
+  `loom mint-token --subject <spelling>` token, reaches every `process:<spelling>` label
+  of that person, whichever such token posted it. A person's own token does not reach
+  the labels a trusted caller whose token is a service account posted for them. The
+  trusted caller acting for them, or a namespace admin through `run_id`, cancels those;
+  the window form keeps to the caller's own labels, an admin's too. A user erasure
+  reaches every kind, an end user's (`human:user:<id>`) among them. When the server
+  cannot read those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the
+  caller's spellings could not be read; retry", writes nothing, and is safe to resend.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.
@@ -165,7 +166,11 @@ last write, so the decay a boost fades by does not restart.
   `Retry-After: 5` and "a mutation of the usage events is still running; retry", and
   writes nothing too: while one rewrites a label's run and principal, a read could see the
   label without its cancellation. A call that cannot read ClickHouse's mutation queue
-  answers the same way with "could not read the mutation queue; retry".
+  answers the same way with "could not read the mutation queue; retry". A mutation that
+  keeps failing stays in the queue, so every call that is not a dry run answers `503`
+  until an operator ends it, as
+  [retention and erasure](memory/retention-and-erasure.md#a-mutation-that-keeps-failing)
+  describes.
 - `dry_run=true` reports the counts and writes nothing, without waiting for another
   retraction in the namespace. One call cancels at most 5,000 labels; `more=true` says
   some are left, and the next call continues. A dry run counts at most the first 5,000

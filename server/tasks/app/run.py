@@ -1044,9 +1044,9 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     """The run's labels: the caller's own, or every principal's for a namespace admin.
     An admin also reaches labels whose run has no ledger row in the namespace (a
     `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
-    label, the run answers as missing. So does the run a user erasure writes on the labels
-    it scrubs (`ERASED`), which is no run: an admin's call would cancel every scrubbed
-    label of the namespace."""
+    label, the run answers as missing. So does a run named `ERASED`, which a user erasure
+    writes on the labels it scrubs, even one a client named so: an admin's call would
+    cancel every scrubbed label of the namespace."""
     from server.auth.authz import row_reach
     from server.erasure.domain.scopes import ERASED
     from server.operations.base import Role
@@ -1104,9 +1104,11 @@ async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRe
         raise ValidationError(floor)
     if until - since > RETRACT_WINDOW_MAX + RETRACT_WINDOW_SKEW:
         raise ValidationError(f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it")
+    # A credit time is a whole second, and each bound is bound as one: `since` starts at
+    # its second, and an `until` inside a second ends after it (rounded down,
+    # `credited_at < until` would miss a label credited earlier in that second).
+    since = since.replace(microsecond=0)
     if until.microsecond:
-        # A credit time is a whole second and the bound is bound as one: rounded down,
-        # `credited_at < until` would miss a label credited earlier in until's second.
         until = until.replace(microsecond=0) + timedelta(seconds=1)
     return await run_feedback.retract_credit(
         input.org,

@@ -144,14 +144,19 @@ async def test_an_admin_reaches_labels_whose_run_has_no_ledger_row(env) -> None:
     assert (call["run_id"], call["actors"], call["ts_from"]) == ("r1", None, datetime(1970, 1, 1))
 
 
-async def test_an_admins_call_for_the_erasure_placeholder_run_finds_it_missing(env) -> None:
-    """A user erasure writes `ERASED` as the run of every label it scrubs. That is no run,
-    so an admin's call for it answers as for a missing run and cancels nothing; otherwise
-    it would take the credit of every label any erasure scrubbed in the namespace."""
+@pytest.mark.parametrize("admin", [True, False])
+async def test_a_call_for_the_erasure_placeholder_run_finds_it_missing(env, admin) -> None:
+    """A user erasure writes `ERASED` as the run of every label it scrubs, so the run form
+    answers that run as missing and cancels nothing: an admin's call would take the credit
+    of every label any erasure scrubbed in the namespace. A writer's call for a run a
+    client named so answers the same."""
     from server.erasure.domain.scopes import ERASED
 
     h, state, calls = env
-    state["admin"], state["run"] = True, None
+    state["admin"], state["run"] = (
+        admin,
+        None if admin else {"run_id": ERASED, "started_at": STARTED},
+    )
     with pytest.raises(NotFoundError):
         await h.handle_run_retract_credit(
             RunRetractCreditInput(org="o", namespace="n", run_id=ERASED)
@@ -376,6 +381,17 @@ async def test_a_window_ending_now_takes_the_labels_of_the_current_second(
         RunRetractCreditInput(org="o", namespace="n", since=NOW - timedelta(days=1))
     )
     assert calls[0]["until"] == NOW + timedelta(seconds=1)
+
+
+async def test_a_since_inside_a_second_is_bound_from_the_start_of_that_second(env) -> None:
+    """A credit time is a whole second: a `since` inside one is bound as that second, and
+    the month pruning starts from it, so no bound is left for the driver to round."""
+    h, _, calls = env
+    start = NOW - timedelta(days=1)
+    await h.handle_run_retract_credit(
+        RunRetractCreditInput(org="o", namespace="n", since=start + timedelta(microseconds=500_000))
+    )
+    assert (calls[0]["since"], calls[0]["ts_from"]) == (start, start - h.RETRACT_CLOCK_SLACK)
 
 
 async def test_the_longest_window_from_a_clock_behind_the_servers_passes(env) -> None:

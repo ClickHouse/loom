@@ -261,10 +261,12 @@ flowchart TD
   The sweep of sagas past their attempts still can, when the copy checkpointed an
   earlier step at the budget before it stepped aside. A step whose mutation outlives its
   claim (its wait runs out, or it loses the lease) leaves the mutation running, and a
-  retraction refuses with `503` until it ends. A user's step rewrites only the namespaces
-  it read, so a label the user posts in another one after that read is left alone. The
-  census counts the user's labels across the org, so the saga runs the step again, and the
-  rerun claims that namespace and rewrites the label.
+  retraction refuses with `503` until it ends; one that keeps failing ends only when an
+  operator ends it ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A
+  user's step rewrites only the namespaces it read, so a label the user posts in another
+  one after that read is left alone. The census counts the user's labels across the org,
+  so the saga runs the step again, and the rerun claims that namespace and rewrites the
+  label.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule
@@ -412,6 +414,30 @@ sagas verified since then instead of the failed ones, for the erasures a previou
 ran during an upgrade; with `--resume` it deletes only their orphan row links
 ([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
+
+### A mutation that keeps failing
+
+ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
+fails with `MutationFailed` in the saga's `failure_reason`, and the server log names the
+mutation and its reason. Each rerun of the saga finds that mutation still queued, waits
+on it and fails again. While one on `loom.memory_usage_events` is queued, every
+[credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run answers
+`503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and its
+cause (`loom` is your `LOOM_CH_DATABASE`):
+
+```sql
+SELECT table, mutation_id, latest_fail_reason FROM system.mutations
+WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
+```
+
+Once the cause is fixed, end the mutation:
+
+```sql
+KILL MUTATION WHERE database = 'loom' AND table = '<table>' AND mutation_id = '<id>'
+```
+
+The next run of the saga submits it again: `erasure_recovery` runs it while the saga has
+attempts left, and `loom erasure-re-verify --resume` resumes a saga marked `failed`.
 
 ### Operations
 

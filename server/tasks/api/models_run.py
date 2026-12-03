@@ -244,9 +244,9 @@ class RunRetractCreditInput(BaseModel):
     # caller's own labels on it, or every principal's for an admin of the namespace, who
     # also reaches a run with labels but no ledger row there.
     run_id: str = Field(default="", max_length=128)
-    # Start of the window (UTC), at most 30 days before `until`; set it or `run_id`, not
-    # both: the caller's own labels credited at or after it, in any run or none. A `since`
-    # inside a second starts at that second (a credit time is whole seconds).
+    # Start of the window (UTC), from the start of its second, at most 30 days before
+    # `until`; set it or `run_id`, not both: the caller's own labels credited at or after
+    # it, in any run or none.
     since: datetime | None = None
     # End of the window, exclusive (UTC); unset or later than now means now, and an
     # `until` inside a second covers that whole second.

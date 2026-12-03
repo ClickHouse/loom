@@ -55,8 +55,8 @@ def fold_principal(actor: str) -> str:
     `str.lower` (a capital sigma lowers to `ς` at a word's end), so folding a prefixed
     principal and prefixing a folded spelling give the same string. It is the standard
     caseless match, so it also folds `ß` to `ss`, `ſ` to `s` and `ﬁ` to `fi`: names equal
-    under Unicode case folding (`straße@x.de`, `strasse@x.de`) are one principal for
-    usage labels, and their labels are retracted and erased together."""
+    under Unicode case folding (`straße@example.test`, `strasse@example.test`) are one
+    principal for usage labels, and their labels are retracted and erased together."""
     return actor.casefold()
 
 
