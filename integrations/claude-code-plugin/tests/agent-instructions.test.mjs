@@ -945,7 +945,9 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   // file system ignores it (macOS, Windows; a lowercase drive letter there).
   const link = path.join(scratch(), "home");
   fs.symlinkSync(home, link, "junction");
-  const spellings = [...new Set([home, link, home.toUpperCase(), home.toLowerCase()])].filter((at) => fs.existsSync(at));
+  const spellings = [...new Set([home, link, home.toUpperCase(), home.toLowerCase()])].filter((at) =>
+    fs.existsSync(at),
+  );
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine, above] = [
     path.join(root, "AGENTS.md"),
