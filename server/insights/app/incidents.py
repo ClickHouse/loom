@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.errors import caller_text
+from server.core.errors import LoomServerError, caller_text, error_kind
 from server.insights.api.models_ops import (
     OpsIncident,
     OpsIncidentsInput,
@@ -164,8 +164,10 @@ async def _reads_org_calls(org: str) -> RequestsRead:
     hidden from it; with auth off, the install's caller. The counts include calls to
     collections it cannot read, which they do not name. Fails closed: a member, a
     narrowed or pinned token, a delegated one (never an org admin), or no token where one
-    is required, is `not_permitted`; an unknown restricted set, or a restricted
-    namespace whose grant could not be read, is `unread`."""
+    is required, is `not_permitted`; an unknown restricted set, a restricted
+    namespace whose grant could not be read, or an org whose tenancy a platform
+    administrator's repository read could not check (`tenancy.ensure_held`: a cell that
+    cannot tell, or another cell's org), is `unread`."""
     from server.auth.context import current_auth, reads_every_namespace, restricted_hidden
     from server.identity.app.request_scope import request_narrowed
 
@@ -174,7 +176,11 @@ async def _reads_org_calls(org: str) -> RequestsRead:
         return "not_permitted" if settings.auth_actually_required() else "read"
     if not reads_every_namespace(auth, org) or request_narrowed():
         return "not_permitted"
-    hidden, unverified = await restricted_hidden(org)
+    try:
+        hidden, unverified = await restricted_hidden(org)
+    except LoomServerError as e:
+        degradations.partial("ops.incidents", "requests_unread", error_kind(e))
+        return "unread"
     if hidden == ["*"]:  # the restricted set is unread
         degradations.partial("ops.incidents", "requests_unread", "ClassificationUnavailable")
         return "unread"

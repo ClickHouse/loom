@@ -1,10 +1,12 @@
-"""Every broad `except` in the code and memory apps either names its fallback in
-`degraded` or is listed, with why it need not, in `degraded_unnoted.txt`; and every
+"""Every broad `except`, and every `except TimeoutError` that does not raise, in the
+code, memory, knowledge and tracker apps and the LLM clients either names its fallback
+in `degraded` or is listed, with why it need not, in `degraded_unnoted.txt`; and every
 fallback that feeds provider health names a provider whose success clears it.
 
 The scan reads each handler and gather branch on its own, so it does not see a result
 tested in another function, `asyncio.wait`, an `isinstance` filter that keeps the
-successes, an exception test inside a `BoolOp`, or which call of a noting helper runs."""
+successes, an exception test inside a `BoolOp`, a handler of a narrower exception than a
+timeout, or which call of a noting helper runs."""
 
 from __future__ import annotations
 
@@ -14,14 +16,36 @@ from pathlib import Path
 
 from server.core.paths import REPO_ROOT
 
-_DIRS = ("server/code/app", "server/memory/app")
+_DIRS = (
+    "server/code/app",
+    "server/memory/app",
+    "server/knowledge/app",
+    "server/tracker/app",
+    "server/llm",
+)
 _INDEX = "server/code/app/index/"
 _INDEX_PKG = "server.code.app.index"
-# The ingest pass that `code.refresh` and the ingest worker run: it writes the index,
+# The ingest pass that `code.refresh` and the ingest worker run, with the per-file
+# ingest it alone calls (`bootstrap.index_slice` is the pass's): it writes the index,
 # and its notes reach no answer, like the workers and stores outside these dirs.
-_INGEST_PASS = {"ingest_pass", "pass_stream", "entry_lock", "erasing"}
-# Read on a request through a scanned module: the review brief's build reads the fit.
-_ALSO_SCANNED = {"risk_fit"}
+_INGEST_PASS = {
+    "ingest_pass",
+    "pass_stream",
+    "entry_lock",
+    "erasing",
+    "ingest",
+    "ingest_chunks",
+    "ingest_edges",
+    "ingest_reconcile",
+    "ingest_resolve",
+    "round_reads",
+    "pass_fetch",
+    "compiler_tier",
+    "dependents",
+    "describe",
+    "embed_reuse",
+    "embed_text",
+}
 _ALLOWLIST = Path(__file__).with_name("degraded_unnoted.txt")
 _CATEGORIES = {
     # a cache, memo or precomputed read that falls back to the live read
@@ -38,6 +62,10 @@ _CATEGORIES = {
     "logged_only_nonanswer",
     # the caller names the fallback from what the handler returns (the comment says where)
     "noted_by_caller",
+    # a timeout of the request's own deadline or budget: the budget working, not a fallback
+    "deadline",
+    # a security or privacy check that cannot be read refuses, as it does when it refuses
+    "fail_closed",
 }
 _NOTES = {"partial", "note", "restore"}
 _EXCEPTION_TYPES = {"Exception", "BaseException"}
@@ -48,6 +76,16 @@ def _broad(h: ast.ExceptHandler) -> bool:
         return True
     names = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
     return any(isinstance(n, ast.Name) and n.id in _EXCEPTION_TYPES for n in names)
+
+
+def _timeout(h: ast.ExceptHandler) -> bool:
+    """`except TimeoutError` or `except asyncio.TimeoutError`, alone or in a tuple."""
+    names = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
+    return any(
+        (isinstance(n, ast.Name) and n.id == "TimeoutError")
+        or (isinstance(n, ast.Attribute) and n.attr == "TimeoutError")
+        for n in names
+    )
 
 
 def _is_degradations(node: ast.expr) -> bool:
@@ -178,18 +216,30 @@ def _index_modules_imported(tree: ast.Module) -> set[str]:
 
 
 def _scanned_index_modules() -> set[str]:
-    """The `server/code/app/index/` modules a request runs: those the code and memory
-    apps import from outside the package, except the ingest pass."""
-    imported = set(_ALSO_SCANNED)
-    for rel, tree in _trees().items():
+    """The `server/code/app/index/` modules a request runs: those the scanned apps import
+    from outside the package, and those these import in turn, except the ingest pass."""
+    trees = _trees()
+    todo: set[str] = set()
+    for rel, tree in trees.items():
         if not rel.startswith(_INDEX):
-            imported |= _index_modules_imported(tree)
-    return {f"{_INDEX}{m}.py" for m in imported - _INGEST_PASS}
+            todo |= _index_modules_imported(tree)
+    seen: set[str] = set()
+    while todo:
+        m = todo.pop()
+        if m in seen or m in _INGEST_PASS:
+            continue
+        seen.add(m)
+        tree = trees.get(f"{_INDEX}{m}.py")
+        if tree is not None:
+            todo |= _index_modules_imported(tree)
+    return {f"{_INDEX}{m}.py" for m in seen}
 
 
 def _unnoted() -> list[str]:
     """`path::enclosing.qualname::ordinal` of each broad handler that notes nothing, the
-    ordinal counting the broad handlers of that function in source order; and
+    ordinal counting the broad handlers of that function in source order;
+    `path::enclosing.qualname::timeout::ordinal` of each timeout handler that notes
+    nothing, counted the same way among that function's timeout handlers; and
     `path::enclosing.qualname::gather::ordinal` of each exception branch over a
     `return_exceptions=True` result that notes nothing, counted the same way."""
     out: list[str] = []
@@ -217,6 +267,11 @@ def _unnoted() -> list[str]:
                     continue
                 if isinstance(child, ast.ExceptHandler) and _broad(child):
                     q = qual or "<module>"
+                    counts[q] = counts.get(q, 0) + 1
+                    if not _notes(child, helpers):
+                        out.append(f"{rel}::{q}::{counts[q]}")
+                elif isinstance(child, ast.ExceptHandler) and child.type and _timeout(child):
+                    q = f"{qual or '<module>'}::timeout"
                     counts[q] = counts.get(q, 0) + 1
                     if not _notes(child, helpers):
                         out.append(f"{rel}::{q}::{counts[q]}")

@@ -106,6 +106,7 @@ async def qa_route_answer(
                 shape, question, code_org, code_ns, tracker_ns, subject
             )
     except Exception as e:  # noqa: BLE001 — the route never blocks an ask
+        degradations.partial("memory.ask", "record_route_dropped", e)
         logger.debug("memory.ask qa route skipped (%s): %s", shape, e)
         return None
     if not lines:

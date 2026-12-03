@@ -149,7 +149,8 @@ async def _dupcheck_fix(task: Any, started: float | None = None) -> dict[str, An
     """The matched issue's fix, or {} when there is none. The check started at the top of
     the call; this waits for what is left of
     its budget (`code_bisect_dupcheck_timeout_s` from `started`). Past it the
-    bisect answers with the fusion alone and says so (`status: timeout`); any
+    bisect answers with the fusion alone and says so (`status: timeout`, and in
+    `degraded`; `status: deadline` when the caller's deadline ran out first); any
     error answers as it would without the check."""
     if task is None:
         return {}
@@ -157,9 +158,10 @@ async def _dupcheck_fix(task: Any, started: float | None = None) -> dict[str, An
     left = budget - (time.monotonic() - started) if started is not None else budget
     try:
         return dict(await asyncio.wait_for(task, timeout=max(0.05, _budget(left))))
-    except TimeoutError:
+    except TimeoutError as e:
         if _expired("dupcheck"):
             return {"status": "deadline", "budget_s": budget}
+        degradations.partial("tracker", "dupcheck_fix_timed_out", e)
         return {"status": "timeout", "budget_s": budget}
     except Exception as e:  # noqa: BLE001 — fail open
         degradations.partial("tracker", "dupcheck_fix_skipped", e)
@@ -360,8 +362,13 @@ async def _fix_blame_stage(
                 asyncio.gather(*(one(r) for r in ranges)),
                 timeout=_budget(settings.code_bisect_fix_blame_budget_s),
             )
-    except TimeoutError:
-        summary["skipped"] = "deadline" if _expired("fix_blame") else "timeout"
+    except TimeoutError as e:
+        if _expired("fix_blame"):
+            summary["skipped"] = "deadline"
+            return pool, summary
+        # cut by `code_bisect_fix_blame_budget_s`, a fixed bound: the mirror answered slowly
+        degradations.partial("git_mirror", "fix_blame_timed_out", e)
+        summary["skipped"] = "timeout"
         return pool, summary
     except Exception as e:  # noqa: BLE001 — a lever beside the scan, never the answer
         degradations.partial("git_mirror", "fix_blame_skipped", e)

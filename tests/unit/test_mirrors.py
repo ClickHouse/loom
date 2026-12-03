@@ -87,6 +87,40 @@ async def test_a_read_whose_clone_failed_names_it_and_one_still_cloning_does_not
 
 
 @pytest.mark.asyncio
+async def test_a_present_mirror_whose_fetch_failed_serves_and_names_it(
+    monkeypatch, tmp_path
+) -> None:
+    """A present mirror that lacks the head serves as it is: while the fetch for it
+    runs that is ordinary lag; once that fetch failed, each read names it."""
+    from server.observability import degradations
+
+    fail = asyncio.Event()
+
+    async def _failed(cfg: Any) -> str:
+        await fail.wait()
+        return "git fetch failed (exit 128)"
+
+    async def lacks(git_dir: str, *args: str) -> str:
+        raise gitrepo.GitError("missing", returncode=1)
+
+    monkeypatch.setattr(bootstrap, "fetch_mirror", _failed)
+    monkeypatch.setattr(bootstrap, "_FOREIGN", {})
+    monkeypatch.setattr(bootstrap, "_HAVE", set())
+    monkeypatch.setattr(gitrepo, "run", lacks)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    os.makedirs(cfg.git_dir)
+    head = "a" * 40
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, head=head) == (cfg.git_dir, "")
+        assert degradations.current() == []
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("fetch", cfg.git_dir)][0]
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, head=head) == (cfg.git_dir, "")
+        assert degradations.current() == ["git_mirror: fetch_failed (git fetch failed (exit 128))"]
+
+
+@pytest.mark.asyncio
 async def test_without_the_sandbox_a_read_clones_a_self_registered_mirror_only_with_the_git_waiver(
     monkeypatch, tmp_path
 ) -> None:

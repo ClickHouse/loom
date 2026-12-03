@@ -167,7 +167,7 @@ async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, 
     """Phase 2: content hash -> (keeper key, keeper memory_id) of the keys under
     this identity (any session, any key) whose current version is live and holds
     an entry's exact bytes; a definition is never a keeper. Empty when the scope is not
-    `identity` or the read failed."""
+    `identity` or the read failed, which is noted (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -255,6 +255,8 @@ async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, 
                 )
         except Exception as e:  # noqa: BLE001 — a dedup read never blocks an ingest
             log.warning("bulk_set identity-dedup lookup failed (non-fatal): %s", error_summary(e))
+            # the entries write unchecked, as `conflict_unchecked` does for the conflict check
+            degradations.partial("memory", "identity_dedup_unchecked", e)
     return identity_dupes
 
 

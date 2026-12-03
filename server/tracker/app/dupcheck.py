@@ -28,6 +28,7 @@ from typing import Any
 from server.code.domain.index.repos import registry_unread
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.api.models import (
     TrackerDuplicateCheckInput,
@@ -150,6 +151,7 @@ def _start_pr_check(org: str, code_ns: str, title: str, body: str) -> Any:
                 CodePrCheckInput(org=org, namespace=code_ns, title=title[:500], body=body[:20000])
             )
         except Exception as e:  # noqa: BLE001 — fail open: the issue answer stands alone
+            degradations.partial("code_index", "related_prs_skipped", e)
             logger.info("tracker.duplicate_check: related PR search skipped: %s", e)
             return None
 
@@ -187,6 +189,7 @@ async def _with_links(
                 timeout=settings.tracker_dupcheck_links_budget_s,
             )
         except Exception as e:  # noqa: BLE001 — rows keep whatever landed in time
+            degradations.partial("tracker", "fix_links_cut", e)
             logger.info("tracker.duplicate_check: fix links cut short: %s", e)
     related: list[dict[str, Any]] = []
     lead = dl.lead_issue(d)
@@ -196,7 +199,8 @@ async def _with_links(
             pc_out = await asyncio.wait_for(
                 asyncio.shield(pr_task), timeout=settings.tracker_dupcheck_pr_wait_s
             )
-        except Exception:  # noqa: BLE001 — a slow or failed search adds nothing
+        except Exception as e:  # noqa: BLE001 — a slow or failed search adds nothing
+            degradations.partial("code_index", "related_prs_cut", e)
             pc_out = None
         exclude = {int(lk.get("number") or 0) for r in rows for lk in (r.get("links") or [])}
         related = dl.related_prs(pc_out, exclude) if pc_out is not None else []
@@ -219,6 +223,7 @@ async def _links_and_releases(
     try:
         await dl.release_of_merges(org, code_ns, rows)
     except Exception as e:  # noqa: BLE001 — the tracker's estimate stands
+        degradations.partial("git_mirror", "fix_releases_unread", e)
         logger.info("tracker.duplicate_check: release lookup skipped: %s", e)
 
 
@@ -302,6 +307,7 @@ async def _attach_links(
     for res in results:
         if isinstance(res, BaseException):
             logger.info("tracker.duplicate_check: fix links skipped: %s", res)
+            degradations.partial("tracker", "fix_links_unread", res)
 
 
 async def _checked(
@@ -341,6 +347,7 @@ async def _checked(
                 logger.info(
                     "tracker.duplicate_check on %s failed inside a fan-out: %s", inp.namespace, o
                 )
+                degradations.partial("tracker", "fanout_namespace_unread", o)
                 kept.append(None)
             else:
                 kept.append(o)
@@ -470,6 +477,7 @@ async def _check_one(input: Any, wall: datetime | None, pool_ready: Any = None) 
             try:
                 pool = await _rerank_pool(src, input, run, wall)
             except Exception as e:  # noqa: BLE001 — the rerank is optional
+                degradations.partial("tracker", "rerank_pool_dropped", e)
                 logger.info("duplicate_check: rerank pool failed (%s)", e)
                 pool = []
             title, body = _draft_text(input, run)
@@ -525,6 +533,7 @@ async def _rerank_pool(
             )
         )
     except Exception as e:  # noqa: BLE001 — no text, no rerank
+        degradations.partial("tracker", "rerank_text_unread", e)
         logger.info("duplicate_check: rerank text unavailable (%s)", e)
         return []
     by = {int(r["number"]): r for r in rows if int(r.get("number") or 0) > 0}
@@ -578,7 +587,8 @@ async def _rerank_call(input: Any, cands: list[dict[str, Any]]) -> Any:
             dr.rerank(get_llm_client_for_model(model), title, body, cands, body_chars=chars),
             timeout=timeout,
         )
-    except TimeoutError:
+    except TimeoutError as e:
+        degradations.partial("llm", "dupcheck_rerank_skipped", e)
         return dr.Rerank(pool=len(cands), error="timeout")
 
 

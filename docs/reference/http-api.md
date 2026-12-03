@@ -343,6 +343,9 @@ error's kind only; the full text is in the server log.
     `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`: the pending-extraction count and
     namespace health;
   - `LOOM_CODE_FORK_UPSTREAM_MISS_TTL_S`: a fork lookup of `code.repos` that failed;
+  - `LOOM_CODE_PR_OVERLAY_FILE_TTL_S`: the PR overlay's per-file parse and edge results,
+    including a parse or call extraction that failed, which each overlay built from them
+    names;
   - 5 seconds: each of `ops.incidents`' ClickHouse sources.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context

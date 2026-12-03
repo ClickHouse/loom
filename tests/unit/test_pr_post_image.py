@@ -485,6 +485,69 @@ def test_a_kept_files_reparse_that_raised_is_counted_and_noted(
     assert notes == ["code_index: overlay_files_unread (1 changed file(s))"]
 
 
+def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An overlay whose build noted a fallback (a failed name read) is served and not
+    kept, so the next load parses the PR again; a whole one is kept. A head the store
+    cannot place is noted and answers as a head the mirror lacks."""
+    from server.code.app.index import history_bound
+    from server.observability import degradations
+
+    head = "a" * 40
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return head, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH]
+
+    async def show(*a: Any, **kw: Any) -> bytes:
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+
+    class _Flaky(_Repo):
+        reads = 0
+
+        async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:
+            type(self).reads += 1
+            if type(self).reads == 1:
+                raise ConnectionError("names unread")
+            return await super().name_candidates(org, ns, names)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        with degradations.unit():
+            ov = await po.load_pr_overlay(
+                _Flaky(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+            )
+            return ov, degradations.current()
+
+    first, notes = asyncio.run(load())
+    assert first.ok and notes == ["code_index: overlay_names_unread (ConnectionError)"]
+    second, notes = asyncio.run(load())
+    assert second is not first and notes == [] and _Flaky.reads == 2
+    third, notes = asyncio.run(load())
+    assert third is second and notes == [] and _Flaky.reads == 2
+
+    async def unplaced(*a: Any) -> Any:
+        raise RuntimeError("ledger unread")
+
+    monkeypatch.setattr(history_bound, "pull_tips", unplaced)
+    ov, notes = asyncio.run(load())
+    assert ov.reason == po.HEAD_NOT_IN_MIRROR
+    assert notes == ["code_index: pr_head_unread (RuntimeError)"]
+
+
 def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

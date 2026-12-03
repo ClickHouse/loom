@@ -11,6 +11,7 @@ import logging
 import time
 from typing import Any
 
+from server.observability import degradations
 from server.tracker.domain.contract import (
     ALIASES,
     OPTIONAL,
@@ -69,6 +70,7 @@ async def describe(
                 _q(f"DESCRIBE TABLE {database}.{table}"), timeout=budget_s
             )
         except Exception as e:  # noqa: BLE001 — an unknown table is "missing"
+            degradations.partial("tracker", "contract_table_undescribed", e)
             log.info("contract[%s] DESCRIBE %s.%s: %s", credential, database, table, e)
             continue
         out[table] = {str(r.get("name") or ""): str(r.get("type") or "") for r in desc}

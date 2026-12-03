@@ -12,6 +12,7 @@ from server.knowledge.app.source_ranking import RankedHit, ordinary_families, ra
 from server.knowledge.app.source_search import Hydrated, _chunk_key, discover, hydrate, recheck
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.store.source_candidates import ChunkKey, Leg
+from server.observability import degradations
 
 
 @dataclass
@@ -96,6 +97,7 @@ class SearchPasses:
                 )
                 mirrored = await hydrate(self.plan, candidates, model=query.embedding_model)
         except Exception:  # noqa: BLE001 — a failed conditional pass must disclose no partial mirrors
+            degradations.partial("knowledge", "mirror_leg_dropped")
             self.plan.failed = True
         self._passes.append(_Pass(ordinary, mirrored, legs, fallback, top_k, lexical_weight))
 
@@ -119,6 +121,7 @@ class SearchPasses:
                     raise ValueError("invalid final search admission")
                 return [selected.ranked(checked) for selected in self._passes]
         except Exception:  # noqa: BLE001 — final candidate failure invalidates every earlier mirror pass
+            degradations.partial("knowledge", "mirror_leg_dropped")
             self.plan.failed = True
             self.proofs = SearchProofs(self.plan, "", ())
             return self.ordinary()

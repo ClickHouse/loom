@@ -42,6 +42,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain.patch_presence import (
     EXACT,
@@ -189,7 +190,8 @@ async def _git_rc(git_dir: str, *args: str, timeout_s: float) -> tuple[int, str]
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-    except TimeoutError:
+    except TimeoutError as e:
+        degradations.partial("git_mirror", "patch_history_timed_out", e)
         return -1, ""
     finally:
         # a deadline or the caller cancelling (code_backport) must not leave a
@@ -397,7 +399,7 @@ async def branch_history(
     present_added: list[tuple[str, str]] = []
     for (p, (a, r)), tip in zip(per_path.items(), tips, strict=True):
         if isinstance(tip, BaseException):
-            hp.reason = f"error:{type(tip).__name__}"
+            hp.reason = _unread(tip)
             hp.ms = int((time.monotonic() - started) * 1000)
             return hp
         if tip is None:
@@ -444,14 +446,22 @@ async def branch_history(
     if probes:
         results = await asyncio.gather(*coros, return_exceptions=True)
         for (p, x), res in zip(probes, results, strict=True):
-            hp.lines.append(
-                LineHistory(p, x, f"error:{type(res).__name__}")
-                if isinstance(res, BaseException)
-                else res
-            )
+            hp.lines.append(_unread_line(p, x, res) if isinstance(res, BaseException) else res)
         decide_history(hp) if leg == "removed" else decide_origin(hp)
     hp.ms = int((time.monotonic() - started) * 1000)
     return hp
+
+
+def _unread(error: BaseException) -> str:
+    """A tip read that raised: the branch is left undecided, and named in `degraded`."""
+    degradations.partial("git_mirror", "patch_history_unread", error)
+    return f"error:{type(error).__name__}"
+
+
+def _unread_line(path: str, line: str, error: BaseException) -> LineHistory:
+    """A line probe that raised: decided without it, and named in `degraded`."""
+    degradations.partial("git_mirror", "patch_history_line_unread", error)
+    return LineHistory(path, line, f"error:{type(error).__name__}")
 
 
 def history_leg(hp: HistoryPresence) -> str:

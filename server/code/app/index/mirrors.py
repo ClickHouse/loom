@@ -118,14 +118,17 @@ async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, s
     ('', what the read answers instead): `NO_ENTRY_MIRROR` when the namespace has no entry
     (`cfg` None). A missing mirror's clone starts here; with `op` the read waits for it up
     to `code_mirror_clone_wait_s` or what is left of the op's budget. A present mirror that
-    lacks `head` serves as it is and fetches its branch in the background."""
+    lacks `head` serves as it is and fetches its branch in the background; while the last
+    such fetch failed, the read names it (`git_mirror: fetch_failed`)."""
     if cfg is None:
         return "", NO_ENTRY_MIRROR
     if not history_enabled():
         return "", NO_GIT_HISTORY
     if await asyncio.to_thread(_present, cfg):
-        if head:
-            await holds(cfg, head)
+        if head and not await holds(cfg, head):
+            state, reason = job_state(cfg.git_dir, "fetch")
+            if state == "failed":
+                degradations.partial("git_mirror", "fetch_failed", reason)
         return cfg.git_dir, ""
     if why := _absent_reason(cfg):
         return "", f"no_git_mirror: {cfg.label} {why}"

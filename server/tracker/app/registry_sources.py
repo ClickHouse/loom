@@ -26,6 +26,7 @@ from typing import Any
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import seal, unseal
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
 from server.tracker.domain.sources import DbSource
@@ -57,7 +58,8 @@ _LOADED_AT = 0.0
 def _namespaces_of(raw: Any) -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
-    except Exception:  # noqa: BLE001 — an unparseable stored map links no namespace
+    except Exception as e:  # noqa: BLE001 — an unparseable stored map links no namespace
+        degradations.partial("tracker", "source_namespaces_unparsed", e)
         return {}
     out: dict[str, dict[str, Any]] = {}
     for ns, spec in (data or {}).items():
@@ -125,6 +127,7 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
         sources.set_registered([row_to_source(r) for r in rows if r.get("name") and r.get("host")])
         _LOADED_AT = now
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
+        degradations.partial("tracker", "sources_registry_unread", e)
         logger.warning(
             "tracker_sources: refresh failed, keeping %d entries: %s",
             len(sources.registered()),

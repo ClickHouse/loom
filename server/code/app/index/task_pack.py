@@ -256,7 +256,7 @@ def render(
 async def _safe(coro: Any, default: Any) -> Any:
     try:
         return await coro
-    except Exception as e:
+    except Exception as e:  # a failed section takes its default, noted; the pack still serves
         logger.info("task pack section failed", exc_info=True)
         degradations.partial("code_index", "task_pack_section_dropped", e)
         return default

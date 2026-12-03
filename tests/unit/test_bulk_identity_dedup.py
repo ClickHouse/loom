@@ -18,6 +18,7 @@ from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import session_summary as _session_summary_mod
 from server.memory.app.extract import handler as mem_extract
+from server.observability import degradations
 from tests.unit import clickhouse_local
 from tests.unit.memory_rows import projection_row
 
@@ -153,6 +154,7 @@ async def test_lookup_failure_is_fail_open(harness) -> None:
     harness(ch)
     out = await mem_extract.handle_memory_bulk_set(_input())
     assert len(_memory_rows(ch)) == 1 and out.identity_duplicates == {}
+    assert "memory: identity_dedup_unchecked (RuntimeError)" in degradations.current()
 
 
 @pytest.mark.asyncio

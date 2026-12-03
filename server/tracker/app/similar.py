@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core.errors import ValidationError, caller_text
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.api.models import (
     TrackerSimilarInput,
@@ -479,9 +480,10 @@ async def _similar_vector_leg(
     budget = max(0.0, share - (time.monotonic() - started))
     try:
         fresh = await asyncio.wait_for(asyncio.shield(catching_up), timeout=budget)
-    except TimeoutError:
+    except TimeoutError as e:
         # past its share of the budget: the table answers now; the embedding
         # finishes in the background and the next call finds the rows stored
+        degradations.partial("tracker", "vector_fresh_pending", e)
         fresh = ei.CatchUp(status="pending")
         meta["fresh_pending"] = True
     meta["fresh_items"] = fresh.embedded
@@ -553,6 +555,7 @@ async def _vector_catch_up(src: Any, repo: Any, org: str, ns: str, *, kinds: lis
             body_chars=int(settings.tracker_embed_body_chars),
         )
     except Exception as e:  # noqa: BLE001 — the table's answer stands
+        degradations.partial("tracker", "vector_fresh_dropped", e)
         logger.info("tracker.similar/vector catch-up on %s failed: %s: %s", ns, type(e).__name__, e)
         return ei.CatchUp(status="tracker_unavailable")
 

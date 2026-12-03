@@ -28,6 +28,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import source_publication
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger("loom.repo_docs")
@@ -114,6 +115,7 @@ class RepoSearch:
                     else:
                         await extra.current()
         except Exception:  # noqa: BLE001 — an additive renewal failure leaves the base search intact
+            degradations.partial("knowledge", "repo_docs_dropped")
             self._lost |= extra.lost
             self.extra = None
             log.info("repo docs search did not answer")
@@ -209,6 +211,7 @@ async def resolve_repo_search(
                     )
                 )
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact
+            degradations.partial("knowledge", "repo_docs_dropped")
             log.info("repo docs search did not answer")
     return RepoSearchRequest(base, extra, repo_namespace, deadline)
 
@@ -225,6 +228,7 @@ async def search_repo_docs(request: RepoSearchRequest, plan: ReadPlan) -> Checke
         async with asyncio.timeout_at(request.extra_deadline):
             return await run_checked_search(request.extra, plan)
     except Exception:  # noqa: BLE001 — a failed additive search cannot expose private details
+        degradations.partial("knowledge", "repo_docs_dropped")
         log.info("repo docs search did not answer")
         return None
 
@@ -353,6 +357,7 @@ async def list_repo_docs(
         if checked.proofs is not None and not checked.proofs.fresh():
             await checked.ordinary()
     except Exception:  # noqa: BLE001 — a failed additive listing cannot expose private details
+        degradations.partial("knowledge", "repo_docs_unlisted")
         log.info("repo docs listing did not answer")
         return RepoListing(ns, [])
     docs = [

@@ -30,6 +30,7 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.memory.app.log_once import LogOnce
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -378,8 +379,9 @@ async def _rerank(
                 candidates=candidates,
                 excerpt_chars=chars,
             )
-    except TimeoutError:
+    except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.
+        degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
         return hits, False
     # The service hands back its input on a failure, or an order it could not read in
@@ -618,6 +620,7 @@ async def _narrow_spans(
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — the chunk is still the answer
+        degradations.partial("knowledge", "spans_unnarrowed", e)
         log.debug("knowledge.search span narrowing skipped: %s", e)
 
 

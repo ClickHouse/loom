@@ -132,7 +132,8 @@ async def outcome(task: asyncio.Task[TermLeg] | None, wait_s: float) -> TermLeg:
         return TermLeg("off")
     try:
         return await asyncio.wait_for(task, wait_s)
-    except TimeoutError:
+    except TimeoutError as e:  # `memory_term_leg_wait_ms`, a fixed bound
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         return TermLeg("timed_out")
     except Exception as e:  # noqa: BLE001 — a failed read withholds the definitions only
         degradations.partial("memory.search", "term_definitions_withheld", e)
@@ -202,7 +203,8 @@ async def _read(
 ) -> TermLeg:
     try:
         return await _read_bounded(org, namespace, query, excluded, query_vec, model, whole=whole)
-    except TimeoutError:
+    except TimeoutError as e:  # the leg's work bound (`_Work`), a constant
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         return TermLeg("timed_out")
 
 

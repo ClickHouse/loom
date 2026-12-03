@@ -13,6 +13,7 @@ from server.knowledge.app import source_listing
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.store import source_documents as store
+from server.observability import degradations
 
 
 @dataclass(frozen=True)
@@ -108,5 +109,6 @@ async def collect(
                 return []
             return titles
         except Exception:  # noqa: BLE001 — a conditional title failure discloses no partial leg
+            degradations.partial("knowledge", "mirror_leg_dropped")
             plan.failed = True
             return []

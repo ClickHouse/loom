@@ -1,6 +1,7 @@
-# Broad handlers in server/code/app and server/memory/app that name nothing in
-# `degraded`, each with why it need not (tests/unit/test_degraded_unnoted.py lists the
-# categories). The list only shrinks: a handler that serves a smaller answer notes it.
+# Broad and timeout handlers in the code, memory, knowledge and tracker apps and the LLM
+# clients that name nothing in `degraded`, each with why it need not
+# (tests/unit/test_degraded_unnoted.py lists the dirs and the categories). The list only
+# shrinks: a handler that serves a smaller answer notes it.
 
 server/code/app/answers.py::_memory_context_cacheable::1                               cache_fallback
 server/code/app/answers_cache.py::_check_stored::1                                     write
@@ -27,16 +28,32 @@ server/code/app/common.py::record_code_outcome::1                               
 server/code/app/common.py::record_code_shunt::1                                        telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
+server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
+server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
+server/code/app/grep_dependencies.py::add_dependencies::timeout::1                     deadline  # cut at what the caller's deadline_ms left; partial_reason names the lookup
+server/code/app/grep_dependencies.py::forwarded_dependency::timeout::1                 deadline  # cut at what the caller's deadline_ms left; partial_reason names the lookup
+server/code/app/grep_source.py::recover_page_context::timeout::1                       deadline  # cut at what the caller's deadline_ms left; the budget records the cut
+server/code/app/grep_source.py::recover_source_chunks::timeout::1                      deadline  # cut at what the caller's deadline_ms left; the summary and its warning stay
 server/code/app/index/bootstrap.py::_pin_ledger_merges::1                              logged_only_nonanswer  # the clone job's pin pass
+server/code/app/index/bootstrap.py::clone_mirror::timeout::1                           noted_by_caller  # mirrors.history_dir notes git_mirror: clone_failed from job_state
 server/code/app/index/bootstrap.py::index_slice._one::1                                logged_only_nonanswer
 server/code/app/index/bootstrap.py::mirror_job::1                                      noted_by_caller  # mirrors.history_dir notes git_mirror: clone_failed from job_state
+server/code/app/index/bootstrap.py::mirror_job::timeout::1                             noted_by_caller  # history_dir answers the gap no_git_mirror: cloning; a failed clone is noted
 server/code/app/index/denylist.py::_show_text::1                                       logged_only_nonanswer  # the denylist the ingest and the code-link pass load
+server/code/app/index/egress.py::EgressProxy._tunnel::timeout::1                       logged_only_nonanswer  # a job's egress proxy drops a silent CONNECT; the git job fails, its caller reports it
+server/code/app/index/egress.py::EgressProxy._tunnel::timeout::2                       logged_only_nonanswer  # a job's egress proxy answers 502 to the job; the git job fails, its caller reports it
+server/code/app/index/egress.py::EgressProxy.handle::timeout::1                        logged_only_nonanswer  # a job's egress proxy at its tunnel cap: the git job fails and its caller reports it
+server/code/app/index/egress.py::_splice::timeout::1                                   logged_only_nonanswer  # an idle tunnel's close check in a repository job's egress proxy
+server/code/app/index/gitrepo.py::run_bounded::timeout::2                              logged_only_nonanswer  # the reap after stdout ended: the text read is whole; no output or check raises
 server/code/app/index/history_bound.py::publish::1                                     write
 server/code/app/index/ingest_parse.py::parse_for_ingest::1                             noted_by_caller  # returns the error: the ingest stores it, memory_links raises ParseFailed, the PR overlay counts it in overlay_note
+server/code/app/index/ingest_trigger.py::refresh::1                                    logged_only_nonanswer  # the registry refresh timer's untriggered count keeps its last reading
 server/code/app/index/maintainers.py::sync_quietly::1                                  write
 server/code/app/index/maintainers.py::sync_restricted_page_branches::1                 logged_only_nonanswer
 server/code/app/index/mirrors.py::_fetch_round::1                                      logged_only_nonanswer
 server/code/app/index/mirrors.py::_fetch_round::2                                      logged_only_nonanswer
+server/code/app/index/mirrors.py::_low_priority_git::timeout::1                        logged_only_nonanswer  # the host loop's mirror gc or repack, bounded; its exit is logged
 server/code/app/index/mirrors.py::_merge_page::1                                       logged_only_nonanswer
 server/code/app/index/mirrors.py::_named_paths::1                                      logged_only_nonanswer
 server/code/app/index/mirrors.py::_run::1                                              logged_only_nonanswer
@@ -54,10 +71,15 @@ server/code/app/index/retire.py::refresh_code_views::1                          
 server/code/app/index/review_brief_build.py::build_for_merge::4                        write
 server/code/app/index/review_brief_build.py::build_for_open::3                         write
 server/code/app/index/risk_fit.py::refit_namespace::1                                  write  # the weekly refit
+server/code/app/index/sandbox.py::_kill_group::timeout::1                              logged_only_nonanswer  # reaping a killed job: its pipes are closed on our side and it is awaited
 server/code/app/index/scip_delta.py::_declaration_line_test::1                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
+server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
+server/code/app/index/tier_health.py::record::1                                        write  # a tier-health record write; the ingest or CLI pass it describes is whole
+server/code/app/index/tier_health.py::refresh_failing::1                               logged_only_nonanswer  # the registry refresh timer's failing-tier snapshot keeps its last reading
 server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # _lag_between notes git_mirror: lag_unknown
 server/code/app/index_status.py::_publish_status_snapshot::1                           write
 server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
@@ -68,12 +90,14 @@ server/code/app/ingest.py::handle_code_refresh._one_pass::1                     
 server/code/app/outcome.py::handle_code_outcome::1                                     write
 server/code/app/outcome.py::handle_code_outcome::2                                     write
 server/code/app/prose_candidates.py::discover_candidates::1                            logged_only_nonanswer
+server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
+server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
 server/code/app/search_cursor.py::get_pool::2                                          cache_fallback
 server/code/app/search_cursor.py::put_pool._bg::1                                      write
@@ -87,6 +111,65 @@ server/code/app/spans.py::set_code_span_attributes::1                           
 server/code/app/spans.py::span_attrs::1                                                telemetry
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
+server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
+server/knowledge/app/connected_accounts.py::available::1                               fail_closed  # an unverifiable registration standing is never reported usable
+server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
+server/knowledge/app/connected_restore.py::_restore_owner::1                           logged_only_nonanswer  # the restore CLI's cleanup: local deletion goes on without the remote revoke
+server/knowledge/app/connected_restore.py::offline_refusal::1                          logged_only_nonanswer  # the restore CLI's gate: unverified worker standing refuses the cleanup
+server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
+server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
+server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
+server/knowledge/app/gaps.py::_person::1                                               telemetry  # the background gap-miss insert's asker fold; no answer reads it
+server/knowledge/app/gaps.py::erasure_since::1                                         write  # an unread ledger counts as an erasure: the draft, source change or miss is refused
+server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
+server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
+server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
+server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
+server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
+server/knowledge/app/restore.py::_purge_found::1                                       write  # the undo after a failed restore; the row goes back retired and the failure answers
+server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
+server/knowledge/app/source_access.py::_eligible_sources::2                            fail_closed  # an unverifiable connection admits no private leg, as a refused one
+server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
+server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
+server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
+server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
+server/knowledge/app/source_sync.py::_extract_one::1                                   logged_only_nonanswer  # the sync worker's mining of one document; recorded as its failed try
+server/knowledge/app/source_sync.py::_extract_pending::1                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed read is counted
+server/knowledge/app/source_sync.py::_extract_pending::2                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed write is counted
+server/knowledge/app/source_sync.py::_extract_source::2                                logged_only_nonanswer  # the sync worker's mining of one source; counted in the pass
+server/knowledge/app/source_sync.py::_fetch_and_write::1                               logged_only_nonanswer  # the sync worker's file fetch; the file waits for a later pass
+server/knowledge/app/source_sync.py::_fetch_and_write::2                               logged_only_nonanswer  # the sync worker's file write; the file waits for a later pass
+server/knowledge/app/source_sync.py::_retire_removed_sources::1                        logged_only_nonanswer  # the sync worker's retirement of removed sources; counted in the pass
+server/knowledge/app/source_sync.py::_sync_turn::1                                     logged_only_nonanswer  # the sync worker's turn; recorded as the source's failed turn
+server/knowledge/app/source_sync.py::_sync_turn::2                                     logged_only_nonanswer  # the sync worker's pass; one source's failure is counted in the pass
+server/knowledge/app/source_sync.py::open_listing::timeout::1                          logged_only_nonanswer  # the sync worker's folder turn; recorded on the turn as credential_invalid
+server/knowledge/app/source_sync_crawl.py::turn::timeout::1                            logged_only_nonanswer  # the sync worker's crawl turn; marked pass-bound and listed again next pass
+server/knowledge/app/source_sync_linear.py::_fetch_and_write::1                        logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
+server/knowledge/app/source_sync_linear.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Linear turn; recorded as credential_invalid
+server/knowledge/app/source_sync_notion.py::_fetch_and_write::1                        logged_only_nonanswer  # the sync worker's page fetch; the page waits for a later pass
+server/knowledge/app/source_sync_notion.py::_write::1                                  logged_only_nonanswer  # the sync worker's page write; the page waits for a later pass
+server/knowledge/app/source_sync_notion.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
+server/knowledge/app/source_sync_recording.py::_fetch_and_write::1                     logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
+server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
+server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
+server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
+server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
+server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
+server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
+server/llm/anthropic.py::AnthropicLLMClient.complete::1                                telemetry  # cost and content capture of the call
+server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient.complete raises it in _raise_for_status
+server/llm/bedrock.py::_record::1                                                      telemetry  # cost and content capture of the call
+server/llm/cache.py::CachedLLMClient._get::1                                           cache_fallback  # a failed cache read calls the provider
+server/llm/cache.py::CachedLLMClient._put._bg::1                                       write  # a lost cache write costs one provider call later
+server/llm/cache.py::CachedLLMClient._put::1                                           telemetry  # the stage label of the cache row
+server/llm/cache.py::CachedLLMClient._put::2                                           write  # a skipped cache write costs one provider call later
+server/llm/cache.py::CachedLLMClient.complete::1                                       telemetry  # the saved-cost counter of a hit
+server/llm/cache.py::_record::1                                                        telemetry  # the response-cache metric
+server/llm/cache.py::wrap_scoped::1                                                    cache_fallback  # a client the cache cannot wrap calls the provider uncached
+server/llm/fallback.py::FallbackLLMClient.complete::2                                  telemetry  # the fallback metric; the answer and its note stand
+server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
+server/llm/openai.py::_report::1                                                       telemetry  # cost and content capture of the call
+server/llm/openai.py::learn_from_refusal::1                                            noted_by_caller  # False sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
 server/memory/app/apply.py::_mirror::1                                                 write
 server/memory/app/apply.py::apply_one::1                                               write
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback
@@ -118,7 +201,6 @@ server/memory/app/bulk_set.py::_audit_bulk_write::1                             
 server/memory/app/bulk_set.py::_batched_peers::1                                       cache_fallback
 server/memory/app/bulk_set.py::_bulk_audit::1                                          write
 server/memory/app/bulk_set.py::_bulk_follow_row_supersessions::1                       write
-server/memory/app/bulk_set.py::_bulk_identity_dupes::1                                 write
 server/memory/app/bulk_set.py::_bulk_intra_batch_pairs::1                              write
 server/memory/app/bulk_set.py::_bulk_mark_same_key::1                                  write
 server/memory/app/bulk_set.py::_bulk_post_insert_links::1                              write
@@ -149,6 +231,7 @@ server/memory/app/code_links.py::sweep_unlinkable::1                            
 server/memory/app/code_renames.py::revise::1                                           logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_act_on_verdicts::2                            logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_after_retire::1                               logged_only_nonanswer
+server/memory/app/conflict_resolver.py::judge::timeout::1                              logged_only_nonanswer  # the conflict resolver worker: the first answer stands, the rest stays owed
 server/memory/app/conflicts.py::_policy_before_gate::1                                 settings
 server/memory/app/conflicts.py::_substitution_verdict::1                               settings
 server/memory/app/conflicts.py::apply_refines::1                                       write
@@ -168,6 +251,7 @@ server/memory/app/curation.py::quotes_a_redacted_key::1                         
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
 server/memory/app/decision.py::handle_decision_record::1                               write
+server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
@@ -285,6 +369,7 @@ server/memory/app/run_retention.py::apply::1                                    
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry
+server/memory/app/search/embed.py::_bounded_query_embed::timeout::1                    full_answer_fallback  # a timed-out attempt is retried; the last one raises EMBED_TIMEOUT
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
 server/memory/app/search/key_match.py::_run_key_match_pool._rows_for_ns::1             full_answer_fallback
@@ -342,3 +427,24 @@ server/memory/app/value_updates.py::link_value_updates._one::1                  
 server/memory/app/value_updates.py::link_value_updates::1                              write
 server/memory/app/value_updates.py::link_value_updates::gather::1                      cache_fallback
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
+server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
+server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error
+server/tracker/app/contract.py::warm_at_boot::1                                        logged_only_nonanswer  # the boot warm-up; a failed source is checked lazily on its first read
+server/tracker/app/dupcheck_candidates.py::_LegRetry.run::timeout::1                   deadline  # the retry is cut at the op's own deadline; its legs stay unavailable in leg_status
+server/tracker/app/dupcheck_fit.py::refit_namespace::1                                 write  # the weekly refit; last week's fit keeps serving
+server/tracker/app/dupcheck_legs.py::op_budget_ms::1                                   settings  # a failed budget lookup holds the check to the declared budget
+server/tracker/app/embed_index.py::catch_up::1                                         write  # the hits are served; the embed pass writes the rows later
+server/tracker/app/onboarding.py::_read_one_row_each::1                                noted_by_caller  # the failure is the finding: sources._probe_or_refuse refuses VIEWS_NOT_READABLE
+server/tracker/app/onboarding.py::_read_one_row_each_mapped::1                         noted_by_caller  # the failure is the finding: sources._mapped_report_or_refuse refuses VIEWS_NOT_READABLE
+server/tracker/app/onboarding.py::probe_credential::3                                  write  # closing the probe's client; the probe's result is whole
+server/tracker/app/registry.py::ensure_configured_tracker_namespaces::1                logged_only_nonanswer  # the boot registration of the configured tracker namespaces
+server/tracker/app/router.py::_record::1                                               telemetry  # the section's QA metric
+server/tracker/app/sources.py::_admits::1                                              noted_by_caller  # refuses; sources._authority marks it the server's with note_answered_unverified
+server/tracker/app/sources.py::_breaker_view::1                                        full_answer_fallback  # a source with no breaker slot has failed nothing: CLOSED is its state
+server/tracker/app/sources.py::_publish::1                                             write  # publishing the view for other processes; this answer is whole
+server/tracker/app/sources.py::_published::1                                           cache_fallback  # a failed read of the published view reads the source live
+server/tracker/app/sources.py::_published::2                                           cache_fallback  # an unparsable published view reads the source live
+server/tracker/app/sources.py::handle_tracker_source_remove::1                         write  # the source is retired either way; namespaces_retired lists what was
+server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
+server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window
+server/tracker/app/test_signal.py::_storm_leg::1                                       full_answer_fallback  # the live read takes every failing hour

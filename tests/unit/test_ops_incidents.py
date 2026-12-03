@@ -14,6 +14,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import readiness
+from server.core.errors import BackendUnavailableError, WrongCellError
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
@@ -353,6 +354,19 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     hidden.return_value = (["code-secret"], True)  # its grant could not be read
     out = await _incidents()
     assert (out.incidents, out.requests) == ([], "unread")
+
+    # A platform administrator's repository read checks the org's tenancy: a cell that
+    # cannot tell, or another cell's org, reads no counts and the other sources answer.
+    for refused, kind in (
+        (BackendUnavailableError("tenancy unread"), "BACKEND_UNAVAILABLE"),
+        (WrongCellError("acme", cell="b"), "WRONG_CELL"),
+    ):
+        degradations.begin()
+        hidden.side_effect = refused
+        out = await _incidents()
+        assert (out.incidents, out.requests) == ([], "unread")
+        assert degradations.current() == [f"ops.incidents: requests_unread ({kind})"]
+    hidden.side_effect = None
     assert ch.statements("sli_minute") == []
 
 

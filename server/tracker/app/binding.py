@@ -41,6 +41,7 @@ from collections.abc import Collection
 from typing import Any
 
 from server.code.domain.index import repos
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger("loom.tracker.binding")
@@ -131,6 +132,7 @@ async def refresh_overrides(*, force: bool = False) -> None:
                 _AFTER_WRITE = False
             return
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
+        degradations.partial("tracker", "binding_overrides_unread", e)
         log.warning("qa bindings: override refresh failed, keeping %d: %s", len(_OVERRIDES), e)
 
 

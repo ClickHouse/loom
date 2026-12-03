@@ -233,8 +233,9 @@ async def _sequential_pass(
                     handle_memory_search(reread_input),
                     timeout=search_budget.remaining_wall_s(),
                 )
-        except TimeoutError:
+        except TimeoutError as e:  # `memory_search_fallback_max_wall_ms`, a fixed bound
             log.warning("memory.search: %s exceeded the wall budget", what)
+            failure = caller_text(e)
         except VectorInputTooLargeError:
             raise
         except Exception as e:  # noqa: BLE001 — an optional re-read; the first pass stands
