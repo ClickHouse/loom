@@ -25,7 +25,7 @@ import httpx
 
 from server.code.app.index.repo_registry import refresh_db_repos
 from server.code.app.repo_admin import _register
-from server.code.domain.index.repos import registry_repos
+from server.code.domain.index.repos import checkout_for, registry_repos
 from server.code.store.index import CodeRepo
 from server.code.workers import ingest, scip_go_delta, scip_py_delta, scip_ts_delta
 from server.core.ch import get_client
@@ -332,6 +332,10 @@ async def verify(repo: CodeRepo, entries: list[dict[str, str]]) -> None:
             {"org": "dev", "ns": ns},
         )
         assert row and int(row["n"]) >= 2, f"{ns}: no compiler symbols: {row}"
+        if ns == "code-docker-smoke-yarn-modern":
+            lock = Path(checkout_for(cfg, "typescript")) / "yarn.lock"
+            text = await asyncio.to_thread(lock.read_text)
+            assert "\n  version: 9\n" not in text, f"{ns}: Yarn did not rewrite the skewed lockfile"
         print(f"PASS {ns}: compiler watermark and symbols persisted", flush=True)
 
 
