@@ -92,7 +92,7 @@ async def collect_leg(
                 if batch and len(out) < limit:
                     await take(batch)
     except Exception:  # noqa: BLE001 — an unconditional discovery failure invalidates every mirror leg
-        degradations.partial("knowledge", "mirror_leg_dropped")
+        degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
         request_work.mark_mirrored(unread=True)
     return [] if plan.failed or plan.unread else out
@@ -165,7 +165,6 @@ async def hydrate(
                 for leg, pool in checked.items()
             }
     except Exception:  # noqa: BLE001 — conditional hydration must not expose partial mirror results
-        degradations.partial("knowledge", "mirror_leg_dropped")
         plan.failed = True
         return {}
 

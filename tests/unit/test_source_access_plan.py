@@ -14,6 +14,7 @@ from server.core import request_work
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.serving import Serving
+from server.observability import degradations
 from server.operations.base import Role
 
 SID = "11111111-1111-4111-8111-111111111111"
@@ -112,10 +113,46 @@ async def test_checked_document_retains_its_scope_and_metadata(world):
 
 @pytest.mark.parametrize("stage", ["sources", "mirrors", "listings", "reader"])
 async def test_unconditional_read_failure_has_one_public_marker(world, stage):
+    """The marker is the request's, read before any candidate: a query that matches a
+    hidden document and one that matches nothing name it alike."""
     world[stage].side_effect = RuntimeError("private row or backend cause")
-    plan = await app.prepare("acme", ["docs"])
-    assert await plan.check([candidate()], chunks=True) == []
-    assert plan.marked and plan.unread and world["bag"].mirror_unread
+    world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
+    answers = []
+    for candidates in ([candidate()], []):
+        degradations.begin()
+        plan = await app.prepare("acme", ["docs"])
+        assert await plan.check(candidates, chunks=True) == []
+        assert plan.marked and plan.unread and world["bag"].mirror_unread
+        answers.append(degradations.current())
+    assert answers == [["knowledge: mirror_unread"]] * 2
+
+
+@pytest.mark.parametrize("stage", ["metadata", "heads", "groups", "owner"])
+async def test_a_failed_candidate_read_names_nothing_a_query_with_no_candidate_would_not(
+    world, monkeypatch, stage
+):
+    """A list, members, heads or owner read runs only for a candidate, and candidates
+    include documents the reader may not see: its failure leaves `degraded` as a query
+    that matched nothing leaves it."""
+    if stage == "heads":
+        monkeypatch.setattr(app.pg, "enabled", lambda: True)
+    world["doc"]["access_json"] = to_json(
+        AccessList(groups=("team@example.com",))
+        if stage == "groups"
+        else AccessList(owner="alias@example.com")
+        if stage == "owner"
+        else AccessList(emails=("other@example.com",))
+    )
+    world[stage].side_effect = RuntimeError("private candidate error")
+    answers = []
+    for candidates in ([candidate()], []):
+        degradations.begin()
+        plan = await app.prepare("acme", ["docs"])
+        assert await plan.check(candidates, chunks=True) == []
+        assert not plan.unread
+        answers.append(degradations.current())
+    assert answers == [[], []]
+    assert world[stage].await_count == 1  # the hidden candidate's read did fail
 
 
 async def test_no_active_mirrored_source_runs_no_leg(world):

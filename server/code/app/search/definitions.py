@@ -382,12 +382,10 @@ async def _literal_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 )
-    except TimeoutError as e:
+    except TimeoutError:
         if not bound.expired():
             raise
         logger.info("code.search literal lookup stopped at its bound of %g s", seconds)
-        if seconds >= _LITERAL_SECONDS:  # the fixed bound cut it, not the request's window
-            degradations.partial("code_index", "literal_definitions_dropped", e)
         return []
     return literal_definitions(literals, rows)
 

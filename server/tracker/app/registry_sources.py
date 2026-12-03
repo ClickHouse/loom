@@ -58,8 +58,7 @@ _LOADED_AT = 0.0
 def _namespaces_of(raw: Any) -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
-    except Exception as e:  # noqa: BLE001 — an unparseable stored map links no namespace
-        degradations.partial("tracker", "source_namespaces_unparsed", e)
+    except Exception:  # noqa: BLE001 — an unparseable stored map links no namespace
         return {}
     out: dict[str, dict[str, Any]] = {}
     for ns, spec in (data or {}).items():

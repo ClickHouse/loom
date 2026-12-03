@@ -201,6 +201,8 @@ async def test_a_usage_totals_read_that_fails_keeps_the_rows_counters_and_says_s
         identity, "deploy_window", ch=ch, include_usage_totals=True, scope=WHOLE_NAMESPACE
     )
     assert row is not None and row.recall_count == 0
+    assert degradations.current() == ["memory: usage_totals_unread (ConnectionError)"]
+    degradations.begin()  # the two reads note alike: each is checked on its own
     assert await overlay_usage_totals_many([row], ch=ch) == [row]
     assert degradations.current() == ["memory: usage_totals_unread (ConnectionError)"]
 

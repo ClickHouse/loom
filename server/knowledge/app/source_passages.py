@@ -16,7 +16,6 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.domain.assistant_rules import hits_to_ask
-from server.observability import degradations
 
 
 @dataclass
@@ -121,7 +120,6 @@ class CheckedPassages:
                         try:
                             wide = (await self._wide.current()).results
                         except Exception:  # noqa: BLE001 — discard mixed work if an optional renewal fails
-                            degradations.partial("knowledge", "mirror_leg_dropped")
                             return await self._fallback()
                     if not self.fresh():
                         return await self._fallback()

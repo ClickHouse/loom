@@ -186,6 +186,23 @@ async def test_similar_by_number_searches_the_others_by_that_items_text(wired, m
 
 
 @pytest.mark.asyncio
+async def test_similar_names_a_linked_tracker_it_could_not_read(wired, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
+
+    async def _one(inp):
+        if inp.namespace == DESK:
+            raise RuntimeError("desk down")
+        return TrackerSimilarOutput(items=[{"number": 7, "score": 0.9}])
+
+    monkeypatch.setattr(tsim, "_similar_one", _one)
+    degradations.begin()
+    out = await tsim.handle_tracker_similar(TrackerSimilarInput(org=ORG, namespace=CODE, text="x"))
+    assert out.namespaces == [QA] and [it["namespace"] for it in out.items] == [QA]
+    assert degradations.current() == ["tracker: linked_tracker_unread (RuntimeError)"]
+
+
+@pytest.mark.asyncio
 async def test_similar_on_one_tracker_is_the_single_read(wired, monkeypatch) -> None:
     from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
 

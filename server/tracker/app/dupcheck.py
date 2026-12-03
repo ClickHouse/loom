@@ -115,25 +115,30 @@ async def execute_duplicate_check(plan: DuplicateCheckPlan) -> TrackerDuplicateC
     title, body = str(input.title or "").strip(), str(input.body or "").strip()
     wall = parse_as_of(input.as_of)
     wants_prs = bool(input.related_prs) and not plan.explicit
-    pr_task = _start_pr_check(input.org, plan.code_namespace, title, body) if wants_prs else None
-    deadline = dl.start_deadline()
-    try:
-        inputs = [input.model_copy(update={"namespace": ns}) for ns in plan.targets] or [input]
-        out = await _checked(inputs, wall, int(input.top_k))
-        return await _with_links(
-            out,
-            input.org,
-            inputs[0].namespace,
-            pr_task,
-            wall,
-            plan.code_namespace,
-            title,
-            cache=plan.cache,
+    # The answer's own notes, the PR search's among them, decide whether `_with_links`
+    # may remember it.
+    with degradations.unit():
+        pr_task = (
+            _start_pr_check(input.org, plan.code_namespace, title, body) if wants_prs else None
         )
-    finally:
-        dl.end_deadline(deadline)
-        if pr_task is not None and not pr_task.done():
-            pr_task.cancel()
+        deadline = dl.start_deadline()
+        try:
+            inputs = [input.model_copy(update={"namespace": ns}) for ns in plan.targets] or [input]
+            out = await _checked(inputs, wall, int(input.top_k))
+            return await _with_links(
+                out,
+                input.org,
+                inputs[0].namespace,
+                pr_task,
+                wall,
+                plan.code_namespace,
+                title,
+                cache=plan.cache,
+            )
+        finally:
+            dl.end_deadline(deadline)
+            if pr_task is not None and not pr_task.done():
+                pr_task.cancel()
 
 
 def _start_pr_check(org: str, code_ns: str, title: str, body: str) -> Any:
@@ -171,7 +176,8 @@ async def _with_links(
 ) -> TrackerDuplicateCheckOutput:
     """Every issue row shown carries its linked PRs and the release its fix ships in; on
     none / related the PRs that may already address the draft ride along; and one sentence
-    leads the answer. Each read fails open to the answer as it was."""
+    leads the answer. Each read fails open to the answer as it was, noted; an answer with a
+    note is not remembered for `recent_answer`."""
     from server.tracker.app import dupcheck_links as dl
 
     if out is None or getattr(out, "tracker_unavailable", False):
@@ -209,8 +215,8 @@ async def _with_links(
     final = out.model_copy(
         update={k: d.get(k) for k in ("items", "closest", "nearest", "related_prs", "answer")},
     )
-    if wall is None and code_ns and cache:
-        remember_answer(org, code_ns, title, final)
+    if wall is None and code_ns and cache and not degradations.current():
+        remember_answer(org, code_ns, title, final)  # a degraded answer is not replayed
     return final
 
 

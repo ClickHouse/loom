@@ -108,10 +108,11 @@ class FallbackLLMClient:
                 )
             except Exception:  # noqa: BLE001 — telemetry must not block the answer
                 pass
-            degradations.partial("llm", "fallback_model_answered", reason)
-        return await self.secondary.complete(
+        result = await self.secondary.complete(
             system, user, max_tokens=max_tokens, response_format=response_format, **kw
         )
+        degradations.partial("llm", "fallback_model_answered", reason)
+        return result
 
 
 def _reason(exc: BaseException) -> str:

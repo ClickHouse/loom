@@ -43,7 +43,7 @@ async def _discover(plan: ReadPlan, pairs: list[tuple[str, str]]) -> list[dict[s
                 wanted.remove(key)
                 out.append({"namespace": key[0], "source_uri": key[1]})
         except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
-            degradations.partial("knowledge", "mirror_leg_dropped")
+            degradations.partial("knowledge", "mirror_unread")
             plan.failed = plan.unread = True
             request_work.mark_mirrored(unread=True)
     return out
@@ -72,7 +72,6 @@ async def refresh(plan: ReadPlan, document: CheckedDocument) -> CheckedDocument 
         if _same(document.row, plan, item) and plan.current(item):
             return CheckedDocument(item, document.row)
     except Exception:  # noqa: BLE001 — conditional revalidation cannot authorize an open copy
-        degradations.partial("knowledge", "mirror_leg_dropped")
         plan.failed = True
     return None
 
@@ -121,7 +120,6 @@ async def get(plan: ReadPlan, namespace: str, source_uri: str) -> CheckedDocumen
                 if refreshed is not None:
                     return refreshed
         except Exception:  # noqa: BLE001 — conditional content or permission failure invalidates all copies
-            degradations.partial("knowledge", "mirror_leg_dropped")
             plan.failed = True
     return None
 
@@ -174,6 +172,5 @@ async def chunks(plan: ReadPlan, document: CheckedDocument, *, model: str) -> li
                 and plan.current(proof[_chunk_key(item.admitted.candidate)])
             ]
     except Exception:  # noqa: BLE001 — conditional chunk failure invalidates the entire document
-        degradations.partial("knowledge", "mirror_leg_dropped")
         plan.failed = True
         return None

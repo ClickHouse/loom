@@ -92,6 +92,17 @@ async def test_outage_falls_through_to_secondary_and_is_counted(monkeypatch) -> 
     assert degradations.current() == ["llm: fallback_model_answered (http_503)"]
 
 
+async def test_a_secondary_that_fails_too_claims_no_answer() -> None:
+    degradations.begin()
+    p, s = (
+        _Client("strong", raise_exc=_http_error(503)),
+        _Client("cheap", raise_exc=_http_error(503)),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await FallbackLLMClient(p, s).complete("sys", "user")
+    assert s.calls == 1 and degradations.current() == []
+
+
 async def test_configuration_errors_do_not_fall_back() -> None:
     # 401/403/404 are configuration; 400 hands over (see the block at the end
     # of this file).

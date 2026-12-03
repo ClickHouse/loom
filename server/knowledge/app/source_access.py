@@ -138,7 +138,6 @@ class ReadPlan:
                 with sequential_reads(), private_work():
                     return await self._check(candidates, chunks=chunks)
             except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
-                degradations.partial("knowledge", "mirror_leg_dropped")
                 self.failed = True
                 return []
 
@@ -303,7 +302,7 @@ async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
                     )
                 )
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
-        degradations.partial("knowledge", "mirror_leg_dropped")
+        degradations.partial("knowledge", "mirror_unread")
         plan.marked = plan.unread = True
         request_work.mark_mirrored(unread=True)
     return plan

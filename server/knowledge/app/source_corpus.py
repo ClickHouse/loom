@@ -13,7 +13,6 @@ from server.core.diagnostics import private_work
 from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.memory.domain.corpus_synthesis import CorpusChunk
-from server.observability import degradations
 from server.observability.genai import current_stage, llm_stage
 
 
@@ -207,7 +206,6 @@ async def load(
                 try:
                     document = await _mirror(plan, namespace, uri, model)
                 except Exception:  # noqa: BLE001 — a conditional mirror failure cannot publish a partial corpus
-                    degradations.partial("knowledge", "mirror_leg_dropped")
                     plan.failed = True
                     document = _Document([])
             by_uri[uri] = document

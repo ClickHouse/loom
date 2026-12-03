@@ -96,6 +96,7 @@ server/code/app/repos.py::_code_repo_rows::1                                    
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
+server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # a literal read past its fixed bound names nothing: the answer, not a fault of the store
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
@@ -112,7 +113,6 @@ server/code/app/spans.py::span_attrs::1                                         
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
-server/knowledge/app/connected_accounts.py::available::1                               fail_closed  # an unverifiable registration standing is never reported usable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
 server/knowledge/app/connected_restore.py::_restore_owner::1                           logged_only_nonanswer  # the restore CLI's cleanup: local deletion goes on without the remote revoke
 server/knowledge/app/connected_restore.py::offline_refusal::1                          logged_only_nonanswer  # the restore CLI's gate: unverified worker standing refuses the cleanup
@@ -120,19 +120,33 @@ server/knowledge/app/conversations.py::_embed_turn::1                           
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
 server/knowledge/app/gaps.py::_person::1                                               telemetry  # the background gap-miss insert's asker fold; no answer reads it
-server/knowledge/app/gaps.py::erasure_since::1                                         write  # an unread ledger counts as an erasure: the draft, source change or miss is refused
+server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
 server/knowledge/app/restore.py::_purge_found::1                                       write  # the undo after a failed restore; the row goes back retired and the failure answers
+server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::2                            fail_closed  # an unverifiable connection admits no private leg, as a refused one
+server/knowledge/app/source_corpus.py::load::1                                         fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_documents.py::chunks::1                                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_documents.py::get::1                                       fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_documents.py::refresh::1                                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_listing.py::_Selection.flush::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_listing.py::_Selection.stage::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_listing.py::_Selection.take::1                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_listing.py::_Selection.take::2                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_listing.py::collect::1                                     fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
+server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
+server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_sync.py::_extract_one::1                                   logged_only_nonanswer  # the sync worker's mining of one document; recorded as its failed try
 server/knowledge/app/source_sync.py::_extract_pending::1                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed read is counted
 server/knowledge/app/source_sync.py::_extract_pending::2                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed write is counted
@@ -151,6 +165,7 @@ server/knowledge/app/source_sync_notion.py::_write::1                           
 server/knowledge/app/source_sync_notion.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::1                     logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
+server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
@@ -166,6 +181,7 @@ server/llm/cache.py::CachedLLMClient._put::2                                    
 server/llm/cache.py::CachedLLMClient.complete::1                                       telemetry  # the saved-cost counter of a hit
 server/llm/cache.py::_record::1                                                        telemetry  # the response-cache metric
 server/llm/cache.py::wrap_scoped::1                                                    cache_fallback  # a client the cache cannot wrap calls the provider uncached
+server/llm/fallback.py::FallbackLLMClient.complete::1                                  noted_by_caller  # complete notes fallback_model_answered once the secondary has answered
 server/llm/fallback.py::FallbackLLMClient.complete::2                                  telemetry  # the fallback metric; the answer and its note stand
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_report::1                                                       telemetry  # cost and content capture of the call
@@ -430,7 +446,7 @@ server/memory/app/verify.py::_mirror_verified_to_embeddings::1                  
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error
 server/tracker/app/contract.py::warm_at_boot::1                                        logged_only_nonanswer  # the boot warm-up; a failed source is checked lazily on its first read
-server/tracker/app/dupcheck_candidates.py::_LegRetry.run::timeout::1                   deadline  # the retry is cut at the op's own deadline; its legs stay unavailable in leg_status
+server/tracker/app/dupcheck_candidates.py::_LegRetry.run::timeout::1                   noted_by_caller  # dupcheck_legs.leg_report notes each leg the cut retry leaves unavailable
 server/tracker/app/dupcheck_fit.py::refit_namespace::1                                 write  # the weekly refit; last week's fit keeps serving
 server/tracker/app/dupcheck_legs.py::op_budget_ms::1                                   settings  # a failed budget lookup holds the check to the declared budget
 server/tracker/app/embed_index.py::catch_up::1                                         write  # the hits are served; the embed pass writes the rows later
@@ -438,6 +454,7 @@ server/tracker/app/onboarding.py::_read_one_row_each::1                         
 server/tracker/app/onboarding.py::_read_one_row_each_mapped::1                         noted_by_caller  # the failure is the finding: sources._mapped_report_or_refuse refuses VIEWS_NOT_READABLE
 server/tracker/app/onboarding.py::probe_credential::3                                  write  # closing the probe's client; the probe's result is whole
 server/tracker/app/registry.py::ensure_configured_tracker_namespaces::1                logged_only_nonanswer  # the boot registration of the configured tracker namespaces
+server/tracker/app/registry_sources.py::_namespaces_of::1                              settings  # a malformed stored namespace map links no namespace; read by the registry refresh, not an answer
 server/tracker/app/router.py::_record::1                                               telemetry  # the section's QA metric
 server/tracker/app/sources.py::_admits::1                                              noted_by_caller  # refuses; sources._authority marks it the server's with note_answered_unverified
 server/tracker/app/sources.py::_breaker_view::1                                        full_answer_fallback  # a source with no breaker slot has failed nothing: CLOSED is its state

@@ -62,7 +62,7 @@ def _merge_similar(namespaces: list[str], outs: list[Any], top_k: int) -> Tracke
     """One `tracker.similar` answer over several trackers: every item names
     its `namespace`; ranked by the fused score (reciprocal-rank based, so
     comparable across trackers); `query` and `legs` are the primary's; a
-    tracker that failed inside the fan-out is left out and logged, except a
+    tracker that failed inside the fan-out is left out, logged and noted, except a
     held model call (`customer.HOLDS`), which is the answer."""
     served: list[tuple[str, Any]] = []
     for ns, o in zip(namespaces, outs, strict=False):
@@ -70,6 +70,7 @@ def _merge_similar(namespaces: list[str], outs: list[Any], top_k: int) -> Tracke
             raise o  # the org's model calls are held: the request answers that
         if isinstance(o, BaseException):
             logger.info("tracker.similar on %s failed inside a fan-out: %s", ns, o)
+            degradations.partial("tracker", "linked_tracker_unread", o)
             continue
         served.append((ns, o))
     items = [{**it, "namespace": ns} for ns, o in served for it in (o.items or [])]
@@ -113,9 +114,10 @@ async def similar_in_namespace(input: TrackerSimilarInput) -> TrackerSimilarOutp
         )
     status: dict[str, str] = {}
     meta: dict[str, Any] = {}
+    errors: dict[str, BaseException] = {}
     record: dict[str, Any] = {"status": "skipped", "relations": {}}
     ranked, record = await asyncio.gather(
-        _similar_legs(src, input, q, stats, item, kinds, legs_on, status, meta),
+        _similar_legs(src, input, q, stats, item, kinds, legs_on, status, meta, errors=errors),
         _similar_record(src, input, q, item),
     )
     # The vector leg adds its own candidates after the ranked ones and never re-ranks.
@@ -131,6 +133,8 @@ async def similar_in_namespace(input: TrackerSimilarInput) -> TrackerSimilarOutp
     if any(not r.get("title") for r in head):
         meta.setdefault("timings_ms", {})["hydrate"] = int((time.monotonic() - t0) * 1000)
     items = [_similar_item(r, record["relations"]) for r in top]
+    for leg in [k for k, v in status.items() if v == "tracker_unavailable"]:
+        degradations.partial("tracker", f"{leg}_leg_dropped", errors.get(leg, ""))
     ran = [v for k, v in status.items() if k != "fields" and v != "skipped"]
     return TrackerSimilarOutput(
         items=items,

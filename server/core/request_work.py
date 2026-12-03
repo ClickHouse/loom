@@ -122,11 +122,6 @@ def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
     return isinstance(owner, RequestWork) and owner.mirror_marked
 
 
-def http_mirror_unread(scope: Mapping[str, Any] | None = None) -> bool:
-    owner = _http_owner.get() if scope is None else scope.get(_HTTP_OWNER_KEY)
-    return isinstance(owner, RequestWork) and owner.mirror_unread
-
-
 def begin() -> RequestWork:
     """Bind a fresh bag to the current context and return it."""
     bag = RequestWork()

@@ -25,6 +25,7 @@ from server.insights.api.models_mentor import (
 from server.insights.app import mentor as svc
 from server.insights.app import mentor_rules
 from server.insights.store import mentor as mentor_store
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ def _caller_agent(inp: MentorBriefInput) -> str:
 async def _top_writers(org: str, namespace: str, window_seconds: int) -> list[str]:
     """The namespace's writers in the window, most active first — the agents
     a brief is about. Anonymous names and the dashboard are left out. One
-    bounded read; a failure is an empty list."""
+    bounded read; a failure is an empty list, noted."""
     try:
         return await mentor_store.top_writers(
             org,
@@ -74,6 +75,7 @@ async def _top_writers(org: str, namespace: str, window_seconds: int) -> list[st
         )
     except Exception as exc:  # noqa: BLE001 — the brief omits writers
         log.warning("mentor top writers read failed: %s", exc)
+        degradations.partial("mentor.brief", "writers_unread", exc)
         return []
 
 
@@ -128,13 +130,14 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
     before a `duplicates_written` hint and again after it followed it).
     Only client-named sessions count: the placeholder ids ('-', '*') a
     client sends when it names none are one bucket, not a session.
-    Two bounded reads; a failure is an empty list."""
+    Two bounded reads; a failure is an empty list, noted."""
     ch = get_client()
     who = (profile.org, profile.namespace, profile.agent, int(profile.window_seconds))
     try:
         shown = await mentor_store.hints_shown(*who, cap=ADOPTION_ROW_CAP, ch=ch)
     except Exception as exc:  # noqa: BLE001 — the brief omits adoption
         log.warning("mentor adoption read failed: %s", exc)
+        degradations.partial("mentor.brief", "adoption_unread", exc)
         return []
     if not shown:
         return []
@@ -143,6 +146,7 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
         later = await mentor_store.last_calls(*who, sessions=sessions, ch=ch)
     except Exception as exc:  # noqa: BLE001 — the brief omits adoption
         log.warning("mentor adoption follow-up read failed: %s", exc)
+        degradations.partial("mentor.brief", "adoption_unread", exc)
         return []
     last_call: dict[tuple[str, str], Any] = {
         (str(r["session_id"]), str(r["operation"])): r["last_ts"] for r in later

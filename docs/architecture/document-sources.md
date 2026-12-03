@@ -990,9 +990,10 @@ to someone else), a grant to one view of the file only (`view`), and a permissio
 or role the sync does not know admit nobody. A missing registry or listing row admits
 nobody. A leg whose per-request reads (the statements it issues whatever matched, the
 reader's canonical subject and verified emails among them) fail shows no mirrored
-document and marks the answer `degraded: mirror_unread`; a read it issues only for
-candidates (the lists, the members rows, the heads) that fails drops every mirrored
-result without the marker, so the marker says nothing about what matched. Each leg reads
+document and lists `knowledge: mirror_unread` in the answer's `degraded`; a read it
+issues only for candidates (the lists, the members rows, the heads) that fails drops
+every mirrored result without the marker, so the marker says nothing about what
+matched. Each leg reads
 the registry row and the listing row first and then the members rows and the lists,
 under `sequential_reads()`, so a lagging replica cannot pair a fresh listing row with an
 older list. It computes the addresses the reader may see before its `LIMIT`, so a page
@@ -1574,9 +1575,9 @@ Each implementing pull request lists its own; these pin the model:
     - A namespace whose documents are all mirrored ranking by both legs.
   - The check fails closed:
     - A leg that cannot read the listing row or the owning source's registry row showing
-      no mirrored document, marked `degraded: mirror_unread`, and one that cannot read
-      the lists, the members rows or the heads dropping mirrored results without the
-      marker.
+      no mirrored document, its `degraded` naming `knowledge: mirror_unread`, and one
+      that cannot read the lists, the members rows or the heads dropping mirrored
+      results without the marker.
     - The same `degraded` marker for a query that matches a hidden document and one that
       matches nothing while a mirror read fails.
     - A failed list, members or heads read with one hidden candidate answering exactly

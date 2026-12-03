@@ -83,7 +83,6 @@ class _Selection:
             if item is not None and _matches(item, self.input, self.cursor):
                 self.pending.append(item)
         except Exception:  # noqa: BLE001 — invalid admitted metadata is a conditional leg failure
-            degradations.partial("knowledge", "mirror_leg_dropped")
             self.plan.failed = True
         if len(self.pending) == 64:
             await self.flush()
@@ -108,7 +107,6 @@ class _Selection:
                     if len(self.heap) > self.input.limit + 1:
                         heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — conditional shadow failure invalidates the mirror leg
-            degradations.partial("knowledge", "mirror_leg_dropped")
             self.plan.failed = True
 
     async def take(self, batch: list[dict[str, Any]]) -> None:
@@ -123,7 +121,6 @@ class _Selection:
                         raise ValueError("unexpected list admission identity")
                     admitted[key] = proof
             except Exception:  # noqa: BLE001 — candidate checks cannot change unconditional discovery
-                degradations.partial("knowledge", "mirror_leg_dropped")
                 self.plan.failed = True
         for row in batch:
             namespace, uri = row["namespace"], row["source_uri"]
@@ -153,7 +150,6 @@ class _Selection:
                     ):
                         self.winner = item
             except Exception:  # noqa: BLE001 — invalid admitted metadata cannot affect unread status
-                degradations.partial("knowledge", "mirror_leg_dropped")
                 self.plan.failed = True
 
 
@@ -198,7 +194,7 @@ async def select(
         await selected.stage(selected.winner)
         await selected.flush()
     except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
-        degradations.partial("knowledge", "mirror_leg_dropped")
+        degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
         request_work.mark_mirrored(unread=True)
     return (
@@ -310,6 +306,5 @@ async def collect(
         except LostCorpus:
             pass
         except Exception:  # noqa: BLE001 — selected fields, counts and final proofs fail closed together
-            degradations.partial("knowledge", "mirror_leg_dropped")
             plan.failed = True
         return Listing([], ListProofs(plan, input.include_superseded, ()))

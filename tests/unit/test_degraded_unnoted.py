@@ -66,6 +66,8 @@ _CATEGORIES = {
     "deadline",
     # a security or privacy check that cannot be read refuses, as it does when it refuses
     "fail_closed",
+    # what the handler returns is the answer itself, not a fallback (the comment says why)
+    "answer",
 }
 _NOTES = {"partial", "note", "restore"}
 _EXCEPTION_TYPES = {"Exception", "BaseException"}
@@ -291,8 +293,8 @@ def _allowlist() -> dict[str, str]:
         key, category = line.split()
         assert key not in entries, f"listed twice: {key}"
         assert category in _CATEGORIES, f"{key}: unknown category {category!r}"
-        if category == "noted_by_caller":
-            assert why.strip(), f"{key}: a noted_by_caller entry says where the caller notes"
+        if category in ("noted_by_caller", "answer"):
+            assert why.strip(), f"{key}: a {category} entry says where or why in its comment"
         entries[key] = category
     return entries
 

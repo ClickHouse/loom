@@ -1508,9 +1508,11 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
 
 
 def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_names(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.app.search import definitions
     from server.code.app.search.definitions import _definition_leg
+    from server.observability import degradations
 
     class _Slow(_Framed):
         """A literal read that never returns, under the client's own wait."""
@@ -1570,6 +1572,17 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
     # without a window, and under a long one, the bound is the read's own
     assert _literal_seconds(None) == _literal_seconds(5000) == _LITERAL_SECONDS
     assert _literal_seconds(1) == 0.0005
+
+    # cut by that fixed bound, the read is still an answer: nothing in `degraded`, so a
+    # search for a widely held literal stays whole and may be memoised
+    async def noted() -> list[str]:
+        degradations.begin()
+        await served(_Slow(), 5000)
+        return degradations.current()
+
+    monkeypatch.setattr(definitions, "_LITERAL_SECONDS", 0.05)
+    repo, result, work = _Slow(), _Result(), {}
+    assert asyncio.run(noted()) == []
 
 
 # ---- the leg inside search() --------------------------------------------------------
