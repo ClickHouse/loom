@@ -1,7 +1,9 @@
 """run_typescript_delta.sh with SCIP_TS_PROJECTS indexes each named project through its
 own tsconfig, or through an untracked tsconfig.scip.json (plus a package.json stub when
 the directory has none) that reads its JavaScript, and leaves the tree as it found it.
-scip-typescript and the converter are stubs; git runs for real."""
+A named or discovered project directory with no tracked file is skipped, and a checkout
+git cannot read stops the pass. scip-typescript and the converter are stubs; git runs
+for real."""
 
 from __future__ import annotations
 
