@@ -173,3 +173,201 @@ def test_an_unparseable_error_body_prints_the_status_only(
     _write(src, [("user", "hi")])
     assert shell._cmd_ingest_transcript(_args(src)) == 6
     assert capsys.readouterr().err.strip() == "ERROR: turn 0 failed: HTTP 502 Bad Gateway"
+
+
+def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+
+def test_claude_jsonl_parsing_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("dry run wrote")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    src = tmp_path / "sess.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:00Z",
+                "isMeta": True,
+                "message": {"role": "user", "content": "caveat"},
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:01Z",
+                "message": {"role": "user", "content": "<command-name>/help</command-name>"},
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:02Z",
+                "message": {"role": "user", "content": "how do we deploy?"},
+            },
+            {
+                "type": "assistant",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:05Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "Read", "input": {}},
+                        {"type": "text", "text": "Run make deploy."},
+                    ],
+                },
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:06Z",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+                },
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "isSidechain": True,
+                "timestamp": "2026-11-01T10:00:07Z",
+                "message": {"role": "user", "content": "subagent prompt"},
+            },
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would ingest 2 turns" in out
+    assert "how do we deploy?" not in out
+
+
+def test_codex_jsonl_parsing_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("dry run wrote")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    src = tmp_path / "rollout-1.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "session_meta",
+                "timestamp": "2026-11-02T09:00:00Z",
+                "payload": {"id": "codex-s1", "cwd": "/tmp/codex-proj"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-02T09:00:01Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<environment_context>...</environment_context>",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-02T09:00:02Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "fix the parser"}],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-02T09:00:04Z",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Patched the parser."}],
+                },
+            },
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would ingest 2 turns" in out
+    assert "fix the parser" not in out
+
+
+def test_discover_lists_claude_and_codex_sessions_by_project(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("discover must not call network")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    claude_file = tmp_path / ".claude" / "projects" / "proj-a" / "s1.jsonl"
+    _write_jsonl(
+        claude_file,
+        [
+            {
+                "type": "user",
+                "sessionId": "c1",
+                "cwd": "/work/alpha",
+                "timestamp": "2026-10-10T12:00:00Z",
+                "message": {"role": "user", "content": "hello"},
+            }
+        ],
+    )
+    codex_file = tmp_path / ".codex" / "sessions" / "2026" / "11" / "05" / "rollout.jsonl"
+    _write_jsonl(
+        codex_file,
+        [
+            {
+                "type": "session_meta",
+                "timestamp": "2026-11-05T08:00:00Z",
+                "payload": {"id": "x1", "cwd": "/work/alpha"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-05T08:01:00Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "world"}],
+                },
+            },
+        ],
+    )
+    claude_before = claude_file.read_bytes()
+    codex_before = codex_file.read_bytes()
+
+    ns = argparse.Namespace(
+        discover=True,
+        namespace=None,
+        file=None,
+        token=None,
+        server_url="http://x",
+        org="",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    out = capsys.readouterr().out
+    assert "/work/alpha" in out
+    assert "claude, codex" in out
+    assert "2 session(s)" in out
+    assert "2026-10-10..2026-11-05" in out
+    assert claude_file.read_bytes() == claude_before
+    assert codex_file.read_bytes() == codex_before

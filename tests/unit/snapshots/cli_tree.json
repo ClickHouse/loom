@@ -16604,6 +16604,7 @@
         "agent",
         "thread_id",
         "file",
+        "discover",
         "dry_run"
        ]
       }
@@ -16682,8 +16683,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to ingest the thread into.",
+       "required": false,
+       "help": "Namespace to ingest the thread into (required unless --discover).",
        "metavar": null
       },
       {
@@ -16727,8 +16728,23 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Path to the transcript file. Format: markdown with alternating `# user` / `# assistant` H1 sections, OR JSON array of {role, content} objects.",
+       "required": false,
+       "help": "Path to the transcript file. Format: Claude Code or Codex .jsonl, markdown with `# user` / `# assistant` H1 sections, OR JSON array of {role, content} objects.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--discover"
+       ],
+       "dest": "discover",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "List local Claude Code and Codex sessions by project without writing anything.",
        "metavar": null
       },
       {
