@@ -126,8 +126,9 @@ when a maintainer holds it, else to `open`.
 `(org, namespace, report_id)`: submit writes version 1 and every change the next version
 of the whole row, read with `FINAL` (`server/knowledge/store/reports.py`). Each change is
 a read, then a write, under the report's claim (`leases.holding`), so two writers never
-both build on the same version; the second is told to retry (503). Inserts wait for the
-async insert, so the next read on any replica sees the change.
+both build on the same version; the second is told to retry (503). Each version is
+inserted synchronously and read with `select_sequential_consistency`, so the next read on
+any replica sees it.
 
 Every version carries the `actor` and `source_class` of the write that made it, stamped by
 the server from the token (`writer_actor`, `source_class_for(default="asserted")`), never
@@ -155,6 +156,8 @@ links a related report. A target's resolution is a checked revision number and s
 reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
+Deleting a memory, a document or a source deletes no report: a report copies nothing from
+its target, which then reads as gone, so only the reporter reads the report's words.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,
