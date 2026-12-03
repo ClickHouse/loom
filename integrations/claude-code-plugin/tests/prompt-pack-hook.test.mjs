@@ -958,13 +958,14 @@ const context = (result) => (result.out ? JSON.parse(result.out).hookSpecificOut
 const POINTERS =
   "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n" +
   "- src/parser.py:10-14 Parser.parse_record — (value)";
-/** The test line for the fixture's file, behind the interpreter `parserCheckout` left in `dir`. */
-const testLine = (dir) =>
-  `Loom test for src/parser.py: ${path
+/** The test line for `src/<stem>.py`, by default the fixture's file, behind the interpreter
+ *  `parserCheckout` left in `dir`. */
+const testLine = (dir, stem = "parser") =>
+  `Loom test for src/${stem}.py: ${path
     .relative(dir, venvPython(path.join(dir, ".venv")))
     .split(path.sep)
     .join("/")} ` +
-  "-m pytest -q -rf tests/test_parser.py\n" +
+  `-m pytest -q -rf tests/test_${stem}.py\n` +
   "It is the one test file named for that file. With -q -rf the last lines are one " +
   "`FAILED <file>::<test>` line per failing test, then the totals.";
 // The fixture's pointer is Parser.parse_record in src/parser.py: this prompt names it.
@@ -1059,6 +1060,27 @@ test("the test line runs pytest the way the checkout does: its options and its -
     `Loom test for src/parser.py: ${python} -m pytest -n auto tests/test_parser.py\n` +
       "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
   );
+});
+
+test("the test line is for the first listed pointer the prompt names: the first result's file", async (t) => {
+  const { ask, dir, replies } = await contractFixture(t, structuredClone(REPLIES));
+  parserCheckout(dir, {
+    tests: ["tests/test_parser.py", "tests/test_records.py"],
+    files: { "pytest.ini": "", "src/records.py": "def merge_prefixes(parts):\n    return parts\n" },
+  });
+  const [parser] = replies["code.search"].results;
+  const header = { path: "src/parser.py", start_line: 1, end_line: 3, kind: "file_header", symbol: "" };
+  const records = { path: "src/records.py", start_line: 1, end_line: 2, kind: "function", symbol: "merge_prefixes" };
+  const recordsLine = "- src/records.py:1-2 merge_prefixes";
+  const [lead, parserLine] = POINTERS.split("\n");
+  // The prompt names a definition of each file, and each file has one test named after it.
+  const both = "Why does parse_record drop the prefix that merge_prefixes built?";
+  // The first result is no place: its file's function is listed first, and the line is for that file.
+  replies["code.search"].results = [header, records, parser];
+  assert.equal(context(await ask(both, "one")), `${POINTERS}\n${recordsLine}\n${testLine(dir)}`);
+  // The other file's function ranked first is listed first, and the line is for its file.
+  replies["code.search"].results = [records, parser];
+  assert.equal(context(await ask(both, "two")), `${lead}\n${recordsLine}\n${parserLine}\n${testLine(dir, "records")}`);
 });
 
 test("a prompt carries no test line where the checkout shows no single test or no pytest", async (t) => {
