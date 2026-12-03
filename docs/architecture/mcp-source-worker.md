@@ -87,10 +87,11 @@ the deadline as `timeout` and a full read slot as `overloaded`, with no upstream
 
 A profile digest covers every parsed field and default, so a worker version that adds a
 profile field or changes a profile default, like a profile edit, can change a profile's
-digest. Each record and grant names one digest, so only the records of a profile whose
-digest changed are rewritten, and reads of those are refused as `denied` from the
-rewrite until the new version serves, which the README's procedure keeps short by
-switching straight after the rewrite.
+digest. Each record and grant names one digest, so a record whose profile digest
+changed is refused by the old version once rewritten and by the new one until then.
+Only those records are rewritten, and reads of them answer `denied` from the rewrite
+until the new version serves, which the README's procedure keeps short by switching
+straight after the rewrite.
 
 ## What it does not do
 

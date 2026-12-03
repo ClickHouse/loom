@@ -59,6 +59,26 @@ def config():
     }
 
 
+@pytest.mark.parametrize(
+    ("limits", "vault_mount", "same"),
+    [
+        ({"max_pages": 8}, None, True),  # a default written out
+        ({"timeout_seconds": 30}, None, True),  # 30 and 30.0 parse alike
+        ({}, "other-mount", True),  # settings outside the profile are not hashed
+        ({"max_pages": 9}, None, False),  # a changed defaulted field
+    ],
+)
+def test_a_profile_digest_covers_parsed_defaults_and_nothing_else(
+    config, limits, vault_mount, same
+):
+    [before] = profile_digests(json.dumps(config).encode())
+    config["profiles"][0]["config"]["limits"].update(limits)
+    if vault_mount is not None:
+        config["vault"]["mount"] = vault_mount
+    [after] = profile_digests(json.dumps(config).encode())
+    assert (after == before) is same
+
+
 def test_a_printed_profile_digest_is_the_one_the_worker_accepts(config):
     raw = json.dumps(config).encode()
     [digest] = profile_digests(raw)
