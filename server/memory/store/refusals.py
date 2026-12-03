@@ -24,6 +24,7 @@ from server.memory.domain import refusals
 # Protocol constant: erasers acquire every stripe; every publisher acquires one.
 _STRIPES = 32
 # Unfinished erasures a policy read lists; a full page holds back intake (`_sizes`).
+# not a setting: it bounds one read, past which the check fails closed.
 _ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
@@ -286,23 +287,17 @@ def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str]
 
 
 def _sizes(rows: Sequence[Mapping[str, Any]], namespace: str) -> list[int]:
-    """The literal lengths of a policy read, and -1 when an unfinished erasure among its
-    rows (units -1) may reach `namespace` (`scopes.may_cover`): a namespace erasure reaches
-    its own namespaces, a user erasure every namespace, since its `erased_identity`
-    refusals bind writers its capture finds only as it runs. A full page of erasures, or
-    one whose scope cannot be read, reaches every namespace too."""
-    sizes = [int(r["units"]) for r in rows if int(r["units"]) >= 0]
+    """The literal lengths of a policy read; refused while an erasure it lists (units -1)
+    may reach `namespace` (`scopes.may_cover`), or while it lists a full page of them."""
     erasures = [r for r in rows if int(r["units"]) < 0]
     if len(erasures) >= _ERASURE_ROWS or any(
-        may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in erasures
+        may_cover(str(r["erasure_type"]), str(r["erasure_value"]), namespace) for r in erasures
     ):
-        sizes.append(-1)
-    return sizes
+        raise BackendUnavailableError("Memory intake waits for an erasure of its scope")
+    return [int(r["units"]) for r in rows if int(r["units"]) >= 0]
 
 
 def _candidate_batch(inspected: list[Any], sizes: list[int]) -> list[refusals.Fingerprint]:
-    if -1 in sizes:
-        raise BackendUnavailableError("Memory intake waits for an erasure of its scope")
     found: set[refusals.Fingerprint] = set()
     for value in inspected:
         found.update(refusals.candidates(value, sizes))
@@ -331,7 +326,8 @@ async def _matches_clickhouse(
     scope = _CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE
     params = {"org": key[0], "ns": key[1], "uid": key[2], "max": _max_units(inspected)}
     lengths = await ch.query_all(
-        "SELECT DISTINCT toInt64(units) AS units, '' AS scope_type, '' AS scope_value "
+        # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
+        "SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, '' AS erasure_value "
         "FROM loom.memory_refusals "
         "WHERE org={org:String} AND " + scope + " AND kind='literal' AND units <= {max:UInt32} "
         "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
@@ -410,7 +406,8 @@ async def _matches_postgres(
 ) -> bool:
     scope = _PG_ERASURE_SCOPE if erasure_only else _PG_SCOPE
     lengths = await conn.fetch(
-        "SELECT DISTINCT units::bigint AS units, ''::text AS scope_type, ''::text AS scope_value "
+        "SELECT DISTINCT units::bigint AS units, ''::text AS erasure_type, "
+        "''::text AS erasure_value "
         "FROM loom.memory_refusals "
         "WHERE org=$1 AND " + scope + " AND kind='literal' AND units<=$4 "
         "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "

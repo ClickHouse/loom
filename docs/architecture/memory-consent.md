@@ -24,8 +24,8 @@ records refusal under the exact head's write fence. An unfinished erasure blocks
 intake it may reach while it captures fingerprints, and drains admitted sends before
 deleting content. A namespace erasure blocks writes to its own namespaces. A user erasure
 blocks every namespace of the organization: its refusals also bind the writers of derived
-copies, which its capture finds only as it runs. A scope the policy read cannot parse
-blocks the organization too. Postgres stores policy beside canonical memory. Every
+copies, which its capture finds only as it runs. A scope the policy read cannot parse,
+or a full page of 100 unfinished erasures, blocks the organization too. Postgres stores policy beside canonical memory. Every
 publisher takes one admission stripe of its organization, namespace and user; erasure
 drains every stripe of its scope before capture, and a user erasure every organization
 stripe as well. Native writers share the organization policy lock before namespace, user,
@@ -85,8 +85,8 @@ queued capture would repeat that refusal on every attempt. A deletion is a decis
 a failure: the extraction skips that fact, reports it in `refused` with the verdict
 `forgotten`, and writes the other facts, so the capture ends `done` with no attempt spent.
 The check costs one policy read per extraction write, and one more per fact only when the
-batch matches. A value too large to verify and an erasure in progress still fail the
-write. The fence remains the authority: a deletion that lands between this check and the
+batch matches. A value too large to verify and an unfinished erasure that may reach the
+write still fail it. The fence remains the authority: a deletion that lands between this check and the
 insert refuses the batch once, and the next replay skips the fact. `memory.set`,
 `memory.bulk_set` and `memory.import` state their values themselves and answer 422 with
 the reason `forgotten`.

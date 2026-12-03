@@ -31,8 +31,8 @@ class CH:
             raise BackendUnavailableError("policy unavailable")
         if "SELECT DISTINCT" in sql:
             if self.active:  # an erasure of the row's own namespace
-                return [{"units": -1, "scope_type": "namespace", "scope_value": params["ns"]}]
-            return [{"units": 3, "scope_type": "", "scope_value": ""}]
+                return [{"units": -1, "erasure_type": "namespace", "erasure_value": params["ns"]}]
+            return [{"units": 3, "erasure_type": "", "erasure_value": ""}]
         erasure_only = "('identity','erased_identity')" not in sql
         match = self.scope and (not erasure_only or self.scope != "identity")
         return [{"found": 1}] if match and self.patterns.intersection(params["candidates"]) else []

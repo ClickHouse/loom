@@ -32,7 +32,7 @@ class _Ledger:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "loom.erasure_ledger" in sql and "LIMIT $5" in sql
         assert args[:3] == ("o", "n", "u") and args[4] == refusals._ERASURE_ROWS
-        return [{"units": -1, "scope_type": t, "scope_value": v} for t, v in self.erasures]
+        return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
     async def fetchval(self, sql: str, *args: Any) -> None:
         return None
@@ -141,3 +141,28 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
             await refusals.check_clickhouse(ch, [_ROW])
     else:
         await refusals.check_clickhouse(ch, [_ROW])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_deleted_passage_is_refused_while_another_namespace_is_erased(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The literal arm of the policy read filters on the table's own scope columns, on the
+    production table definitions, while it also lists an erasure it does not wait for."""
+    from server.core.errors import ValidationError
+
+    monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    deleted = refusals.content_policy_row(
+        {"org": "o", "namespace": "n", "user_id": "u"}, "User drinks green tea."
+    )
+    await refusals.record_clickhouse(ch, [deleted])
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status) "
+        "VALUES (generateUUIDv4(), 'o', 'namespace', 'other', 'r', 'in_progress')"
+    )
+    later = refusals.content_policy_row(
+        {"org": "o", "namespace": "n", "user_id": "u"}, "Note: USER drinks green  tea. Again"
+    )
+    with pytest.raises(ValidationError, match="refused"):
+        await refusals.check_clickhouse(ch, [later])

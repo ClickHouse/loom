@@ -21,6 +21,7 @@ from server.memory.api.models_bulk import (
 from server.memory.app import pipeline
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain.refusals import fingerprint
+from server.memory.store import refusals
 
 pytestmark = pytest.mark.deleted_value_check
 
@@ -46,9 +47,9 @@ class DeletedValues:
         if "SELECT DISTINCT" in sql:
             self.reads += 1
             units = {u for kind, u, _ in self.patterns if kind == "literal" and u <= params["max"]}
-            return [{"units": u, "scope_type": "", "scope_value": ""} for u in sorted(units)] + [
-                {"units": -1, "scope_type": t, "scope_value": v} for t, v in self.erasures
-            ]
+            return [
+                {"units": u, "erasure_type": "", "erasure_value": ""} for u in sorted(units)
+            ] + [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
         return [{"found": 1}] if self.patterns.intersection(params["candidates"]) else []
 
 
@@ -181,7 +182,7 @@ async def test_a_value_too_large_to_verify_and_an_erasure_in_progress_still_fail
         ([("namespace", "other"), ("namespace_list", '{"namespaces": [" n "]}')], True),
         ([("user_id", "someone-else")], True),
         ([("namespace_list", "not json")], True),
-        ([("namespace", f"other-{i}") for i in range(100)], True),
+        ([("namespace", f"other-{i}") for i in range(refusals._ERASURE_ROWS)], True),
     ],
 )
 async def test_an_unfinished_erasure_holds_back_only_the_intake_it_may_reach(
