@@ -38,9 +38,10 @@ _CALL_EDGE_KINDS = ("calls", "fixture_use")
 CHAIN_ENDS = ("", "fixture", "constructor", "enclosing")
 # Edges read per hop of the walk.
 READ_LIMIT = 300
-# Test-map rows read for the source paths of a definition.
-# not a setting: code.test_gate reads as many, and this answer is that one
-_TEST_MAP_ROWS = 200
+# Test-map rows `code.test_gate` reads for a change's source paths, and `definition_gate`
+# for a definition's.
+# not a setting: `definition_gate`'s answer is the gate's for those definitions
+TEST_MAP_ROWS = 200
 
 
 @dataclass
@@ -397,7 +398,7 @@ async def definition_gate(
         return Gate()
     (found, _, links), test_map = await asyncio.gather(
         definition_links(repo, org, ns, rows, depth=depth),
-        repo.test_map_for(org, ns, paths, limit=_TEST_MAP_ROWS),
+        repo.test_map_for(org, ns, paths, limit=TEST_MAP_ROWS),
     )
     return gate_of(links, paths, touched_of(found), test_map, limit=limit)
 

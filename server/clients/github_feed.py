@@ -11,8 +11,8 @@ from typing import Any
 import httpx
 
 from server.clients._http import get_client
-from server.clients._vendor import read_capped
 from server.clients.github import _headers
+from server.core.capped_body import read_capped
 from server.core.github_values import PAGE_SIZE, positive_id, repository, since_parameter
 
 API = "https://api.github.com"

@@ -300,6 +300,32 @@ accepted only when the credential's SHA-256 is one of the hashes the directory r
 for `<cell>`, within `LOOM_CELL_ROUTER_TIMEOUT_S` (default 5 s, the placement call's
 timeout); a refused, failed or late answer counts as unreadable.
 
+A cell reads its placement capacity with `GET /cells/v1/cells/<cell>/capacity` and its own
+router credential. Current and next credentials are accepted only for the named cell, and
+checked again against the freshly read directory row. The response contains only `cell`,
+`deployment_id`, `placed_orgs`, `placements_max`, `closed` and `observed_at`, the database
+statement's observation time. A null placement maximum means no placement quota; a closed
+cell still reports its limits. Every response carries `Cache-Control: no-store`. These reads
+share the administration read's per-cell budget, counted after authentication, and its
+`Retry-After` refusal. Each router process admits one capacity read per cell at a time,
+refusing a concurrent read of the same cell at once, before it spends any budget, instead of
+queuing it. Reads use the directory's existing connection and statement bounds. A missing or
+revoked cell credential refuses; an unreadable directory answers 503 without reporting a
+count. The read neither places an org nor changes a limit.
+
+An unscoped, verified platform admin requests this cell's placement evidence with `GET
+/v1/health?include=capacity`. Its `capacity.placement` block reports `status: known`,
+`source: router` and the six fields above only after both cell and deployment identity match
+this process's recorded identity. Missing configuration, a failed router read, an older
+router without the capacity route, an invalid answer or a concurrent observation reports
+`status: unknown` with a fixed reason and no count or quota fields. Reads use this cell's
+router credential, the configured router timeout, an 8 KiB response-body bound (a compressed
+reply reports `unknown`) and one observation per process without a waiter queue. Responses
+carry `Cache-Control: no-store`. Anonymous, invalid, revoked and namespace-scoped tokens
+receive no capacity block and trigger no capacity read. Default health and readiness probes
+are unchanged. This block reports placement limits; it contains no write rates, namespace
+row counts, footprint estimates or vector admission metrics.
+
 With the directory unreachable, rules 1 to 4 route from the router's cached cells; a
 lookup of an org it has not cached and a placement answer 503.
 
@@ -1177,13 +1203,13 @@ read-only scope, lists any tenancy row the directory does not place.
   replicas never pass it; past the rate, every placement call of the cell answers 503 with
   `Retry-After`; past the quota, a call for an org the directory does not place yet answers
   503 as for a closed cell (an operator's `loom cell place` is exempt from the rate, as
-  above); and each cell's placements are reported in `/v1/health?include=capacity` and by
-  `loom doctor`, which names a cell with no quota. Every org the first cell's attach places
-  (step 2's snapshot, its configured orgs included, and step 4's) is counted but never
-  refused by quota or a closed cell, since the cell already serves it and refusing it would
-  strand its data (one past `ORG_MAX_BYTES` the directory refuses, below); every other
-  placement of an org the directory does not place yet, a configured org `loom cell update`
-  changes included, passes the gate, a closed cell and `placements_max` included.
+  above); and each cell's placements are reported in `/v1/health?include=capacity` to an
+  unscoped, verified platform admin. Every org the first cell's attach places (step 2's
+  snapshot, its configured orgs included, and step 4's) is counted but never refused by
+  quota or a closed cell, since the cell already serves it and refusing it would strand its
+  data (one past `ORG_MAX_BYTES` the directory refuses, below); every other placement of an
+  org the directory does not place yet, a configured org `loom cell update` changes
+  included, passes the gate, a closed cell and `placements_max` included.
 - **The first cell records until `enforced` as a single deployment does.** In `recording`,
   which lasts until step 3 writes `enforced` to the cell's mode (the mode only rises after
   it), a verified request for a new org writes a tenancy row with no placement call, so the
@@ -1792,9 +1818,6 @@ expiry cannot prove that every process is stopped.
   orgs, its identity provider OIDC client and SCIM token, and its router credential
   (`LOOM_CELL_ROUTER_URL`, `LOOM_CELL_ROUTER_TOKEN`, which its pods hold, and
   `LOOM_CELL_ROUTER_TIMEOUT_S`).
-- Each cell reports writes per second, rows per namespace and bytes per key in
-  `/v1/health?include=capacity`, against about 13.6 KB a key in ClickHouse and 6.8 KB in
-  Postgres ([Memory at scale](../benchmarks/results.md#memory-at-scale)).
 - **An org stays in its cell.** Moving an org between cells is a design of its own: it
   needs the org's writes fenced in every process of the cell, a copy of every store that
   counts nothing twice, and a verified removal.
@@ -2280,3 +2303,78 @@ An integration test with two cells and a router in CI's Postgres job:
   the org;
 - a cell restored from before an org's placement serves it once ready, an erasure leaves
   the org's placement, and with the directory lost every cell serves the orgs it holds.
+
+### Capacity observations
+
+`GET /v1/health?include=capacity` reports placement evidence, a labelled storage model and
+successful memory write requests per second. A verified, unscoped platform-admin token is
+required even when ordinary authentication is disabled. Detailed responses use
+`Cache-Control: no-store`. Ordinary liveness and readiness probes do not perform these
+observations.
+
+The storage model uses approximate historical baselines of 13.6 decimal KB per ClickHouse
+key and 6.8 decimal KB per Postgres key. They come from [Memory at
+scale](../benchmarks/results.md#memory-at-scale), which says how to reproduce them. The
+measured vector dimensions and revision shape matter: other vector tables, history, objects,
+replicas, indexes and pending work change the footprint. Multiplying a key count by the
+baseline estimates bytes; it does not measure current disk usage or establish a
+write-throughput ceiling.
+
+The write rate reads the existing SLI rollup across serving processes writing the cell's
+telemetry store. It reports successful requests to every `memory.*` operation the SLI rollup
+classes as a write (admin-class operations are not counted), read from the operation
+registry, over the five whole minutes ending one minute before the minute of the rollup's
+ingest watermark, leaving out the minute still being ingested, with both endpoints,
+observation time and lag. Bulk requests (`memory.bulk_set`, `memory.append_batch`,
+`memory.apply`, `memory.consolidate`, the imports, the duplicate collapses,
+`memory.set_from_messages` and `memory.touch`, which the answer lists; a dry run counts too)
+have a separate rate because one request can commit many rows. Committed rows per second
+remain unavailable. Telemetry can lose events; an absent rollup or a watermark older than
+`LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
+it does not change the five-minute rate window.
+
+Adding both `capacity_org=<org>` and `capacity_namespace=<namespace>` observes one scope.
+Both selectors must be explicit names of at most 255 UTF-8 bytes; wildcards and partial
+selectors are refused. The server checks read-only cell tenancy, namespace authorization,
+restricted-namespace grants and the token's read scope before counting. It never records or
+places an org for this diagnostic. An admitted restricted namespace leaves the
+`namespace.restricted_access` audit row, with `op` `health.capacity`. Omitting selectors
+performs no namespace enumeration.
+
+The scope block separates current served memory heads from physical rows in
+`memory_embeddings`. The latter includes tombstones and the versions ClickHouse merges have
+not folded yet and does not count every vector table. Current heads use the inventory's
+served status and tombstone predicates; expired entries remain until their sweep. Each read
+stops after `LOOM_CAPACITY_SCOPE_MAX_ROWS` plus one matching row and reports `exact`,
+`at_least` or `unknown`, with its source, observation time and elapsed read time. The
+diagnostic threshold defaults to one million and can be lowered; it is separate from the
+vector serving policy. ClickHouse reads enforce `LOOM_CAPACITY_READ_MAX_BYTES` for read
+bytes and memory and `LOOM_CAPACITY_READ_MAX_EXECUTION_S` for execution (never longer than
+the outer `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S`, so no statement outlives its observation),
+with throw semantics; their defaults are 64 MiB and two seconds. They set no physical-row
+ceiling, so a count past the threshold reports `at_least` rather than failing. The byte or
+time budget can still stop a read before the threshold, which reports `unknown`
+(`scan_limit_hit`); a lower threshold or a larger budget reaches `at_least` on a larger
+scope. A read refused by the server's or the user's shared memory reports `unavailable`,
+since raising the diagnostic's budget would not help. Postgres uses a read-only transaction,
+the same native deadline, reported as `scan_limit_hit` when it cancels the statement, and
+`LOOM_CAPACITY_PG_WORK_MEM_MIB`, default 4 MiB, for working memory.
+`LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope authorization outside the
+store, default three seconds; a read stopped by it, not by a native budget, reports
+`timeout`. A failed budget reports `unknown` rather than a false zero. `FINAL` can scan more
+physical versions than its logical output, and native limits can overshoot by processing
+blocks. Separate point-in-time observations are not a commit admission count or a quota
+decision.
+
+Capacity observations draw one fixed rate bucket sized like `insights.query` and permit one
+expensive observation per process. A concurrent request receives unavailable evidence
+immediately; it does not join a diagnostic queue. A failed count does not change liveness or
+readiness.
+
+`loom doctor --capacity` reads the same model and request-rate evidence using its configured
+deployment stores. `--capacity-org <org> --capacity-namespace <namespace>` selects one
+scope. The command verifies paired stores and the configured cell before reading scope rows.
+Placement evidence uses the existing operator directory read and its operator credential; it
+does not give that credential to a server. An unlimited quota, a missing quota field and an
+unavailable directory are distinct answers, and unavailable evidence is a warning rather
+than a passing check.

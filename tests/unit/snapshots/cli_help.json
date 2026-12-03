@@ -300,15 +300,15 @@
  ],
  "loom entity-export": [
   "usage: loom entity-export [-h] --org ORG --namespace NAMESPACE [--format {graphml,jsonld}] [--output OUTPUT] [--all]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --format {graphml,jsonld} --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --format {graphml,jsonld} GraphML (graphml, the default) or JSON-LD (jsonld) --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
  ],
  "loom audit-namespace": [
   "usage: loom audit-namespace [-h] --org ORG --namespace NAMESPACE [--window-days WINDOW_DAYS] [--samples SAMPLES] [--json]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --window-days WINDOW_DAYS Ledger window (default 7) --samples SAMPLES Sample keys per finding (default 5) --json Dump the output model as JSON"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --window-days WINDOW_DAYS Ledger window (default 7) --samples SAMPLES Sample keys per finding (default 5) --json Dump the output model as JSON"
  ],
  "loom mentor": [
   "usage: loom mentor [-h] --org ORG --namespace NAMESPACE [--agent AGENT] [--window-days WINDOW_DAYS] [--json]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --agent AGENT Agent name (default: every hint for '-') --window-days WINDOW_DAYS Ledger window (default 7) --json"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --agent AGENT Agent name (default: every hint for '-') --window-days WINDOW_DAYS Ledger window (default 7) --json Dump the output model as JSON"
  ],
  "loom serve": [
   "usage: loom serve [-h] [--host HOST] [--port PORT] [--log-level LOG_LEVEL] [--reload]",
@@ -397,8 +397,8 @@
   "options: -h, --help show this help message and exit --name NAME"
  ],
  "loom doctor": [
-  "usage: loom doctor [-h] [--json] [--client] [--server-url SERVER_URL] [--pg-allow-role PG_ALLOW_ROLE] [--stray-orgs] [--stray-orgs-budget STRAY_ORGS_BUDGET] [--token TOKEN]",
-  "options: -h, --help show this help message and exit --json Emit the checks and the problem list as JSON. --client Also examine this machine as a coding-agent client: the server the hooks would call, the token they would present, whether it is accepted and can write the intended namespace, the Claude Code / Codex wiring, and capture jobs that never reached the server. --server-url SERVER_URL Override the client's server URL. --pg-allow-role PG_ALLOW_ROLE On a cell: a Postgres role that may make an org held (the servers' role). --stray-orgs On a cell: also read the orgs its stores hold without a tenancy row. --stray-orgs-budget STRAY_ORGS_BUDGET Seconds --stray-orgs may read for, smallest tables first (default 60). --token TOKEN Override the client's token."
+  "usage: loom doctor [-h] [--json] [--client] [--server-url SERVER_URL] [--pg-allow-role PG_ALLOW_ROLE] [--stray-orgs] [--stray-orgs-budget STRAY_ORGS_BUDGET] [--capacity] [--capacity-org CAPACITY_ORG] [--capacity-namespace CAPACITY_NAMESPACE] [--token TOKEN]",
+  "options: -h, --help show this help message and exit --json Emit the checks and the problem list as JSON. --client Also examine this machine as a coding-agent client: the server the hooks would call, the token they would present, whether it is accepted and can write the intended namespace, the Claude Code / Codex wiring, and capture jobs that never reached the server. --server-url SERVER_URL Override the client's server URL. --pg-allow-role PG_ALLOW_ROLE On a cell: a Postgres role that may make an org held (the servers' role). --stray-orgs On a cell: also read the orgs its stores hold without a tenancy row. --stray-orgs-budget STRAY_ORGS_BUDGET Seconds --stray-orgs may read for, smallest tables first (default 60). --capacity Read bounded capacity observations from the configured deployment. --capacity-org CAPACITY_ORG The single org to observe. --capacity-namespace CAPACITY_NAMESPACE The single namespace to observe with --capacity-org. --token TOKEN Override the client's token."
  ],
  "loom report": [
   "usage: loom report [-h] [--open]",
@@ -512,20 +512,20 @@
  ],
  "loom tracker-feed": [
   "usage: loom tracker-feed [-h] {init,configure,sync} ...",
-  "positional arguments: {init,configure,sync}",
+  "positional arguments: {init,configure,sync} init Initialize the team's tracker record database configure Seal the provider token and enable one allowlisted repository for a source sync Import issues, pull requests and comments from an allowlisted repository into the tracker record",
   "options: -h, --help show this help message and exit"
  ],
  "loom tracker-feed init": [
   "usage: loom tracker-feed init [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --host HOST [--port PORT] --database DATABASE [--insecure]",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --host HOST --port PORT --database DATABASE --insecure Use HTTP for a private development record"
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --host HOST ClickHouse host of the record --port PORT ClickHouse port of the record (default 8443) --database DATABASE Dedicated database of the record --insecure Use HTTP for a private development record"
  ],
  "loom tracker-feed configure": [
   "usage: loom tracker-feed configure [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE --repo REPO [--provider {github,linear}] [--token-env TOKEN_ENV] [--read-only-token] [--max-pages MAX_PAGES]",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --source SOURCE --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM --provider {github,linear} Where the repository's issues come from; sync reads it from the record --token-env TOKEN_ENV Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY --read-only-token Attest the token or API key has only read permissions --max-pages MAX_PAGES Pages per stream, from 2 to 100"
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM --provider {github,linear} Where the repository's issues come from; sync reads it from the record --token-env TOKEN_ENV Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY --read-only-token Attest the token or API key has only read permissions --max-pages MAX_PAGES Pages per stream, from 2 to 100"
  ],
  "loom tracker-feed sync": [
   "usage: loom tracker-feed sync [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE --repo REPO",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --source SOURCE --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM"
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM"
  ],
  "loom namespaces-adopt": [
   "usage: loom namespaces-adopt [-h] --org ORG --owner OWNER [--prefix PREFIX] [--namespace NAMESPACE] [--kind {bench,memory}] [--apply | --dry-run] [--show SHOW]",
