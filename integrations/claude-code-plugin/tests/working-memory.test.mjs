@@ -67,10 +67,14 @@ test("firstUserPrompt skips the local-command caveat and the echo of a command r
     type: "user",
     message: {
       role: "user",
-      content: "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>",
+      content:
+        "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>",
     },
   };
-  const stdout = { type: "user", message: { role: "user", content: "<local-command-stdout>Set model to opus</local-command-stdout>" } };
+  const stdout = {
+    type: "user",
+    message: { role: "user", content: "<local-command-stdout>Set model to opus</local-command-stdout>" },
+  };
   const request = { type: "user", message: { role: "user", content: "fix the failing search test" } };
   assert.equal(firstUserPrompt([caveat, echo, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([echo, request]), "fix the failing search test");
