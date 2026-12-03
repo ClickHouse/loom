@@ -1468,6 +1468,47 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:12-20 cache::Cache::evict\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
+      "name": "of two places in the first-ranked file the higher-ranked is listed first, not the one on the earlier line",
+      "prompt": "the transfer is never tried again after the bucket answers slowly once",
+      "query": "the transfer is never tried again after the bucket answers slowly once",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 1,
+            "end_line": 3,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/uploads/client.py",
+            "start_line": 20,
+            "end_line": 23,
+            "kind": "function",
+            "symbol": "uploads.client::Client::put"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 40,
+            "end_line": 52,
+            "kind": "function",
+            "symbol": "uploads.retry::backoff_delay"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:40-52 uploads.retry::backoff_delay\n- src/uploads/client.py:20-23 uploads.client::Client::put\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+    },
+    {
       "name": "a line carries the name and the signature cut at 80 characters; a span is listed once",
       "prompt": "the handler ignores the strict flag for uploads",
       "top_k": 5,

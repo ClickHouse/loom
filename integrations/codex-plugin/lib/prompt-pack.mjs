@@ -574,10 +574,10 @@ export const LONG_RANGE_LINES = 200;
  * not say the fix is made there, and no rule here drops an answer that holds
  * only other places.
  *
- * The first-ranked result's file leads: the first of the pointers in that
- * file is listed first, also when the unit sent for it ranks below another
- * file's (a class sent as a method, a first result that is no place). The
- * others keep rank order, as all do when that file has no pointer.
+ * The first-ranked result's file leads: the highest-ranked of the pointers
+ * in that file is listed first, also when the unit sent for it ranks below
+ * another file's (a class sent as a method, a first result that is no place).
+ * The others keep rank order, as all do when that file has no pointer.
  *
  * A range and the ranges inside it (a class and its own methods) send one
  * pointer, chosen in two steps:

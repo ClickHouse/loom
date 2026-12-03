@@ -594,9 +594,9 @@ def _places(
     (it says whether tests or documentation were asked for) and `text` the whole prompt
     (it says what is named).
 
-    The first-ranked result's file leads: the first of the pointers in that file is
-    listed first, also when the unit sent for it ranks below another file's. The others
-    keep rank order, as all do when that file has no pointer.
+    The first-ranked result's file leads: the highest-ranked of the pointers in that file
+    is listed first, also when the unit sent for it ranks below another file's. The
+    others keep rank order, as all do when that file has no pointer.
 
     A range and the ranges inside it (a class and its own methods) send one pointer:
     each innermost definition inside the range that `text` names; else the range when

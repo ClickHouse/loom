@@ -873,8 +873,8 @@ in.
   that method; with none inside it, it is sent as its first line, the
   definition's signature, with its length
   (`path:643 Permutation (372 lines)`).
-  **The first result's file leads.** The first place in the file of the
-  answer's first result is listed first, also when that result is no place
+  **The first result's file leads.** The highest-ranked place in the file of
+  the answer's first result is listed first, also when that result is no place
   itself or is sent as a definition ranked below another file's. The other
   places keep the index's order, as all do when that file has no place. For a
   picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
