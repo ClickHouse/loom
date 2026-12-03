@@ -426,10 +426,10 @@ async def handle_observe_crystallize(
         session_id=input.session_id,
     )
 
-    # One read and one write for the whole session: a long session holds
-    # hundreds of pending rows, and a round trip per row takes minutes. A
-    # strong read returns whole rows, which the version builder needs to
-    # carry every column forward.
+    # One read and one write for the batch: a long session holds hundreds
+    # of pending rows, and a round trip per row takes minutes. A strong read
+    # returns whole rows, which the version builder needs to carry every
+    # column forward.
     heads = await memory_repo.get_many_by_keys(identity, keys, scope=WHOLE_NAMESPACE, strong=True)
     version_rows = []
     for existing in heads:

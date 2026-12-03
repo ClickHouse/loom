@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import ObserveCrystallizeInput, ObserveRecordInput
 from server.memory.app import observe as observe_handlers
 from server.memory.app.observe import handle_observe_crystallize, handle_observe_record
@@ -216,8 +217,9 @@ async def test_crystallize_marks_pending_observations_ready(install_ch, monkeypa
         ObserveCrystallizeInput(org="o", namespace="n", agent="a", session_id="sess-1")
     )
     assert out.enqueued == 2
-    assert reads == [(keys, reads[0][1])]
+    assert [r[0] for r in reads] == [keys]
     assert reads[0][1]["strong"] is True
+    assert reads[0][1]["scope"] is WHOLE_NAMESPACE
     assert len(ch.insert_calls) == 1
     written = ch.insert_calls[0][1]
     assert [w["memory_key"] for w in written] == keys
