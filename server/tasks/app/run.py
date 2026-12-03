@@ -1044,13 +1044,18 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     """The run's labels: the caller's own, or every principal's for a namespace admin.
     An admin also reaches labels whose run has no ledger row in the namespace (a
     `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
-    label, the run answers as missing."""
+    label, the run answers as missing. So does the run a user erasure writes on the labels
+    it scrubs (`ERASED`), which is no run: an admin's call would cancel every scrubbed
+    label of the namespace."""
     from server.auth.authz import row_reach
+    from server.erasure.domain.scopes import ERASED
     from server.operations.base import Role
 
     missing = NotFoundError(
         f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
     )
+    if run_id == ERASED:
+        raise missing
     with sequential_reads():
         run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
     if run is not None and not _run_in_scope(run):

@@ -16,6 +16,7 @@ from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store.mutations import delete_scoped, namespaces_of, tombstone_scoped
 from server.erasure.store.predicates import (
@@ -29,7 +30,6 @@ from server.erasure.store.predicates import (
     UID,
     label_actors,
 )
-from server.erasure.store.steps_memory import ERASED
 from server.erasure.store.steps_pg import delete_pg_idempotency
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream

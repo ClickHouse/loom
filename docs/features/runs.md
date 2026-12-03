@@ -122,9 +122,10 @@ last write, so the decay a boost fades by does not restart.
   answers as not found. A namespace admin cancels every principal's labels, and also
   reaches labels whose run has no ledger row in the namespace, since `X-Loom-Run-Id` and
   `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
-  ledger row nor a label of the run, the call answers as not found. When the server cannot
-  read the caller's grants to tell whether it is an admin, the call answers
-  `503 BACKEND_UNAVAILABLE`, writes nothing, and is safe to resend.
+  ledger row nor a label of the run, the call answers as not found; so does `<erased>`,
+  the run a user erasure writes on the labels it scrubs. When the server cannot read the
+  caller's grants to tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`,
+  writes nothing, and is safe to resend.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,
@@ -144,13 +145,13 @@ last write, so the decay a boost fades by does not restart.
   service-account token under the person's spelling, such as a trusted caller acting for
   them (`X-Loom-On-Behalf-Of`) or a `loom mint-token --subject <spelling>` token, reaches
   every `process:<spelling>` label of that person, whichever such token posted it. A
-  person's own token does not reach the labels a trusted caller posted for them: it finds
-  none, and the call answers with zero counts, as for a run already retracted. The trusted
-  caller acting for them, or a namespace admin through `run_id`, cancels those; the window
-  form keeps to the caller's own labels, an admin's too. A user erasure reaches every
-  kind, and the labels an end user posted (`human:user:<id>`). When the server cannot read
-  those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the caller's spellings
-  could not be read; retry", writes nothing, and is safe to resend.
+  person's own token does not reach the labels a trusted caller whose token is a service
+  account posted for them, and cancels none of them. The trusted caller acting for them,
+  or a namespace admin through `run_id`, cancels those; the window form keeps to the
+  caller's own labels, an admin's too. A user erasure reaches every kind, an end user's
+  (`human:user:<id>`) among them. When the server cannot read those spellings, the call
+  answers `503 BACKEND_UNAVAILABLE` with "the caller's spellings could not be read;
+  retry", writes nothing, and is safe to resend.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.

@@ -11,6 +11,10 @@ import json
 
 from server.core.naming import is_reserved_name
 
+# What a user erasure writes in place of the identifiers it scrubs (a user id, a memory
+# key, a usage label's principal and run): never a real identifier of anything.
+ERASED = "<erased>"
+
 
 def parse_namespace_list(scope_value: str) -> list[str]:
     """The namespaces of a `namespace_list` scope: a JSON array of strings or

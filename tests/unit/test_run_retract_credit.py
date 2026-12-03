@@ -144,6 +144,21 @@ async def test_an_admin_reaches_labels_whose_run_has_no_ledger_row(env) -> None:
     assert (call["run_id"], call["actors"], call["ts_from"]) == ("r1", None, datetime(1970, 1, 1))
 
 
+async def test_an_admins_call_for_the_erasure_placeholder_run_finds_it_missing(env) -> None:
+    """A user erasure writes `ERASED` as the run of every label it scrubs. That is no run,
+    so an admin's call for it answers as for a missing run and cancels nothing; otherwise
+    it would take the credit of every label any erasure scrubbed in the namespace."""
+    from server.erasure.domain.scopes import ERASED
+
+    h, state, calls = env
+    state["admin"], state["run"] = True, None
+    with pytest.raises(NotFoundError):
+        await h.handle_run_retract_credit(
+            RunRetractCreditInput(org="o", namespace="n", run_id=ERASED)
+        )
+    assert calls == []
+
+
 @pytest.mark.parametrize("run", [None, {"run_id": "r1", "started_at": STARTED}])
 async def test_an_admin_gate_whose_grant_read_failed_refuses_with_a_503(env, run) -> None:
     """The admin gate decides the answer: a 404 for a run with no ledger row, or only the
@@ -286,6 +301,12 @@ async def test_a_label_a_trusted_caller_posts_for_a_person_is_the_persons_to_era
     assert posted == "process:alice@example.com"
     assert posted in label_actors(await saga_steps.folded_spellings("o", "alice@example.com"))
     assert posted in mine
+    # The person's own token keeps its kind and does not reach the trusted caller's label.
+    person = principal(
+        "writer", subject="alice@example.com", org="o", namespaces=("n",), service_account=False
+    )
+    with acting_as(person):
+        assert posted not in await h._caller_actors("o")
 
 
 @pytest.mark.parametrize("labelled", [False, True])
