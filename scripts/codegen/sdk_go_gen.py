@@ -296,8 +296,8 @@ class Emitter:
         props = schema.get("properties", {})
         extra = schema.get("additionalProperties", True)
         if props and extra == {}:
-            # typed fields on an open object: keep every key the server sends
-            return _RAW
+            # typed fields on an open object: a map keeps every key and map indexing
+            return f"map[string]{_RAW}"
         if "patternProperties" in schema or (props and isinstance(extra, dict)):
             raise ValueError(f"unsupported Go object schema: {schema}")
         if not props:
@@ -390,6 +390,11 @@ def build_sources() -> tuple[str, str]:
         public[name] = key
         op_types.append((name, key, op, suffix))
 
+    for definition in definitions.values():
+        lessons = definition.get("properties", {}).get("lessons", {})
+        if lessons.get("items", {}).get("$ref") == "#/$defs/CodeLesson":
+            # keep map access to code lesson entries
+            lessons["items"] = {"type": "object", "additionalProperties": True}
     emitter = Emitter(definitions, public)
     descriptions = {
         name: f"{name} is the {'request to' if suffix == 'Input' else 'response from'} {op}."
