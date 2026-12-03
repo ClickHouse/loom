@@ -367,14 +367,14 @@ async def test_a_history_reads_clone_wait_is_capped_by_the_ops_budget(
     import time
 
     import server.operations.registry  # noqa: F401 — imported once, as a server has it
-    from server.code.app import blame
+    from server.code.app.index import mirrors
     from server.core import request_work
 
     calls = _clones(monkeypatch, delay_s=0.5)
     cfg = _Cfg(str(tmp_path / "r.git"))
     request_work.begin().began = time.perf_counter() - 1.4  # 0.1 s of the budget left
     t0 = time.monotonic()
-    assert await blame.history_git_dir(cfg, "code.bisect_candidates") == (
+    assert await mirrors.history_dir(cfg, op="code.bisect_candidates") == (
         "",
         "no_git_mirror: cloning o/code-r",
     )
@@ -383,11 +383,14 @@ async def test_a_history_reads_clone_wait_is_capped_by_the_ops_budget(
 
 @pytest.mark.asyncio
 async def test_a_blame_read_fetches_toward_the_head_it_read(monkeypatch, tmp_path) -> None:
-    from server.code.app import blame
+    from server.code.app.index import mirrors
 
     fetched = _git_with(monkeypatch, {"old"})
     cfg = _Cfg(str(tmp_path))
-    assert await blame.history_git_dir(cfg, "code.blame_range", head="new") == (str(tmp_path), "")
+    assert await mirrors.history_dir(cfg, op="code.blame_range", head="new") == (
+        str(tmp_path),
+        "",
+    )
     await asyncio.sleep(0.01)
     assert fetched == [cfg.git_dir]
 

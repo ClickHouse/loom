@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 from server.code.domain.index import citations as cit
-from tests.unit.test_code_verify_citations_resolve import _as_of, _Repo
+from tests.unit.test_code_verify_citations_resolve import _as_of, _entry, _Repo, _served
 
 SSH = "src/Server/SSH/SSHPtyHandler.cpp"
 NPY = "src/Processors/Formats/Impl/NpyRowInputFormat.cpp"
@@ -274,7 +274,6 @@ def _run(
     text: str,
     *,
     git: _Git | None = None,
-    cfg: Any = None,
     merge_facts: dict[str, Any] | None = None,
     **kw: Any,
 ) -> Any:
@@ -298,9 +297,9 @@ def _run(
             patch.object(h, "CodeRepo", return_value=repo),
             patch.object(h, "index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
-            patch("server.code.domain.index.repos.repo_for_namespace", return_value=cfg),
+            patch("server.code.domain.index.repos.repo_for_namespace", return_value=_entry()),
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
-            patch.object(h, "default_git_dir", return_value="/nonexistent/mirror.git"),
+            patch.object(h, "history_dir", new=_served),
             patch.object(h.gitrepo, "resolve_commit", new=git.resolve),
             patch.object(h.gitrepo, "is_ancestor", new=_inside_head),
             patch.object(h.gitrepo, "run", new=git.run),

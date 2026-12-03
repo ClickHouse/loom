@@ -111,12 +111,23 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 
 ### Options
 
-`LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs`, `retry`,
+`LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs` (each attempt's wait,
+60 s by default), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal` and `retry`.
+
+While `timeoutMs` is unset, an op the server declares a longer client timeout for
+(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets
+that per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
+`knowledge.move` and `knowledge.restore`, the time Node's built-in `fetch` waits for
+response headers. Under the Postgres storage authority each can wait inside the call
+until no server process can still be copying what it removes into ClickHouse
+([publication](../architecture/storage-authority.md#publication)). A client-wide `timeoutMs` applies to every op, these included;
+a per-call `timeoutMs` changes one call alone. On Node, an attempt longer than 300 s
+needs a `fetch` whose dispatcher waits as long for headers.
 
 ## Typed operations
 
@@ -124,7 +135,7 @@ the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.
