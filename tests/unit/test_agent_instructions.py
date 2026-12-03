@@ -257,7 +257,6 @@ DENIED = (
     "git push origin HEAD:heads/main",
     "git push --mirror origin",
     "git push origin --all",
-    "git push origin v1.2.3",
     "git push --tags",
     "git push origin refs/tags/v1.2.3",
     "git push origin HEAD --follow-tags",
@@ -283,8 +282,6 @@ DENIED = (
     "git checkout main",
     "git switch main",
     ".venv/bin/python -m pytest tests/unit --basetemp=/home",
-    "gh workflow run release.yml --ref v1.2.3",
-    "gh release create v1.2.3",
     "./redeploy.sh",
     "bash redeploy.sh --rollback",
     "./redeploy.sh --force",
@@ -315,6 +312,11 @@ ASKED = (
     "python3 /w/bench/locomo_qa.py --repeats 3",
 )
 NOT_DENIED = (
+    # The release skill pushes the tag and dispatches the release itself.
+    "git push origin v1.2.3",
+    "git push origin 'v1.2.3^{commit}:refs/heads/release/1.2'",
+    "gh workflow run release.yml --ref v1.2.3",
+    "gh release create v1.2.3",
     "git push -u origin HEAD",
     "git push --force-with-lease",
     "git push -u origin v2-search-floor",

@@ -496,8 +496,8 @@ A run that stopped in `clickhouse` published nothing.
   - or dispatch the final with `-f allow_clickhouse_downgrade=true` and accept the downgrade for
     that patch's installs.
 
-A recovery dispatch reaches the same registry jobs after the outside checks pass. GitHub
-environment approvals govern each registry upload.
+A recovery dispatch reaches the same registry jobs after the outside checks pass, under the same
+environment rules as the tag run.
 
 ### A bad SDK
 

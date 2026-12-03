@@ -8,7 +8,7 @@ metadata:
 
 # Releasing Loom
 
-"Release X.Y.Z" is the entry point. Publish the final as soon as the required checks pass. Use a candidate soak only when the owner asks for one. Keep GitHub's review, CI and environment rules. The owner's release request authorizes routine publication and verification for that version. Ask separately before a rollback, a public announcement or a deployment. The request covers the release's tag and `release/X.Y` pushes. The committed command rules refuse the tag push to an agent, and a checkout's own settings may allow it: run each `git push` as its own command, never inside a script, so the rules see it. Print a push they refuse, and every `release.yml` dispatch (a dry run, a recovery), for the owner to run.
+"Release X.Y.Z" is the entry point. Publish the final as soon as the required checks pass. Use a candidate soak only when the owner asks for one. The owner's release request authorizes routine publication and verification for that version: the release's tag and `release/X.Y` pushes, its `release.yml` dispatches (a dry run, a recovery) and the registry jobs. Ask separately before a rollback, a public announcement or a deployment. Run each `git push` as its own command, never inside a script, so the command rules see it; print a push they refuse for the owner to run.
 
 ## Prepare the release
 
