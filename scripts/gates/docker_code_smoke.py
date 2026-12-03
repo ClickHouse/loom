@@ -105,7 +105,9 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
         if name == "yarn-modern":
             # An earlier Yarn 4 wrote this lockfile: the tier must install it anyway.
             lock = source / "yarn.lock"
-            text = re.sub(r"(?m)^  version: \d+$", "  version: 9", lock.read_text(), count=1)
+            shipped = lock.read_text()
+            text = re.sub(r"(?m)^  version: \d+$", "  version: 9", shipped, count=1)
+            assert text != shipped, "the yarn-modern fixture lockfile is not skewed"
             lock.write_text(text)
         assert not (source / "lifecycle-ran").exists(), f"{name} executed lifecycle scripts"
     run(source, "git", "init", "-q", "-b", "main")
