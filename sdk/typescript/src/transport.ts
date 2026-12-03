@@ -83,18 +83,20 @@ import { decodeTokenClaims, type TokenClaims } from "./token.js";
 import { SDK_IDENT } from "./version.js";
 
 /**
- * Attempt timeouts, while `timeoutMs` is unset, for the ops that under the Postgres
- * storage authority first wait out the publishers of what they remove: up to a
- * delivery's lease and the insert bound after it, 110 s with the server's default
- * settings. A redaction then scrubs a few rows. An erasure, which `collection.delete`
- * runs inline, may wait again and then runs its ClickHouse steps, so it gets the
- * shipped proxy's 600 s read timeout, as the dashboard gives it.
+ * Ops that under the Postgres storage authority first wait out the publishers of what
+ * they remove: up to a delivery's lease and the insert bound after it, 110 s with the
+ * server's default settings. The work after it has no fixed bound: a redaction's
+ * mutations wait for every replica, and an erasure, which `collection.delete` runs
+ * inline, may wait again before its ClickHouse steps. While `timeoutMs` is unset each
+ * attempt of one gets the shipped proxy's 600 s read timeout, as the dashboard gives an
+ * erasure.
  */
-const PUBLISHER_WAIT_TIMEOUT_MS: ReadonlyMap<string, number> = new Map([
-  ["collection.delete", 600_000],
-  ["erasure.request", 600_000],
-  ["memory.redact", 120_000],
+const PUBLISHER_WAIT_OPS: ReadonlySet<OpName> = new Set<OpName>([
+  "collection.delete",
+  "erasure.request",
+  "memory.redact",
 ]);
+const PUBLISHER_WAIT_TIMEOUT_MS = 600_000;
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -107,8 +109,8 @@ export interface TransportOptions {
   tokenProvider?: TokenProvider;
   /**
    * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
-   * Default 60 s; while unset, `memory.redact` gets 120 s and `erasure.request` and `collection.delete` 600 s,
-   * since under the Postgres storage authority they first wait out the publishers of what they remove.
+   * Default 60 s; while unset, `memory.redact`, `erasure.request` and `collection.delete` get 600 s, since under
+   * the Postgres storage authority they first wait out the publishers of what they remove. Set, it applies to every op.
    */
   timeoutMs?: number;
   /** The retry policy; every field optional, validated by name. */
@@ -211,7 +213,7 @@ export class Transport {
   private readonly headers: Record<string, string>;
   /** Configured attempt timeout, also bounding durable Session state barriers. */
   readonly timeoutMs: number;
-  /** `timeoutMs` was not given, so an op in `PUBLISHER_WAIT_TIMEOUT_MS` gets its own. */
+  /** `timeoutMs` was not given, so an op in `PUBLISHER_WAIT_OPS` gets `PUBLISHER_WAIT_TIMEOUT_MS`. */
   private readonly timeoutUnset: boolean;
   /** The resolved retry policy. */
   readonly retry: RetryPolicy;
@@ -617,8 +619,9 @@ export class Transport {
 
   private async postWithRetries<T>(ctx: AttemptContext): Promise<CallResult<T>> {
     const { op, method, url, payload, headers, opts, policy } = ctx;
-    const waitsOut = this.timeoutUnset ? PUBLISHER_WAIT_TIMEOUT_MS.get(op) : undefined;
-    const timeoutMs = opts.timeoutMs ?? waitsOut ?? this.timeoutMs;
+    const publisherWaitMs =
+      this.timeoutUnset && PUBLISHER_WAIT_OPS.has(op as OpName) ? PUBLISHER_WAIT_TIMEOUT_MS : undefined;
+    const timeoutMs = opts.timeoutMs ?? publisherWaitMs ?? this.timeoutMs;
     const requestId = headers["X-Request-Id"] ?? "";
     let sleptMs = 0;
     const budgetLeft = () => policy.totalBackoffBudgetMs - sleptMs;
