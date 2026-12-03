@@ -618,10 +618,13 @@ async def test_confirm_refuses_a_source_a_worker_took_before_the_lease(
 ) -> None:
     await setup_notion(env)
     await capture(env)
-    reads = [env.src, dataclasses.replace(env.src, credential_mode="worker")]
+    reads: list[KnowledgeSource] = []
 
     async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return reads.pop(0)
+        # A worker takes the row right after the unleased read; every later read sees it.
+        reads.append(env.src)
+        env.src = dataclasses.replace(env.src, credential_mode="worker")
+        return reads[-1]
 
     monkeypatch.setattr(app.sources, "_source_or_404", changing)
     with pytest.raises(app.ValidationError) as refused:
@@ -630,7 +633,7 @@ async def test_confirm_refuses_a_source_a_worker_took_before_the_lease(
                 org="org", namespace="docs", name="source", generation=env.reg.generation
             )
         )
-    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED" and reads == []
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED" and len(reads) == 2
 
 
 @pytest.mark.asyncio
