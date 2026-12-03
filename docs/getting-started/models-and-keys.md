@@ -678,7 +678,9 @@ LOOM_INFERENCE_TENANT_CLAIM=tenant_id   # the workload trust claim {tenant} name
   `/v1/health` does not read them as a provider failure, and background jobs hold that
   identity's calls to the same model, for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` (10
   minutes by default) after a refusal and the `Retry-After` after a wait, while other work
-  goes on. Any answer the table does not list is the provider's, as always.
+  goes on. One request keeps its answer: `code.search` with the model pick returns its
+  ranking and sets `retrieval_work.pick_failed`. Any answer the table does not list is the
+  provider's, as always.
 - How each value is found: [identity headers](../architecture/llm-architecture.md#identity-headers).
 
 #### Switching an org's model calls off
