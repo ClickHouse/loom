@@ -1009,9 +1009,13 @@ def _participant_problems(state: HealthState) -> list[Problem]:
             f"A provider reconfiguration would wait on these participants: {ids}. "
             "`heartbeat_expired` ones stopped heartbeating (they may be paused), "
             "and `queries_running` ones did so with a query still running.",
-            "On its trusted host, verify exact physical death and settled queries with "
-            "`loom participant retire --participant <id>`. Expiry or a deleted pod "
-            "object does not prove death.",
+            "Run `loom participant retire --participant <id>` from the participant's "
+            "recorded host name, kernel boot and PID namespace, such as the container that "
+            "still runs; once that PID namespace is gone or the host rebooted, the command "
+            "cannot verify the process and the participant still blocks reconfiguration "
+            "('Where a stopped participant can be retired' in "
+            "docs/architecture/provider-reconfiguration.md). Expiry or a deleted pod object "
+            "does not prove death.",
             source="runtime",
         )
     ]
