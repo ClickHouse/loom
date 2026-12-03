@@ -666,16 +666,22 @@ async def _file_facts(
 ) -> tuple[Any, _Facts] | None:
     """(parsed file or None when cached, facts) of one post-image file; None when it is
     not cached and `deadline` passes before its parse can start, or its parse has not
-    ended one parse deadline after it."""
+    ended one parse deadline after it. A parse that raised or ran past its limits is not
+    kept, so the next read parses the file again."""
     key = (path, digest)
     hit = _FILE_FACTS.get(key)
     if hit is not None:
         return None, hit
+
+    def keep(result: tuple[Any, _Facts]) -> None:
+        if not result[1].degraded:
+            _FILE_FACTS.put(key, result[1])
+
     return await _in_turn(
         scope,
         key,
         deadline,
-        lambda result: _FILE_FACTS.put(key, result[1]),
+        keep,
         _parsed_facts,
         path,
         source,

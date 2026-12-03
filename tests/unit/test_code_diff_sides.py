@@ -309,6 +309,36 @@ async def test_a_parse_past_its_window_is_a_failed_read(
     assert got == ({}, ["src/m.py", other], True)
 
 
+async def test_a_parse_that_failed_is_parsed_again_by_the_next_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parse that raised or ran past its limits is not kept in the per-file cache: the
+    next read parses the file again, so a failed new side is read again, and a parse that
+    succeeds is kept."""
+    import time
+
+    po.reset_cache_for_tests()
+    calls: list[str] = []
+    real = po._parsed_facts
+
+    def parse(path: str, source: bytes) -> Any:
+        calls.append(path)
+        return (
+            (None, po._Facts((), frozenset(), True, True))
+            if len(calls) == 1
+            else real(path, source)
+        )
+
+    monkeypatch.setattr(po, "_parsed_facts", parse)
+    reads = [
+        await po.parse_symbols(ORG, NS, "src/m.py", PY_SHORT.encode(), time.monotonic() + 5)
+        for _ in range(3)
+    ]
+    assert reads[0] == ((), True)
+    assert [(bool(r[0]), r[1]) for r in reads[1:]] == [(True, False), (True, False)]
+    assert calls == ["src/m.py", "src/m.py"]
+
+
 ANON = "namespace DB\n{\nnamespace\n{\nint check(int a)\n{\n    return a;\n}\n}\n}\n"
 # `check` gains a statement
 ANON_LONG = ANON.replace("    return a;", "    a += 1;\n    return a;")
