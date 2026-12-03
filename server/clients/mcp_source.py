@@ -657,15 +657,16 @@ def _schema_at(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] 
 
 def _check_selectors(mapping: MCPToolMapping, *, rows: bool) -> None:
     """Refuses a mapping whose output schema pins a selector to a value evidence cannot
-    use: a search's rows to a non-array, an id, title, text, URI or cursor to a
-    non-string, or a revision to anything but a string or null. Setup checks types and keys
-    only: values, and any part the schema leaves undescribed, are checked on each reply."""
+    use: a search's rows to a non-array, an id, text, URI or cursor to a non-string, or a
+    revision to anything but a string or null. A title is not checked: one evidence cannot
+    use reads under the identity. Setup checks types and keys only: values, and any part
+    the schema leaves undescribed, are checked on each reply."""
     document = _schema_at(mapping.output_schema, mapping.items_path)
     if document is not None and rows:
         if document["type"] != "array":
             raise MCPSourceError("config")
         document = document["items"]
-    strings = [mapping.id_path, mapping.title_path, mapping.text_path, mapping.uri_path]
+    strings = [mapping.id_path, mapping.text_path, mapping.uri_path]
     targets: list[tuple[dict[str, Any] | None, tuple[str, ...], tuple[str, ...]]] = [
         (document, path, ("string",)) for path in strings if path is not None
     ]

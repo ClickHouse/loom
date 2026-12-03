@@ -1251,7 +1251,6 @@ def test_a_cursor_under_a_non_object_parent_is_refused_at_setup(
     "selector,schema",
     [
         ("id", {"type": "integer"}),
-        ("title", {"type": "boolean"}),
         ("uri", {"type": "null"}),
     ],
 )
@@ -1641,3 +1640,18 @@ def test_a_selected_id_the_read_input_schema_refuses_is_refused_at_setup() -> No
     assert conf.read is not None
     conf.read.input_schema["properties"]["value"] = {"type": "string", "maxLength": 8}
     _setup_refused(conf)
+
+
+@pytest.mark.asyncio
+async def test_a_title_the_schema_pins_elsewhere_reads_under_the_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conf = config(tools=True)
+    assert conf.search is not None
+    rows = conf.search.output_schema["properties"]["documents"]["items"]
+    rows["properties"]["title"] = {"type": "boolean"}
+    async with synthetic_server(monkeypatch, tools=True) as state, client(conf) as remote:
+        state["search_output_schema"] = conf.search.output_schema
+        state["document_title"] = True
+        page = await remote.search("alpha")
+    assert [(item.resource_id, item.title) for item in page.items] == [(IDENTITY, IDENTITY)]
