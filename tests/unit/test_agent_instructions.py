@@ -322,14 +322,15 @@ ASKED = (
     "python3 /w/bench/locomo_qa.py --repeats 3",
 )
 NOT_DENIED = (
-    # The release skill pushes the tag and the line's branch and dispatches the release itself.
+    # The release skill pushes the tag and the line's branch and dispatches the release itself,
+    # and loom-ship-pr deletes a merged branch.
     # `gh release create` is not denied; the skill never runs it before the tag run's
     # `github-release` job, which would keep the hand-made notes. A `git push` deleting a v*
     # tag in a plain spelling stays denied (DENIED above); the organization's tag ruleset
     # refuses every deletion or move of a v* tag, whatever the spelling.
     "git push origin v1.2.3",
     "git push origin 'v1.2.3^{commit}:refs/heads/release/1.2'",
-    "git push origin --delete fix/release-one-command",
+    "git push origin --delete prep/release-1.2.3",
     "gh workflow run release.yml --ref v1.2.3",
     "gh release create v1.2.3",
     "git push -u origin HEAD",
