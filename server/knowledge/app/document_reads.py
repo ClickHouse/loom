@@ -34,7 +34,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.app.source_corpus import LostCorpus
+from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.app.source_listing import Position
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -438,7 +438,8 @@ async def known_documents(
     them, that the caller may know of: the namespace's own document, deleted ones included,
     as `knowledge.get` serves them to every reader, and a mirrored copy the caller's access
     list admits now, read once for all of them (`source_documents.admitted_copies`). No
-    text is read or served."""
+    text is read or served. The admitted copies' proofs are retained, so access that ends
+    before the response is sent refuses it."""
     from server.knowledge.app import source_access, source_documents
     from server.knowledge.store import documents as documents_repo
 
@@ -454,6 +455,7 @@ async def known_documents(
     pairs = {_copy_pair(uri, copy): (uri, copy) for uri, copy in wanted if copy}
     if plan.marked and pairs:
         admitted = await source_documents.admitted_copies(plan, namespace, list(pairs))
+        source_publication.retain(Proofs(plan, tuple(admitted)))
         known |= {pairs[(i.candidate["namespace"], i.candidate["source_uri"])] for i in admitted}
     return known
 

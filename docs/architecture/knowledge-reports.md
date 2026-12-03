@@ -99,6 +99,11 @@ does not count. A page's mirrored copies are checked together from their metadat
 without reading their text, and a failed check admits none. The reporter wrote the
 address, so always reads it.
 
+Each mirrored copy a read admits, for its words or only for its address, keeps its proof
+with the response (`source_publication`). The proof is checked again before the response
+is sent, as for `knowledge.get` and `knowledge.list`, so access that ends after the read
+refuses the response.
+
 `knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
 kind, target, assignee or reporter. Its rows carry no one's words and read no target, so
 they carry no `target_changed`: both are read one report at a time. A row about a

@@ -17,7 +17,7 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache
+from server.core import grant_cache, request_tail
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -679,8 +679,9 @@ def test_a_document_is_known_by_its_namespace_or_its_access_list(
 
     async def mirrored(plan: Any, namespace: str, pairs: list[tuple[str, str]]) -> Any:
         asked.append(pairs)
+        doc = {"version": 10, "revision": 2, "ingested_at": datetime(2026, 1, 2, tzinfo=UTC)}
         return [
-            source_access.Admitted(NS, {"namespace": m, "source_uri": u}, {})
+            source_access.Admitted(NS, {"namespace": m, "source_uri": u}, doc)
             for m, u in pairs
             if u.startswith("drive://mine")
         ]
@@ -776,6 +777,51 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     _as(monkeypatch, "maria", Role.ADMIN)
     report = _get(rid).report
     assert report.target_readable and report.problem != "" and report.target_key == uri
+
+
+@pytest.mark.parametrize("read", ["list", "get"])
+def test_a_mirrored_address_is_rechecked_before_the_response_is_sent(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    rid = _submit(target_kind="document", target_key=uri).report_id
+    copies.reader = "maria"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    # With the copy's text missing, get serves its address alone, as list does.
+    monkeypatch.setattr(source_documents.store, "contents", AsyncMock(return_value=None))
+    sent: list[dict[str, Any]] = []
+
+    async def respond(revoke: bool) -> None:
+        async def app(scope: Any, receive: Any, send: Any) -> None:
+            if read == "list":
+                out: Any = await reports_app.handle_knowledge_reports_list(
+                    KnowledgeReportsListInput(org=ORG, namespace=NS)
+                )
+            else:
+                out = await reports_app.handle_knowledge_reports_get(
+                    KnowledgeReportsGetInput(org=ORG, namespace=NS, report_id=rid)
+                )
+            if revoke:
+                copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": out.model_dump_json().encode()})
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        await request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send)
+
+    asyncio.run(respond(revoke=False))
+    assert uri.encode() in sent[-1]["body"]
+    # The access list drops maria after the handler returns: the response is refused unsent.
+    sent.clear()
+    with pytest.raises(request_tail.RequiredTailError):
+        asyncio.run(respond(revoke=True))
+    assert sent == []
 
 
 def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
