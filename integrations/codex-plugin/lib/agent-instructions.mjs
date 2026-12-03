@@ -172,12 +172,14 @@ function clientSpelling(file) {
 
 /** Whether a line of `file` imports `target`: `@` and the path, from the
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
- *  fenced code block is none: Claude Code evaluates no import there. The
- *  client reads an import under any letter case of its path (checked on
- *  Claude Code 2.1.335 with `~/` under another case of HOME), so both sides are
- *  named as the file system names them. */
-function imports(file, target) {
-  const want = realPath(target);
+ *  fenced code block is none: Claude Code evaluates no import there. Both
+ *  sides are named by `spelling`. By default that is the file system's
+ *  (`realPath`): the client reads an import under any letter case of its path
+ *  where the file system ignores case (checked on Claude Code 2.1.335 with
+ *  `~/` under another case of HOME), which is how this machine reads a file
+ *  outside the repository. */
+function imports(file, target, spelling = realPath) {
+  const want = spelling(target);
   let fence = "";
   return read(file)
     .split(/\r?\n/)
@@ -188,7 +190,7 @@ function imports(file, target) {
       if (mark && !fence) fence = mark;
       else if (mark?.startsWith(fence)) fence = "";
       const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
-      return Boolean(to) && realPath(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want;
+      return Boolean(to) && spelling(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want;
     });
 }
 
@@ -236,7 +238,8 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f));
+  // The repository's own import as written: a file system that folds letter case must not pick another file.
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, clientSpelling));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
 

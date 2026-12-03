@@ -1169,3 +1169,12 @@ test("the status check warns about a checkout without the current block and pass
       "AGENTS.md; `/loom:loom-setup` moves the block into AGENTS.md",
   });
 });
+
+test("the repository's own import picks the block's file by its spelling, on every file system", () => {
+  // `@agents.md` reads AGENTS.md where the file system ignores letter case and nothing where it does not:
+  // the block stays in the CLAUDE.md, so every machine of the repository picks the same file.
+  const root = scratch();
+  fs.writeFileSync(path.join(root, "AGENTS.md"), "# Rules\n");
+  fs.writeFileSync(path.join(root, "CLAUDE.md"), "# Project\n\n@agents.md\n");
+  assert.equal(instructionFile(root, "claude-code"), path.join(root, "CLAUDE.md"));
+});
