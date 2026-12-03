@@ -205,10 +205,10 @@ async def gate_inputs(
     op: str,
 ) -> tuple[Links, list[dict[str, Any]], FilesAt]:
     """`code.test_gate`'s links, test map and checked files as of the commit: every test
-    file the index rows name checked in one batch with the change's source files
-    `paths`, and the coverage runs at commits the commit does not contain left out with
-    the coverage rows they alone measured. The change's own test files stay as sent. A
-    node outside a test file stays: a call chain passes it."""
+    file the index rows name checked in one batch, and `paths`, the change's files: its
+    source files are compared in the same batch, its test files stay as sent. The coverage
+    runs at commits the commit does not contain are left out with the coverage rows they
+    alone measured. A node outside a test file stays: a call chain passes it."""
     if not at.past:
         return links, test_map, FilesAt()
     sent = {p for p in paths if is_test_path(p)}

@@ -1132,7 +1132,10 @@ async def handle_code_tests_for(input: Any) -> Any:
         with code_span("tests_for.control"):
             present = await repo.facet_kinds_present(org, ns, [k for k, _ in pairs])
         uncovered_kinds = sorted({k for k, _ in pairs} - present)
-        verdict = "not_covered" if uncovered_kinds else "no_match"
+        # at an older commit the head's facets cannot show that no test the commit held
+        # carried these names: a statement removed after it matches nothing at the head
+        past = at is not None and at.past
+        verdict = "not_covered" if uncovered_kinds else "" if past else "no_match"
     paths = [str(t["path"]) for t in tests]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(

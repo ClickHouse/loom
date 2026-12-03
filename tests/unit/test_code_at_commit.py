@@ -17,7 +17,7 @@ from pydantic import ValidationError as PydanticValidationError
 from server.code.api.models_testing import CodeTestGateInput, CodeTestsForInput
 from server.code.app import at_commit
 from server.code.app.index import bootstrap, gitrepo, mirrors
-from server.code.app.symbol.test_links import Links
+from server.code.app.symbol.test_links import TEST_MAP_ROWS, Links
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
 from tests.unit import test_code_tests_for as facets
@@ -594,17 +594,50 @@ async def test_a_change_of_test_files_only_reads_nothing_of_the_head(intel, mirr
     assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 0}
 
 
+def _map_row(test_path: str, src_path: str = SOURCE) -> dict[str, Any]:
+    return {
+        "test_path": test_path,
+        "src_path": src_path,
+        "confidence": 0.8,
+        "method": "include_graph",
+    }
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["short_reads", "full_reads"])
 @pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
-async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror, width) -> None:
+async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror, width, full) -> None:
     """The head's full sha reads no mirror; an abbreviation of it resolves on the mirror
-    to the head, and both answer as the gate does without `at`."""
+    to the head, and both answer as the gate does without `at`, a full test-map and
+    neighbour read too: at the head `at` leaves nothing out."""
     repo = _GateRepo(mirror["head"])
+    if full:
+        later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(250)]
+        repo.map_rows = [_map_row(p) for p in later]
+        repo.neighbors = [{"path": p, "callees": 1} for p in later]
     now = await _gate(intel, repo, diff=_DIFF)
     out = await _gate(intel, repo, diff=_DIFF, at=mirror["head"][:width])
     assert out.tests == now.tests and out.unlinked == now.unlinked
     assert out.touched_symbols == now.touched_symbols and out.by_hop_counts == now.by_hop_counts
     assert out.causes == now.causes and "head_links" not in out.causes
+    assert out.tests_capped == now.tests_capped
     assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
+
+
+async def test_a_full_read_the_commit_holds_every_row_of_is_not_capped(
+    intel, mirror, monkeypatch
+) -> None:
+    """Both reads come back full, with more rows past them, and the commit holds every
+    row read: `at` cut nothing short, so neither `tests_capped` nor `truncated`."""
+    monkeypatch.setattr(settings, "code_test_neighbor_rows", 2)
+    repo = _GateRepo(mirror["head"])
+    held = [_map_row((MAPPED, STEADY)[i % 2], f"src/s{i:03}.cpp") for i in range(TEST_MAP_ROWS)]
+    repo.map_rows = [*held, _map_row(GTEST)]
+    repo.neighbors = [{"path": p, "callees": 1} for p in (STEADY, MAPPED, GTEST)]
+    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    assert repo.neighbor_limit == 2
+    assert {t["test_path"] for t in out.tests} == {MAPPED, STEADY}
+    assert out.tests_capped is False and "truncated" not in out.causes
+    assert out.at["dropped"] == 1  # the later fix's test, off the call chain
 
 
 async def test_a_coverage_run_the_commit_does_not_contain_is_left_out(mirror) -> None:
@@ -796,6 +829,50 @@ async def test_tests_for_closest_at_the_head_is_closest_without_at(monkeypatch, 
     assert out.model_dump(exclude=run) == now.model_dump(exclude=run) and now.tests
     assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
     assert repo.calls == [("sharing", 400), ("sharing", 400)]
+
+
+async def test_tests_for_closest_at_the_merge_reads_one_past_a_limit_above_400(
+    monkeypatch, mirror
+) -> None:
+    from server.code.app import coverage as cc
+
+    asked = [("setting", "dialect")]
+    repo = _WideRepo(mirror["head"], sets=[{"path": STEADY, "facets": asked}])
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        closest = True
+        limit = 450
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert repo.calls == [("sharing", 451)]
+    assert [t["path"] for t in out.tests] == [STEADY] and out.truncated is False
+
+
+async def test_tests_for_at_the_merge_that_matches_nothing_gives_no_verdict(
+    monkeypatch, mirror
+) -> None:
+    """Nothing carries the facets at the head: there that is `no_match`. At an older
+    commit the head's facets cannot show that no test the commit held carried them (a
+    statement removed after it matches nothing at the head), so `verdict` is empty; a
+    kind the namespace's lanes never wrote is still `not_covered`."""
+    from server.code.app import coverage as cc
+
+    repo = _FacetRepo([], total=0, head=mirror["head"])
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        at = mirror["old"]
+
+    now = await cc.handle_code_tests_for(facets._Input())
+    out = await cc.handle_code_tests_for(_In())
+    assert now.verdict == "no_match"
+    assert out.tests == [] and out.truncated is False
+    assert out.verdict == "" and out.abstain is False
+    repo.kinds = set()
+    out = await cc.handle_code_tests_for(_In())
+    assert out.verdict == "not_covered" and out.abstain is True
 
 
 async def test_tests_for_closest_at_the_merge_scores_only_the_files_it_held(

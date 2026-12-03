@@ -663,6 +663,9 @@ change's source files:
   `changed_since_at: true`. A test or a call added to it after the commit still links. So
   does a call added after the commit to any other file on the chain: only the test file's
   own change is flagged.
+- A test the commit held that the head no longer links is not listed: the answer is the
+  head's links filtered to the commit, so a test file deleted or renamed after it, a call
+  removed after it, or a test file a later one of the same name displaced, is missing.
 - The change in `files` and `diff` is the caller's own and is read as sent: its test files
   are never left out or counted. Its hunks land on the head's definitions, and a file in
   `files` alone touches every function the head holds in it. So when a changed source
@@ -689,7 +692,10 @@ left out of what it read. When it leaves out every test it read while more match
 empty page is `truncated` with no `verdict`: it says nothing about the tests it did not
 read. With `closest` it reads one candidate more than the head's read to tell whether more
 share a facet, and scores the same candidates as the head; when more do, the answer is
-`truncated`.
+`truncated`. As for the gate, the answer is the head's matches filtered to the commit: a
+test the commit held that the head no longer matches (deleted, renamed, or the statement
+removed after it) is not listed. So when nothing matches at an older commit, `verdict` is
+empty, not `no_match`; `not_covered` still names a kind the namespace's lanes never wrote.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the

@@ -1818,7 +1818,7 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 | `total` | `int` | Matching tests before `limit` (with `closest`, the candidates read). |
 | `truncated` | `bool` | True when `total` exceeds the rows returned, or with `closest` at an older commit when more candidates share a facet than were read. |
 | `facets` | `list[dict[str, str]]` | as resolved |
-| `verdict` | `str` | '' when rows were returned, or when `at` left out every row read while more match (`truncated`); `no_match` when the namespace holds facet rows of every asked kind but none carry these names (an answer); `not_covered` when some asked kind… |
+| `verdict` | `str` | '' when rows were returned, when `at` left out every row read while more match (`truncated`), or when nothing matched at `at` older than the head (the head's facets cannot show that no test the commit held carried them); `no_match` when… |
 | `abstain` | `bool` | True only for `not_covered` (the index cannot answer; grep instead). |
 | `uncovered_kinds` | `list[str]` | the kinds behind not_covered |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS), status. |

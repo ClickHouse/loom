@@ -38,8 +38,9 @@ _CALL_EDGE_KINDS = ("calls", "fixture_use")
 CHAIN_ENDS = ("", "fixture", "constructor", "enclosing")
 # Edges read per hop of the walk.
 READ_LIMIT = 300
-# Test-map rows read for the source paths of a definition.
-# not a setting: code.test_gate reads as many, and this answer is that one
+# Test-map rows `code.test_gate` reads for a change's source paths, and `definition_gate`
+# for a definition's.
+# not a setting: `definition_gate`'s answer is the gate's for those definitions
 TEST_MAP_ROWS = 200
 
 
