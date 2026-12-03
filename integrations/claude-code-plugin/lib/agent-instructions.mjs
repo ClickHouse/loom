@@ -217,18 +217,18 @@ function imports(file, target, spelling) {
  *  Code 2.1.333, whose listing of loaded files shows the rule). The client
  *  knows that file only as `clientFile` spells it: a file above the checkout
  *  is that one where its path, or the path its links resolve to, is that
- *  spelling. So a dotfiles link in its place counts, and so does another file
- *  that links to a plain one; a file that reaches a dotfiles file, and a file
- *  under another letter case or through a linked folder, are ones above the
- *  checkout. From a file above the checkout it follows an import line under
- *  another letter case the file system ignores, but none through a linked
- *  home folder, external imports approved or not. From the root's
- *  CLAUDE.local.md it follows an import of a path inside the checkout through
- *  a symbolic link there or under another letter case (all checked on Claude
- *  Code 2.1.335 on macOS). Setup counts no other import through a link. */
+ *  spelling. So a dotfiles link in its place is the client's own, and so is
+ *  another file that links to a plain one; a file that reaches a dotfiles
+ *  file, and a file under another letter case or through a linked folder,
+ *  are ones above the checkout (checked on Claude Code 2.1.335 on macOS). An
+ *  import line is named as `diskCase` names it, or from the root's
+ *  CLAUDE.local.md as `localSpelling` does. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const local = join(root, "CLAUDE.local.md");
+  // From the root's CLAUDE.local.md the client follows an import of a path inside the checkout through a
+  // symbolic link there or under another letter case (Claude Code 2.1.335 on macOS); a path outside it is
+  // named as from a file above the checkout.
   const localSpelling = (p) => (p.startsWith(root + sep) ? realPath(p) : diskCase(p));
   const files = [local];
   let dir = root;

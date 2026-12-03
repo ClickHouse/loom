@@ -310,10 +310,10 @@ folder: the client reads it in every checkout, and `AGENTS.md` beside it.
 
 The client knows its own `CLAUDE.md` by the spelling of `HOME` (`USERPROFILE` on Windows)
 or of `CLAUDE_CONFIG_DIR` as written, and walks up from the checkout's path as the file
-system names it: a file it passes is its own where its path, or the path its symbolic links
-resolve to, is that spelling, so a `~/.claude/CLAUDE.md` that links to a dotfiles checkout
-is its own, and so is a `CLAUDE.md` above the checkout that links to a plain
-`~/.claude/CLAUDE.md`; one that reaches a dotfiles file, directly or through
+system names it. A file it passes is its own where its path, or the path its symbolic links
+resolve to, is that spelling: a `~/.claude/CLAUDE.md` that links to a dotfiles checkout is
+its own, and so is a `CLAUDE.md` above the checkout that links to a plain
+`~/.claude/CLAUDE.md`. One that reaches a dotfiles file, directly or through
 `~/.claude/CLAUDE.md`, is a file of yours above the checkout. Where the spelling differs,
 in letter case or through a symbolic link, the file counts as one of yours above the
 checkout (checked on Claude Code 2.1.335 on macOS only).

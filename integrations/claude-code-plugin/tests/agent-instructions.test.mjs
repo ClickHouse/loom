@@ -26,7 +26,7 @@ import {
 import { realPath } from "../lib/loom-client.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
@@ -1015,7 +1015,7 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   const reads = (at) => ({ own: at === home, imported: at !== link });
   // Setup puts the block in AGENTS.md where Claude Code reads it; elsewhere it adds the import line, and its output
   // names the file that keeps AGENTS.md unread. The check then deletes the CLAUDE.md setup wrote, for the next case.
-  const expectSetup = (run, read, because, note, label) => {
+  const expectSetup = (run, { read, because, note = "", label }) => {
     if (read) {
       assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);
       assert.equal(fs.existsSync(claude), false, label);
@@ -1027,21 +1027,6 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
     assert.equal(run.stdout, added, `${label}: ${run.stderr}`);
     assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n", label);
     fs.rmSync(claude);
-  };
-  const withEnv = (vars, fn) => {
-    const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
-    const put = (values) => {
-      for (const [k, v] of Object.entries(values)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    };
-    put(vars);
-    try {
-      return fn();
-    } finally {
-      put(saved);
-    }
   };
   for (const at of spellings) {
     const { own, imported } = reads(at);
@@ -1056,7 +1041,12 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       [{ CLAUDE_CONFIG_DIR: path.join(at, ".claude") }, scratch()],
     ]) {
       fs.writeFileSync(agents, RULES);
-      expectSetup(setup(root, [], { LOOM_MODE: "code", ...env }, homeFolder), own, mine, note, at);
+      expectSetup(setup(root, [], { LOOM_MODE: "code", ...env }, homeFolder), {
+        read: own,
+        because: mine,
+        note,
+        label: at,
+      });
       if (own) continue;
       // Without the import, the session-start notice names the same cause.
       const known = { HOME: homeFolder, USERPROFILE: homeFolder, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR };
@@ -1072,7 +1062,12 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
     const linked = path.join(home, "CLAUDE.md");
     if (!own && linkFile(mine, linked)) {
       fs.writeFileSync(agents, RULES);
-      expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), false, linked, note, `${at} linked`);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), {
+        read: false,
+        because: linked,
+        note,
+        label: `${at} linked`,
+      });
       fs.rmSync(linked);
       // With the client's own a dotfiles link, one linked to that dotfiles file, directly or through the
       // client's own, is a file above the checkout under every spelling: the line adds nothing on the spelling.
@@ -1086,7 +1081,11 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       ]) {
         fs.symlinkSync(target, linked);
         fs.writeFileSync(agents, RULES);
-        expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), false, linked, "", `${at} ${label}`);
+        expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), {
+          read: false,
+          because: linked,
+          label: `${at} ${label}`,
+        });
         fs.rmSync(linked);
       }
       fs.rmSync(mine);
@@ -1096,10 +1095,15 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
     // AGENTS.md from a checkout entered in other letter case or through the link and none with HOME through it.
     const cwd = path.join(at, "work", "checkout");
     fs.writeFileSync(agents, RULES);
-    expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, home), true, mine, note, `cwd ${at}`);
+    expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, home), { read: true, label: `cwd ${at}` });
     if (at === link) {
       fs.writeFileSync(agents, RULES);
-      expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, at), false, mine, note, `cwd and HOME ${at}`);
+      expectSetup(setup(cwd, [], { LOOM_MODE: "code" }, at), {
+        read: false,
+        because: mine,
+        note,
+        label: `cwd and HOME ${at}`,
+      });
     }
     // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder, and by a whole path, beside
     // the client's own CLAUDE.md, as in the client's runs.
@@ -1109,7 +1113,11 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
     ]) {
       fs.writeFileSync(above, `${line}\n`);
       fs.writeFileSync(agents, RULES);
-      expectSetup(setup(root, [], { LOOM_MODE: "code" }, homeFolder), imported, above, "", `${at} ${line}`);
+      expectSetup(setup(root, [], { LOOM_MODE: "code" }, homeFolder), {
+        read: imported,
+        because: above,
+        label: `${at} ${line}`,
+      });
     }
     fs.rmSync(above);
     // The root's CLAUDE.local.md importing through `~/`: a path outside the checkout as written counts as one from
@@ -1117,7 +1125,11 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
     const local = path.join(root, "CLAUDE.local.md");
     fs.writeFileSync(local, "Mine.\n@~/work/checkout/AGENTS.md\n");
     fs.writeFileSync(agents, RULES);
-    expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), imported, local, "", `${at} CLAUDE.local.md`);
+    expectSetup(setup(root, [], { LOOM_MODE: "code" }, at), {
+      read: imported,
+      because: local,
+      label: `${at} CLAUDE.local.md`,
+    });
     fs.rmSync(local);
     fs.rmSync(path.dirname(mine), { recursive: true });
   }
