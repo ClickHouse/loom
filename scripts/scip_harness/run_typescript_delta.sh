@@ -68,20 +68,6 @@ if [[ -z "${WORKSPACES+x}" ]]; then
     WORKSPACES=--infer-tsconfig
   else WORKSPACES=""; fi
 fi
-# scip-typescript lists a yarn workspace by running `yarn`, and Yarn classic refuses a
-# modern-Yarn tree. Give it the shipped modern Yarn, with the repository's yarnPath and
-# rc file (its plugins) ignored, as the dependency install runs it. The rc name takes
-# WORK's random suffix: a name the repository can guess would load its own rc file.
-if [[ "$WORKSPACES" == --yarn-workspaces ]] && grep -q '^__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
-  modern_yarn=$(command -v yarn-modern) || {
-    echo ">> yarn-modern is missing; run sh scripts/install-code-toolchains.sh" >&2
-    exit 1
-  }
-  mkdir "$WORK/modern-yarn"
-  ln -s "$modern_yarn" "$WORK/modern-yarn/yarn"
-  export PATH="$WORK/modern-yarn:$PATH" YARN_IGNORE_PATH=true YARN_ENABLE_SCRIPTS=false
-  export YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml"
-fi
 
 if [[ -n "${DELTA_OUT:-}" ]]; then
   BASE=${2:?base sha or --full}
@@ -197,8 +183,26 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=()
+  local ws=() modern_yarn
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
+  # scip-typescript lists a yarn workspace by running `yarn`: never the repository's own
+  # Yarn binary (yarnPath), as the dependency install runs it. Yarn classic refuses a
+  # modern-Yarn tree, so that gets the shipped modern Yarn, with the repository's rc file
+  # (its plugins) ignored. The rc name takes WORK's random suffix: a name the repository
+  # can guess would load its own rc file.
+  if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
+    export YARN_IGNORE_PATH=1
+    if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
+      modern_yarn=$(command -v yarn-modern) || {
+        echo ">> yarn-modern is missing; run sh scripts/install-code-toolchains.sh" >&2
+        exit 1
+      }
+      mkdir -p "$WORK/modern-yarn"
+      ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
+      export PATH="$WORK/modern-yarn:$PATH" YARN_ENABLE_SCRIPTS=false
+      export YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml"
+    fi
+  fi
   if [[ ${#targets[@]} -eq 0 ]]; then
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the

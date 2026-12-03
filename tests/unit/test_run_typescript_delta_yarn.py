@@ -86,16 +86,16 @@ def _workspace(
 
 
 @pytest.mark.parametrize(
-    ("lockfile", "projects", "yarn"),
+    ("lockfile", "projects", "yarn", "ignore_path"),
     [
-        ("__metadata:\n  version: 10\n", None, "modern"),
-        ("# yarn lockfile v1\n", None, "classic"),
+        ("__metadata:\n  version: 10\n", None, "modern", "1"),
+        ("# yarn lockfile v1\n", None, "classic", "1"),
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
-        ("__metadata:\n  version: 10\n", "pkgs/a", "classic"),
+        ("__metadata:\n  version: 10\n", "pkgs/a", "classic", ""),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
-    tmp_path: Path, lockfile: str, projects: str | None, yarn: str
+    tmp_path: Path, lockfile: str, projects: str | None, yarn: str, ignore_path: str
 ) -> None:
     command, env = _workspace(tmp_path, lockfile)
     if projects is not None:
@@ -106,9 +106,9 @@ def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
     assert line.startswith(f"yarn={yarn} ")
     work = line.rpartition(" work=")[2]
     if yarn == "modern":
-        assert f"ignore_path=true scripts=false rc=.loom-indexer-{work}.yml " in line
+        assert f"ignore_path=1 scripts=false rc=.loom-indexer-{work}.yml " in line
     else:
-        assert "ignore_path= scripts= rc= " in line
+        assert f"ignore_path={ignore_path} scripts= rc= " in line
 
 
 def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_so(
