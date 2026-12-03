@@ -1395,13 +1395,13 @@ about 5 hours on this hardware): recall 0.138, no denied relation, 0.018 notes a
 and a 188 s cold start. 46 of the 60 notes gave no triple at all (their memories were
 written, with the right entities). It wrote 16 triples of a declared relation; the harness
 accepts 8, all correct, so its precision of 1.000 is over accepted triples only. It
-rejects the other 8. 7 fit no declared signature: they are `own_by` triples that name the
-owner, a team or a person, as the subject, which read the other way round are the labeled
-relation (`loom_rejected.reversed`: 7). The eighth names no entity in the note, as it
-misspells the service (`notifications_service`). The server keeps the direction a writer
-passes on `memory.set`, so the reversal is the model's. Loom's extraction prompt is about
-2,500 tokens against the chat arm's 150: a note takes 13–15 s when the model server reuses
-the cached prompt and 100–136 s when the relation backfill call has evicted it.
+rejects the other 8. Seven fit no declared signature: they are `own_by` triples that name
+the owner, a team or a person, as the subject, which read the other way round are the
+labeled relation (`loom_rejected.reversed`: 7). The eighth's subject names no entity in the
+note, as it misspells the service (`notifications_service`). The server keeps the direction
+a writer passes on `memory.set`, so the reversal is the model's. Loom's extraction prompt is
+about 2,500 tokens against the chat arm's 150: a note takes 13–15 s when the model server
+reuses the cached prompt and 100–136 s when the relation backfill call has evicted it.
 
 **Retiring edges.** `--check-retire` writes each of the 30 notes with several relations
 through `memory.set` (labels as `relations`), revises it with `memory.update_by_id` to a
