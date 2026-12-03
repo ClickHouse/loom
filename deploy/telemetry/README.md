@@ -133,14 +133,17 @@ of `user_count` over that day's `user_domains`). Signed-up users count each
 owner once per organization, restricted namespaces included; contacts count each
 address once, standard namespaces only. An installation with neither
 contributes none. A row adds these counts in its `active_accounts` column and
-reports how many installations contributed (`account_reporting_installations`). Software versions and database
-hosting labels use the row's latest active day in the window. The warehouse
+reports how many installations contributed (`account_reporting_installations`).
+The `domain_accounts` result includes an `installations` array with per-installation
+totals, dates, and software versions for each named domain. The versions and
+database hosting labels come from each installation's latest active day in the
+window. The unassigned row publishes domain totals only. The warehouse
 retains the installation identifier and date of an unassigned snapshot for 410
 days so a later snapshot cannot relabel that day's activity. Account identifiers
 and serving process names stay on the installation.
 
-Deploy the site reader, apply the warehouse SQL, then update the saved Query API
-query to return versions for every window. Deploy the collector before upgrading
+Apply the warehouse SQL and save the Query API query to publish the installation
+rows. The site reads domain totals while the installation array is unavailable. Deploy the collector before upgrading
 reporting workers. Before rolling the collector back, downgrade reporting workers
 so they stop sending signed-up user counts.
 
