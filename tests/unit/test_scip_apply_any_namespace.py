@@ -139,6 +139,7 @@ async def test_a_version_2_batch_applies_and_advances_only_its_own_watermark(
     result = w.CodeScipApplyResult()
     await w._run(result)
     assert result.batches_applied == 1
+    assert repo.states_at[0][1] is None  # no indexed_at: the apply time stands
     assert repo.states == [("code-x", key, w._fixed_str(batch["commit_sha"]))]
 
 
@@ -211,11 +212,13 @@ async def test_a_delta_written_while_the_build_ran_advances_the_watermark_at_bui
     await w._run(result)
     assert result.batches_applied == 1
     # the watermark's `at` is the build's start time, not the apply time
+    from datetime import UTC, datetime
 
-    # set_state's `at` parameter: the repo stub records it
     assert repo.states[0][2] == w._fixed_str(batch["commit_sha"])
+    assert repo.states_at[0][1] == datetime.fromtimestamp(build_start, tz=UTC).replace(tzinfo=None)
 
 
+@pytest.mark.asyncio
 async def test_a_delta_without_indexed_at_writes_the_apply_time(monkeypatch) -> None:
     """An older delta carries no indexed_at; the watermark keeps the apply
     time (the apply is the freshest signal it has)."""
@@ -238,3 +241,4 @@ async def test_a_delta_without_indexed_at_writes_the_apply_time(monkeypatch) -> 
     result = w.CodeScipApplyResult()
     await w._run(result)
     assert result.batches_applied == 1
+    assert repo.states_at[0][1] is None  # no indexed_at: the apply time stands
