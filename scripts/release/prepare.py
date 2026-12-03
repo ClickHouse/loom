@@ -32,6 +32,8 @@ from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 NOTES_FILE = ROOT / "release-notes.md"
+# release.yml reads the merged release pull request's notes up to this line.
+NOTES_END = "<!-- end release notes -->"
 TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?")
 FINAL = re.compile(r"\d+\.\d+\.\d+")
@@ -210,10 +212,18 @@ def _version_of(tag: str) -> str:
     return tag.removeprefix("v")
 
 
+# Final tags whose tag run published nothing (no image, GitHub Release or package).
+# A v* tag is never moved or deleted, so it stays, and no release starts its notes
+# from one or rehearses an upgrade over it.
+UNRELEASED = frozenset({"v1.4.0"})
+
+
 def previous_release(version: str, root: Path = ROOT) -> str:
-    """The highest final v* tag below `version`."""
+    """The highest final v* tag below `version` that was released (not UNRELEASED)."""
     listed = _git(root, "tag", "--list", "v*")
-    finals = [t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t))]
+    finals = [
+        t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t)) and t not in UNRELEASED
+    ]
     older = [t for t in finals if parse(_version_of(t)) < parse(version)]
     if not older:
         raise ValueError(f"no final release tag below {version} (are the tags fetched?)")
@@ -473,7 +483,7 @@ def notes(version: str, previous: str, pulls: list[dict[str, Any]], wire: str) -
     # and its own sections sit one level under it.
     body = wire.strip().split("\n", 1)[1].strip()
     body = re.sub(r"^(#+) ", r"#\1 ", body, flags=re.M)
-    out += [f"### What changed for clients since {previous}", "", body, ""]
+    out += [f"### What changed for clients since {previous}", "", body, "", NOTES_END]
     return "\n".join(out)
 
 

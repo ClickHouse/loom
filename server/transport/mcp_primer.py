@@ -52,7 +52,6 @@ from server.transport.mcp_tools import (
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
-    on_demand_upfront,
     plugin_listing,
     upfront_ops,
 )
@@ -640,16 +639,12 @@ def _plugin_instructions(
     beside it, so a call asked for here is one more request for what the session
     holds. A connection that lists one plane (``schema_profile``, the URL's own
     value) gets that plane's sentence alone. A connection that asks for its schemas
-    on demand (`loads_on_demand`) and is given none upfront but the pre-edit read
-    its instruction block names (`on_demand_upfront`) gets no sentence about the
-    code tools, so in code mode it gets no text: the block, the plugin's skill
-    listing and the tool names already say what the index is for. A deployment's
-    own list that loads another tool keeps the sentence."""
+    on demand and is given none upfront (`loads_on_demand`) gets no sentence about
+    the code tools, so in code mode it gets no text: the plugin's skill listing and
+    the tool names already say what the index is for."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
-    quiet = loads_on_demand(schema_profile) and (
-        upfront_ops(toolset, schema_profile) <= on_demand_upfront()
-    )
+    quiet = loads_on_demand(schema_profile) and not upfront_ops(toolset, schema_profile)
     code = "" if quiet else _PLUGIN_CODE_SENTENCE
     if plane == "code":
         return name_ops_for_toolset(code, toolset, schema_profile)
