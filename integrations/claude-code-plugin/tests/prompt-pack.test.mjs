@@ -21,7 +21,6 @@ import {
   lookupBody,
   memoryRequested,
   pickAsked,
-  pickHolds,
   places,
   pointerBlock,
   renderPack,
@@ -30,6 +29,7 @@ import {
   shouldAsk,
   shouldRecall,
 } from "../lib/prompt-pack.mjs";
+import { TEST_QUERY } from "../lib/pointers-status.mjs";
 
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
@@ -834,9 +834,10 @@ test("the hook sends the shared request and builds the shared block for every ca
     }
     assert.equal(lookup?.op, "code.search", c.name);
     const body = lookupBody(repo, lookup, { topK, token: "" });
-    // `rerank` and `llm_legs` are "none", as the SDKs send them: the search starts no model call.
+    // `llm_legs` is "none", as the SDKs send it, and so is `rerank` for a query that is no bug report.
     const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
-    // The request with its lines is the hook's alone (the next test).
+    // The pick is the hook's alone, and so is the request with its lines (the next test).
+    if (issueShaped(c.query)) sent.rerank = PICK;
     if ("report" in body) sent.report = body.report;
     assert.deepEqual(body, sent, c.name);
     assert.ok(body.query.length <= 2000, c.name);
@@ -884,29 +885,59 @@ test("the hook reads a bug report as the search does", () => {
   for (const { query, issue } of INTENT.issue) assert.equal(issueShaped(query), issue, query);
 });
 
-test("the pick is asked for a bug report with the option on, and its answer is held to its confidence", () => {
+test("the pick is asked for every bug report and for no other request", () => {
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
-  const plain = searchBody(repo, report, { token: "" });
-  // off, the request names no reranker and no model-backed leg, whatever the deployment's defaults
-  assert.equal(plain.rerank, "none");
-  assert.equal(plain.llm_legs, "none");
-  assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
-  const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
-  // the pick is the one model call the option asks for: still no model-backed leg
-  assert.deepEqual(asked, { ...plain, rerank: PICK });
+  const asked = searchBody(repo, report, { token: "" });
+  assert.equal(asked.rerank, PICK);
+  // the pick is the one model call a prompt asks for: no model-backed leg beside it
+  assert.equal(asked.llm_legs, "none");
   assert.equal(pickAsked(asked), true);
+  assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), asked);
+  // a question is not a bug report: the server would not pick for it, and the request names no reranker
+  const plain = searchBody(repo, "where do we retry s3 uploads", { token: "" });
+  assert.deepEqual(plain, { ...asked, query: plain.query, rerank: "none" });
   assert.equal(pickAsked(plain), false);
-  // a question is not a bug report: the server would not pick for it
-  assert.equal(searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }).rerank, "none");
   // a typed lookup has no pick
-  const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
+  const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "" });
   assert.equal("rerank" in typed, false);
+  // the status check's question is no bug report: its test search waits for no model call
+  assert.equal(searchBody(repo, TEST_QUERY, { token: "" }).rerank, "none");
+});
 
-  assert.equal(pickHolds(asked, { ...RES, pick_confidence: "high" }), true);
-  for (const word of ["medium", "low", "", undefined])
-    assert.equal(pickHolds(asked, { ...RES, pick_confidence: word }), false, String(word));
-  assert.equal(pickHolds(asked, null), false);
-  // an answer the pick was not asked for is not held to it
-  assert.equal(pickHolds(plain, RES), true);
+test("a picked answer is sent by the model's word: high and medium its first three, low none, no word as served", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const report = "why does the upload crash on an empty bucket name";
+  const body = searchBody(repo, report, { topK: 4, token: "" });
+  const results = [1, 2, 3, 4].map((n) => ({
+    path: `src/upload${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `send${n}`,
+    kind: "function",
+  }));
+  const answer = (word, units = results) => ({
+    abstain: false,
+    retrieval_risk: "low",
+    results: units,
+    ...(word === undefined ? {} : { pick_confidence: word }),
+  });
+  const sent = (res) => pointerBlock(body, res, report, { topK: 4 });
+  for (const word of ["high", "medium"]) {
+    const block = sent(answer(word));
+    // at most three pointers of a picked answer, whatever the page holds
+    assert.deepEqual(block.pointers, results.slice(0, 3), word);
+    assert.match(block.text, /src\/upload3\.py:10-14 send3$/, word);
+  }
+  // the model doubts its own first pick: nothing is sent, the ranking it replaced included
+  assert.deepEqual(sent(answer("low")), { pointers: [], text: "" });
+  // no word (no pick model, a skipped, cut or failed call): the answer as served, under the plain rules
+  for (const word of ["", undefined]) assert.deepEqual(sent(answer(word)).pointers, results, String(word));
+  // The word is of the first pick: when that is no place, the picks below it are not sent for it.
+  const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
+  for (const word of ["high", "medium"]) assert.deepEqual(sent(answer(word, misplaced)).pointers, [], word);
+  assert.deepEqual(sent(answer("", misplaced)).pointers, results.slice(1));
+  // the index's own label still gates every answer, whatever the model said
+  assert.deepEqual(sent({ ...answer("high"), retrieval_risk: "medium" }).pointers, []);
+  assert.deepEqual(sent(null).pointers, []);
 });

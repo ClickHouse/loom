@@ -50,18 +50,20 @@
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for the pointers at most: the
 //                                   repository lookup and the answer share it
-//   LOOM_PROMPT_PACK_PICK=on        off by default (the install option `prompt_pack_pick`
-//                                   does the same): for a prompt that reads as a bug
-//                                   report, ask the server's pick model to choose the
-//                                   pointers, and send at most 3 only when it says it is
-//                                   confident of the first; a server with no pick model
-//                                   sends none for such a prompt
-//   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 the bound of a prompt the pick is asked for:
-//                                   the answer waits for a model call
+//   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 the bound of a prompt that reads as a bug report
+//                                   (twelve words or more, or a word such as `error` or
+//                                   `crash`). Its search asks the server's pick model
+//                                   (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers
+//                                   and carries what is left of this bound, less 300 ms,
+//                                   as the server's deadline, so a pick that would run
+//                                   late is skipped or cut and the ranking comes back
+//                                   without it. The model says `high` or `medium` of its
+//                                   first pick: at most 3 are sent. `low`: none. No word
+//                                   (no pick model, a pick skipped, cut or failed): the
+//                                   answer is sent as any other prompt's
 
 import {
   envNumber,
-  envSwitch,
   gateAdvises,
   gitToplevel,
   planeEnabled,
@@ -94,10 +96,12 @@ const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { m
 // Unset, the gate is the index's own low-risk label.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
-// The listwise pick, off unless the environment or the install option turns it on.
-const PICK_ON = envSwitch("LOOM_PROMPT_PACK_PICK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK", false));
-// A picked answer waits for the server's model call.
+// A prompt the listwise pick is asked for waits for the server's model call.
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
+// What the server's deadline leaves of that bound for the page and the network. The
+// server reads a deadline under 200 ms as 200.
+const DEADLINE_MARGIN_MS = 300;
+const MIN_DEADLINE_MS = 200;
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
 
@@ -216,13 +220,16 @@ async function main() {
     return;
   }
 
-  const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
+  const body = lookupBody(repo, lookup, { topK: TOP_K, token });
   const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);
     return;
   }
+  // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
+  // and answers with the ranking it has: without a deadline a late pick is no answer at all.
+  if (pickAsked(body)) body.deadline_ms = Math.max(MIN_DEADLINE_MS, left - DEADLINE_MARGIN_MS);
   const res = await requestLookup(lookup.op, body, {
     token,
     serverUrl: resolveServerUrl(),

@@ -279,15 +279,16 @@ test("at the default a session sends no prompt text to an index that is not its 
       ["code.search"],
     );
   }
-  // The checkout's own repository: the one request with the prompt is the search,
-  // and it names no reranker and no model-backed leg.
+  // The checkout's own repository: the one request with the prompt is the search.
+  // The session's prompt has twelve words or more, which the search reads as a bug
+  // report: it names the listwise pick and no model-backed leg.
   const searches = withPromptText(own);
   assert.deepEqual(
     searches.map((r) => r.op),
     ["code.search"],
   );
   const body = JSON.parse(searches[0].raw);
-  assert.deepEqual([body.namespace, body.rerank, body.llm_legs], ["code-app", "none", "none"]);
+  assert.deepEqual([body.namespace, body.rerank, body.llm_legs], ["code-app", "builtin:pick", "none"]);
 });
 
 test("the other wirings name their mode in LOOM_MODE", async () => {

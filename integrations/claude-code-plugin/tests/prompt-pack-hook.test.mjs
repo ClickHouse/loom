@@ -178,13 +178,13 @@ async function listening(t, { cached, age = 0, repos = [], stall = 0, remotes } 
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   });
-  const ask = (switches) =>
+  const ask = (switches, prompt = PROMPT) =>
     run(
       {
         session_id: "s",
         cwd: dir,
         hook_event_name: "UserPromptSubmit",
-        prompt: PROMPT,
+        prompt,
       },
       hostEnv({
         PATH: process.env.PATH,
@@ -267,7 +267,6 @@ const POINTERS_AUTO = [
   ["the option's default", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }],
   ["the variable over the option", { LOOM_PROMPT_PACK: "auto", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
   ["a blank variable", { LOOM_PROMPT_PACK: " " }],
-  ["only the pick asked for", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }],
 ];
 /** An index the lookup matched to the checkout that is not its own repository's. */
 const OTHERS_INDEX = { ...INDEXED, own: false };
@@ -739,7 +738,7 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
 });
 
-test("with the pick option on, a bug report's pointers are sent only on the model's high confidence", async (t) => {
+test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   const question = "How are nested record prefixes combined before validation?";
   const results = [1, 2, 3, 4].map((n) => ({
@@ -752,44 +751,69 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   const answer = (pick) => ({
     "code.search": { ...REPLIES["code.search"], results, ...(pick ? { pick_confidence: pick } : {}) },
   });
-  const context = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
+  const context = (result) => (result.out ? JSON.parse(result.out).hookSpecificOutput.additionalContext : "");
 
-  // off: the request and the answer are the ones without the option
-  const off = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
-  assert.match(context(await off.ask(report)), /src\/parser4\.py:10-14 combine4/);
-  assert.equal(off.seen[0].body.rerank, "none");
-
-  for (const option of [{ LOOM_PROMPT_PACK_PICK: "on" }, { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }]) {
-    const sure = await contractFixture(t, answer("high"), { ...option, LOOM_PROMPT_PACK_TOP_K: "4" });
+  // The retired switch is read by nothing: unset, off or on, the request is the same.
+  for (const retired of [
+    {},
+    { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "false" },
+    { LOOM_PROMPT_PACK_PICK: "on" },
+  ]) {
+    const sure = await contractFixture(t, answer("high"), { ...retired, LOOM_PROMPT_PACK_TOP_K: "4" });
     const sent = context(await sure.ask(report));
-    assert.equal(sure.seen[0].body.rerank, "builtin:pick");
+    const asked = sure.seen[0].body;
+    assert.equal(asked.rerank, "builtin:pick");
+    // The pick is the one model call asked for: no model-backed leg beside it.
+    assert.equal(asked.llm_legs, "none");
+    // The server is told to answer 300 ms before the hook stops waiting, at 6,000 ms.
+    assert.ok(Number.isInteger(asked.deadline_ms), String(asked.deadline_ms));
+    assert.ok(asked.deadline_ms >= 200 && asked.deadline_ms <= 5700, String(asked.deadline_ms));
     // at most three pointers of a picked answer, whatever the page holds
     assert.match(sent, /src\/parser3\.py:10-14 combine3/);
     assert.doesNotMatch(sent, /parser4/);
-    // a question is not a bug report: no pick is asked and the answer is sent as before
-    assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
-    assert.equal(sure.seen[1].body.rerank, "none");
-    // The pick is the one model call asked for: no model-backed leg beside it.
-    assert.equal(sure.seen[0].body.llm_legs, "none");
   }
-  // not sure, or a server that made no pick: nothing is sent for the report
-  for (const pick of ["medium", "low", ""]) {
-    const quiet = await contractFixture(t, answer(pick), { LOOM_PROMPT_PACK_PICK: "on" });
-    assert.deepEqual(await quiet.ask(report), { code: 0, out: "", err: "" }, pick);
-    assert.equal(quiet.seen[0].body.rerank, "builtin:pick");
-  }
-  // The confidence is in the first pick: when that is no place to edit, the picks below it are not sent for it.
+  // fairly sure: sent as a sure answer is
+  const fair = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
+  const sent = context(await fair.ask(report));
+  assert.match(sent, /src\/parser3\.py:10-14 combine3/);
+  assert.doesNotMatch(sent, /parser4/);
+  // not sure: nothing is sent for the report
+  const unsure = await contractFixture(t, answer("low"), { LOOM_PROMPT_PACK_TOP_K: "4" });
+  assert.deepEqual(await unsure.ask(report), SILENT);
+  assert.equal(unsure.seen[0].body.rerank, "builtin:pick");
+  // no word (no pick model, a call skipped, cut or failed): the answer is sent as a question's is
+  const plain = await contractFixture(t, answer(""), { LOOM_PROMPT_PACK_TOP_K: "4" });
+  assert.match(context(await plain.ask(report)), /src\/parser4\.py:10-14 combine4/);
+  assert.equal(plain.seen[0].body.rerank, "builtin:pick");
+  // a question is not a bug report: no pick is asked, the server is given no deadline, and it says no word
+  assert.match(context(await plain.ask(question)), /src\/parser4\.py:10-14 combine4/);
+  assert.equal(plain.seen[1].body.rerank, "none");
+  assert.equal("deadline_ms" in plain.seen[1].body, false);
+  // The word is of the first pick: when that is no place to edit, the picks below it are not sent for it.
   const migration = { ...results[0], path: "app/migrations/0001_initial.py" };
-  const reply = { "code.search": { ...answer("high")["code.search"], results: [migration, ...results.slice(1)] } };
-  const misplaced = await contractFixture(t, reply, { LOOM_PROMPT_PACK_PICK: "on" });
-  assert.deepEqual(await misplaced.ask(report), { code: 0, out: "", err: "" });
-  const unpicked = await contractFixture(t, reply);
+  const misplaced = (pick) => ({
+    "code.search": { ...answer(pick)["code.search"], results: [migration, ...results.slice(1)] },
+  });
+  for (const pick of ["high", "medium"])
+    assert.deepEqual(await (await contractFixture(t, misplaced(pick))).ask(report), SILENT, pick);
+  const unpicked = await contractFixture(t, misplaced(""));
   assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
-  // the environment outranks the install option
-  const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
-  const stays = await contractFixture(t, answer(""), env);
-  assert.match(context(await stays.ask(report)), /src\/parser1\.py:10-14 combine1/);
-  assert.equal(stays.seen[0].body.rerank, "none");
+});
+
+test("a bug report waits for the pick's bound, a question for its own, and neither past it", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  // An answer held 900 ms: past a question's bound, inside a report's 6,000 ms.
+  const slow = await listening(t, { cached: true, stall: 900 });
+  assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
+  assert.match(sent(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }, report)), /src\/parser\.py:10-14 combine/);
+  // A server that does not answer inside a report's bound: nothing is sent and the hook exits 0.
+  const away = await listening(t, { cached: true, stall: 8000 });
+  assert.deepEqual(await away.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "500" }, report), SILENT);
+  assert.deepEqual(away.seen, ["/v1/code.search"]);
+  const asked = JSON.parse(away.bodies[0]);
+  assert.equal(asked.rerank, "builtin:pick");
+  // a deadline under 200 ms reads as 200 on the server, so the hook sends no less
+  assert.equal(asked.deadline_ms, 200);
 });
 
 test("a search answer injects only its places to edit, one pointer per place", async (t) => {
@@ -1005,6 +1029,26 @@ test("a prompt that names a pointer's definition carries the one test named afte
   assert.equal((await edit("one")).out, "");
   assert.equal(seen.at(-1).op, "code.test_gate");
   assert.equal(JSON.parse((await edit("three")).out).hookSpecificOutput.additionalContext, testLine(dir));
+});
+
+test("a picked answer carries the test line as any other does, and an unsure one neither pointers nor line", async (t) => {
+  // A bug report that names the fixture's definition.
+  const report = "parse_record crashes on a nested record prefix that ends with a dot";
+  for (const [word, expected] of [
+    ["high", true],
+    ["medium", true],
+    ["", true],
+    ["low", false],
+  ]) {
+    const replies = structuredClone(REPLIES);
+    if (word) replies["code.search"].pick_confidence = word;
+    const { ask, dir, seen } = await contractFixture(t, replies);
+    parserCheckout(dir);
+    const result = await ask(report);
+    assert.equal(result.err, "", word);
+    assert.equal(seen[0].body.rerank, "builtin:pick", word);
+    assert.equal(context(result), expected ? `${POINTERS}\n${testLine(dir)}` : "", word);
+  }
 });
 
 test("the test line runs pytest the way the checkout does: its options and its -n form", async (t) => {

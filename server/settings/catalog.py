@@ -4310,7 +4310,8 @@ class ModelSettings(BaseModel):
     # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
     # issue-shaped query it reads one line for each of the first 100 ranked units and
     # names the definitions a fix changes, with how sure it is. The provider's smallest
-    # model is the one measured. "" = off: such a request keeps the plain ranking.
+    # model is the one measured. The coding-agent plugins ask for it on every
+    # issue-shaped prompt. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"

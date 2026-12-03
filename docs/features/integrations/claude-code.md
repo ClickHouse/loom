@@ -225,18 +225,17 @@ Install either this plugin or `loom-code-skill`, not both; the plugin already sh
 `loom-code` skill. Update with `claude plugin update loom@loom`: hooks ship with the
 plugin, not the server.
 
-| Option             | Default                                        | Meaning                                                                                                                                                                                 |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server_url`       | `$LOOM_BASE_URL`, else `http://localhost:7777` | Loom base URL, no trailing slash                                                                                                                                                        |
-| `token`            | empty                                          | a writer JWT, stored as a sensitive value                                                                                                                                               |
-| `mode`             | `both`                                         | `both`, `memory` or `code`: the planes the session uses ([Modes](#modes))                                                                                                               |
-| `local_first`      | `false`                                        | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                  |
-| `prompt_pack`      | `auto`                                         | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets)) |
-| `prompt_pack_pick` | `false`                                        | `true` has the server's pick model choose a bug report's code pointers (same as `LOOM_PROMPT_PACK_PICK=on`; [below](#model-picked-pointers-for-a-bug-report))                           |
-| `prompt_recall`    | `first`                                        | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                   |
-| `prompt_context`   | `true`                                         | `false` stops everything the plugin adds to a prompt, code pointers and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                               |
-| `stop_test_gate`   | `false`                                        | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                        |
-| `test_report`      | `true`                                         | `false` stops the result-file option the plugin adds to `PYTEST_ADDOPTS` and the failure digest (same as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                   |
+| Option           | Default                                        | Meaning                                                                                                                                                                                 |
+| ---------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server_url`     | `$LOOM_BASE_URL`, else `http://localhost:7777` | Loom base URL, no trailing slash                                                                                                                                                        |
+| `token`          | empty                                          | a writer JWT, stored as a sensitive value                                                                                                                                               |
+| `mode`           | `both`                                         | `both`, `memory` or `code`: the planes the session uses ([Modes](#modes))                                                                                                               |
+| `local_first`    | `false`                                        | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                  |
+| `prompt_pack`    | `auto`                                         | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets)) |
+| `prompt_recall`  | `first`                                        | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                   |
+| `prompt_context` | `true`                                         | `false` stops everything the plugin adds to a prompt, code pointers and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                               |
+| `stop_test_gate` | `false`                                        | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                        |
+| `test_report`    | `true`                                         | `false` stops the result-file option the plugin adds to `PYTEST_ADDOPTS` and the failure digest (same as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                   |
 
 Every option is optional; Claude Code asks once, and an empty answer falls back to the
 [lookups below](#configuration).
@@ -631,7 +630,9 @@ apart either: an answer that holds only other places is sent.
 The pointers are candidates, and
 the text does not tell the model to stop searching. The prompt waits for the lookup
 no longer than `LOOM_PROMPT_PACK_TIMEOUT_MS` (2.5 s), which the repository lookup and
-the answer share: pointers that have not arrived by then are skipped. A search with no semantic leg
+the answer share: pointers that have not arrived by then are skipped. A prompt that
+reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead
+([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
 reads `medium` (confidence 0.5), so it sends no search pointers: a server with no
 embedding model, or a vector leg that failed or missed its deadline.
 `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends them there too, and then also for every
@@ -1129,12 +1130,13 @@ and set the variable.
   code a task changes from one that does not, so the pointers are candidates to check.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
-- **The search starts no model call but the query's embedding.** The request names
-  `rerank: "none"` and `llm_legs: "none"`, as
+- **The search starts no model call but the query's embedding and, for a bug report,
+  the pick.** The request names `llm_legs: "none"` and, for a prompt that does not read
+  as a bug report, `rerank: "none"`, as
   [the SDK recipe](../../guides/issue-code-pointers.md) does, so a deployment whose
   defaults name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg runs
-  neither for a prompt. [The pick](#model-picked-pointers-for-a-bug-report) is the one
-  model call an option turns on.
+  neither for a prompt. [The pick](#model-picked-pointers-for-a-bug-report), for a bug
+  report on a server that names a pick model, is the one other model call.
 - **`/loom:loom-status` says why pointers do or do not arrive.** Its `pointers` check
   gives the mode (`off` when `prompt_context` or the install's mode rules the pointers
   out), the option as set, whether this Loom holds the checkout's own repository,
@@ -1216,28 +1218,42 @@ the hooks redact before sending are in [data handling](#data-handling).
 
 ### Model-picked pointers for a bug report
 
-Off by default, and only where a prompt gets code pointers
-([`prompt_pack`](#what-a-prompt-gets)). With `--config prompt_pack_pick=true` at install, or
-`LOOM_PROMPT_PACK_PICK=on`, a prompt that reads as a bug report (twelve words or more,
-or the vocabulary of a failure) is searched with `rerank: "builtin:pick"`: one call of
-the server's pick model reads the prompt against one line for each of the first 100
-ranked units, puts the definitions it would change first and says how sure it is
+Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one that reads
+as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
+`rerank: "builtin:pick"`: on a server that names a pick model, one call of it reads the
+prompt against one line for each of the first 100 ranked units, puts the definitions it
+would change first and says how sure it is of the first
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
-The hook sends at most three of those pointers, and only when the reply's
-`pick_confidence` is `high` and its first result is a place to edit
-([what a prompt gets](#what-a-prompt-gets)): the confidence is in the first pick, so the
-picks below it are not sent in its place, and no result below the third is sent. Any other prompt is searched and sent as
-without the option.
+The hook reads that word, `pick_confidence`:
 
-- **The server names the model.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's
-  smallest model. A server without it makes no pick, and a bug report then gets no
-  pointers.
-- **It waits for a model call.** Such a prompt waits two to three seconds for the
-  pointers, up to `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s), and the server pays for
-  about 7,000 input tokens.
-- **Fewer lists are sent.** A `medium` or `low` answer and a failed call send none. On
-  the bug reports it was measured on, about three lists in ten were sent, and about
-  four in five of those held a definition the fix changed.
+| The reply says   | The hook sends                                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `high`, `medium` | at most three of the picks, when the first is a place to edit ([what a prompt gets](#what-a-prompt-gets)) |
+| `low`            | nothing                                                                                                   |
+| no word          | the answer as any other prompt's                                                                          |
+
+`high` says the first pick is a definition the fix changes, `medium` that one of the
+picks probably is, `low` that probably none is. The word is of the first pick, so on
+`high` or `medium` the picks below it are not sent in its place, and no result below the
+third is sent. A reply carries no word when the server made no pick, and when the page's
+first unit is not the pick's first, which keeps the picked order. Any other prompt is
+searched with no pick.
+
+- **The server names the model, and is the one switch.** Set
+  `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
+  makes no pick and says no word, and a bug report gets the pointers any other prompt
+  would, in the search's own time. The plugin has no option for the pick.
+- **A bug report waits up to 6 s.** Its bound is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
+  every server, where other prompts have 2.5 s. With a pick model the prompt waits two
+  to three seconds more for the model call, and the server pays for about 7,000 input
+  tokens.
+- **The server is told when to stop.** The search carries what is left of the bound,
+  less 300 ms, as its `deadline_ms`. The server skips a pick it has too little time
+  left to start and cuts one still running shortly before the deadline; either way,
+  and after a failed call, it answers with its ranking and no word.
+- **A long prompt asks too.** Twelve words or more make a bug report, so a long prompt
+  that reports no failure pays the call, and gets no pointers where the model says
+  `low` of it.
 - **It was measured on public repositories a model may know.** About three quarters
   of the pick's gain was on reports where the model could name the changed function
   with no index, so the gain on private code is unconfirmed. The predicted effect on
@@ -1260,8 +1276,7 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                          |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | what a prompt waits for the code pointers at most: their repository lookup and answer                                                                                                        |
 | `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label                                                                                                    |
-| `LOOM_PROMPT_PACK_PICK`            | `off`                     | `on` asks the server's pick model to choose a bug report's pointers, sent only when it is confident                                                                                          |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | what a prompt the pick is asked for waits at most: the answer includes a model call                                                                                                          |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | what a prompt that reads as a bug report waits at most: its search asks for the server's pick, a model call                                                                                  |
 | `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                 |
 | `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                |
 | `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate |

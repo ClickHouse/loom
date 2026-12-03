@@ -202,15 +202,19 @@ What the plugins do and the SDKs do not:
   defined?", "Who calls `X`?" and "What would changing `X` affect?" get the definition,
   its callers or its impact from a plugin. The SDK method returns an empty string for
   them: call `code.symbol`, `code.callers` or `code.impact`.
+- **Ask for the pick.** For a prompt that reads as a bug report a plugin's search
+  asks for the listwise pick and sends the answer by the model's word
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The SDK method never asks for it.
 - **The install's options.** The test line under the pointers reads the checkout, and
-  the pick (`prompt_pack_pick`) and `LOOM_PROMPT_PACK_MIN_CONF` change the gate. The SDK
-  method has the default gate and no test line.
+  `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
+  no test line.
 - **Replace their own Loom token by its text.** An SDK keeps no readable copy of its
   key. A Loom token is a signed token, which the shapes above replace.
 - **Cut inside a character.** A plugin cuts at 2,000 UTF-16 code units even inside a
   character outside the Basic Multilingual Plane. The SDKs stop one character earlier.
-- **Wait 2.5 seconds at most.** The SDK call follows the Agent's timeout and retry
-  policy.
+- **Wait 2.5 seconds at most, 6 for a bug report.** The SDK call follows the Agent's
+  timeout and retry policy.
 
 ## With a coding-agent plugin installed
 
@@ -340,9 +344,11 @@ call. The same request without `llm_legs` or `rerank` reaches the model there, a
 `server_defaults` it makes the three generation calls.
 
 The coding-agent plugins' prompt hook sends the same two fields with its search, so a
-prompt it searches starts no text-generation call either. The one exception is its
-[pick option](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report),
-which is off by default and asks for `rerank: "builtin:pick"`.
+prompt it searches starts no text-generation call either. The one exception is
+[the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
+for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
+which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL` and none
+elsewhere.
 
 ## What it costs
 
