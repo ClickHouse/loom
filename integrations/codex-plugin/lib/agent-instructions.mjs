@@ -159,9 +159,10 @@ function agentsFile(root) {
   return files.find(holdsBlock) || files[0];
 }
 
-/** `file` with its symbolic links resolved and its letter case and 8.3 names as given, as Claude Code
- *  tells its own CLAUDE.md (checked for letter case); as given where there is none. */
-function real(file) {
+/** `file` with its symbolic links resolved and the rest of its spelling as given, unlike
+ *  `realPath`: the spelling Claude Code knows its own CLAUDE.md by (letter case checked on
+ *  Claude Code 2.1.335). As given where the file is missing. */
+function clientSpelling(file) {
   try {
     return realpathSync(file);
   } catch {
@@ -172,7 +173,8 @@ function real(file) {
 /** Whether a line of `file` imports `target`: `@` and the path, from the
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
  *  fenced code block is none: Claude Code evaluates no import there. The
- *  client reads an import under any spelling of its path, so both sides are
+ *  client reads an import under any letter case of its path (checked on
+ *  Claude Code 2.1.335 with `~/` under another case of HOME), so both sides are
  *  named as the file system names them. */
 function imports(file, target) {
   const want = realPath(target);
@@ -208,9 +210,10 @@ function agentsUnreadFor(root, agents) {
     dir = dirname(dir);
     files.push(...names.map((name) => join(dir, name)));
   }
-  // Under another spelling of HOME or CLAUDE_CONFIG_DIR the client reads its own CLAUDE.md as one above the checkout.
-  const user = real(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  const own = files.filter((file) => hasText(file) && real(file) !== user);
+  // The client knows its own CLAUDE.md by the spelling of the home folder (HOME, USERPROFILE on
+  // Windows) or of CLAUDE_CONFIG_DIR; where that differs from the file system's, the file is one above the checkout.
+  const user = clientSpelling(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
+  const own = files.filter((file) => hasText(file) && clientSpelling(file) !== user);
   return own.some((file) => imports(file, agents)) ? undefined : own[0];
 }
 

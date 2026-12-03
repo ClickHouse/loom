@@ -307,14 +307,15 @@ the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a 
 above it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`,
 or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under
 your home folder: the client reads it in every checkout, and `AGENTS.md` beside it. The
-client knows that file by the spelling `HOME` or `CLAUDE_CONFIG_DIR` gives it, so under
-another spelling, such as other letter case, it is one of yours above the checkout.
+client knows that file by the spelling of the home folder (`HOME`, `USERPROFILE` on
+Windows) or of `CLAUDE_CONFIG_DIR`; where that spelling differs from the file system's
+(other letter case, for one), the file counts as one of yours above the checkout.
 Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
 file that imports it. Setup picks the block's file from the repository alone, so it
 names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
-(a line `@` and its path, from that file's folder, from the home folder (`~/`) or whole,
-outside a fenced code block),
-Claude Code reads it and setup adds nothing more. Where none does, setup adds the line `@AGENTS.md` to the
+(a line `@` and its path: from that file's folder, from the home folder as `~/`, or
+absolute; not inside a fenced code block), Claude Code reads it and setup adds nothing
+more. Where none does, setup adds the line `@AGENTS.md` to the
 `CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
 held only the block becomes that one line. Your sessions then read the repository's
 `AGENTS.md`, which they did not before. Every machine reads the two files, with or
