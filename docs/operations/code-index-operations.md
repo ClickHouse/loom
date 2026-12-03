@@ -665,14 +665,15 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies
   before compiler indexing, including development dependencies containing type
   definitions. Loom uses npm, pnpm, Yarn (classic or modern) or Bun according to the
-  lockfile and disables lifecycle scripts and executable package-manager hooks. npm,
-  pnpm, Yarn classic and Bun enforce an existing lockfile. Modern Yarn keeps each locked
-  resolution its manifest still matches and resolves the rest, and may rewrite the
-  lockfile's format version and builtin patch hashes, so a lockfile from another Yarn 4
-  release installs. A Yarn 2 or 3 lockfile has another cache key, so Yarn recomputes its
-  checksums instead of checking them. Plain scripts without a package manifest need no
-  install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
-  failed or interrupted install is retried without advancing the compiler watermark.
+  lockfile and disables lifecycle scripts and executable package-manager hooks. npm, pnpm,
+  Yarn classic and Bun enforce an existing lockfile. Modern Yarn keeps each locked
+  resolution that `package.json` still matches, resolves the rest, and may rewrite the
+  lockfile's format version and builtin patch hashes, so a lockfile from another Yarn
+  release installs. It checks the locked checksums only when their cache key matches the
+  shipped Yarn's (`10c0`), and recomputes them otherwise. Plain scripts without a package
+  manifest need no install. Dependency manifest/lockfile changes trigger a refresh before
+  the next index; a failed or interrupted install is retried without advancing the
+  compiler watermark.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its
@@ -745,8 +746,8 @@ memory the workers process has. The full index of such a tree takes about an hou
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, and the TypeScript tier installs the packages its
-manifest and lockfile name. Treat every compiler-tier run as running code the
-repository's authors wrote, on the host that runs it.
+manifest and lockfile name. Treat every compiler-tier run as running code the repository's
+authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
 dependency installs and the compiler-tier harnesses) inside one boundary built on
