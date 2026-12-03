@@ -135,7 +135,9 @@ the decay a boost fades by does not restart.
   another answers `503 OVERLOADED`, writes nothing, and is safe to resend.
 - `dry_run=true` reports the counts and writes nothing, without waiting for another
   retraction in the namespace. One call cancels at most 5,000
-  labels; `more=true` says some are left, and the next call continues.
+  labels; `more=true` says some are left, and the next call continues. A dry run counts
+  at most the first 5,000 labels and says so with `more=true`; since it cancels none,
+  repeating it counts the same ones.
 
 ```python
 from datetime import UTC, datetime, timedelta

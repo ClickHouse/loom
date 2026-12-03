@@ -521,3 +521,20 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
             (-1, "<erased>", "<erased>"),
             (1, "<erased>", "<erased>"),
         ]
+
+
+async def test_a_dry_run_counts_the_first_page_and_says_more_is_left(kept: KeptCH) -> None:
+    """A dry run reads the same first page a retraction would cancel and answers `more`;
+    it cancels nothing, so a second one counts the same labels."""
+    await _seed_run(kept)
+    totals = await _totals(kept)
+
+    async def preview() -> run_feedback.CreditRetraction:
+        return await run_feedback.retract_credit(
+            "o", "n", run_id="r1", ts_from=STARTED, actors=[ALICE], dry_run=True, limit=3, ch=kept
+        )
+
+    first = await preview()
+    assert (first.events_written, first.more) == (0, True)
+    assert await preview() == first
+    assert await _totals(kept) == totals

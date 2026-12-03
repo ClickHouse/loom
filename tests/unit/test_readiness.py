@@ -437,7 +437,7 @@ async def test_usage_labels_drain_with_a_waited_insert(monkeypatch) -> None:
     monkeypatch.setattr(usage, "_default_client", lambda: _CH())
     await usage.drain()
     assert seen == [async_insert_settings(background=True)]
-    assert "_usage.drain()" in inspect.getsource(boot.drain_writes)
+    assert "_usage.drain(wait_s=" in inspect.getsource(boot.drain_writes)
     usage._reset_for_tests()
 
 

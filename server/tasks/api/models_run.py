@@ -265,7 +265,8 @@ class RunRetractCreditOutput(BaseModel):
     harm_retracted: int = 0
     # Compensating events sent (0 under dry_run, and when the credit was already cancelled).
     events_written: int = 0
-    # True when more credit is left in scope than one call cancels; call again.
+    # True when more credit is left in scope than one call cancels (or a dry run counts);
+    # call again to cancel the rest.
     more: bool = False
     # True when the call only reported and wrote nothing.
     dry_run: bool = False

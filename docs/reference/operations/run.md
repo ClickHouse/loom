@@ -185,7 +185,7 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 | `evidence_retracted` | `int` | Memories whose `evidence` credit was cancelled. |
 | `harm_retracted` | `int` | Memories whose `harm` charge was cancelled. |
 | `events_written` | `int` | Compensating events sent (0 under dry_run, and when the credit was already cancelled). |
-| `more` | `bool` | True when more credit is left in scope than one call cancels; call again. |
+| `more` | `bool` | True when more credit is left in scope than one call cancels (or a dry run counts); call again to cancel the rest. |
 | `dry_run` | `bool` | True when the call only reported and wrote nothing. |
 
 <!-- prettier-ignore-end -->

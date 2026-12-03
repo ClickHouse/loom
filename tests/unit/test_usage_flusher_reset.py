@@ -375,3 +375,40 @@ async def test_a_drain_answers_false_once_its_wait_runs_out(
         assert usage._IN_FLIGHT == set()
     finally:
         usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_shutdown_drain_waits_for_a_tick_still_sending(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A loop tick has taken the buffer and its insert is in flight when the shutdown
+    drain starts: the drain answers once that insert lands, and when its wait runs out
+    first it says how many flushes it left sending."""
+    sent, answer = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            sent.set()
+            await answer.wait()
+            await super().insert(table, rows, settings)
+
+    ch = _Slow()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(memory_id="m", org="o", namespace="n", event_type="recall")
+        tick = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        await sent.wait()
+        with caplog.at_level("WARNING", logger=usage.log.name):
+            assert await usage.drain(wait_s=0.05) is False
+        assert "1 flushes still sending" in caplog.text
+        drain = asyncio.create_task(usage.drain(wait_s=5.0))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not drain.done()
+        answer.set()
+        assert await drain is True and await tick is True
+        assert [len(rows) for _, rows in ch.inserted] == [1]
+    finally:
+        usage._reset_for_tests()

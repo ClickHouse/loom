@@ -969,7 +969,7 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 
 # A window retraction spans at most this long, and one call cancels at most this many
 # labels (a call that reaches it answers `more`; the next continues, as the cancelled
-# ones net to zero).
+# ones net to zero). A dry run counts the same first page and answers `more` too.
 RETRACT_WINDOW_MAX = timedelta(days=30)
 RETRACT_MAX_LABELS = 5000
 # How far before its bound the read starts on `ts`. `ts >= ts_from` filters rows: a label
