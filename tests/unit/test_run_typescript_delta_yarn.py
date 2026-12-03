@@ -18,7 +18,7 @@ _SCRIPT = (
 
 # Records the `yarn` scip-typescript would list the workspaces with.
 _FAKE_SCIP = """#!/usr/bin/env bash
-echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-} scripts=${YARN_ENABLE_SCRIPTS-}\
+echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-}\
  rc=${YARN_RC_FILENAME-} work=${TMPDIR##*/}" >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
@@ -80,7 +80,7 @@ def _workspace(
         "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
     }
-    for name in ("YARN_IGNORE_PATH", "YARN_ENABLE_SCRIPTS", "YARN_RC_FILENAME"):
+    for name in ("YARN_IGNORE_PATH", "YARN_RC_FILENAME"):
         env.pop(name, None)
     return ["bash", str(_SCRIPT), str(repo), "--full", head], env
 
@@ -91,10 +91,10 @@ MODERN = "__metadata:\n  version: 10\n"
 @pytest.mark.parametrize(
     ("lockfile", "projects", "expected"),
     [
-        (MODERN, None, "yarn=modern ignore_path=1 scripts=false rc=.loom-indexer-{work}.yml"),
-        ("# yarn lockfile v1\n", None, "yarn=classic ignore_path=1 scripts= rc="),
+        (MODERN, None, "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml"),
+        ("# yarn lockfile v1\n", None, "yarn=classic ignore_path=1 rc="),
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
-        (MODERN, "pkgs/a", "yarn=classic ignore_path= scripts= rc="),
+        (MODERN, "pkgs/a", "yarn=classic ignore_path= rc="),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
@@ -117,4 +117,18 @@ def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode == 1
     assert "yarn-modern is missing; run sh scripts/install-code-toolchains.sh" in result.stderr
+    assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
+
+
+def test_a_delta_with_no_typescript_change_needs_no_modern_yarn(tmp_path: Path) -> None:
+    command, env = _workspace(tmp_path, MODERN, modern_yarn=False)
+    repo = Path(command[2])
+    base = command[-1]
+    (repo / "README.md").write_text("notes\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs")
+    head = _git(repo, "rev-parse", "HEAD")
+    result = subprocess.run([*command[:3], base, head], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "yarn-modern is missing" not in result.stderr
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"

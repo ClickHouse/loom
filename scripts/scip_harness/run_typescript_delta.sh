@@ -30,8 +30,8 @@
 #      relative to it instead of to the filesystem root. Both are removed on exit.)
 # The checkout needs node_modules (`pnpm install --frozen-lockfile
 # --ignore-scripts` is enough), and `pnpm` on PATH for a pnpm workspace, `yarn`
-# for a Yarn classic one, or `yarn-modern` (scripts/install-code-toolchains.sh)
-# for a modern-Yarn one.
+# for any other `workspaces` root, or `yarn-modern`
+# (scripts/install-code-toolchains.sh) for a modern-Yarn one.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -200,7 +200,7 @@ JSONEOF
       }
       mkdir -p "$WORK/modern-yarn"
       ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
-      export PATH="$WORK/modern-yarn:$PATH" YARN_ENABLE_SCRIPTS=false
+      export PATH="$WORK/modern-yarn:$PATH"
       export YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml"
     fi
   fi
