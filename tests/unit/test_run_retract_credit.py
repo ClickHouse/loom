@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from server.auth import authz
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.memory.api.models_temporal import MemoryOutcomeInput, MemoryOutcomeRunInput
 from server.memory.app.run_feedback import CreditRetraction
@@ -20,6 +21,7 @@ from server.tasks.api.models_run import RunCompleteInput, RunRetractCreditInput
 
 NOW = datetime(2026, 3, 1, 12, 0, 0)
 STARTED = datetime(2026, 2, 27, 8, 0, 0)
+ROW_IN_SCOPE = authz.row_in_scope  # the real gate, before the fixture scripts it
 
 
 class _FakeCH:
@@ -126,6 +128,33 @@ async def test_an_admin_reaches_labels_whose_run_has_no_ledger_row(env) -> None:
     assert (out.used_retracted, out.events_written) == (2, 3)
     (call,) = calls
     assert (call["run_id"], call["actors"], call["ts_from"]) == ("r1", None, datetime(1970, 1, 1))
+
+
+@pytest.mark.parametrize("run", [None, {"run_id": "r1", "started_at": STARTED}])
+async def test_an_admin_gate_whose_grant_read_failed_marks_the_answer_the_servers(
+    env, monkeypatch, run
+) -> None:
+    """The admin gate decides the answer: a 404 for a run with no ledger row, or only the
+    caller's own labels. When the grant read behind it failed, the request is noted as
+    answered unverified, so the refusal counts as the server's and not the client's."""
+    h, state, calls = env
+    state["run"] = run
+    noted: list[bool] = []
+
+    async def row_reach(org, namespace, role=None):
+        return None  # the grant read failed
+
+    monkeypatch.setattr(authz, "row_in_scope", ROW_IN_SCOPE)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(authz, "note_answered_unverified", lambda: noted.append(True))
+    body = RunRetractCreditInput(org="o", namespace="n", run_id="r1")
+    if run is None:
+        with pytest.raises(NotFoundError):
+            await h.handle_run_retract_credit(body)
+    else:
+        await h.handle_run_retract_credit(body)
+        assert calls[0]["actors"] == ["user:alice", "user:alice@example.test"]
+    assert noted == [True]
 
 
 @pytest.mark.parametrize("labelled", [False, True])

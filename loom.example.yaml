@@ -127,8 +127,8 @@ settings:
   # ch_batched_insert_wait_max_ms: 50
 
   # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the
-  # write-mark timer's flush, which no request waits on but run.retract_credit, for a
-  # tick already sending. [live]
+  # write-mark timer's flush, which no request waits on, except run.retract_credit while
+  # a tick is already sending. [live]
   # ch_batched_insert_background_wait_max_ms: 200
 
   # Max wait, ms, for a pool slot before failing fast with 503 OVERLOADED. 0 = no slot

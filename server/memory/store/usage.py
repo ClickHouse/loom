@@ -48,6 +48,10 @@ _USAGE_BUFFER_LOCK: asyncio.Lock | None = None
 _IN_FLIGHT: set[int] = set()
 _FLUSH_SEQ = itertools.count()
 _FLUSH_ENDED: asyncio.Condition | None = None
+# Label inserts that failed, ever. A drain compares it with its value at the swap: the
+# labels an earlier flush requeued may already be in a later flush, out of _LABEL_RETRY
+# but not landed.
+_LABEL_FAILURES = 0
 _USAGE_BUFFER_MAX = 100
 _USAGE_FLUSH_INTERVAL_S = 0.5
 _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
@@ -67,23 +71,24 @@ async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bo
     agents' labels. No-op when empty. `background=False` for the flush a request waits
     on (the buffer is full, a retraction reads right after). False when agents' labels
     did not land and were queued again."""
-    landed, _ = await _flush_once(ch, background=background)
+    landed, _, _ = await _flush_once(ch, background=background)
     return landed
 
 
-async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[bool, set[int]]:
-    """This flush's answer, and the flushes already in flight when it swapped."""
+async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[bool, set[int], int]:
+    """This flush's answer, and at its swap the flushes in flight and the label failures."""
     global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
-        earlier = set(_IN_FLIGHT)
+        earlier, failures = set(_IN_FLIGHT), _LABEL_FAILURES
         if not _USAGE_BUFFER and not _LABEL_RETRY:
-            return True, earlier
+            return True, earlier, failures
         batch, _USAGE_BUFFER = _USAGE_BUFFER, []
         retry, _LABEL_RETRY = _LABEL_RETRY, []
         me = next(_FLUSH_SEQ)
         _IN_FLIGHT.add(me)
     try:
-        return await _insert_batch(ch or _default_client(), batch, retry, background), earlier
+        landed = await _insert_batch(ch or _default_client(), batch, retry, background)
+        return landed, earlier, failures
     finally:
         async with _flush_ended():
             _IN_FLIGHT.discard(me)
@@ -93,7 +98,7 @@ async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[bool, 
 async def _insert_batch(
     ch: _CHClient, batch: list[dict[str, Any]], retry: list[dict[str, Any]], background: bool
 ) -> bool:
-    global _USAGE_BUFFER, _LABEL_RETRY
+    global _USAGE_BUFFER, _LABEL_RETRY, _LABEL_FAILURES
     landed = True
     labels = retry + [e for e in batch if e["actor"]]
     events = [e for e in batch if not e["actor"]]
@@ -118,6 +123,7 @@ async def _insert_batch(
             async with _buffer_lock():
                 if rows is labels:
                     landed = False
+                    _LABEL_FAILURES += 1
                     if len(_LABEL_RETRY) + len(rows) <= _USAGE_BUFFER_MAX * 10:
                         _LABEL_RETRY = rows + _LABEL_RETRY
                 elif len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
@@ -131,13 +137,14 @@ async def drain(*, background: bool = True) -> bool:
     request that reads its own labels next passes `background=False`: it also waits for
     the flushes in flight when it swapped, and reads the labels only when this answers
     True: every label this process buffered has landed."""
-    landed, earlier = await _flush_once(None, background=background)
+    landed, earlier, failures = await _flush_once(None, background=background)
     if background:
         return landed
     async with _flush_ended():
         await _flush_ended().wait_for(lambda: not earlier & _IN_FLIGHT)
-        # A label an earlier flush could not land is queued again, not in.
-        return landed and not _LABEL_RETRY
+        # A label an earlier flush could not land is queued again, or already in a later
+        # flush that has not answered: either way it is not in.
+        return landed and not _LABEL_RETRY and _LABEL_FAILURES == failures
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts

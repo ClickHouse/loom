@@ -181,4 +181,5 @@ __all__ = [
     "insert_compensation",
     "net_credit",
     "net_credit_sql",
+    "run_has_labels",
 ]

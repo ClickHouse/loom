@@ -734,8 +734,8 @@ class ClickHouseSettings(BaseModel):
     # pooled connection meanwhile.
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
     # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the
-    # write-mark timer's flush, which no request waits on but run.retract_credit, for a
-    # tick already sending.
+    # write-mark timer's flush, which no request waits on, except run.retract_credit while
+    # a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )
@@ -6839,12 +6839,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
-    # Under the namespace's retraction claim: a point read of the run, one grouped read of
-    # its labels by the run_id index, a server clock read and one synchronous insert
-    # fenced to the claim. The window form reads the
-    # months since `since` by the actor index instead, every granule holding one of the
-    # caller's labels (about a third of a month's on a namespace of 2M events a month
-    # with 100 of them).
+    # Before the claim, a drain of this process's usage buffer, which can wait for a
+    # flush already in flight. Under the namespace's retraction claim: a point read of the
+    # run, one grouped read of its labels by the run_id index, a server clock read and one
+    # synchronous insert fenced to the claim. An admin's run with no ledger row reads its
+    # labels from the epoch, then `run_has_labels` when it found none. The window form
+    # reads the months since `since` by the actor index instead, every granule holding one
+    # of the caller's labels (about a third of a month's on a namespace of 2M events a
+    # month with 100 of them).
     "run.retract_credit": 800,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,

@@ -191,3 +191,58 @@ async def test_a_full_buffer_flushes_beside_a_flush_already_sending(
         assert [len(rows) for _, rows in ch.inserted] == [usage._USAGE_BUFFER_MAX, 1]
     finally:
         usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_drain_refuses_when_a_later_flush_holds_the_labels_an_earlier_one_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flush in flight at the drain's swap fails its label insert and requeues it; a
+    second flush takes the requeued label before the drain wakes. The drain finds the
+    retry list empty and the first flush done, but the label is still on its way: it
+    answers False, and the retraction refuses rather than read without it."""
+    first_sent, fail_first = asyncio.Event(), asyncio.Event()
+    second_sent, answer_second = asyncio.Event(), asyncio.Event()
+
+    class _CHs(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            if not first_sent.is_set():
+                first_sent.set()
+                await fail_first.wait()
+                raise RuntimeError("ClickHouse did not answer")
+            second_sent.set()
+            await answer_second.wait()
+            await super().insert(table, rows, settings)
+
+    ch = _CHs()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
+        )
+        first = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        await first_sent.wait()
+        drain = asyncio.create_task(usage.drain(background=False))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not drain.done()  # waiting on the first flush
+        # The second flush is queued on the buffer's lock before the first one requeues,
+        # so it takes the requeued label ahead of the drain's wake-up.
+        lock = usage._buffer_lock()
+        await lock.acquire()
+        fail_first.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        second = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        await asyncio.sleep(0)
+        lock.release()
+        await second_sent.wait()
+        assert await first is False
+        assert await drain is False and usage._LABEL_RETRY == []
+        answer_second.set()
+        assert await second is True
+        assert [len(rows) for _, rows in ch.inserted] == [1]
+    finally:
+        usage._reset_for_tests()

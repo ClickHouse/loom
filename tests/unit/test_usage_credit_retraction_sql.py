@@ -407,6 +407,30 @@ async def test_a_namespace_erasure_deletes_its_usage_events(kept: KeptCH) -> Non
     assert [(r["namespace"], r["run_id"]) for r in rows] == [("n2", "r3")]
 
 
+async def test_a_scrubbed_label_and_its_compensation_still_net_in_the_fold(
+    kept: KeptCH,
+) -> None:
+    """A user erasure rewrites a retracted label and its compensation alike, so they
+    keep one set of keys: the fold still nets them, and the memory's clock stays at the
+    credit that counts, not the cancelled label's."""
+    await _memories(kept)
+    await _labels(
+        kept,
+        (M1, "used", 1, "r8", "process:sa-bot", "2026-01-04 10:00:00"),
+        (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"),
+    )
+    await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:U42"])
+    before = await _target(kept, M1)
+    assert await steps_ledgers.scrub_usage_labels_by_user("o", ["u42"], ch=kept) == 2
+    after = await _target(kept, M1)
+    assert after.last_activity == before.last_activity
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 4, 10, 0, 0)
+    (ident,) = await kept.query_all(
+        usage_fold.IDENTITY_STATEMENT, params=usage_fold._scope_params([("o", "n", M1)])
+    )
+    assert int(ident["retractions"]) == 1
+
+
 async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) -> None:
     """An end user's labels (`human:user:<id>`) and a person's under another spelling
     lose their principal and run id and keep their counts; nobody else's change."""

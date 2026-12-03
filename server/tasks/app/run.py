@@ -1029,7 +1029,9 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
         run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
     if run is not None and not _run_in_scope(run):
         raise missing
-    admin = await row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
+    # Its answer decides the result (a 404, or the caller's own labels only), so a grant
+    # read that failed marks the answer the server's, not the client's.
+    admin = await row_in_scope(input.org, input.namespace, Role.ADMIN)
     if run is None and not admin:
         raise missing
     started = (run or {}).get("started_at")
