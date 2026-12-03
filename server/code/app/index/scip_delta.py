@@ -79,6 +79,10 @@ class ScipDelta(BaseModel):
     delta_version: int = DELTA_VERSION
     # a commit is a sha (40 or 64 hex); the header stays small for the whole apply
     commit: str = Field(max_length=64)
+    # Unix seconds when the build that produced this delta STARTED. The apply
+    # writes it as the watermark's time: a fast-tier file written while the
+    # build runs (its created_at past this) reads as stale, not current.
+    indexed_at: int = 0
     base: str = Field(default="", max_length=64)
     files: list[ScipFile] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)

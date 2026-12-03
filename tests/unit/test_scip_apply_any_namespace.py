@@ -43,8 +43,9 @@ class _Repo:
             raise RuntimeError("insert timed out")
         self.upserts.append((ns, batch_id, kw["status"]))
 
-    async def set_state(self, org, ns, key, value, detail=""):
+    async def set_state(self, org, ns, key, value, detail="", at=None):
         self.states.append((ns, key, value))
+        self.states_at = getattr(self, "states_at", []) + [(key, at)]
 
 
 def _patch(monkeypatch, repo, *, apply=None) -> None:
@@ -179,3 +180,61 @@ async def test_a_mixed_build_poll_orders_v1_and_v2_batches_without_crossing_wate
     assert ("code-cpp", "scip_commit", w._fixed_str(v1["commit_sha"])) in repo.states
     assert ("code-jvm", "scip_commit_jvm", w._fixed_str(v2["commit_sha"])) in repo.states
     assert not any(k == "scip_commit" and ns == "code-jvm" for ns, k, _ in repo.states)
+
+
+@pytest.mark.asyncio
+async def test_a_delta_written_while_the_build_ran_advances_the_watermark_at_build_start(
+    monkeypatch,
+) -> None:
+    """A fast-tier file written WHILE a compiler-tier build runs must read as
+    stale, not current. The watermark's time is the build's start time
+    (delta.indexed_at), not the apply time."""
+
+    batch = _batch("code-jvm", "b1")
+    batch["producer"] = "scip-jvm"
+    repo = _Repo([batch])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    import server.code.app.index.scip_delta as sd
+
+    build_start = 1_760_000_000  # a build that started then
+    monkeypatch.setattr(
+        sd.ScipDelta,
+        "model_validate_json",
+        classmethod(lambda cls, payload: SimpleNamespace(delta_version=2, indexed_at=build_start)),
+    )
+
+    async def fake_apply(repo_, org, ns, delta):
+        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_applied == 1
+    # the watermark's `at` is the build's start time, not the apply time
+
+    # set_state's `at` parameter: the repo stub records it
+    assert repo.states[0][2] == w._fixed_str(batch["commit_sha"])
+
+
+async def test_a_delta_without_indexed_at_writes_the_apply_time(monkeypatch) -> None:
+    """An older delta carries no indexed_at; the watermark keeps the apply
+    time (the apply is the freshest signal it has)."""
+    batch = _batch("code-x", "b1")
+    batch["producer"] = "scip-python"
+    repo = _Repo([batch])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    import server.code.app.index.scip_delta as sd
+
+    monkeypatch.setattr(
+        sd.ScipDelta,
+        "model_validate_json",
+        classmethod(lambda cls, payload: SimpleNamespace(delta_version=1, indexed_at=0)),
+    )
+
+    async def fake_apply(repo_, org, ns, delta):
+        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_applied == 1

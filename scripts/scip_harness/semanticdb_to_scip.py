@@ -282,7 +282,7 @@ def convert_directory(
         for fn in sorted(files):
             if not fn.endswith(".semanticdb"):
                 continue
-            if exclude and str(Path(root) / fn) in exclude:
+            if exclude and str((Path(root) / fn).resolve()) in exclude:
                 continue  # a tracked fixture beside fresh output: not a payload
             wrapper = semanticdb_pb2.TextDocuments()
             wrapper.ParseFromString((Path(root) / fn).read_bytes())

@@ -1303,7 +1303,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     all_def_lines: list[int] = []  # every definition, any kind — a barrier for the fallback
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
     refs: list[tuple[int, int, str]] = []
-    type_refs: list[tuple[int, str]] = []  # TypeScript only
+    type_refs: list[tuple[int, int, str]] = []  # TypeScript only
     factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, ctors)
@@ -1368,7 +1368,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
         elif kind == "function" and is_ts and _ts_typeof_ref(lines, occ.range):
             # `ComponentProps<typeof Button>` names the
             # value in a TYPE position — a uses_type, not a call
-            type_refs.append((line, occ.symbol))
+            type_refs.append((line, _col_of(occ.range), occ.symbol))
         elif kind == "function":
             # only function-shaped refs become call edges; type refs
             # (Widget#) and namespace refs are not calls
@@ -1376,7 +1376,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
         elif is_ts and kind in _TS_TYPE_KINDS and not occ.symbol_roles & 0x2:
             # A TypeScript type reference from inside a
             # unit is a `uses_type` edge (the compiler resolved it)
-            type_refs.append((line, occ.symbol))
+            type_refs.append((line, _col_of(occ.range), occ.symbol))
 
     fn_defs.sort()
     # innermost-first when spans exist: sort widest-first per start so a
@@ -1484,6 +1484,7 @@ class DeltaStream:
         exclude_generated: bool = False,
         path_prefix: str = "",
         delta_version: int = 1,
+        indexed_at: int = 0,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
@@ -1501,6 +1502,8 @@ class DeltaStream:
             (changed is None or full) and self._run.src.available and self._run.is_cxx
         )
         self.head = {"delta_version": delta_version, "commit": commit, "base": base}
+        if indexed_at:
+            self.head["indexed_at"] = indexed_at
         self.files = self._files(data, scip_pb2, changed)
 
     def _files(self, data, scip_pb2, changed: set[str] | None):
@@ -1688,6 +1691,12 @@ def main() -> int:
     ap.add_argument("--namespace", default="", help="override loom namespace (multi-repo)")
     ap.add_argument("--dry-run", help="write delta JSON here instead of uploading")
     ap.add_argument(
+        "--indexed-at",
+        type=int,
+        default=0,
+        help="unix seconds when the build that produced this delta started",
+    )
+    ap.add_argument(
         "--full",
         action="store_true",
         help="this delta is a full index of the namespace (claims producer features "
@@ -1750,6 +1759,7 @@ def main() -> int:
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
         delta_version=args.delta_version,
+        indexed_at=args.indexed_at,
     )
 
     if args.dry_run:

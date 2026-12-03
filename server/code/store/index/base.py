@@ -5,6 +5,7 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.state import IndexState, StateEntry
@@ -167,7 +168,9 @@ class CodeRepoBase:
             )
         return out
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = "", at: datetime | None = None
+    ) -> None:
         """Write the `key` row at a version past that key's newest row, on ClickHouse's
         clock (`next_version`). Workers on several hosts write one namespace's state, and
         a row written on a clock behind its key's newest would neither move
@@ -186,7 +189,7 @@ class CodeRepoBase:
                     "state_key": key,
                     "state_value": value,
                     "detail": detail,
-                    "updated_at": _now(),
+                    "updated_at": (at or _now()).replace(tzinfo=None),
                     "version": version,
                 }
             ],

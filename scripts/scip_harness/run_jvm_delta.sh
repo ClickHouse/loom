@@ -41,6 +41,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 NO_GC=(-c gc.auto=0 -c maintenance.auto=false)
 
 CHECKOUT=$(absolute_dir "${1:?checkout path}")
+# The freshness check compares a fast-tier file's write time against the
+# compiler tier's watermark. The watermark's time must be when the BUILD
+# started, not when the delta applied: a file written while the build runs
+# must read as stale.
+INDEXED_AT=$(date +%s)
 SCIP_JAVA=${SCIP_JAVA:-scip-java}
 MAVEN=${MAVEN:-mvn}
 
@@ -221,7 +226,7 @@ if [[ -n "$BASE" ]]; then
     echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
     : >"$WORK/index.scip"
-    convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
+    convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
       --source-root "$CHECKOUT" --producer scip-jvm --delta-version 2
     exit 0
@@ -289,7 +294,7 @@ if [[ -n "$BASE" ]]; then
       if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
     fi
     : >"$WORK/index.scip"
-    convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
+    convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
       --source-root "$CHECKOUT" --producer scip-jvm --delta-version 2
     exit 0
@@ -607,5 +612,5 @@ fi
 [[ -e "$INDEX" ]] || : >"$INDEX"
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
-convert_delta --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
+convert_delta --indexed-at "$INDEXED_AT" --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
   "${CHANGED_ARGS[@]}" --source-root "$CHECKOUT" --producer scip-jvm --delta-version 2
