@@ -22,11 +22,13 @@ pytestmark = pytest.mark.asyncio
 
 def _timeout_s(op: str) -> float:
     """60 s for a call. A redaction first waits out the publishers of the version's
-    deliveries (`pg.wait_out`): up to a whole lease and the insert bound after it."""
-    if op != "memory.redact":
-        return 60.0
-    lease_s = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
-    return 60.0 + lease_s + pg.insert_bound_s()
+    deliveries (`pg.wait_out`): up to a whole lease and the insert bound after it, read
+    from this process's settings, which CI gives the server too."""
+    wait_s = 0.0
+    if op == "memory.redact":
+        lease_s = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
+        wait_s = lease_s + pg.insert_bound_s()
+    return 60.0 + wait_s
 
 
 @pytest.fixture
