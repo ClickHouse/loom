@@ -86,11 +86,11 @@ it caused. A byte, request, page, count or parser limit ends the read as `unsupp
 the deadline as `timeout` and a full read slot as `overloaded`, with no upstream text.
 
 A profile digest covers every parsed field and default, so a worker version that adds a
-field or changes a default, like a profile edit, changes the digests that records and
-grants are bound to. Each record and grant names one digest, so reads are refused as
-`denied` from the moment the records are rewritten until the new version serves: an
-upgrade that changes digests is a read outage of that length, which the README's
-procedure keeps short by switching straight after the rewrite.
+profile field or changes a profile default, like a profile edit, can change a profile's
+digest. Each record and grant names one digest, so only the records of a profile whose
+digest changed are rewritten, and reads of those are refused as `denied` from the
+rewrite until the new version serves, which the README's procedure keeps short by
+switching straight after the rewrite.
 
 ## What it does not do
 

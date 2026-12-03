@@ -252,8 +252,9 @@ records and grants bound to the old digest are refused as `denied`. Before
 switching versions, compute each digest with the new version; for each profile
 whose digest changed, rewrite its records at their existing paths with the new
 `profile_digest` and the next `generation`, and have the issuer sign grants with
-the new digest and generation; then switch the worker. Reads are refused from the rewrite until the new version is serving, so
-make the switch straight after it.
+the new digest and generation; then switch the worker. Reads of a rewritten
+record are refused until the new version is serving, so make the switch straight
+after the rewrite.
 
 For a first secret version, write this record under
 `83d061b4-2542-4db7-adc0-4b81b3280c08/507d2572-b7e0-4a8c-8b87-195dd473ca29`
