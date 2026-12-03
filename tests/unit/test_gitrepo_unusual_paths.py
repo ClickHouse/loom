@@ -80,6 +80,29 @@ def test_ls_tree_lists_exactly_the_tree(repo: tuple[Path, str, str]) -> None:
     assert asyncio.run(gitrepo.ls_tree(git_dir, head, ("docs/",))) == [UNUSUAL["cjk"]]
 
 
+def test_a_gitlink_is_not_one_of_the_listed_paths(tmp_path: Path) -> None:
+    """A submodule's entry names a path and holds no file: `ls-tree -r` lists it under the
+    entry's type, and a listing that keeps it hands the ingest, the backfill's retirement
+    and the gone check a path no blob read can open. Both listings answer blobs only."""
+    wt = tmp_path / "w"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    _git(wt, "config", "user.email", "t@example.invalid")
+    _git(wt, "config", "user.name", "t")
+    (wt / "a.py").write_text("a = 1\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "a file")
+    first = _git(wt, "rev-parse", "HEAD")
+    (wt / "a.py").unlink()
+    _git(wt, "update-index", "--add", "--cacheinfo", f"160000,{first},a.py")
+    _git(wt, "commit", "-q", "-m", "the file is a gitlink")
+    head = _git(wt, "rev-parse", "HEAD")
+    assert "160000 commit" in _git(wt, "ls-tree", "-r", head)
+    git_dir = str(wt / ".git")
+    assert asyncio.run(gitrepo.ls_tree(git_dir, head)) == []
+    assert asyncio.run(gitrepo.ls_tree_blobs(git_dir, head)) == {}
+
+
 def test_the_diff_readers_name_the_real_paths_and_split_a_rename(
     repo: tuple[Path, str, str],
 ) -> None:
