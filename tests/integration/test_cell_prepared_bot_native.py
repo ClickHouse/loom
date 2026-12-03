@@ -187,24 +187,32 @@ def _prepare(node, router, operator, *, later):
 
 def _ready(node, certificate, end):
     context = ssl.create_default_context(cafile=str(certificate))
-    with (
-        httpx.Client(verify=context, follow_redirects=False, trust_env=False, timeout=5) as client,
-        closing(
-            ch_client_from_env(
-                database=node["database"],
-                connect_timeout=2,
-                send_receive_timeout=2,
-                query_retries=0,
-            )
-        ) as ch,
-    ):
+    with ExitStack() as stack:
+        client = stack.enter_context(
+            httpx.Client(verify=context, follow_redirects=False, trust_env=False, timeout=5)
+        )
+        ch = None
 
         def ready():
+            nonlocal ch
             response = client.get(node["origin"] + "/v1/health")
             if response.status_code != 200:
                 return False
             body = response.json()
             if body.get("readiness", {}).get("ready") is not True or time.monotonic() >= end:
+                return False
+            if ch is None:
+                ch = stack.enter_context(
+                    closing(
+                        ch_client_from_env(
+                            database=node["database"],
+                            connect_timeout=2,
+                            send_receive_timeout=2,
+                            query_retries=0,
+                        )
+                    )
+                )
+            if time.monotonic() >= end:
                 return False
             # Health permits recording mode. Bot proof requires this web process to
             # have read enforced mode from the store.
