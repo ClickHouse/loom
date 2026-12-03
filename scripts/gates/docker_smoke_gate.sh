@@ -1,9 +1,9 @@
 #!/bin/sh
-# Prints `release=true` when this docker-smoke run gates a release, else `release=false`.
-# Such a run builds both images without the cache and fails on a scan finding, as the
-# release's own scan does, since a pushed vX.Y.Z tag is never moved: a weekly or
-# dispatched run, a pull request into a release/X.Y line or a push there, the release
-# pull request (titled exactly `Release X.Y.Z`) and its merge commit (`Release X.Y.Z (#N)`).
+# Prints `release=true` when this docker-smoke run gates a release, else `release=false`:
+# a weekly or dispatched run, a pull request into a release/X.Y line or a push there, the
+# release pull request (titled exactly `Release X.Y.Z`) and its merge commit
+# (`Release X.Y.Z (#N)`). Such a run builds both images without the cache and fails on a
+# scan finding, as the release's own scan does, since a pushed vX.Y.Z tag is never moved.
 #
 #   EVENT=push REF=refs/heads/main TITLE="Release 1.5.0 (#2100)" sh scripts/gates/docker_smoke_gate.sh
 set -eu

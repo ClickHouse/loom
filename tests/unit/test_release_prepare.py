@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from tests.unit import git_repo
+from tests.unit.tracked_files import tracked
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -127,8 +128,8 @@ def test_a_bump_moves_every_version_and_nothing_else(tmp_path: Path) -> None:
 
 
 def test_a_bump_to_a_longer_version_keeps_every_later_pin_whole(tmp_path: Path) -> None:
-    """A file's pins are rewritten from its end, so a version of another length leaves the
-    spans after each one where they were."""
+    """A file's pins are rewritten from its end, so a version of another length never moves
+    a span still to be rewritten."""
     root = _copy(tmp_path)
     current = prepare.read(prepare.SERVER)
     major, minor, _ = prepare.parse(current)
@@ -176,11 +177,9 @@ def test_every_install_pin_in_the_docs_is_one_the_bump_moves() -> None:
         text = (ROOT / pin.path).read_text()
         found = re.finditer(pin.pattern, text, re.MULTILINE)
         moved.setdefault(pin.path, set()).update(m.start("v") for m in found)
-    pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]
+    pages = [ROOT / "README.md", *(ROOT / p for p in tracked("docs") if p.endswith(".md"))]
     stray = []
     for page in pages:
-        if "node_modules" in page.parts:
-            continue
         path, text = page.relative_to(ROOT).as_posix(), page.read_text()
         for m in install.finditer(text):
             if m.end() - 1 not in moved.get(path, set()):  # the version's first digit
