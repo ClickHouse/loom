@@ -1101,3 +1101,40 @@ async def test_the_parent_moves_and_explains_a_stale_row_its_retry_merged(
     assert moved.score_components["code_changed_places"] == -3.0
     assert f"rank_score={moved.rank_score:.2f}" in moved.explanation
     assert "rank_score=0.95" not in moved.explanation
+
+
+async def test_a_parked_page_keeps_the_rankings_notes_not_the_served_blocks(
+    search_env, monkeypatch
+) -> None:
+    """A note taken before validation is the ranking's and is parked with the tail; a tag
+    or body fill after it is the served block's, named on this page alone."""
+    import json
+
+    from server.memory.app import search_pages
+    from server.memory.app.search import handler, pg_validation
+    from server.observability import degradations
+
+    real_validate, real_shape = pg_validation.validate, handler._shape_final_hits
+    parked: dict[str, Any] = {}
+
+    async def validate(ctx: Any) -> Any:
+        degradations.partial("memory.search", "lexical_leg_dropped", "DatabaseError")
+        return await real_validate(ctx)
+
+    async def shape(ctx: Any, hits: Any) -> Any:
+        degradations.partial("memory.search", "tags_unread", "TimeoutError")
+        return await real_shape(ctx, hits)
+
+    async def store_page(ch: Any, **kw: Any) -> str:
+        parked.update(json.loads(kw["content"]))
+        return "page/abc"
+
+    monkeypatch.setattr(pg_validation, "validate", validate)
+    monkeypatch.setattr(handler, "_shape_final_hits", shape)
+    monkeypatch.setattr(search_pages, "store_page", store_page)
+    search_env.hits = [_svc_hit(k, sim=s) for k, s in (("a", 0.9), ("b", 0.8), ("c", 0.7))]
+    degradations.begin()
+    out = await _run(search_env, top_k=1, paging=True)
+    assert out.next_page and parked["hits"]
+    assert parked["degraded"] == ["memory.search: lexical_leg_dropped (DatabaseError)"]
+    assert "memory.search: tags_unread (TimeoutError)" in degradations.current()

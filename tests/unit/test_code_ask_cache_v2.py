@@ -471,7 +471,7 @@ def test_an_answer_quoting_a_hit_is_cached_only_under_a_memory_key(
     monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
     monkeypatch.setattr(settings, "code_ask_memory_org", ORG)
     monkeypatch.setattr(ca, "_inject_memory_context", _REAL_INJECT)
-    monkeypatch.setattr(authz, "row_in_scope", _allowed)
+    monkeypatch.setattr(authz, "row_reach", _allowed)
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.identity.app.namespace_visibility.visibility_map", _public)
     repo = env["repo"]
@@ -481,6 +481,46 @@ def test_an_answer_quoting_a_hit_is_cached_only_under_a_memory_key(
         assert not repo.inserts
     else:
         assert repo.inserts[-1]["memory_keys"] == stamped
+
+
+def test_an_answer_without_memory_context_whose_grant_was_unread_is_not_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound memory namespace's grant could not be read: the answer is served without
+    its excerpts, says so, and is not kept, since the excerpts may be readable."""
+    import server.auth.authz as authz
+    from server.observability import degradations
+
+    async def _unverified(*a: Any, **k: Any) -> None:
+        return None
+
+    async def _search(inp: Any) -> Any:
+        raise AssertionError("an unverified namespace is not searched")
+
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
+    monkeypatch.setattr(settings, "code_ask_memory_org", ORG)
+    monkeypatch.setattr(ca, "_inject_memory_context", _REAL_INJECT)
+    monkeypatch.setattr(authz, "row_reach", _unverified)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    repo = env["repo"]
+
+    async def ask() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await ca.ask(
+            repo,
+            ORG,
+            NS,
+            question="why is the guard there?",
+            embedder=_Embedder(),
+            llm=_LLM(),
+            search_kwargs={"top_k": 10, "token_budget": 4000},
+            index_head=HEAD,
+        )
+        return out, degradations.current()
+
+    out, notes = asyncio.run(ask())
+    assert out.source == "synthesized" and not repo.inserts
+    assert notes == ["identity: memory_context_unverified"]
 
 
 @pytest.mark.parametrize("pending", [True, None])

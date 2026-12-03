@@ -74,10 +74,14 @@ async def _authorized_code_target(search_input: Any, settings: Any) -> tuple[str
     if not code_ns:
         return ("", "")
     try:
-        from server.auth.authz import row_in_scope
+        from server.auth.authz import row_reach
         from server.operations.base import Role
 
-        if not await row_in_scope(code_org, code_ns, Role.VIEWER, hides_answer=False):
+        verdict = await row_reach(code_org, code_ns, Role.VIEWER)
+        if verdict is None:  # the grant read failed: the grounding is dropped, unnamed
+            degradations.partial("identity", "code_grounding_unverified")
+            return ("", "")
+        if not verdict:
             _warn_once(
                 "code grounding skipped (the caller may not read the code target): %s",
                 PermissionError(f"{code_org}/{code_ns}"),
@@ -236,7 +240,7 @@ async def _inject_code_context(
                     consumer=GROUNDING_CONSUMER,
                 )
             )
-        except Exception as err:  # noqa: BLE001 — additive
+        except Exception as err:  # noqa: BLE001 — the answer is grounded without the symbol
             degradations.partial("memory.ask", "code_symbol_dropped", err)
             return None
 

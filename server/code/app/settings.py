@@ -103,7 +103,7 @@ async def _control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]:
         return False, ""
     try:
         return (await _declaration(repo, org, ns, probe)) is not None, probe
-    except Exception as e:  # noqa: BLE001 — a failed control is a failed control
+    except Exception as e:  # noqa: BLE001 — the facts answer without their control
         degradations.partial("code_index", "setting_control_unread", e)
         logger.info("setting_facts control failed: %s", e)
         return False, probe

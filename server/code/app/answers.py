@@ -546,10 +546,13 @@ async def _inject_memory_context(question: str) -> MemoryContext:
     # against the code namespace only. No right to read it → no enrichment, never a 403
     # on the ask.
     try:
-        from server.auth.authz import row_in_scope
+        from server.auth.authz import row_reach
         from server.operations.base import Role
 
-        if not await row_in_scope(mem_org, mem_ns, Role.VIEWER, hides_answer=False):
+        verdict = await row_reach(mem_org, mem_ns, Role.VIEWER)
+        if verdict is None:  # the grant read failed: the excerpts are dropped, unnamed
+            degradations.partial("identity", "memory_context_unverified")
+        if not verdict:
             return MemoryContext()
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.debug("code.ask memory enrichment authorization failed: %s", e)

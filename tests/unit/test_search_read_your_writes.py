@@ -210,3 +210,37 @@ def test_a_failed_retry_keeps_the_first_pass(monkeypatch) -> None:
     monkeypatch.setattr(pkg, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     assert asyncio.run(_consistency_reread(_empty_pass_ctx(60_000), [])) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("served", [True, False])
+def test_a_pass_names_the_notes_of_the_pass_it_serves(monkeypatch, served: bool) -> None:
+    """An adopted retry's answer is served: its notes replace the first pass's. A retry that
+    fails is thrown away with its notes, and the first pass's stand."""
+    from types import SimpleNamespace
+
+    import server.memory.app.search as pkg
+    from server.memory.app.search.consistency import _consistency_reread
+    from server.observability import degradations
+
+    first = "memory.search: lexical_leg_dropped (DatabaseError)"
+    retried = "memory.search: chunk_leg_dropped (TimeoutError)"
+
+    async def search(inp: object) -> object:
+        degradations.partial("memory.search", "chunk_leg_dropped", TimeoutError())
+        if not served:
+            raise RuntimeError("replica unavailable")
+        return SimpleNamespace(results=["hit"], retrieval_work={})
+
+    async def one_pass() -> tuple[object, list[str]]:
+        degradations.begin()
+        degradations.partial("identity", "repo_gate_unverified")  # the caller's, before it
+        with degradations.unit():  # as handle_memory_search runs a pass
+            degradations.partial("memory.search", "lexical_leg_dropped", "DatabaseError")
+            out = await _consistency_reread(_empty_pass_ctx(60_000), [])  # type: ignore[arg-type]
+        return out, degradations.current()
+
+    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
+    out, notes = asyncio.run(one_pass())
+    assert (out is not None) is served
+    assert notes == ["identity: repo_gate_unverified", retried if served else first]

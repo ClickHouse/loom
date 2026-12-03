@@ -276,13 +276,30 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     monkeypatch,
 ) -> None:
     """The rollup keeps no namespace or user: a member's `*` token, an org admin narrowed
-    to some namespaces or pinned to one user, an org-wide token that names no org, and no
-    token where one is required read no counts. A delegated org admin's `*` token reads
-    them, as the org-wide rollups' rule has it."""
+    to some namespaces or pinned to one user, a token an org admin delegated (capped at
+    admin, since `org_admin` is never delegated), an org-wide token that names no org, and
+    no token where one is required read no counts."""
+    import time
+
+    from server.auth.delegation import delegate
+    from server.auth.jwt import verify_token
+
     ch = _ch(monkeypatch, sli=[{"slo_class": "code", "requests": 1618, "server_errors": 1618}])
     admin = (Role.ORG_ADMIN,)
+    parent = _token(roles=admin, token_id="tok-1", issued_at=int(time.time()))
+    minted = await delegate(
+        parent,
+        org="acme",
+        requested={"*": None},
+        scoped=False,
+        ttl_seconds=None,
+        is_service_account=True,
+    )
+    child = verify_token(minted.mint("sa:bot"))
+    assert child.namespaces == ("*",) and child.roles == (Role.ADMIN,)
 
     member = await _incidents(auth=_token())
+    delegated = await _incidents(auth=child)
     narrowed = await _incidents(auth=_token(namespaces=("team",), roles=admin))
     pinned = await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada"))
     await _incidents(org="*", auth=_token(org="*", roles=admin))
@@ -290,11 +307,9 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     await _incidents(auth=None)
 
     assert ch.statements("sli_minute") == []
-    assert member.incidents == narrowed.incidents == pinned.incidents == []
+    assert member.incidents == delegated.incidents == narrowed.incidents == pinned.incidents == []
     whole = await _incidents()
     assert [i.subject for i in whole.incidents] == ["code"]
-    delegated = await _incidents(auth=_token(roles=admin, creator="ada", parents=("tok-1",)))
-    assert [i.subject for i in delegated.incidents] == ["code"]
 
 
 @pytest.mark.asyncio

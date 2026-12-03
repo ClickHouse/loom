@@ -364,6 +364,27 @@ async def test_an_answer_a_fallback_served_is_no_precedent(
 
 
 @pytest.mark.asyncio
+async def test_an_answer_whose_code_grant_was_unread_is_no_precedent(
+    prec_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound code index's grant could not be read, so the answer lacks the grounding
+    the caller may be allowed: it says so and is not stored."""
+    import server.auth.authz as authz
+    from server.observability import degradations
+    from server.settings import settings
+
+    async def _unverified(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "memory_ask_code_namespace", "code-x")
+    monkeypatch.setattr(authz, "row_reach", _unverified)
+    degradations.begin()
+    out = await _ask()
+    assert out.source == "synthesized" and prec_env.inserts == []
+    assert "identity: code_grounding_unverified" in degradations.current()
+
+
+@pytest.mark.asyncio
 async def test_uncited_or_hedged_answers_are_not_stored(prec_env) -> None:
     prec_env.llm._text = "I have no memory of your favorite color."
     await _ask()

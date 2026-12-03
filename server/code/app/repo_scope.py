@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_reach
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
@@ -36,12 +36,16 @@ def trunk_namespace_of(org: str, code_namespace: str) -> str:
 
 async def readable_repo_namespace(org: str, code_namespace: str) -> str:
     """`trunk_namespace_of`, passed through the gate for the current
-    principal (VIEWER); "" when unbound, refused, or the check fails (closed)."""
+    principal (VIEWER); "" when unbound, refused, or the check fails (closed). A grant
+    that could not be read is noted: the repository legs it drops may be readable."""
     try:
         ns = trunk_namespace_of(org, code_namespace)  # refuses until the registry is read
         if not ns:
             return ""
-        return ns if await row_in_scope(org, ns, Role.VIEWER, hides_answer=False) else ""
+        verdict = await row_reach(org, ns, Role.VIEWER)
+        if verdict is None:
+            degradations.partial("identity", "repo_gate_unverified")
+        return ns if verdict else ""
     except RegistryUnread:
         return ""  # unread: closed, and no gate failure worth a warning per request
     except Exception as e:  # noqa: BLE001 — a gate that cannot check refuses

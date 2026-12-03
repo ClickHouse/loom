@@ -168,7 +168,7 @@ async def positive_control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str
         return cached[0], probe
     try:
         files, _total = await _grep_tests(repo, org, ns, cc.grep_pattern("symbol", probe), limit=3)
-    except Exception as e:  # noqa: BLE001 — a failed control is a failed control
+    except Exception as e:  # noqa: BLE001 — the claim answers without its positive control
         degradations.partial("code_index", "coverage_control_unread", e)
         return False, probe
     _control_cache[(org, ns)] = (bool(files), probe, now)

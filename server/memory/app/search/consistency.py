@@ -17,6 +17,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.recent_writes import written_recently
 from server.memory.app.search.context import SearchContext
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -176,22 +177,26 @@ async def _consistency_reread(
             _newest_hit_age_s(final_hits),
         )
         reread = None
-        try:
-            with sequential_reads():
-                reread = await asyncio.wait_for(
-                    handle_memory_search(reread_input), timeout=search_budget.remaining_wall_s()
-                )
-        except TimeoutError:
-            log.warning("memory.search: fresh-hit sequential re-read exceeded the wall budget")
-        except VectorInputTooLargeError:
-            raise
-        except Exception as e:  # noqa: BLE001 — an optional re-read; the first pass stands
-            log.warning("memory.search: fresh-hit sequential re-read failed: %s", e)
+        with degradations.scoped():  # the re-read's notes reach the request if it is served
+            try:
+                with sequential_reads():
+                    reread = await asyncio.wait_for(
+                        handle_memory_search(reread_input),
+                        timeout=search_budget.remaining_wall_s(),
+                    )
+            except TimeoutError:
+                log.warning("memory.search: fresh-hit sequential re-read exceeded the wall budget")
+            except VectorInputTooLargeError:
+                raise
+            except Exception as e:  # noqa: BLE001 — an optional re-read; the first pass stands
+                log.warning("memory.search: fresh-hit sequential re-read failed: %s", e)
+            reread_noted = degradations.current()
         if reread is not None and reread.results:
             reread.retrieval_work = {
                 **dict(reread.retrieval_work or {}),
                 "read_your_writes_fresh_hit": True,
             }
+            _serve_notes_of(reread_noted)
             return reread
 
     if _sequential_retry_wanted(
@@ -206,18 +211,20 @@ async def _consistency_reread(
             len(ctx.namespaces),
         )
         retry_result = None
-        try:
-            with sequential_reads():
-                retry_result = await asyncio.wait_for(
-                    handle_memory_search(reread_input),
-                    timeout=search_budget.remaining_wall_s(),
-                )
-        except TimeoutError:
-            log.warning("memory.search: sequential-consistency retry exceeded the wall budget")
-        except VectorInputTooLargeError:
-            raise
-        except Exception as e:  # noqa: BLE001 — an optional retry; the first pass stands
-            log.warning("memory.search: sequential-consistency retry failed: %s", e)
+        with degradations.scoped():  # as above: the retry's notes, if it is served
+            try:
+                with sequential_reads():
+                    retry_result = await asyncio.wait_for(
+                        handle_memory_search(reread_input),
+                        timeout=search_budget.remaining_wall_s(),
+                    )
+            except TimeoutError:
+                log.warning("memory.search: sequential-consistency retry exceeded the wall budget")
+            except VectorInputTooLargeError:
+                raise
+            except Exception as e:  # noqa: BLE001 — an optional retry; the first pass stands
+                log.warning("memory.search: sequential-consistency retry failed: %s", e)
+            retry_noted = degradations.current()
         if retry_result is not None and retry_result.results:
             log.info(
                 "memory.search: sequential-consistency retry found %d hit(s) the first "
@@ -228,5 +235,14 @@ async def _consistency_reread(
                 **dict(retry_result.retrieval_work or {}),
                 "read_your_writes_retry": True,
             }
+            _serve_notes_of(retry_noted)
             return retry_result
     return None
+
+
+def _serve_notes_of(noted: list[str]) -> None:
+    """The pass serves its re-read's answer, so it names the re-read's notes in place of
+    its own. `handle_memory_search` runs each pass in a `degradations.unit()`: this
+    rebinds only that unit's list, and the caller's notes stand."""
+    degradations.begin()
+    degradations.restore(noted)

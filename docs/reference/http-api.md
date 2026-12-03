@@ -303,7 +303,8 @@ A response served from a fallback or a partial read names it in `degraded`, a li
 `provider: effect (kind)` entries such as `rerank: input_order_kept (ReadTimeout)` or
 `code_index: calls_tests_dropped (DatabaseError)` (`server/observability/degradations.py`).
 The transport adds the request's entries to every op's response, over HTTP and MCP, and
-leaves the key out when nothing degraded: an answer without `degraded` was served in full.
+leaves the key out when no fallback was noted. A budget or token cut is not a fallback
+and is not listed (below): an answer without `degraded` may still be cut to its budget.
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
 error's kind only; the full text is in the server log.
 
@@ -319,11 +320,19 @@ error's kind only; the full text is in the server log.
 - Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
   sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
   replay answers the `degraded` its first answer carried, on either transport.
-- An answer served from a fallback is not kept for a later call: `code.search` and
-  `code.ask` do not cache it, `code.map` does not keep its map, and `code.review_brief`
-  serves the brief unstored (`stored: false`). Each judges the entries its own reads
-  recorded, so one the request recorded before it does not stop the cache. A later page
-  of a `code.search` names the entries its first page named.
+- An answer served from a fallback is not kept as a whole answer: `code.search` and
+  `code.ask` do not cache it, `code.map` does not keep its map, `memory.ask` stores no
+  precedent, and `code.review_brief` serves the brief unstored (`stored: false`). Each
+  judges the entries its own reads recorded, so one the request recorded before it does
+  not stop the cache. Some caches keep a fallback with its entries and name them on each
+  answer served from it: `code.index_status` and `code.repos` keep such a status for
+  `LOOM_CODE_STATUS_TTL_S`, the constructor-coverage and `overrides` probes keep a
+  failed read for 30 seconds, the pending-extraction count for
+  `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S` and namespace health for
+  `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`.
+- A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
+  run that ranked its pool. What each page reads for itself (the risk block, context
+  lines, definitions, tags, bodies) it notes on its own.
 - Whether Loom is degraded now, rather than one answer, is
   [`ops.incidents`](./operations/ops.md#opsincidents)
   ([incidents](../operations/monitoring.md#opsincidents)).

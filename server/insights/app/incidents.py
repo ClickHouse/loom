@@ -155,9 +155,10 @@ async def _reads_org_calls(org: str) -> bool:
     """Whether the caller may read `org`'s call counts. The rollup keeps no namespace or
     user, so only a caller that reads the org whole does (`reads_every_namespace`, the
     org-wide rollups' rule), reading whole namespaces, with no restricted namespace
-    hidden from it; with auth off, the install's caller. Fails closed: a member, a
-    narrowed or pinned token, an unknown restricted set, or no token where one is
-    required, reads none."""
+    hidden from it; with auth off, the install's caller. The counts include calls to
+    collections it cannot read, which they do not name. Fails closed: a member, a
+    narrowed or pinned token, a delegated one (never an org admin), an unknown
+    restricted set, or no token where one is required, reads none."""
     from server.auth.context import (
         current_auth,
         reads_every_namespace,

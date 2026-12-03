@@ -156,10 +156,10 @@ Request counts come from `loom_telemetry.sli_minute`, which trails the calls by 
 minutes and keeps no namespace or user. They are read for the org the call acts in, and
 only by a caller that reads that org whole, as the org-wide rollups have it: a platform
 admin, or an org admin of the org whose claim is `*`, reading whole namespaces, with no
-restricted namespace of the org hidden from it. A token delegated with those roles and
-claims reads them too. A member's token, an admin narrowed to some namespaces or pinned to one user,
-and a `*` token that names no org read none. The
-other kinds are deployment state, the same for every org: a readiness or
+restricted namespace of the org hidden from it. The counts include calls to collections
+the caller cannot read: they name no collection. A member's token, an admin narrowed to
+some namespaces or pinned to one user, a delegated token (never an org admin) and a `*`
+token that names no org read none. The other kinds are deployment state, the same for every org: a readiness or
 provider incident names the check or provider and an error's kind, as `/v1/health` does,
 and a worker incident names a worker of any of the deployment's processes with its streak
 and error kind, where `/v1/health?include=workers` shows only the answering process's
