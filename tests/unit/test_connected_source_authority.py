@@ -115,6 +115,7 @@ class _World:
         monkeypatch.setattr(accounts.source_store, "latest_source", self.get_source)
         monkeypatch.setattr(accounts.source_store, "connected_sources", self.connected_sources)
         monkeypatch.setattr(accounts.scim, "deactivated", self.deactivated)
+        monkeypatch.setattr(accounts.scim, "any_deactivated", self.any_deactivated)
         monkeypatch.setattr(accounts.revocation, "cutoffs", self.revoked)
         monkeypatch.setattr(ledger_reads.ledger, "open_namespace_erasures", self.erasures)
         monkeypatch.setattr(connected_oauth, "get_client", lambda: http)
@@ -208,6 +209,9 @@ class _World:
     async def deactivated(self, email: str) -> bool:
         assert email == "person@example.com"
         return self.scim_ended
+
+    async def any_deactivated(self, emails: list[str]) -> bool:
+        return any([await self.deactivated(email) for email in emails])
 
     async def revoked(self, subjects: list[str]) -> dict[str, int | None]:
         return {key: self.cutoffs[key] for key in subjects if key in self.cutoffs}

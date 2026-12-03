@@ -22,6 +22,9 @@ Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
 tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
 commands (prepare, attach, update) compare across a cell's live processes
 (docs/architecture/cells.md); the leader sweeps its old keys as it sweeps the instances'.
+A workers child, which writes no instance row, runs only that cell heartbeat in its own
+loop (`start_cell_heartbeat`); the commands pick heartbeats by instance row, so none reads
+the child's yet.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import cache
 from typing import Any
 
@@ -53,6 +57,10 @@ QUERY_TAG = "instances.heartbeat"
 _LIVE_INTERVALS = 3
 # How often the leader drops the KeeperMap keys of processes gone an hour.
 _PRUNE_EVERY_S = 600.0
+# How old a row's last beat is before the leader drops its key. A contract across builds,
+# not a tunable: attach reads stopped rows back that far (`read_recent`) while the leader
+# that sweeps them may run another build, so a change is a design change of its own.
+PRUNE_AFTER_S = 3600  # not a setting: a contract across builds
 
 # (pid, instance id, start time) of this process.
 _process: tuple[int, str, datetime] | None = None
@@ -130,21 +138,66 @@ def live_window_s() -> float:
     return _LIVE_INTERVALS * float(settings.instance_heartbeat_seconds)
 
 
+def boot_allowance_s() -> float:
+    """How long a booting process takes to report its first cell row and its first router
+    answer: two beats and one router read."""
+    return 2 * float(settings.instance_heartbeat_seconds) + float(settings.cell_router_timeout_s)
+
+
 async def beat(ch: Any, *, stopped: bool = False) -> None:
     """Write this process's row. A KeeperMap insert replaces the key."""
     await ch.insert(TABLE, [row(stopped=stopped)])
 
 
+def _attach_observation(participant_id: str) -> dict[str, Any] | None:
+    """Unsupported lifecycle or sub-millisecond cadence reports no attach capability."""
+    from server.core.provider_process import participant_proof
+    from server.core.retirement import get_gate
+
+    role = get_gate().role
+    if role not in ("server", "worker"):
+        return None
+    try:
+        proof = participant_proof()
+    except ValueError:
+        return None
+    period = Decimal(str(settings.instance_heartbeat_seconds))
+    # A role is installed, so the proof is certified or empty (/proc unreadable).
+    if not proof or not period.is_finite():
+        return None
+    numerator, denominator = period.as_integer_ratio()
+    period_ms, remainder = divmod(numerator * 1000, denominator)
+    if remainder:
+        return None
+    return {
+        "protocol": 1,
+        "role": role,
+        "participant_id": participant_id,
+        "host_proof": proof,
+        "keys_fp": deployment_config.fingerprints(settings)["keys_fp"],
+        "accepting": not cell.gate_reason(),
+        "period_ms": period_ms,
+    }
+
+
 def cell_row() -> dict[str, Any]:
     """What this process reports about its cell (`loom.cell_heartbeats`). Beside the
     fingerprint's version and fields, its JSON carries keys no fingerprint compares
-    (docs/architecture/cells.md, "The heartbeat's keys"): `serves` (LOOM_SERVES_TRAFFIC),
-    `marked` (whether this process's pooled sessions keep the tenancy marker, null until a
+    (docs/architecture/cells.md, "The heartbeat's keys"): `serves` (LOOM_SERVES_TRAFFIC
+    on a server, false on a worker), `attach_observation` (this process's guarded birth),
+    `participant_id` (this process's registered provider identity), `marked`
+    (whether this process's pooled sessions keep the tenancy marker, null until a
     cell-state read lands), and with LOOM_CELL set, until the `first` row is read and then
     on a first cell only, `router` and `router_why` (`cell_router.router_key`)."""
+    from server.core.provider_process import process_identity
+    from server.core.retirement import get_gate
+
+    participant_id = str(process_identity())
     reported = {
         **cell.as_value(cell.mine()),
-        "serves": bool(settings.serves_traffic),
+        "serves": bool(settings.serves_traffic) and get_gate().role != "worker",
+        "participant_id": participant_id,
+        "attach_observation": _attach_observation(participant_id),
         "marked": cell.marked(),
         **cell_router.router_key(),
     }
@@ -158,6 +211,24 @@ def cell_row() -> dict[str, Any]:
 
 async def cell_beat(ch: Any) -> None:
     await ch.insert(CELL_TABLE, [cell_row()])
+
+
+async def _cell_loop(ch: Any) -> None:
+    set_query_tag(QUERY_TAG)
+    while True:
+        await asyncio.sleep(float(settings.instance_heartbeat_seconds))
+        try:
+            await cell_beat(ch)
+        except Exception as error:  # noqa: BLE001 — the next tick retries a missed observation.
+            log.warning("cell heartbeat failed: %s: %s", type(error).__name__, error)
+
+
+async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
+    """Write the workers child's first cell heartbeat, then refresh it every interval
+    in the returned task; a failed first write raises, so the child does not boot."""
+    with query_tag(QUERY_TAG):
+        await cell_beat(ch)
+    return asyncio.create_task(_cell_loop(ch), name="loom-worker-cell-heartbeat")
 
 
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
@@ -197,6 +268,36 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
     return out
 
 
+async def read_recent(
+    ch: Any, *, window_s: float, since: str | None = None
+) -> list[dict[str, Any]]:
+    """Every process of every deployment sharing this ClickHouse whose last beat plus
+    `window_s` reaches past `since` (a ClickHouse `DateTime64(3)` as text), or past now
+    without one: stopped rows included, which `read_live` drops. `stopped` is its
+    newest row's flag and `live` whether that row is inside the live window and not
+    stopped, both judged in ClickHouse."""
+    rows = await ch.query_all(
+        f"""
+        SELECT instance_id,
+               argMax(keys_fp, heartbeat_at) AS keys_fp,
+               argMax(stopped, heartbeat_at) AS stopped,
+               toString(max(heartbeat_at)) AS last_beat,
+               max(heartbeat_at) > now64(3) - toIntervalMillisecond({{live:UInt32}})
+                   AND stopped = 0 AS live
+        FROM {TABLE}
+        GROUP BY instance_id
+        HAVING max(heartbeat_at) + toIntervalMillisecond({{wide:UInt32}})
+               > if({{since:String}} = '', now64(3), toDateTime64({{since:String}}, 3))
+        """,
+        params={
+            "live": int(live_window_s() * 1000),
+            "wide": int(window_s * 1000),
+            "since": since or "",
+        },
+    )
+    return [dict(r) for r in rows]
+
+
 def live_rows() -> list[dict[str, Any]]:
     """The live rows as of the last read; none before the first read or once
     that read is older than the live window (ClickHouse unreachable)."""
@@ -224,14 +325,15 @@ async def _prune(ch: Any) -> None:
     # Each table's sweep stands alone: one failing leaves the other to run.
     try:
         await ch.execute(
-            "ALTER TABLE loom.instances DELETE WHERE heartbeat_at < now64(3) - toIntervalHour(1)"
+            "ALTER TABLE loom.instances DELETE "
+            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S})"
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("instance row sweep failed: %s", e)
     try:
         await ch.execute(
             "ALTER TABLE loom.cell_heartbeats DELETE "
-            "WHERE heartbeat_at < now64(3) - toIntervalHour(1)"
+            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S})"
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("cell heartbeat sweep failed: %s", e)
@@ -331,8 +433,10 @@ def _reset_for_tests() -> None:
 
 __all__ = [
     "CELL_TABLE",
+    "PRUNE_AFTER_S",
     "TABLE",
     "beat",
+    "boot_allowance_s",
     "cell_beat",
     "cell_row",
     "instance_id",
@@ -341,8 +445,10 @@ __all__ = [
     "live_window_s",
     "publish_config",
     "read_live",
+    "read_recent",
     "schema_version",
     "start",
+    "start_cell_heartbeat",
     "stop",
     "tick",
 ]

@@ -19,6 +19,7 @@ import pytest
 
 from server.code.app.index import compiler_tier
 from server.code.app.index import tier_health as recorder
+from server.code.app.index.output_mask import Unmasked
 from server.code.domain.index import tier_health
 from server.workers import pass_context
 
@@ -190,7 +191,7 @@ def test_a_credential_fix_names_the_host_the_submodule_and_the_setting() -> None
     "secret",
     [
         "https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
-        "token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "token ghp_abc" + "0" * 33,
         "Authorization: Basic eC1hY2Nlc3MtdG9rZW46c2VjcmV0",
         "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
     ],
@@ -634,7 +635,7 @@ async def test_an_entry_the_budget_cut_is_not_recorded_healthy() -> None:
 
     await ingest_pass._run_leg(result, spent, [served, cut], "walk", never)
     assert result.unserved == {("o", "code-x"), ("o", "code-y")}
-    assert result.resume == "code-x:walk"  # the next pass starts at the first
+    assert result.resume == "o/code-x:walk"  # the next pass starts at the first
 
 
 @pytest.mark.asyncio
@@ -962,7 +963,8 @@ def test_a_recorded_error_keeps_tool_output_and_cuts_any_other_text() -> None:
 
     driver = RuntimeError("Code: 210. Connection refused (ch-internal-7:9440) INSERT INTO x")
     assert health_app.error_text(driver) == "RuntimeError"
-    harness = compiler_tier.harness_failure(2, SUBMODULE_NO_TOKEN)
+    printed = Unmasked(SUBMODULE_NO_TOKEN.encode())
+    harness = compiler_tier.harness_failure(2, SUBMODULE_NO_TOKEN, printed)
     assert SUBMODULE_NO_TOKEN in health_app.error_text(harness)
     assert SUBMODULE_NO_TOKEN in health_app.error_text(GitError(SUBMODULE_NO_TOKEN))
 

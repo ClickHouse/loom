@@ -19,25 +19,30 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
+from server.code.app.index import erasing, history_bound
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
     RepoPass,
+    cut_key,
     cut_points,
     git_text_source,
     pass_budget,
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import ingest_oldest_first
+from server.code.app.index.pass_stream import ingest_round_robin
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass, set_worker_identity
+
+if TYPE_CHECKING:
+    from server.code.app.index.ingest_stats import FileIngestStats
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
@@ -155,7 +160,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
     if not (org and namespace):
-        repos = rotate_to(repos, starts.get("commits", ""))
+        repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
     await prefetch_mirrors(repos, result)  # One fetch per mirror
     plans: list[RepoPass] = []
@@ -178,6 +183,8 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             # watermark unmoved, until the org's model calls are back on.
             continue
         try:
+            if await erasing.being_erased(cfg.org, cfg.namespace):
+                continue  # no work on it starts: its purge waits for the work already on it
             # Its model calls are the namespace's, and when code.refresh runs the pass,
             # the caller's (its token's subject), as for any request.
             with customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]):
@@ -192,14 +199,14 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             continue
         if plan is not None:
             plans.append(plan)
-    await ingest_oldest_first(plans, result, commit_budget)
+    await ingest_round_robin(plans, result, commit_budget)
     await _run_leg(
         result,
         budget,
         rotate_to(
             [p for p in plans if p.bootstrap],
             starts.get("bootstrap", ""),
-            key=lambda p: p.cfg.namespace,
+            key=lambda p: cut_key(p.cfg),
         ),
         "bootstrap",
         _bootstrap_leg,
@@ -208,7 +215,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         result,
         budget,
         rotate_to(
-            [p for p in plans if p.walk], starts.get("walk", ""), key=lambda p: p.cfg.namespace
+            [p for p in plans if p.walk], starts.get("walk", ""), key=lambda p: cut_key(p.cfg)
         ),
         "walk",
         _walk_leg,
@@ -291,8 +298,9 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
     """Seconds per entry, after every cursor of the pass is written so a cut
     pass never loses them: the change-driven table counts for an entry whose
-    commits moved rows this pass, and the `embedding` → `ready` flip for a
-    self-service entry whose first index exists."""
+    commits moved rows this pass, where the head now sits in the merged-PR ledger
+    (`history_bound`), and the `embedding` → `ready` flip for a self-service entry
+    whose first index exists."""
     if plan.commits:
         # The pass that moved the rows publishes their counts,
         # so the Repositories page reads a point instead of seven FINAL scans.
@@ -307,6 +315,7 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
             await plan.repo.refresh_coverage(plan.cfg.org, plan.cfg.namespace)
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
+    await history_bound.publish(plan.cfg, plan.repo)
     if not (plan.self_service and plan.walk):
         return
     from server.code.app.index.bootstrap import maybe_finish_embedding
@@ -445,7 +454,7 @@ async def _run_repo(
         await repo.set_state(org, ns, "git_head", head, detail="watermark reset")
         result.note = "watermark reset (non-ancestor)"
         return plan
-    plan.pending = commits  # Ingested oldest-first across entries
+    plan.pending = commits  # Ingested round-robin across entries
     return plan
 
 
@@ -483,27 +492,64 @@ async def _scope_of(cfg: Any, head: str) -> Any:
     return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=False)
 
 
-async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> int:
-    """Tombstone indexed paths the head tree no longer has; returns how many."""
+async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIngestStats]:
+    """Tombstone indexed paths the head tree no longer has; returns each one's stats
+    (the names and ids it retired)."""
     if not paths:
-        return 0
+        return []
     from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
 
-    done = 0
+    done: list[FileIngestStats] = []
     for path in paths:
         try:
-            await tombstone_file(
-                repo,
-                cfg.org,
-                cfg.namespace,
-                path=path,
-                embedding_model=get_embedder().model_name,
+            done.append(
+                await tombstone_file(
+                    repo,
+                    cfg.org,
+                    cfg.namespace,
+                    path=path,
+                    embedding_model=get_embedder().model_name,
+                )
             )
-            done += 1
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
     return done
+
+
+async def _drain_dependents(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    found: Any,
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> tuple[Any, int]:
+    """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
+    heal budget, ahead of its heal. While paths are stale, missing or gone, the heal
+    keeps what it owes, up to `code_reconcile_heal_reserve_share` of the budget, and the
+    drain takes the rest: the heal's own dependents overflow into that queue, so a drain
+    that could take the whole budget would hold the next heals at zero for as many
+    reconciles as the queue is long. Returns the drain (None when dependents are off)
+    and the budget left for the heal, backfill and tombstones."""
+    heal_budget = int(settings.code_reconcile_heal_per_pass)
+    if not settings.code_ingest_dependents_enabled:
+        return None, heal_budget
+    from server.code.app.index.reconcile import drain_dependents_pending
+    from server.embedding.embedder import get_embedder
+
+    owed = found.stale_count + len(found.missing) + len(getattr(found, "gone", ()) or ())
+    drained = await drain_dependents_pending(
+        repo,
+        cfg,
+        head,
+        budget=heal_budget
+        - min(owed, int(heal_budget * settings.code_reconcile_heal_reserve_share)),
+        embedding_model=get_embedder().model_name,
+        stop_after=budget.stop_after if budget is not None else None,
+    )
+    result.dependents_drained += drained.files
+    return drained, max(0, heal_budget - drained.files)
 
 
 async def _backfill_missing(
@@ -562,24 +608,17 @@ async def _maybe_reconcile(
             detail = {}
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.reconcile import find_stale_paths, heal
+        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.reconcile import (
+            find_stale_paths,
+            heal,
+            owe_dependents,
+            resolve_owed_dependents,
+        )
         from server.embedding.embedder import get_embedder
 
-        heal_budget = settings.code_reconcile_heal_per_pass
-        drained = None
-        if settings.code_ingest_dependents_enabled:
-            from server.code.app.index.reconcile import drain_dependents_pending
-
-            drained = await drain_dependents_pending(
-                repo,
-                cfg,
-                head,
-                budget=heal_budget,
-                embedding_model=get_embedder().model_name,
-            )
-            heal_budget = max(0, heal_budget - drained.files)
-            result.dependents_drained += drained.files
         unindexable = detail.get("unindexable") or {}
+        owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
             repo,
             cfg.git_dir,
@@ -590,9 +629,11 @@ async def _maybe_reconcile(
             in_scope=await _scope_of(cfg, head),
             unindexable=unindexable,
         )
+        drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
+            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget])
             healed = await heal(
                 repo,
                 cfg,
@@ -609,24 +650,26 @@ async def _maybe_reconcile(
                     f"{cfg.namespace}:heal@{healed.attempted}/{len(found.stale[:heal_budget])}",
                     cfg=cfg,
                 )
+        left = heal_budget - (healed.files if healed else 0)
+        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
         backfilled, refused, unindexable = await _backfill_missing(
-            repo,
-            cfg,
-            head,
-            found,
-            unindexable,
-            budget,
-            left=heal_budget - (healed.files if healed else 0),
+            repo, cfg, head, found, unindexable, budget, left=left
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk
         # would have, inside the same budget.
         gone_paths = list(getattr(found, "gone", ()) or ())
-        gone_budget = max(
-            0,
-            heal_budget - (healed.files if healed else 0) - (backfilled.files if backfilled else 0),
+        gone_budget = max(0, left - (backfilled.files if backfilled else 0))
+        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
+        gone_stats = await _tombstone_gone(repo, cfg, gone_paths[:gone_budget])
+        deps = await resolve_owed_dependents(
+            repo,
+            cfg,
+            head,
+            owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
         )
-        gone_tombstoned = await _tombstone_gone(repo, cfg, gone_paths[:gone_budget])
         remaining = found.stale_count - (healed.files if healed else 0)
         await repo.set_state(
             cfg.org,
@@ -646,7 +689,7 @@ async def _maybe_reconcile(
                     "took_ms": found.took_ms,
                     "by_tree": getattr(found, "by_tree", 0),
                     "gone": len(gone_paths),
-                    "gone_tombstoned": gone_tombstoned,
+                    "gone_tombstoned": len(gone_stats),
                     "tree_ms": getattr(found, "tree_ms", 0),
                     "healed": healed.files if healed else 0,
                     "chunks_moved": healed.chunks_moved if healed else 0,
@@ -656,7 +699,11 @@ async def _maybe_reconcile(
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": unindexable,
                     "dependents_drained": drained.files if drained else 0,
-                    "dependents_pending": drained.remaining if drained else 0,
+                    "dependents_pending": (
+                        deps.pending_total
+                        if deps is not None and deps.enqueued
+                        else (drained.remaining if drained else 0)
+                    ),
                 }
             ),
         )

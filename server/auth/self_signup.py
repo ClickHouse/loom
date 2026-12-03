@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
+import idna
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -51,6 +52,9 @@ from server.settings import settings
 
 router = APIRouter()
 
+_EMAIL_ATOM = r"(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]|[^\x00-\x7f])+"
+_SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
+
 
 async def provision_account(
     *,
@@ -71,31 +75,34 @@ async def provision_account(
     can't drift. password_hash="" = no password sign-in. `ch` defaults to
     the server's client.
     """
+    from server.auth.authz import identity_write
+
     ch = ch or get_client()
     now = naive_utc_now_seconds()
-    await ch.insert(
-        "loom.namespaces",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "owner_email": subject,
-                "contact_email": contact_email,
-                "password_hash": password_hash,
-                "description": description,
-                "tags": list(tags or []),
-                "active": True,
-                "conflict_threshold": None,
-                "retention_days": 0,
-                "warm_days": 0,
-                "visibility": "private",
-                "classification": "standard",
-                "join_policy": "inherit",
-                "created_at": now,
-                "updated_at": now,
-            }
-        ],
-    )
+    with identity_write():
+        await ch.insert(
+            "loom.namespaces",
+            [
+                {
+                    "org": org,
+                    "namespace": namespace,
+                    "owner_email": subject,
+                    "contact_email": contact_email,
+                    "password_hash": password_hash,
+                    "description": description,
+                    "tags": list(tags or []),
+                    "active": True,
+                    "conflict_threshold": None,
+                    "retention_days": 0,
+                    "warm_days": 0,
+                    "visibility": "private",
+                    "classification": "standard",
+                    "join_policy": "inherit",
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            ],
+        )
     await insert_owner_grant(org, namespace, subject, ch=ch)
 
 
@@ -202,6 +209,28 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
         return await _claim_checked(input, org, namespace, subject, ch)
 
 
+def _valid_signup_email(email: str) -> bool:
+    local, _, domain = email.rpartition("@")
+    if not local.isprintable() or not domain.isprintable():
+        return False
+    if not _SIGNUP_EMAIL_LOCAL.fullmatch(local):
+        return False
+    local_bytes = len(local.encode("utf-8"))
+    if local_bytes > 64:
+        return False
+    # The stored spelling is the sign-in identifier, so refuse compatibility mappings.
+    try:
+        ascii_domain = idna.encode(domain, strict=True).decode("ascii")
+    except idna.IDNAError:
+        return False
+    _, dot, suffix = ascii_domain.rpartition(".")
+    return (
+        bool(dot)
+        and local_bytes + 1 + len(ascii_domain) <= 254
+        and (suffix.startswith("xn--") or (len(suffix) >= 2 and suffix.isalpha()))
+    )
+
+
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
@@ -218,8 +247,8 @@ async def _claim_checked(
         raise _name_claimed(namespace)
     await _refuse_empowered(ch, org, namespace)
 
-    contact_email = (input.email or "").strip().lower()
-    if "@" not in contact_email or "." not in contact_email.split("@", 1)[1]:
+    contact_email = input.email.strip().lower()
+    if not _valid_signup_email(contact_email):
         raise HTTPException(
             status_code=400,
             detail={
@@ -597,6 +626,8 @@ async def _single_user_agent(input: AgentSignupInput, request: Request) -> Agent
 async def _provision_agent(
     input: AgentSignupInput, request: Request, org: str, namespace: str
 ) -> AgentSignupOutput:
+    from server.auth.authz import identity_write
+
     ch = get_client()
     existing = await ch.query_one(
         """
@@ -653,29 +684,30 @@ async def _provision_agent(
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
     await grant_cache.changed(org, [sa_subject])
-    await ch.insert(
-        "loom.service_accounts",
-        [
-            {
-                "org": org,
-                "name": f"{AGENT_NAME_PREFIX}{input.name.strip()}",
-                "sa_subject": sa_subject,
-                "namespaces": [namespace],
-                "roles": ["writer"],
-                "ttl_days": int(input.ttl_days or 0),
-                "created_by": namespace,
-                "created_at": now,
-                "expires_at": expires_at,
-                "revoked_at": None,
-                "revoked_by": "",
-                "version": time.time_ns(),
-                "kind": "agent",
-                "client": AGENT_CLIENT,
-                "inherit_creator_grants": False,
-                "ns_roles": json.dumps({namespace: "writer"}),
-            }
-        ],
-    )
+    with identity_write():
+        await ch.insert(
+            "loom.service_accounts",
+            [
+                {
+                    "org": org,
+                    "name": f"{AGENT_NAME_PREFIX}{input.name.strip()}",
+                    "sa_subject": sa_subject,
+                    "namespaces": [namespace],
+                    "roles": ["writer"],
+                    "ttl_days": int(input.ttl_days or 0),
+                    "created_by": namespace,
+                    "created_at": now,
+                    "expires_at": expires_at,
+                    "revoked_at": None,
+                    "revoked_by": "",
+                    "version": time.time_ns(),
+                    "kind": "agent",
+                    "client": AGENT_CLIENT,
+                    "inherit_creator_grants": False,
+                    "ns_roles": json.dumps({namespace: "writer"}),
+                }
+            ],
+        )
     return AgentSignupOutput(
         token=token,
         namespace=namespace,

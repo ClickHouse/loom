@@ -11,6 +11,7 @@ import time
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -72,7 +73,9 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str, str], Role]:
 
 
 async def _setup(monkeypatch: pytest.MonkeyPatch, caller: AuthInfo, body: dict) -> dict[str, Any]:
-    monkeypatch.setattr("server.auth.bearer.verify_bearer", lambda token: caller)
+    monkeypatch.setattr(
+        "server.auth.bearer.verify_bearer", AsyncMock(side_effect=lambda token: caller)
+    )
     request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
     return await me.me_service_accounts_create(request, body)
 
@@ -113,6 +116,7 @@ async def test_the_default_token_follows_live_grants_and_drops_org_wide_roles(
         "windsurf",
         "zed",
         "gemini",
+        "opencode",
     }
     assert out["token"] in str(out["clients"]["cursor"]["config"])
 
@@ -490,8 +494,11 @@ async def test_the_identity_saves_to_reads_is_the_one_the_token_verifies_as(
         delegated = dataclasses.replace(delegated, saves_to="a")
     verified = verify_token(delegated.mint("sa:cursor-ab12cd"))
     built = delegated.as_auth("sa:cursor-ab12cd")
-    # Set at verification only: the token's id and its iat/exp.
-    minted_only = {"token_id", "issued_at", "expires_at"}
+    # Verification attaches both token metadata and the checked signing-key identity.
+    minted_only = {"token_id", "issued_at", "expires_at", "signing_authority"}
+    assert built.signing_authority is None
+    assert isinstance(verified.signing_authority, jwt_mod.SigningAuthority)
+    assert verified.signing_authority.current()
     for field in dataclasses.fields(AuthInfo):
         if field.name not in minted_only:
             assert getattr(built, field.name) == getattr(verified, field.name), field.name

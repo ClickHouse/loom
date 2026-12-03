@@ -154,9 +154,9 @@ export const OP_MIN_ROLE = {
   // The Review queue's Duplicates tab.
   "memory.dedup_list": ADMIN,
   "knowledge.dedup_list": ADMIN,
-  // The Review queue's Proposals tab: read by a viewer, decided by a writer.
+  // Proposal acceptance requires an authenticated human administrator.
   "memory.proposals": VIEWER,
-  "memory.proposal_decide": WRITER,
+  "memory.proposal_decide": ADMIN,
   // Settings → Structure.
   "memory_schema.list": VIEWER,
   "memory_schema.register": ADMIN,
@@ -217,20 +217,7 @@ export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI 
 }
 
 // The flat claims, lowercased: org and platform admin reach no more than admin here.
-const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
-
-/** Own-only connection ops use the signed-in person's org, independent of namespace grants.
- *  The server checks canonical ownership and standing, and consent requires a primary session. */
-export function canCallOwnConnections(whoami: WhoAmI | null): boolean {
-  return !!(
-    whoami?.authenticated &&
-    whoami.subject &&
-    whoami.org &&
-    whoami.org !== "*" &&
-    !whoami.is_service_account &&
-    whoami.roles?.some((r) => CLAIM_RANK[r.toLowerCase()] >= RANK.viewer)
-  );
-}
+export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
 
 /** The ops `canCallOn` answers: namespace-gated at writer or above, the card's verbs. */
 export type RowOp = Extract<

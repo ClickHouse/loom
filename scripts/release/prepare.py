@@ -32,6 +32,8 @@ from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 NOTES_FILE = ROOT / "release-notes.md"
+# release.yml reads the merged release pull request's notes up to this line.
+NOTES_END = "<!-- end release notes -->"
 TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?")
 FINAL = re.compile(r"\d+\.\d+\.\d+")
@@ -50,6 +52,14 @@ _TOP_JSON = r'^  "version": "(?P<v>[^"]+)",$'
 # npm's lockfile names the package's own version twice: at the top and as packages[""].
 _LOCK_ROOT = r'"packages": \{\n    "": \{\n      "name": "[^"]+",\n      "version": "(?P<v>[^"]+)"'
 _PROJECT = r'^version = "(?P<v>[^"]+)"$'
+_SKILL = r'^  version: "(?P<v>[^"]+)"$'
+# A generated skill bundle states its version to tools and to the model that reads it
+# (`scripts/codegen/standalone_skills.py`).
+_BUNDLES = [
+    Pin(f"skills/{skill}/SKILL.md", pattern)
+    for skill in ("loom-memory", "loom-code", "loom-status")
+    for pattern in (_SKILL, r"^Loom version of this copy: (?P<v>\S+)$")
+]
 
 # The version every other pin follows.
 SERVER = Pin("server/__init__.py", r'^__version__ = "(?P<v>[^"]+)"$')
@@ -70,8 +80,8 @@ FOLLOWERS = [
     Pin(".cursor-plugin/plugin.json", _TOP_JSON),
     Pin("plugin.json", _TOP_JSON),
     Pin("gemini-extension.json", _TOP_JSON),
-    Pin("skills/loom-code/SKILL.md", r'^  version: "(?P<v>[^"]+)"$'),
-    Pin("skills/loom/SKILL.md", r'^  version: "(?P<v>[^"]+)"$'),
+    Pin("skills/loom/SKILL.md", _SKILL),
+    *_BUNDLES,
     Pin("deploy/helm/loom/Chart.yaml", r'^appVersion: "(?P<v>[^"]+)"$'),
 ]
 PINS = [SERVER, *FOLLOWERS]
@@ -465,7 +475,7 @@ def notes(version: str, previous: str, pulls: list[dict[str, Any]], wire: str) -
     # and its own sections sit one level under it.
     body = wire.strip().split("\n", 1)[1].strip()
     body = re.sub(r"^(#+) ", r"#\1 ", body, flags=re.M)
-    out += [f"### What changed for clients since {previous}", "", body, ""]
+    out += [f"### What changed for clients since {previous}", "", body, "", NOTES_END]
     return "\n".join(out)
 
 

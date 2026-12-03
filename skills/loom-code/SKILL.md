@@ -1,93 +1,73 @@
 ---
 name: loom-code
+description: "Use before you grep or open files to answer a question about a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change touches. NOT for unindexed repositories."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
-description: "Route-then-read code intelligence for a loom-indexed repository. WHEN: the repo is indexed by loom (LOOM_BASE_URL set, or a `.loom` marker), and you would otherwise read whole files, grep the tree, or guess who calls a function. Use loom's code.* tools to find the exact unit first, then read only that. FOR SINGLE OPERATIONS: call the code.* MCP tool directly."
+  version: "1.4.0"
 ---
 
-# loom-code — find the unit, then read it
+# loom-code — the indexed answer before the grep reflex
 
-Loom indexes the repository (tree-sitter + compiler tiers, merged-PR
-history, tests, callers) and answers structural questions as-of the indexed
-head. The index is a **router**: it tells you which unit to read, so the
-read is one function instead of one file. Reading the whole file after a
-`code.search` hit throws the saving away.
+Loom version of this copy: 1.4.0
 
-## The loop
+When a call this file names is refused as unknown or answers `ignored_args`,
+or the user asks whether this skill is current, read the server's `version`
+(`loom_op {op: "mentor.guide"}`; over HTTP, `GET /v1/health`): if it is
+newer, say this copy is older and follow the server's guide (that reply's
+`text`) and `loom_op {op: "help"}` where they differ from this file.
 
-1. **Orient once.** `code.context_pack` (a `pr_number`, or a `task` sentence
-   for a change not yet made) gives the briefing: touched symbols with callers, files that
-   usually change together, related tests, recent PRs. Default budget
-   2,500 tokens; sections are filterable.
-2. **Locate, don't browse.**
-   - You know the name → `code.symbol` (qualified or bare; `Class::method`).
-   - You know a phrase or a mechanism → `code.search` (`top_k` 5–10,
-     `bodies: "none"` first; expand a single unit with the `next` call the
-     result carries).
-   - You know a regex or literal → `code.grep` (index-served, returns
-     `path:line` plus the enclosing function).
-   - You hold `path:line` pairs from a diff or a stack → `code.enclosing`
-     resolves each to its innermost function.
-3. **Ask the graph, never infer it.** `code.callers` / `code.callees`
-   (depth 1 unless you need more), `code.impact` for the blast radius of a
-   change (callers, tests reaching it, co-change partner files),
-   `code.trace` to resolve stack frames, `code.examples` for call sites,
-   `code.history` for the PRs that touched a symbol.
-4. **Read the unit.** Open the file at the returned `path:start_line` and
-   read that span. Only read more when the unit references something you
-   did not get back.
-5. **Verify before you assert.** `code.verify` checks a claim ("X calls Y",
-   "Z is defined in file F") against the index and answers `confirmed`,
-   `refuted` or `not_established` (the graph is a floor: an absence is never
-   `refuted`, so say the claim was not established).
-6. **Report what you used.** `code.outcome` with the `trace_run_id` from
-   the response and an `action`: `used_in_answer`, `opened_file` (the paths
-   you opened as `targets`), `fell_back_grep` or `ignored`. Outcomes train
-   ranking; a silent session teaches nothing.
-7. **Before you open a PR, ask whether one exists.** `code.pr_check` with
-   the draft — title, body, the paths you changed, the symbols, the issues
-   it closes — answers `duplicate_of` (an open PR is already doing this, or
-   a merged one already did: check main before you push), `related` (read
-   those first) or `none` (open it). Items carry state, score and evidence
-   lines; a title alone never reads as a duplicate. Callable by name.
+The thought "let me grep for that" or "let me read a few files" is the cue:
+pick a row below; `loom_code_grep` covers exact literals too. A
+`loom_code_search` that abstains on everything means the repository is not
+indexed: work locally, or with no checkout (a chat client) say the index
+does not hold it.
 
-## Budgets
+Loom indexes this codebase (symbols, call graph,
+tests, PR history), served as MCP tools. Choose the operation that answers the question; do not call tools just to
+show use. Static callers and impact can be lower bounds.
 
-Every op takes `token_budget`. Defaults are tuned per op (search 4k,
-context_pack 2.5k, impact 3k). Ask for `bodies: "none"` on the first call
-and expand one unit rather than raising the budget. `code.ask` returns a
-grounded prose answer with citations; use it for "how does X work"
-questions, not for locating code.
+If the current prompt already supplied sufficient evidence, use it
+without repeating the lookup. Skip code retrieval for memory-only questions,
+ordinary chat and self-contained tasks. Use memory tools for saved decisions.
+If the needed code tool is deferred, use client tool discovery (ToolSearch in
+Claude Code). A definition does not supply its callers. Retrieve the missing
+evidence, then stop. Quoting an identifier or error in a code question does not
+make it a literal-search request.
 
-## Merged code, not your working tree
+## The tools (MCP names)
 
-The index answers for the indexed commit (`as_of`). Files you have changed
-and not merged are not in it: read those directly, and pass your diff to
-`code.impact` (`files`, `diff`) for what the change reaches.
+| Question | Call |
+|---|---|
+| where is X defined / its signature and doc | `loom_code_symbol` (`name`) |
+| what could changing X affect | `loom_code_impact` (`name`, or the current diff) |
+| who calls X | `loom_code_callers`, or `loom_code_symbol` with `uses_brief: true` |
+| a concept with no greppable keyword ("where do we retry s3 uploads") | `loom_code_search` |
+| an exact literal or error string | `loom_code_grep` (each hit with its enclosing symbol) |
+| what is in a file | `loom_code_outline` (`path`) — then read one span |
+| the function around a `path:line` | `loom_code_symbol` with `name="src/F.cpp:123"`, or `loom_code_enclosing` |
+| how does X work, in prose, with citations | `loom_code_ask` |
+| a bundle for a task (symbols, callers, tests, history) | `loom_code_context_pack` |
 
-## Trust the abstain
+Pass `namespace` when you know the repository's code namespace
+(`code.repos` lists them). The MCP code tools infer
+`org` from the token. Grep UNCOMMITTED or unindexed files; abstention permits local fallback.
 
-Responses carry `abstain`, `abstain_code`, `retrieval_confidence`, and
-`as_of` (branch, commit, `stale`, `not_covered`). `not_covered` means the
-path is outside the indexed prefixes — go read the file. `stale: true`
-means the index lags head; prefer the working tree for the files in the
-recent commits it lists. A low-confidence hit is a hint, not a citation.
+## Reading a result
 
-## When you cannot call tools
+- `abstain: true` is an answer ("nothing relevant"); do not retry with
+  synonyms more than once — grep instead.
+- `as_of` names the indexed commit. Line numbers are that commit's; when
+  your checkout is at another commit, report them as the index's.
+- Caller and impact counts are floors: static evidence may miss dynamic calls.
+  A structural claim ("nothing calls X") needs `loom_code_callers`
+  evidence, not a hunch.
 
-Some harnesses run without tool access (`claude --bare`). Loom's grep shim
-(`integrations/grep-shim`) annotates every `grep`/`rg` line with the
-enclosing function from the index, byte-identical output otherwise, so the
-router still works through the shell.
+## Stop rules
 
-## Install
+- Read a returned span only to close a specific evidence gap; do not
+  chain callers + impact + history as a ritual.
+- If two loom calls in a row did not move you forward, grep.
 
-In Claude Code, install either this skill (`loom-code-skill`) or the `loom`
-plugin, not both: the plugin ships its own skill named `loom-code`.
-
-## Identity
-
-Org and namespace default to the deployment's code plane; set `consumer`
-to your agent's name for trace attribution. A viewer token is enough for
-every read; `code.refresh` needs writer.
+The full substitution table (impact, test_gate, pr_check, trace, verify,
+outline, grep neighbours) and the verification gate are in `reference.md`
+beside this file; open it only when one of those rows is what you need.

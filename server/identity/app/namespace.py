@@ -23,9 +23,9 @@ from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.naming import (
-    MIRROR_REFUSED,
+    RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
-    is_mirror_name,
+    is_reserved_name,
     reserved_for_sso,
 )
 from server.core.principals import COLLECTION_PREFIX
@@ -360,16 +360,19 @@ def refuse_sso_name(namespace: str) -> None:
 def refuse_unwritable_name(namespace: str) -> None:
     """A collection, an end user's personal one included, is reached only through its
     grants; no namespace operation writes its rows. `@me` names one only once the gate
-    maps it, so the literal name is refused too. A mirror's name is the sync's alone."""
+    maps it, so the literal name is refused too. A mirror's or a code store's name is the
+    index's alone."""
     if is_collection(namespace) or namespace == PERSONAL_ALIAS:
         raise ValidationError("a collection is changed with the collection operations only")
-    if is_mirror_name(namespace):
-        raise ValidationError(MIRROR_REFUSED)
+    if is_reserved_name(namespace):
+        raise ValidationError(RESERVED_REFUSED)
 
 
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
+    from server.auth.authz import identity_write
+
     ch = get_client()
     caller = resolve_subject()
     refuse_unwritable_name(input.namespace)
@@ -408,7 +411,8 @@ async def handle_namespace_register(
                 )
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
-        await ch.insert("loom.namespaces", [row])
+        with identity_write():
+            await ch.insert("loom.namespaces", [row])
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
     # The class this row implies is what the next request in this process runs as — no
@@ -660,6 +664,8 @@ async def handle_namespace_delete(
 
 async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
     """`namespace.delete`'s write, and `collection.delete`'s once its purge ran."""
+    from server.auth.authz import identity_write
+
     ch = get_client()
     # The sources lease first, as code.repo.remove takes it, so an add sees the delete.
     async with sources_lease(org, namespace), account_change(org, namespace):
@@ -684,7 +690,8 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["active"] = False
             # Never behind the row it replaces: on a tie the row inserted last wins.
             row["updated_at"] = max(now, existing["updated_at"])
-            await ch.insert("loom.namespaces", [row])
+            with identity_write():
+                await ch.insert("loom.namespaces", [row])
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a
             # delete cut short before it is retried (the gate still admits it)

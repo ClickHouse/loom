@@ -13,7 +13,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
@@ -22,6 +22,10 @@ from server import __version__, boot
 from server.core.errors import shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import ReadFilters
 
 log = logging.getLogger(__name__)
 
@@ -48,23 +52,23 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
         return None
 
 
-def _is_platform_admin(request: Request) -> bool:
-    """Whether the caller's bearer token verifies as a platform admin's, who reads
+async def _platform_admin(request: Request) -> AuthInfo | None:
+    """The caller's auth when its bearer token verifies as a platform admin's, who reads
     each code-index entry that is not restricted. No token, or one that does not
-    verify, is an anonymous caller: `/v1/health` refuses no one."""
+    verify, is an anonymous caller (None): `/v1/health` refuses no one."""
     from server.auth.bearer import bearer_token
-    from server.auth.jwt import TokenError, verify_token
+    from server.auth.jwt import TokenError, authenticate_token
     from server.operations.base import Role
 
     try:
         token = bearer_token(request.headers.get("Authorization"))
         if token is None:
-            return False
-        info = verify_token(token)
+            return None
+        info = await authenticate_token(token)
     except TokenError:
-        return False
+        return None
     # the admin routes' rule: a scoped token's `ns_roles` is no deployment authority
-    return not info.has_ns_roles() and info.has_role(Role.PLATFORM_ADMIN)
+    return info if not info.has_ns_roles() and info.has_role(Role.PLATFORM_ADMIN) else None
 
 
 def _health_provider_fields(
@@ -88,14 +92,16 @@ def _health_provider_fields(
     from server.assistant.app.service import assistant_state
     from server.auth import claims as signin_claims
     from server.auth import keyring, revocation
-    from server.code.app.index import tier_health
+    from server.code.app.index import ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
+    from server.code.domain.index.repos import known_repo_count
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
     from server.insights.app import provider_runtime
     from server.insights.app.analysis import analysis_state
     from server.llm.client import llm_is_fake
+    from server.memory.app import code_link_lag
     from server.observability import instance as _instance
     from server.observability import provider_health
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -145,6 +151,9 @@ def _health_provider_fields(
             refused_configuration=provider_runtime.refused_configuration(),
             code_tier_failures=tier_health.problem_rows(),
             code_tier_names="unrestricted" if platform_admin else "none",
+            code_repos=known_repo_count(),
+            code_repos_untriggered=ingest_trigger.untriggered(),
+            memory_links_behind=code_link_lag.behind(),
         ),
     )
     return {
@@ -375,7 +384,13 @@ async def health_ready(response: Response) -> dict[str, object]:
 
 
 @health_router.get("/v1/health")
-async def health(request: Request, response: Response, include: str = "") -> dict[str, object]:
+async def health(
+    request: Request,
+    response: Response,
+    include: str = "",
+    capacity_org: str | None = None,
+    capacity_namespace: str | None = None,
+) -> dict[str, object]:
     """Multi-tier health.
 
     Default response (lightweight; safe for high-frequency liveness
@@ -385,16 +400,17 @@ async def health(request: Request, response: Response, include: str = "") -> dic
     does not**, so a probe that reads only the code (Docker's healthcheck,
     a load balancer, an uptime monitor) sees the outage.
 
-    `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres` opts
-    in to per-subsystem checks, each reported independently: only
-    `clickhouse` makes the whole response degraded.
+    `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
+    opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
+    the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
     requested = {s.strip() for s in include.split(",") if s.strip()}
     ch_ok, ch_error = await _ping_clickhouse()
-    platform_admin = _is_platform_admin(request)
+    admin = await _platform_admin(request)
+    platform_admin = admin is not None
     prov = _health_provider_fields(
         ch_ok, await _otel_unindexed_for_health(ch_ok), platform_admin=platform_admin
     )
@@ -448,8 +464,63 @@ async def health(request: Request, response: Response, include: str = "") -> dic
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
         out["mirrors"] = await _mirrors_block()
+    if "capacity" in requested and admin is not None:
+        out["capacity"] = await _capacity_block(admin, capacity_org, capacity_namespace)
     out.update(_included_blocks(requested))
     return out
+
+
+async def _capacity_block(
+    auth: AuthInfo,
+    org: str | None,
+    namespace: str | None,
+) -> dict[str, object]:
+    from server.core import cell_router
+
+    return {
+        "placement": await cell_router.placement_capacity(),
+        **await _capacity_observation(auth, org, namespace),
+    }
+
+
+async def _capacity_observation(
+    auth: AuthInfo,
+    org: str | None,
+    namespace: str | None,
+) -> dict[str, object]:
+    """`auth` is the verified, unscoped platform admin `_platform_admin` returned; this
+    optional diagnostic observes at most one scope."""
+    from server.auth import authz, tenancy
+    from server.auth.context import set_current_auth
+    from server.identity.app.restricted_access import note_restricted_access
+    from server.identity.domain.read_scope import resolve_read_filters
+    from server.memory.app import capacity
+    from server.operations.base import Role
+
+    # As a transport binds its caller before any statement: one quota key for every
+    # read, and the audit row's credential.
+    set_current_auth(auth)
+    if org is None and namespace is None:
+        return await capacity.observe()
+    # No enumeration, wildcard, arbitrary-size selector or implicit scope selection.
+    if not capacity.selection_valid(org, namespace):
+        return await capacity.observe(org, namespace)
+    assert org is not None and namespace is not None
+
+    async def authorized_scope() -> ReadFilters:
+        # Called inside the single-observer guard, before any scope count. It
+        # never places or records an org, even while the cell is recording.
+        if not await tenancy.is_held(org):
+            raise PermissionError("scope unavailable")
+        await authz.check_authorized(auth, Role.VIEWER, org, namespace)
+        scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        # The row the op gate writes for an admitted restricted namespace.
+        await note_restricted_access(
+            auth, op="health.capacity", org=org, namespace=namespace, transport="http"
+        )
+        return scope
+
+    return await capacity.observe(org, namespace, authorize=authorized_scope)
 
 
 async def _pg_ok() -> bool:

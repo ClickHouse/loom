@@ -14,6 +14,7 @@ from typing import Any
 from server.cli._ch import connect_declared, disconnect, reads
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 from server.code.app.index.repo_modes import repo_umask
+from server.core.retirement import unfinished
 
 log = logging.getLogger("loom.cli.code")
 
@@ -117,10 +118,11 @@ async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int])
     try:
         # A repository added from the Repositories page lives in the registry, not in
         # LOOM_CODE_REPOS_JSON: read it before the subcommand resolves its namespace.
+        from server.cli._ch import connect_verified
         from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE, refresh_db_repos
         from server.code.domain.index.repos import RegistryUnread
 
-        await connect_declared(get_client(), org_free=reads("reads the repository registry"))
+        await connect_verified(get_client())
         async with model_command():
             # Never raises; while it has never succeeded, `configured_repos` refuses.
             await refresh_db_repos(force=True)
@@ -133,13 +135,23 @@ async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int])
                 # Some native commands close their own client. Reopen it for
                 # buffered-write drain/retirement before leaving enrollment.
                 # The subcommand's own connect gated its writes; a drain checks nothing new.
-                await connect_declared(
-                    get_client(), org_free=reads("drains the writes its own connect gated")
-                )
+                first = sys.exception()
+                try:
+                    await connect_declared(
+                        get_client(), org_free=reads("drains the writes its own connect gated")
+                    )
+                except BaseException:  # keep the subcommand failure if drain reconnect also fails
+                    if first is None:
+                        raise
     finally:
+        first = sys.exception()
         if not started and asyncio.iscoroutine(coro):
             coro.close()
-        await disconnect(get_client())
+        try:
+            await disconnect(get_client())
+        except BaseException:  # a disconnect failure must not replace the subcommand failure
+            if first is None:
+                raise
 
 
 def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:
@@ -189,7 +201,8 @@ def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int
         if isinstance(e, Terminated):
             log.warning("cli.code.%s: terminated", name)
             raise SystemExit(rc) from None
-        if not isinstance(e, KeyboardInterrupt | SystemExit):  # an exit says its own why
+        # An exit says its own why; `_dispatch` prints a failed shutdown in one line.
+        if not isinstance(e, KeyboardInterrupt | SystemExit) and not unfinished(e):
             log.exception("cli.code.%s: failed", name)
         raise
     finally:

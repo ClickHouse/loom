@@ -153,11 +153,9 @@ async def test_a_definition_in_another_script_is_served_as_written(
 async def test_a_parked_governed_definition_is_withheld_when_its_approval_lapses(
     control_plane_url: str, mint_test_token: Any, change: str
 ) -> None:
-    import asyncio
-    import time
-
     from loom import Agent
 
+    from tests.integration._eventually import eventually
     from tests.integration._resources import unique_org
 
     org, ns = unique_org("term-page"), f"term-{uuid.uuid4().hex[:8]}"
@@ -189,23 +187,31 @@ async def test_a_parked_governed_definition_is_withheld_when_its_approval_lapses
             "bodies": "unit",
             "body_budget_tokens": 200,
         }
-        deadline = time.monotonic() + 15
-        while True:
-            page = await r.call("memory.search", page_args)
-            # A bounded approval refresh can withhold a hit before either mutation.
-            if (
-                page.get("results")
-                or page.get("abstain_code") not in ("page_expired", "no_match")
-                or time.monotonic() >= deadline
-            ):
-                break
-            await asyncio.sleep(0.1)
-        assert page["results"] and (
-            page["results"][0]["memory_key"] == "definition/mrr" and page["results"][0]["governed"]
-        )
+
+        async def served_page(args: dict[str, Any]) -> dict[str, Any]:
+            async def read() -> dict[str, Any] | None:
+                response = await r.call("memory.search", args)
+                # Each request can miss the parked blob or time out refreshing its approval.
+                if not response["results"] and response.get("abstain_code") in (
+                    "page_expired",
+                    "no_match",
+                ):
+                    return None
+                return response
+
+            response = await eventually(
+                read, description=f"governed page with {args['body_budget_tokens']} body tokens"
+            )
+            assert response["results"] and (
+                response["results"][0]["memory_key"] == "definition/mrr"
+                and response["results"][0]["governed"]
+            )
+            return response
+
+        page = await served_page(page_args)
         assert page["results"][0]["body_truncated"] and page["bodies_elided"] == 1
         assert page["tokens_returned"] <= 200
-        expanded = await r.call("memory.search", {**page_args, "body_budget_tokens": 4000})
+        expanded = await served_page({**page_args, "body_budget_tokens": 4000})
         assert "Revenue definition. " * 400 in expanded["results"][0]["content_excerpt"]
         assert not expanded["results"][0]["body_truncated"]
         if change == "edit":

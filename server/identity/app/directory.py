@@ -15,6 +15,14 @@ from server.identity.store import namespace_census
 from server.tracker.domain.namespaces import tracker_namespace
 
 
+def configured_restricted_pairs() -> set[tuple[str, str]]:
+    return {
+        (cfg.org, cfg.namespace)
+        for cfg in repos.config_entries()
+        if cfg.classification == "restricted"
+    }
+
+
 class IdentityDirectory:
     async def is_restricted(self, org: str, namespace: str) -> bool:
         return await namespace_classification.is_restricted(org, namespace)
@@ -33,9 +41,7 @@ class IdentityDirectory:
 
     def restricted_code_namespaces(self, org: str) -> set[str]:
         return {
-            cfg.namespace
-            for cfg in repos.config_entries()
-            if cfg.org == org and cfg.classification == "restricted"
+            namespace for entry_org, namespace in configured_restricted_pairs() if entry_org == org
         }
 
     async def fanout_namespaces(
@@ -58,10 +64,12 @@ class IdentityDirectory:
         *,
         ch: _CHClient | None = None,
         skip: frozenset[str] = frozenset(),
+        skip_request_traces: bool = False,
     ) -> bool:
         """A configured code-plane entry or tracker namespace is in use before its
         registry row or first row lands; any other name when Postgres holds a memory of it
-        or `namespace_census.in_use` finds a row (in the census tables not in `skip`), read
+        or `namespace_census.in_use` finds a row (in the census tables not in `skip` nor,
+        with `skip_request_traces`, in `namespace_census.REQUEST_TRACES`), read
         sequentially: one another replica wrote a moment ago counts."""
         if self.code_entry(org, namespace) is not None:
             return True
@@ -69,6 +77,8 @@ class IdentityDirectory:
             return True
         if await ledger_reads.pg_holds_namespace(org, namespace):
             return True
+        if skip_request_traces:
+            skip = skip | namespace_census.REQUEST_TRACES
         tables = [t for t in ledger_reads.namespace_tables() if t not in skip]
         with sequential_reads():
             return await namespace_census.in_use(org, namespace, tables, ch=ch)

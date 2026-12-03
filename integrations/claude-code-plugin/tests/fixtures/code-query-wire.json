@@ -38,12 +38,14 @@
       "route": "hybrid",
       "abstain": false,
       "retrieval_confidence": 0.8,
+      "retrieval_risk": "low",
       "results": [
         {
           "path": "src/parser.py",
           "start_line": 10,
           "end_line": 14,
           "symbol": "Parser.parse_record",
+          "kind": "function",
           "signature": "(value)"
         }
       ]

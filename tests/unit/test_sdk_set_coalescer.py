@@ -165,12 +165,22 @@ async def test_third_set_inside_the_window_starts_a_bulk(
     assert by_key["e"]["conflict_verdict"] == "conflict"
 
 
-async def test_a_coalesced_set_keeps_the_rows_own_verdict(agent: Agent) -> None:
+async def test_a_coalesced_set_keeps_the_rows_own_verdict(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.clock_fake import ManualClock
+
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    monkeypatch.setattr(loop, "time", clock.monotonic)
     # `refines` rides only the per-row verdict; no aggregate list carries it.
     t: Any = agent.transport
     t.row_verdicts = {"c": "refines", "d": "conflict"}
     t.bulk_extra = {"conflicted": ["d", "e"]}
-    results = await asyncio.gather(*[agent.memory.set(k, {"v": k}) for k in "abcde"])
+    pending = asyncio.gather(*[agent.memory.set(k, {"v": k}) for k in "abcde"])
+    await asyncio.sleep(0)
+    await agent.memory.flush_sets()
+    results = await pending
     by_key = {r["memory_key"]: r["conflict_verdict"] for r in results if r.get("coalesced")}
     # c and d carry their own verdict; e has none, so it is clear whatever the lists say.
     assert by_key == {"c": "refines", "d": "conflict", "e": "clear"}
@@ -402,12 +412,22 @@ async def test_a_restatement_does_not_take_a_rejected_siblings_verdict(agent: Ag
     assert isinstance(changed, PreconditionFailed) and changed.code == "PINNED_CONFLICT"
 
 
-async def test_a_missing_result_row_shifts_no_other_sets_result(agent: Agent) -> None:
+async def test_a_missing_result_row_shifts_no_other_sets_result(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.clock_fake import ManualClock
+
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    monkeypatch.setattr(loop, "time", clock.monotonic)
     # An N-1 server leaves a blacklisted entry out of `written`: the sets after it still
     # get their own rows, and the one left out gets the version-0 placeholder.
     t: Any = agent.transport
     t.dropped_values = {"D"}
-    results = await asyncio.gather(*[agent.memory.set(k, k.upper()) for k in "abcde"])
+    pending = asyncio.gather(*[agent.memory.set(k, k.upper()) for k in "abcde"])
+    await asyncio.sleep(0)
+    await agent.memory.flush_sets()
+    results = await pending
     by_key = {r["memory_key"]: r for r in results if r.get("coalesced")}
     assert by_key["c"]["version"] == 100
     assert by_key["d"]["version"] == 0 and by_key["d"]["noop"] is True
@@ -463,12 +483,21 @@ async def test_coalescing_off_sends_every_set_alone() -> None:
     assert t.paths() == ["/v1/memory.set"] * 6
 
 
-async def test_a_failed_bulk_fails_every_set_it_carried(agent: Agent) -> None:
+async def test_a_failed_bulk_fails_every_set_it_carried(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.clock_fake import ManualClock
+
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    monkeypatch.setattr(loop, "time", clock.monotonic)
     t: Any = agent.transport
     t.fail_bulk = RateLimited(retry_after_s=3)
-    outs = await asyncio.gather(
-        *[agent.memory.set(f"k{i}", i) for i in range(5)], return_exceptions=True
-    )
+    tasks = [asyncio.create_task(agent.memory.set(f"k{i}", i)) for i in range(5)]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    await agent.memory.flush_sets()
+    outs = await asyncio.gather(*tasks, return_exceptions=True)
     assert [isinstance(o, RateLimited) for o in outs] == [False, False, True, True, True]
 
 
@@ -493,14 +522,31 @@ async def test_flush_sets_sends_the_gathered_batch_now(agent: Agent) -> None:
     assert sum(1 for r in results if r.get("coalesced")) == 3
 
 
-async def test_close_flushes_before_the_pool_closes(agent: Agent) -> None:
+async def test_close_flushes_before_the_pool_closes(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The test deadline comes before the batch timer, so close must flush the batch.
+    monkeypatch.setattr(loom.memory, "COALESCE_WINDOW_S", 30.0)
     t: Any = agent.transport
-    tasks = [asyncio.ensure_future(agent.memory.set(f"k{i}", i)) for i in range(4)]
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    await agent.close()
-    results = await asyncio.gather(*tasks)
-    assert len(results) == 4 and "/v1/memory.bulk_set" in t.paths()
+    # Bounds close's final drain if the deadline cancels its first flush.
+    t._timeout_s = 1.0
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        async with asyncio.timeout(10):
+            tasks = [asyncio.create_task(agent.memory.set(f"k{i}", i)) for i in range(4)]
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert "/v1/memory.bulk_set" not in t.paths()
+            await agent.close()
+            assert "/v1/memory.bulk_set" in t.paths()
+            await asyncio.gather(*tasks)
+            assert t.closed
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.wait_for(agent.close(), 1)
 
 
 async def test_a_batch_is_capped_at_the_verdict_cap(agent: Agent, monkeypatch: Any) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
 
 
@@ -16,20 +17,35 @@ from server.memory.domain.context_layout import label_part, one_item
 class EvidenceItem:
     citation: str
     text: str
+    # The kind of hit (` source=…` on the line); a plain `fact` prints none.
     source: str = "fact"
     group: str = ""
     score: float = 0.0
     temporal_anchor: str = ""
     conflict: bool = False
     # Who wrote it (` by=…` on the line, from author_label); "" where the plane has no
-    # writer of its own (knowledge, conversations cite their source instead).
+    # writer of its own (knowledge, conversations cite their source instead) and for a
+    # memory the caller wrote.
     author: str = ""
     # The keys a digest compressed, so a summary says what it derives from.
     derived_from: tuple[str, ...] = ()
-    # `<state>@<commit>` (the state alone when no commit is known) when the memory's
-    # linked code changed, was not found again or went (` code_state=…` on the line);
-    # "" otherwise.
+    # The state of a memory that names code, as `<state>@<commit>` when a commit put it
+    # there (`code_change.label`); "" for one that names none. The line shows it as
+    # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
+    # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
+    # "" with no link.
+    code_rev: str = ""
+    # When the text served of a memory that names code was written, for a search hit
+    # (` written=<day>` on a line that shows a state).
+    code_written: str = ""
+    # When a memory that names code was first written, for an item read from its row
+    # (` first_written=<day>` on a line that shows a state).
+    code_first_written: str = ""
+    # For a memory that states code as it was before a change its own session made: the
+    # commit that holds that change, or `unknown` (` changed_in=…` on the line,
+    # `session_change.changed_in`).
+    changed_in: str = ""
 
 
 @dataclass(frozen=True)
@@ -57,6 +73,36 @@ def _derived(item: EvidenceItem) -> str:
     return f" derived_from={','.join(label_part(k) for k in keys[:3])}{more}"
 
 
+def _state(item: EvidenceItem) -> str:
+    """The code state the item's line shows, without the commit `code_change.label` adds:
+    '' for a fresh link (`code_change.shown`)."""
+    return code_change.shown(item.code_state.partition("@")[0])
+
+
+def _line(item: EvidenceItem) -> str:
+    """The item's line, `- [<citation><labels>] <text>`. A label is printed only where it
+    tells the reader something to act on: the source unless it is a plain fact, and the
+    code state with its commit and day unless the link is fresh (`_state`)."""
+    marker = " conflict=true" if item.conflict else ""
+    date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
+    code = ""
+    if _state(item):
+        code = f" code_state={item.code_state}"
+        code += f" rev={item.code_rev[:12]}" if item.code_rev else ""
+        code += code_change.written_on(item.code_written, item.code_first_written)
+    code += session_change.label(item.changed_in)
+    source = "" if item.source == "fact" else f" source={item.source}"
+    labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
+    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}")
+
+
+def _opening(states: list[str], changed: bool) -> list[str]:
+    """The sentences a list opens with: what was compared with code for the `states` it
+    serves, and what `changed_in` means when a line carries it."""
+    said = [code_change.compared(states), f"{session_change.NOTE}." if changed else ""]
+    return [sentence for sentence in said if sentence]
+
+
 def pack_evidence(
     items: list[EvidenceItem],
     *,
@@ -68,7 +114,11 @@ def pack_evidence(
     Sorts by score descending, then lets each source group contribute up to
     `max_per_group` items before filling the remaining budget. This prevents
     one verbose transcript or document from crowding out other evidence planes.
-    Order stays relevance-descending; the event date rides each line as a label.
+    Order stays relevance-descending; the event date rides each line as a label
+    (`_line`). When a line it renders shows a code state the list opens with what was
+    compared (`code_change.compared`), and when one is of a memory that states code
+    as it was before its session's change, with what that label means
+    (`session_change.NOTE`), both inside the budget.
     """
 
     if char_budget <= 0 or not items:
@@ -101,21 +151,23 @@ def pack_evidence(
     citations: list[str] = []
     groups: list[str] = []
     truncated = False
+    served: list[str] = []
+    changed = False  # a line served is of a memory of code before its session's change
     for item in ordered:
         group = item.group or item.source or "fact"
-        marker = " conflict=true" if item.conflict else ""
-        date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
-        code = f" code_state={item.code_state}" if item.code_state else ""
-        labels = f"source={item.source}{item.author}{_derived(item)}{date}{marker}{code}"
-        line = one_item(f"- [{label_part(item.citation)} {labels}] {item.text}")
-        tentative = "\n".join([*lines, line])
-        if len(tentative) > char_budget:
+        line = _line(item)
+        # the line fits with the sentences the list then opens with
+        said = _opening([*served, _state(item)], changed or bool(item.changed_in))
+        if len("\n".join([*said, *lines, line])) > char_budget:
             truncated = True
             break
         lines.append(line)
+        served.append(_state(item))
+        changed = changed or bool(item.changed_in)
         citations.append(item.citation)
         if group not in groups:
             groups.append(group)
+    lines[:0] = _opening(served, changed)
 
     rendered, trim_truncated = _trim("\n".join(lines), char_budget)
     return PackedEvidence(

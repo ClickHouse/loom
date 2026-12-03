@@ -1,7 +1,8 @@
 """The router's directory against a real Postgres (server/router/directory.py,
 schemas/router_migrations/): its migrations, one org placed once by two cells asking at
 the same moment, the quota held under concurrency, placements no statement can change,
-readiness on the columns the build reads, and the operator's changes with their audit.
+readiness on the columns the build reads, a cell's capacity read, and the operator's
+changes with their audit.
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
 from __future__ import annotations
@@ -12,22 +13,47 @@ import hashlib
 import json
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import ANY
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
+from server.core import cell
 from server.router import directory, routing
 from server.settings import settings
 
 
+async def _observed(name: str) -> directory.Control:
+    try:
+        found = await directory.attach_read(name)
+    except directory.NoSuchCell:
+        return directory.Control({}, uuid.UUID(int=0))
+    values = {
+        key: getattr(found.row, key) if hasattr(found.row, key) else getattr(found, key)
+        for key in directory.CONTROL_FIELDS
+    }
+    return directory.Control(values, found.row.mutation_generation)
+
+
 @pytest.fixture
-def dsn(monkeypatch: pytest.MonkeyPatch) -> str:
-    value = os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
+async def dsn(monkeypatch: pytest.MonkeyPatch):
+    from tests.integration._pg_database import create_database, drop_database
+
+    admin_dsn = os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
+    name, value = await create_database(admin_dsn)
     monkeypatch.setattr(settings, "router_pg_dsn", value)
     monkeypatch.setattr(directory, "_pool", None)
-    return value
+    async with contextlib.AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(drop_database, admin_dsn, name)
+        cleanup.push_async_callback(directory.close)
+        try:
+            yield value
+        except BaseException:  # Owned cleanup cannot replace the first failure.
+            with contextlib.suppress(BaseException):
+                await cleanup.aclose()
+            raise
 
 
 @pytest.fixture
@@ -109,7 +135,8 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
                 "SELECT pg_advisory_xact_lock($1, hashtext($2))", directory._PLACE_LOCK, org
             )
             racing = asyncio.gather(
-                directory.place(org, a, _never), directory.place(org, b, _never)
+                directory.place(org, a, _never, actor="operator"),
+                directory.place(org, b, _never, actor="operator"),
             )
             # Both placements wait on the org's lock before it is released.
             for _ in range(100):
@@ -133,10 +160,11 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
             "SELECT actor FROM loom_router.audit WHERE action = 'place' AND detail->>'org' = $1",
             org,
         )
-        assert [r["actor"] for r in audit] == [f"cell:{winners[0][0]}"]
+        assert [r["actor"] for r in audit] == ["operator", "operator"]
         # Ten concurrent placements in a cell with room for three: three are written.
         results = await asyncio.gather(
-            *(directory.place(f"{q}-{i}", q, _never) for i in range(10)), return_exceptions=True
+            *(directory.place(f"{q}-{i}", q, _never, actor="operator") for i in range(10)),
+            return_exceptions=True,
         )
         assert sum(isinstance(r, tuple) for r in results) == 3
         assert sum(isinstance(r, directory.PlacementRefused) for r in results) == 7
@@ -145,10 +173,13 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
         assert held == 3
         # An org placed already answers its cell, whatever the quota or the cell's state.
         placed = next(f"{q}-{i}" for i, r in enumerate(results) if isinstance(r, tuple))
-        assert await directory.place(placed, q, lambda _r: "closed") == (q, f"dep-{q}")
+        assert await directory.place(placed, q, lambda _r: "closed", actor="operator") == (
+            q,
+            f"dep-{q}",
+        )
         # A refusal judged on the locked row writes nothing.
         with pytest.raises(directory.PlacementRefused, match="closed"):
-            await directory.place(f"new-{a}", a, lambda _r: "closed")
+            await directory.place(f"new-{a}", a, lambda _r: "closed", actor="operator")
         assert await directory.lookup(f"new-{a}") is None
         # Routing reads every cell with its upstream address ('' until attach writes it).
         cells, _aliases = await directory.routing()
@@ -193,6 +224,36 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_cells_capacity_read_returns_its_limits_and_the_statement_time(
+    dsn: str,
+) -> None:
+    import asyncpg
+
+    await directory.migrate()
+    name = f"it-{uuid.uuid4().hex[:8]}"
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, name, limit=5)
+    finally:
+        await conn.close()
+    before = datetime.now(UTC)
+    found = await directory.capacity(name)
+    assert found is not None
+    assert (found.cell, found.deployment_id, found.placed, found.placements_max) == (
+        name,
+        f"dep-{name}",
+        0,
+        5,
+    )
+    assert found.closed is False and found.credential_next_sha256 is None
+    assert found.holds(hashlib.sha256(name.encode()).hexdigest())
+    assert found.observed_at.tzinfo is not None and found.observed_at >= before - timedelta(
+        seconds=5
+    )
+    assert await directory.capacity(f"it-{uuid.uuid4().hex[:8]}") is None
+
+
+@pytest.mark.asyncio
 async def test_the_router_is_unready_without_a_column_it_reads(dsn: str) -> None:
     await directory.migrate()
     try:
@@ -228,52 +289,72 @@ async def test_operator_changes_write_the_row_and_its_audit(dsn: str) -> None:
         # The operator's changes: a limit, and a credential rotation with its refusals.
         # Each writes the fields it names and updated_at, and leaves every other column.
         before = await row(b)
-        limited = await directory.set_limit(b, closed=True, placements_max=7)
+        limited = await directory.set_limit(
+            b, closed=True, placements_max=7, expected=await _observed(b)
+        )
         assert (limited.closed, limited.placements_max) == (True, 7)
         after = await row(b)
         assert after["updated_at"] > before["updated_at"]
         changed = {"closed": True, "placements_max": 7, "updated_at": after["updated_at"]}
         assert after == {**before, **changed}
-        cleared = await directory.set_limit(b, placements_max=None)
+        cleared = await directory.set_limit(b, placements_max=None, expected=await _observed(b))
         assert (cleared.closed, cleared.placements_max) == (True, None)  # closed is kept
         assert await row(b) == {**after, "placements_max": None, "updated_at": ANY}
         with pytest.raises(ValueError):
-            await directory.set_limit(b)  # nothing to set: no statement
+            await directory.set_limit(
+                b, expected=await _observed(b)
+            )  # nothing to set: no statement
         with pytest.raises(ValueError):
-            await directory.rotate_credential(b, "finsh")  # no such step: nothing written
+            await directory.rotate_credential(
+                b, "finsh", expected=await _observed(b)
+            )  # no such step: nothing written
         with pytest.raises(ValueError):
-            await directory.rotate_credential(b, "next")  # no hash to record
+            await directory.rotate_credential(
+                b, "next", expected=await _observed(b)
+            )  # no hash to record
         with pytest.raises(ValueError):
-            await directory.rotate_credential(b, "finish", "c" * 64)  # a hash finish ignores
+            await directory.rotate_credential(
+                b, "finish", "c" * 64, expected=await _observed(b)
+            )  # a hash finish ignores
         with pytest.raises(directory.NoSuchCell):
-            await directory.set_limit(f"nope-{b}", closed=True)
+            await directory.set_limit(
+                f"nope-{b}", closed=True, expected=await _observed(f"nope-{b}")
+            )
         sha_b = hashlib.sha256(b.encode()).hexdigest()
         with pytest.raises(directory.OperatorRefused, match="records that credential hash"):
-            await directory.rotate_credential(a, "next", sha_b)  # b's current hash
+            await directory.rotate_credential(
+                a, "next", sha_b, expected=await _observed(a)
+            )  # b's current hash
         with pytest.raises(directory.OperatorRefused, match="no next credential"):
-            await directory.rotate_credential(a, "finish")
+            await directory.rotate_credential(a, "finish", expected=await _observed(a))
         new = hashlib.sha256(f"new-{a}".encode()).hexdigest()
         before = await row(a)
-        assert (await directory.rotate_credential(a, "next", new)).credential_next_sha256 == new
+        assert (
+            await directory.rotate_credential(a, "next", new, expected=await _observed(a))
+        ).credential_next_sha256 == new
         assert await row(a) == {**before, "credential_next_sha256": new, "updated_at": ANY}
         assert (await directory.credentials())[a] == (hashlib.sha256(a.encode()).hexdigest(), new)
         with pytest.raises(directory.OperatorRefused, match="already cell .* next credential"):
-            await directory.rotate_credential(a, "next", new)  # this change, retried
+            await directory.rotate_credential(
+                a, "next", new, expected=await _observed(a)
+            )  # this change, retried
         with pytest.raises(directory.OperatorRefused, match="another next credential pending"):
-            await directory.rotate_credential(a, "next", "e" * 64)
+            await directory.rotate_credential(a, "next", "e" * 64, expected=await _observed(a))
         with pytest.raises(directory.OperatorRefused, match="records that credential hash"):
-            await directory.rotate_credential(b, "next", new)  # a's next hash
+            await directory.rotate_credential(
+                b, "next", new, expected=await _observed(b)
+            )  # a's next hash
         # Two cells asking for one next hash at once: the directory lock lets one in.
         raced = hashlib.sha256(f"raced-{a}".encode()).hexdigest()
         both = await asyncio.gather(
-            directory.rotate_credential(b, "next", raced),
-            directory.rotate_credential(q, "next", raced),
+            directory.rotate_credential(b, "next", raced, expected=await _observed(b)),
+            directory.rotate_credential(q, "next", raced, expected=await _observed(q)),
             return_exceptions=True,
         )
         assert sum(isinstance(r, directory.Cell) for r in both) == 1
         assert sum(isinstance(r, directory.OperatorRefused) for r in both) == 1
         pending = await row(a)
-        finished = await directory.rotate_credential(a, "finish")
+        finished = await directory.rotate_credential(a, "finish", expected=await _observed(a))
         assert (finished.credential_sha256, finished.credential_next_sha256) == (new, None)
         assert await row(a) == {
             **pending,
@@ -282,11 +363,13 @@ async def test_operator_changes_write_the_row_and_its_audit(dsn: str) -> None:
             "updated_at": ANY,
         }
         winner = b if isinstance(both[0], directory.Cell) else q
-        reverted = await directory.rotate_credential(winner, "revert")
+        reverted = await directory.rotate_credential(
+            winner, "revert", expected=await _observed(winner)
+        )
         assert reverted.credential_next_sha256 is None
         assert (await directory.credentials())[winner] == (reverted.credential_sha256,)
         with pytest.raises(directory.OperatorRefused, match="no next credential"):
-            await directory.rotate_credential(winner, "revert")
+            await directory.rotate_credential(winner, "revert", expected=await _observed(winner))
 
         def steps(cell: str) -> Any:
             return conn.fetch(
@@ -330,13 +413,31 @@ async def test_prepare_registers_a_cell_once_and_refuses_what_another_holds(own_
             "bucket_prefix": f"cells/{name}",
             "probe_url": f"http://{name}.internal:7790",
             "is_first": name == first,
-            "upstream_url": "http://upstream.internal:7777" if name == first else "",
+            "upstream_url": (
+                "http://upstream.internal:7777" if name == first else f"http://{name}.internal:7777"
+            ),
             "tenancy_rows": 0,
             "state_rows": 0,
             "prefix_objects": 0,
             "processes_without_cell": 0,
         }
-        return directory.Registration(**{**fields, **over})
+        fields.update(over)
+        if not fields["is_first"]:
+            fields.setdefault(
+                "current_fp",
+                cell.as_value(
+                    {
+                        **cell.DEFAULTS,
+                        "deployment_id": fields["deployment_id"],
+                        "public_host": fields["host"],
+                        "oauth_issuer_host": fields["host"],
+                        "bucket": fields["bucket"],
+                        "bucket_prefix": fields["bucket_prefix"],
+                    }
+                ),
+            )
+            fields.setdefault("next_fp", None)
+        return directory.Registration(**fields)
 
     conn = await asyncpg.connect(own_dsn)
     try:
@@ -527,6 +628,8 @@ async def test_prepare_registers_a_cell_once_and_refuses_what_another_holds(own_
             "bucket_prefix": f"cells/{first}",
             "probe_url": f"http://{first}.internal:7790",
             "upstream_url": "http://upstream.internal:7777",
+            "keys_fp": "",
+            "fingerprints_written": False,
         }
     finally:
         await conn.close()
@@ -587,16 +690,22 @@ async def test_the_first_cell_attaches_through_the_operator_calls(own_dsn: str) 
     try:
         # Nothing before begin; begin writes its start once and the fingerprints.
         with pytest.raises(directory.OperatorRefused, match="has not begun"):
-            await directory.attach_enforced(name, dep)
+            await directory.attach_enforced(name, dep, expected=await _observed(name))
         with pytest.raises(directory.OperatorRefused, match="has not begun"):
-            await directory.attach_place(name, dep, ["a"])
+            await directory.attach_place(name, dep, ["a"], expected=await _observed(name))
         with pytest.raises(directory.OperatorRefused, match="deployment id"):
-            await directory.attach_begin(name, directory.Begin("dep-x", _fp(name), None, "k", {}))
-        found = await directory.attach_begin(name, begin)
+            await directory.attach_begin(
+                name,
+                directory.Begin("dep-x", _fp(name), None, "k", {}),
+                expected=await _observed(name),
+            )
+        found = await directory.attach_begin(name, begin, expected=await _observed(name))
         started = found.attach_started_at
         assert started is not None and found.row.current_fp == _fp(name)
         again = await directory.attach_begin(
-            name, directory.Begin(dep, _fp(name), None, "keys-2", {})
+            name,
+            directory.Begin(dep, _fp(name), None, "keys-2", {}),
+            expected=await _observed(name),
         )
         assert again.attach_started_at == started
         stored = await conn.fetchrow(
@@ -609,35 +718,45 @@ async def test_the_first_cell_attaches_through_the_operator_calls(own_dsn: str) 
         )
         with pytest.raises(directory.OperatorRefused, match="loom cell update"):
             await directory.attach_begin(
-                name, directory.Begin(dep, _fp(name, oidc_issuer="x"), None, "k", {})
+                name,
+                directory.Begin(dep, _fp(name, oidc_issuer="x"), None, "k", {}),
+                expected=await _observed(name),
             )
         # A batch waits for the directory mode `enforced`.
         with pytest.raises(directory.OperatorRefused, match="attach/enforced first"):
-            await directory.attach_place(name, dep, ["a"])
-        enforced = await directory.attach_enforced(name, dep)
+            await directory.attach_place(name, dep, ["a"], expected=await _observed(name))
+        enforced = await directory.attach_enforced(name, dep, expected=await _observed(name))
         assert enforced.row.mode == "enforced"
-        await directory.attach_enforced(name, dep)  # idempotent
+        await directory.attach_enforced(name, dep, expected=await _observed(name))  # idempotent
         # A closed cell with a quota of 0 still takes its own orgs; a rerun places none
         # twice.
         await conn.execute(
             "UPDATE loom_router.cells SET closed = true, placements_max = 0 WHERE cell = $1", name
         )
-        assert await directory.attach_place(name, dep, ["b", "a", "a"]) == (2, 2)
-        assert await directory.attach_place(name, dep, ["a", "c"]) == (1, 3)
+        assert await directory.attach_place(
+            name, dep, ["b", "a", "a"], expected=await _observed(name)
+        ) == (2, 2)
+        assert await directory.attach_place(
+            name, dep, ["a", "c"], expected=await _observed(name)
+        ) == (1, 3)
         placed = await conn.fetch(
             "SELECT org FROM loom_router.placements WHERE cell = $1 ORDER BY org", name
         )
         assert [r["org"] for r in placed] == ["a", "b", "c"]
         with pytest.raises(directory.OrgTooLong):
-            await directory.attach_place(name, dep, ["d", "x" * 2049])
-        served = await directory.attach_serving(name, dep)
+            await directory.attach_place(
+                name, dep, ["d", "x" * 2049], expected=await _observed(name)
+            )
+        served = await directory.attach_serving(name, dep, expected=await _observed(name))
         assert served.row.state == "serving"
         assert await conn.fetchval(
             "SELECT issuers FROM loom_router.cells WHERE cell = $1", name
         ) == [f"https://{name}.example.test"]
-        assert (await directory.attach_serving(name, dep)).row.state == "serving"  # done
+        assert (
+            await directory.attach_serving(name, dep, expected=await _observed(name))
+        ).row.state == "serving"  # done
         with pytest.raises(directory.OperatorRefused, match="serving already"):
-            await directory.attach_enforced(name, dep)
+            await directory.attach_enforced(name, dep, expected=await _observed(name))
         read = await directory.attach_read(name, audited=True)
         assert (read.row.state, read.other) == ("serving", None)
         audit = await conn.fetch(
@@ -686,8 +805,10 @@ async def _attaching_first(own_dsn: str) -> tuple[str, str]:
     name = f"lr-{uuid.uuid4().hex[:8]}"
     dep = f"dep-{name}"
     await directory.register(_first(name))
-    await directory.attach_begin(name, directory.Begin(dep, _fp(name), None, "k", {}))
-    await directory.attach_enforced(name, dep)
+    await directory.attach_begin(
+        name, directory.Begin(dep, _fp(name), None, "k", {}), expected=await _observed(name)
+    )
+    await directory.attach_enforced(name, dep, expected=await _observed(name))
     return name, dep
 
 
@@ -738,9 +859,13 @@ async def test_a_batch_racing_a_live_placement_of_the_same_org_skips_it(
     conn = await asyncpg.connect(own_dsn)
     try:
         async with asyncio.timeout(30):
-            live = asyncio.ensure_future(directory.place("acme", name, lambda _row: ""))
+            live = asyncio.ensure_future(
+                directory.place("acme", name, lambda _row: "", actor=f"cell:{name}")
+            )
             await inserted.wait()
-            batch = asyncio.ensure_future(directory.attach_place(name, dep, ["acme", "beta"]))
+            batch = asyncio.ensure_future(
+                directory.attach_place(name, dep, ["acme", "beta"], expected=await _observed(name))
+            )
             await _waits_on_the_row_lock(conn, "FOR UPDATE")
             release.set()
             assert await live == (name, dep)
@@ -767,12 +892,14 @@ async def test_a_live_placement_racing_a_batch_of_the_same_org_answers_it_placed
     written, release = asyncio.Event(), asyncio.Event()
     real = directory._attach_change
 
-    @contextlib.asynccontextmanager
-    async def _held(cell_name: str) -> Any:
-        async with real(cell_name) as locked:
-            yield locked
+    async def _held(cell_name: str, expected: directory.Control, change) -> Any:
+        async def hold(conn, found):
+            result = await change(conn, found)
             written.set()
             await release.wait()  # the batch's writes are done, its commit held
+            return result
+
+        return await real(cell_name, expected, hold)
 
     monkeypatch.setattr(directory, "_attach_change", _held)
     conn = await asyncpg.connect(own_dsn)
@@ -780,14 +907,21 @@ async def test_a_live_placement_racing_a_batch_of_the_same_org_answers_it_placed
         # A full quota: a live placement judged on it would be refused.
         await conn.execute("UPDATE loom_router.cells SET placements_max = 0 WHERE cell = $1", name)
         async with asyncio.timeout(30):
-            batch = asyncio.ensure_future(directory.attach_place(name, dep, ["acme"]))
+            batch = asyncio.ensure_future(
+                directory.attach_place(name, dep, ["acme"], expected=await _observed(name))
+            )
             await written.wait()
-            live = asyncio.ensure_future(directory.place("acme", name, lambda _row: ""))
+            live = asyncio.ensure_future(
+                directory.place("acme", name, lambda _row: "", actor=f"cell:{name}")
+            )
             await _waits_on_the_row_lock(conn, "FOR UPDATE")
             release.set()
             assert await batch == (1, 1)
             assert await live == (name, dep)
-        assert await _placements_of(conn, name) == (1, [("operator", "acme")])
+        assert await _placements_of(conn, name) == (
+            1,
+            [("operator", "acme"), (f"cell:{name}", "acme")],
+        )
     finally:
         release.set()
         await conn.close()
@@ -821,23 +955,29 @@ async def test_an_attaching_cell_with_no_placement_is_removed_with_its_hosts(
             later,
         )
         with pytest.raises(directory.OperatorRefused, match=f"loom cell remove --cell {later}"):
-            await directory.attach_begin(first, directory.Begin(dep, _fp(first), None, "k", {}))
-        assert (await directory.remove(later)).cell == later
+            await directory.attach_begin(
+                first,
+                directory.Begin(dep, _fp(first), None, "k", {}),
+                expected=await _observed(first),
+            )
+        assert (await directory.remove(later, expected=await _observed(later))).cell == later
         assert (
             await conn.fetchval("SELECT count(*) FROM loom_router.hosts WHERE cell = $1", later)
             == 0
         )
         with pytest.raises(directory.NoSuchCell):
-            await directory.remove(later)
+            await directory.remove(later, expected=await _observed(later))
         # The first cell backs out at any directory mode until its first placement.
-        await directory.attach_begin(first, directory.Begin(dep, _fp(first), None, "k", {}))
-        await directory.attach_enforced(first, dep)
-        await directory.attach_place(first, dep, ["only"])
+        await directory.attach_begin(
+            first, directory.Begin(dep, _fp(first), None, "k", {}), expected=await _observed(first)
+        )
+        await directory.attach_enforced(first, dep, expected=await _observed(first))
+        await directory.attach_place(first, dep, ["only"], expected=await _observed(first))
         with pytest.raises(directory.OperatorRefused, match="never back"):
-            await directory.remove(first)
+            await directory.remove(first, expected=await _observed(first))
         await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
         with pytest.raises(directory.OperatorRefused, match="stays attached"):
-            await directory.remove(first)
+            await directory.remove(first, expected=await _observed(first))
         removed = await conn.fetch(
             "SELECT detail FROM loom_router.audit WHERE action = 'remove' ORDER BY id"
         )
@@ -860,11 +1000,247 @@ async def test_an_attaching_cell_with_no_placement_is_removed_with_its_hosts(
         await conn.execute("DELETE FROM loom_router.cells")
         await directory.register(_first(other))
         await directory.attach_begin(
-            other, directory.Begin(f"dep-{other}", _fp(other), None, "k", {})
+            other,
+            directory.Begin(f"dep-{other}", _fp(other), None, "k", {}),
+            expected=await _observed(other),
         )
-        await directory.attach_enforced(other, f"dep-{other}")  # a step-3 lock that never landed
-        assert (await directory.remove(other)).is_first
+        await directory.attach_enforced(
+            other, f"dep-{other}", expected=await _observed(other)
+        )  # a step-3 lock that never landed
+        assert (await directory.remove(other, expected=await _observed(other))).is_first
         assert await conn.fetchval("SELECT count(*) FROM loom_router.cells") == 0
         assert await conn.fetchval("SELECT count(*) FROM loom_router.hosts") == 0
+    finally:
+        await conn.close()
+
+
+def _later(name: str, **over: Any) -> directory.Registration:
+    fields: dict[str, Any] = {
+        "cell": name,
+        "host": f"{name}.example.test",
+        "deployment_id": f"dep-{name}",
+        "credential_sha256": hashlib.sha256(name.encode()).hexdigest(),
+        "bucket": "docs",
+        "bucket_prefix": f"cells/{name}",
+        "probe_url": f"http://{name}.internal:7790",
+        "is_first": False,
+        "upstream_url": f"http://{name}.internal:7777",
+        "tenancy_rows": 0,
+        "state_rows": 0,
+        "prefix_objects": 0,
+        "processes_without_cell": 0,
+        "current_fp": _fp(name),
+        "next_fp": None,
+        "keys_fp": f"keys-{name}",
+    }
+    return directory.Registration(**{**fields, **over})
+
+
+@pytest.mark.asyncio
+async def test_later_registration_reads_bounded_reservations_and_records_its_keys(
+    own_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncpg
+
+    first, _dep = await _attaching_first(own_dsn)
+    later = f"lt-{uuid.uuid4().hex[:8]}"
+    conn = await asyncpg.connect(own_dsn)
+    try:
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
+
+        async def refused(reg: directory.Registration, why: str) -> None:
+            assert why in await directory.refusal_before_probe(reg)
+            with pytest.raises(directory.OperatorRefused, match=why):
+                await directory.register(reg)
+            assert await conn.fetchval("SELECT count(*) FROM loom_router.cells") == 1
+
+        # Another cell's reservation is refused, named before the probe and under the lock.
+        await refused(
+            _later(later, current_fp=_fp(later, bearer_issuers=[f"https://{first}.example.test"])),
+            "shared bearer issuer reservation",
+        )
+        # So is another cell's root-secret fingerprint.
+        held_keys = await conn.fetchval(
+            "SELECT keys_fp FROM loom_router.cells WHERE cell = $1", first
+        )
+        await conn.execute(
+            "UPDATE loom_router.cells SET keys_fp = 'keys-shared' WHERE cell = $1", first
+        )
+        await refused(_later(later, keys_fp="keys-shared"), "same root-secret fingerprint")
+        await conn.execute(
+            "UPDATE loom_router.cells SET keys_fp = $2 WHERE cell = $1", first, held_keys
+        )
+        # Each bound refuses rather than omitting a cell: the count, the total bytes.
+        with monkeypatch.context() as bounds:
+            bounds.setattr(directory, "MAX_CELLS", 1)
+            await refused(_later(later), "cells, its most")
+        with monkeypatch.context() as bounds:
+            bounds.setattr(directory, "MAX_RESERVATION_BYTES", 16)
+            await refused(_later(later), "bytes in total")
+        # And one stored value past 64 KiB.
+        await conn.execute(
+            "UPDATE loom_router.cells SET next_fp = $2::jsonb WHERE cell = $1",
+            first,
+            json.dumps(_fp(first, opaque="x" * (64 * 1024))),
+        )
+        await refused(_later(later), "pair value or keys_fp exceeds")
+        await conn.execute("UPDATE loom_router.cells SET next_fp = NULL WHERE cell = $1", first)
+
+        row, written = await directory.register(_later(later))
+        assert written and (row.is_first, row.state, row.mode) == (False, "attaching", "enforced")
+        stored = await conn.fetchrow(
+            "SELECT keys_fp, current_fp, next_fp, upstream_url, probe_url, host, deployment_id "
+            "FROM loom_router.cells WHERE cell = $1",
+            later,
+        )
+        assert (stored["keys_fp"], json.loads(stored["current_fp"]), stored["next_fp"]) == (
+            f"keys-{later}",
+            _fp(later),
+            None,
+        )
+        registered = _later(later)
+        assert (
+            stored["upstream_url"],
+            stored["probe_url"],
+            stored["host"],
+            stored["deployment_id"],
+        ) == (
+            registered.upstream_url,
+            registered.probe_url,
+            registered.host,
+            registered.deployment_id,
+        )
+        # An exact rerun answers the row; one with a changed root secret is refused before
+        # the probe and under the lock, and the recorded value stays.
+        _, written = await directory.register(_later(later))
+        assert written is False
+        rotated = _later(later, keys_fp="keys-rotated")
+        why = "another root secret than it was prepared with"
+        assert why in await directory.refusal_before_probe(rotated)
+        with pytest.raises(directory.OperatorRefused, match=why):
+            await directory.register(rotated)
+        assert (
+            await conn.fetchval("SELECT keys_fp FROM loom_router.cells WHERE cell = $1", later)
+            == f"keys-{later}"
+        )
+        # `loom cell update` on the prepared cell takes the directory path with that value.
+        target = _fp(later, bearer_issuers=[f"https://{later}.example.test", "https://new.test"])
+        with pytest.raises(directory.OperatorRefused, match="root-secret fingerprint changed"):
+            await directory.update_configuration(
+                later,
+                target,
+                "config",
+                keys_fp="keys-rotated",
+                refusal=_never,
+                expected=await _observed(later),
+            )
+        with pytest.raises(directory.OperatorRefused, match="root-secret fingerprint changed"):
+            await directory.configuration_placements(
+                later, [], expected=await _observed(later), keys_fp="keys-rotated"
+            )
+        found = await directory.update_configuration(
+            later,
+            target,
+            "config",
+            keys_fp=f"keys-{later}",
+            refusal=_never,
+            expected=await _observed(later),
+        )
+        assert (found.row.current_fp, found.row.next_fp) == (_fp(later), target)
+        assert (
+            await directory.configuration_placements(
+                later, [], expected=await _observed(later), keys_fp=f"keys-{later}"
+            )
+            == []
+        )
+        # A later cell's own configured org stays an unplaced reservation: no attach places it.
+        coded = f"cd-{uuid.uuid4().hex[:8]}"
+        with_org = _fp(coded, configured_orgs=[f"org-{coded}"])
+        _, written = await directory.register(_later(coded, current_fp=with_org))
+        assert written
+        updated = _fp(
+            coded,
+            configured_orgs=[f"org-{coded}"],
+            bearer_issuers=[f"https://{coded}.example.test", "https://other.test"],
+        )
+        found = await directory.update_configuration(
+            coded,
+            updated,
+            "config",
+            keys_fp=f"keys-{coded}",
+            refusal=_never,
+            expected=await _observed(coded),
+        )
+        assert (found.row.current_fp, found.row.next_fp) == (with_org, updated)
+        assert not await conn.fetchval(
+            "SELECT count(*) FROM loom_router.placements WHERE org = $1", f"org-{coded}"
+        )
+        # A target naming other orgs refuses at config time, so a finish is never
+        # refused after the cell's own Postgres moved.
+        narrowed = f"cn-{uuid.uuid4().hex[:8]}"
+        both = _fp(narrowed, configured_orgs=[f"{narrowed}-a", f"{narrowed}-b"])
+        assert (await directory.register(_later(narrowed, current_fp=both)))[1]
+        for orgs in (["a"], ["a", "b", "c"]):
+            with pytest.raises(directory.OperatorRefused, match="fixed at registration"):
+                await directory.update_configuration(
+                    narrowed,
+                    _fp(narrowed, configured_orgs=[f"{narrowed}-{org}" for org in orgs]),
+                    "config",
+                    keys_fp=f"keys-{narrowed}",
+                    refusal=_never,
+                    expected=await _observed(narrowed),
+                )
+        assert await conn.fetchval(
+            "SELECT next_fp IS NULL FROM loom_router.cells WHERE cell = $1", narrowed
+        )
+        # A pair past the registration bound is refused, so a prepare rerun can send it.
+        wide = f"cw-{uuid.uuid4().hex[:8]}"
+
+        def issuers(tag: str) -> list[str]:
+            return [f"https://{wide}-{tag}-{n}.example.test" for n in range(900)]
+
+        held = _fp(wide, bearer_issuers=issuers("a"))
+        assert (await directory.register(_later(wide, current_fp=held)))[1]
+        with pytest.raises(directory.OperatorRefused, match="configuration pair exceeds"):
+            await directory.update_configuration(
+                wide,
+                _fp(wide, bearer_issuers=issuers("b")),
+                "config",
+                keys_fp=f"keys-{wide}",
+                refusal=_never,
+                expected=await _observed(wide),
+            )
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_later_registration_refuses_a_configured_org_placed_in_another_cell(
+    own_dsn: str,
+) -> None:
+    """`loom cell update` refuses a configured org placed in another cell, so a pair that
+    names one is refused before the probe and under the lock, and no row is written."""
+    import asyncpg
+
+    first, dep = await _attaching_first(own_dsn)
+    await directory.attach_place(first, dep, ["held"], expected=await _observed(first))
+    later = f"lt-{uuid.uuid4().hex[:8]}"
+    conn = await asyncpg.connect(own_dsn)
+    try:
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
+        cells = "SELECT * FROM loom_router.cells ORDER BY cell"
+        before = [dict(row) for row in await conn.fetch(cells)]
+        reg = _later(later, current_fp=_fp(later, configured_orgs=["free", "held"]))
+        why = f"org 'held' is placed in cell {first!r}"
+        assert await directory.refusal_before_probe(reg) == why
+        with pytest.raises(directory.OperatorRefused) as refused:
+            await directory.register(reg)
+        assert refused.value.reason == why
+        assert [dict(row) for row in await conn.fetch(cells)] == before
+        # The same pair without the placed org registers.
+        row, written = await directory.register(
+            _later(later, current_fp=_fp(later, configured_orgs=["free"]))
+        )
+        assert written and row.cell == later
     finally:
         await conn.close()

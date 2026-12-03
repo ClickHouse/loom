@@ -10,7 +10,7 @@ from typing import Any
 
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -51,7 +51,7 @@ async def audit_summary(
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
-        not_mirror_sql(),
+        not_reserved_sql(),
     ]
     params: dict[str, Any] = {"since": int(since_seconds)}
     if org:
@@ -110,7 +110,7 @@ async def events_tail(
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
-        not_mirror_sql(),
+        not_reserved_sql(),
     ]
     params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
     filters = filters or {}
@@ -173,7 +173,7 @@ def budget_violations_sql(extra_where: str = "") -> str:
         FROM loom.events
         WHERE kind = 'budget_violation'
           AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY namespace, operation
         ORDER BY violations DESC
@@ -230,7 +230,7 @@ async def consumers(
         WHERE kind = 'request'
           {"" if operator else "AND mirror_marked = 0"}
           AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY consumer_key
         ORDER BY calls DESC
@@ -281,7 +281,7 @@ async def consumer_tagging(
         WHERE kind = 'request'
           {"" if operator else "AND mirror_marked = 0"}
           AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY org, agent
         ORDER BY calls DESC
@@ -317,7 +317,7 @@ async def consumer_outcomes(
                sum(tokens_saved)                                    AS tokens_saved
         FROM loom.code_search_outcome
         WHERE ts >= toDateTime(now() - INTERVAL {{since:UInt32}} SECOND, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY source
         ORDER BY outcome_rows DESC
@@ -354,7 +354,7 @@ async def fleet_cost(
             uniqExact(operation)   AS ops_distinct
             {namespaces_select}
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
-        WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_mirror_sql()}
+        WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_reserved_sql()}
           {"" if operator else "AND mirror_marked = 0"}
         GROUP BY {group_by}
         ORDER BY total_cost_usd DESC

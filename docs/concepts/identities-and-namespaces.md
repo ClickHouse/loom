@@ -1,3 +1,7 @@
+---
+description: Loom records who wrote each memory row and uses namespace roles to control what callers can read and write.
+---
+
 # Identities and namespaces
 
 Loom answers two questions on every call: whose row is this (the identity tuple, plus
@@ -117,10 +121,14 @@ refuses joins.
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
 namespace's org, names the namespace literally (not through `*`), holds a role there that
-reaches the operation's role, and the token's own subject holds a live direct grant. No
-org-readable rule, public visibility, wildcard, inherited service-account grant,
-`org_admin` or `platform_admin` bypasses it, and a refusal does not reveal whether the
-namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
+reaches the operation's role, and the token's own subject holds a live direct grant.
+An authenticated platform administrator using its own unscoped authority can also read
+registered repositories, including restricted ones, subject to deployment tenancy and
+the restricted serving kill switch. This does not extend to scoped or delegated tokens,
+impersonation, writes or other namespace kinds
+([repository read authority](../architecture/security.md#restricted-namespaces)). No
+org-readable rule, public visibility, wildcard, inherited service-account grant or
+`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
 caller cannot read, and each admitted request is audited. The step-by-step setup is in
 [Tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
@@ -189,7 +197,18 @@ within the revocation cache interval.
 
 A search can read several namespaces at once: `namespace_scope` is `this` (the addressed
 namespace, the default) or `all_mine` (the addressed namespace plus the caller's own).
-The `loom_search` MCP tool and `context.pack` use the same fan-out. Memory search lists the
+The `loom_search` MCP tool and `context.pack` use the same fan-out. `memory.for_file` takes
+no `namespace_scope`: it reads the addressed namespace and the ones the call names. Where
+the deployment's default is `all_mine` (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`) and
+the call names its repository with a `repo:` tag, it also serves the rows the caller wrote
+in their other namespaces (under any spelling of their principal; every row for a call
+with no token where auth is off), so a lesson of theirs that a prompt is served is also
+served for the file it is about. A row a background worker or another principal wrote there is not the caller's by
+this rule, and is not read. Those rows take the places `top_k` and the token budget leave after the others,
+each on one capped line that names its namespace; when they are the only rows and the budget has room for none,
+`rendered` is empty. Another person's row in a shared
+namespace is not read this way: a team's rows come from the namespaces the call names.
+Memory search lists the
 namespaces in scope in `namespaces_searched` (a tiered search can stop before the last of
 them) and the ones the cap left out in `namespaces_skipped`.
 
@@ -291,6 +310,10 @@ than `namespace`:
   search](#governed-definitions-in-search)).
 - A `context.pack` leg the scope cannot bound (conversations, which carry no user, and
   the runs manifest, which reads every session of a user) answers nothing.
+- `context.pack` keeps its memories, decisions and procedures sections to the request's
+  `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
+  session names the reader (its working memory and the pack's ledger rows), and those
+  sections read the rows of every session.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)
@@ -494,7 +517,8 @@ A namespace named `acl-` and 24 hex digits is a mirror: it holds the documents o
 document source that follows its store's permissions, each shown only to a reader the
 store admits ([document sources](../architecture/document-sources.md#the-mirror)). No
 token reaches one (only a platform admin's erasure names one), so `namespace.register`
-and `namespace.restore` refuse the form.
+and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
+reserved the same way, for code stores.
 
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on

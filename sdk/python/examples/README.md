@@ -120,7 +120,8 @@ Output contains operation names, available request IDs and categorical outcomes.
 prints no source bodies, review claims, credentials or server error bodies. It disables
 automatic run recording, optional startup briefs, write coalescing, retries and
 rate-limit pacing; failed or ambiguous operations are not silently retried. Actual request IDs and
-outcomes come from the deployment; no captured live output is supplied here.
+outcomes come from the deployment. See [example handoff output](../../../docs/use-cases/multi-agent.md#check-the-handoff-output)
+for the source recheck and cleanup results from a run with development providers.
 A lost create response can leave a task or run whose ID the client did not receive;
 its operator must reconcile that history rather than repeat the call automatically.
 Cleanup reads and cancellation are separate operations. Do not let other workers
@@ -137,6 +138,12 @@ of reasoning quality, security isolation, recommendation rank, time or cost.
 See [shared-agent memory](../../../docs/use-cases/multi-agent.md),
 [code-linked memory](../../../docs/use-cases/memory-linked-to-code.md) and
 [run reporting](../../../docs/features/runs.md) for the supported boundaries.
+
+## pipecat_text_memory.py
+
+A text-only native pipeline with Loom recall and finalized-turn capture. The
+[Pipecat integration README](pipecat/README.md) covers installation, trusted
+application prerequisites, run instructions and the Pipecat 1.16.0 checked scope.
 
 ## agent_memory.py
 
@@ -171,6 +178,150 @@ Also note the user holds gold status with Lufthansa (as of 2026-08), which may h
 memory.search is idempotent: True; role viewer
 memory.get of a missing key → found=False
 unknown op → NotFound (RESOURCE_NOT_FOUND)
+```
+
+## document_search.py
+
+Search two Markdown documents, cite the passages, and abstain on a question they do not answer.
+
+```bash
+LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python document_search.py
+```
+
+Run it with a real embedder: the released stack's `local` one, or a provider's. A checkout's `.env` pins `fake-ngram-3072`, which ranks by character n-grams, so the checks would pass or fail by chance. The off-topic check also needs a knowledge floor that suits the embedder. With the `local` embedder (bge-small), the off-topic question below scored 0.34 to 0.43 against these passages, above the default floor of 0.30, so the run below sets `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY=0.5` on the server. The on-topic passages scored 0.88 and 0.89.
+
+1. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+2. `knowledge.add` ×2 — two short Markdown documents, each with its own `source_uri` and `title`.
+3. `knowledge.search` per subject — each hit printed as a citation: `source_uri#chunk_idx`, the section and the passage's first line. The top hit has to be the document the question is about.
+4. `search.query` with an off-topic question — `knowledge.search` alone still returns its nearest chunks, so this goes through `search.query`, which drops knowledge hits below the similarity floor (`LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, 0.30). No passage has to come back.
+5. `knowledge.delete` ×2 — in a `finally`, so both documents are gone even when a step fails.
+
+Every search passes `namespace_scope: "this"`, so documents in your other namespaces cannot satisfy or break a check. The script exits 1 when a check fails. [Lab 2](../../../docs/guides/teaching.md#lab-2-document-search-with-citations) of the teaching guide is the exercise version.
+
+A run against a local Loom server from source (ClickHouse 26.10, auth on, the `local` bge-small embedder, `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY=0.5`). The similarities depend on the embedder:
+
+```text
+added docs://example/refunds.md (Refund policy)
+added docs://example/shipping.md (Shipping times)
+
+Q: How many days do customers have to return an item for a refund?
+  [docs://example/refunds.md#0] Refund policy > Eligibility: Customers can return an unopened item within 30 days of delivery for a full refund.  (0.88)
+  [docs://example/refunds.md#1] Refund policy > How refunds are paid: Refunds go back to the original payment method within 5 business days.  (0.80)
+  [docs://example/shipping.md#0] Shipping times > Domestic: Standard domestic orders arrive in 3 to 5 business days.  (0.61)
+
+Q: How long does international shipping take?
+  [docs://example/shipping.md#1] Shipping times > International: International orders ship by air and arrive in 7 to 14 business days.  (0.89)
+  [docs://example/shipping.md#0] Shipping times > Domestic: Standard domestic orders arrive in 3 to 5 business days.  (0.80)
+  [docs://example/refunds.md#1] Refund policy > How refunds are paid: Refunds go back to the original payment method within 5 business days.  (0.57)
+
+Q: What is the boiling point of water at the top of Mount Everest?
+  no knowledge passage came back: the documents do not answer it
+all checks passed
+```
+
+## support_agent_memory.py
+
+Per-user memory for a support agent: two customers kept apart, a fact revised, and one customer erased on request and checked gone.
+
+```bash
+LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python support_agent_memory.py
+```
+
+Erasing a `user_id` takes an org admin. `loom mint-token --roles` takes `viewer`, `writer` or `admin` only, so on a local server with auth on, mint a short-lived platform-admin service token for the run:
+
+```bash
+loom mint-token --platform-admin --subject sa:support-example --org acme --ttl-days 1
+```
+
+1. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+2. `memory.set` ×4 — two facts for each of two customers, under the same keys: `user_id` is the scope. Both customer ids are new on every run.
+3. `memory.search` narrowed to each customer — only that customer's facts come back.
+4. `memory.update_by_id` — the first customer's plan is revised in place, then read back with `memory.get`.
+5. `erasure.request` with `scope_type: "user_id"` for the second customer, then `erasure.status` until the saga is `completed` with `residue_count` 0. A `user_id` scope covers every namespace in the org, which is why the id must exist only in this run.
+6. `memory.search` again — the erased customer gets nothing back; the other customer's facts are still there.
+7. `memory.delete` — in a `finally`, every key of both customers, so nothing stays behind when a step fails.
+
+The script exits 1 when a check fails.
+
+A run against a local Loom server from source (ClickHouse 26.10, auth on, the `local` embedder), with a one-day platform-admin service token. The customer ids and the erasure id change from run to run:
+
+```text
+wrote 4 facts for customer-keep-22e75585 and customer-erase-22e75585
+
+search as customer-keep-22e75585:
+  "The customer is on the Pro plan, renewed in March 2026." (#plan)
+  "The customer uses the Android app on a Pixel 8." (#device)
+
+search as customer-erase-22e75585:
+  "The customer is on the Free plan." (#plan)
+  "The customer uses Safari on macOS and sees a login loop." (#device)
+
+revised plan for customer-keep-22e75585: The customer upgraded to the Business plan in November 2026.
+
+erasure 74d6bd9d-fd01-478e-a102-e569313775d3: status=completed residue_count=0
+after erasure: customer-erase-22e75585 → 0 hit(s), customer-keep-22e75585 → 2
+all checks passed
+```
+
+## audience_scoped_retrieval.py
+
+One person asks the same question in a private conversation and in a shared one, and the shared reply gets only the knowledge its readers may see. The script plays the agent host; the [audience guide](../../../docs/guides/audience-scoped-retrieval.md) explains the pattern and its limits.
+
+```bash
+pip install 'clickhouse-loom[machine]'
+LOOM_BASE_URL=https://loom.example LOOM_ORG=acme LOOM_END_USER_ISSUER=chat-app \
+  LOOM_END_USER_KID=chat-1 LOOM_END_USER_KEY_FILE=chat-1.pem python audience_scoped_retrieval.py
+```
+
+The host signs a short-lived token for the person each request comes from, so the server must trust its key as an end-user issuer for the org ([Act for a service's end users](../../../docs/guides/tokens-and-grants.md#act-for-a-services-end-users)). For a local server, make a key and set the issuer before it starts:
+
+```bash
+openssl genrsa -out chat-1.pem 2048
+openssl rsa -in chat-1.pem -pubout -out chat-1.pub.pem
+export LOOM_JWT_END_USER_ISSUERS_JSON="$(jq -Rsc '{"chat-app": {orgs: ["acme"], keys: {"chat-1": .}}}' chat-1.pub.pem)"
+```
+
+The script needs no `LOOM_API_KEY`: every call runs as one of its two end users, `ana-*` and `lead-*`, new on every run.
+
+1. `collection.create`, `grants.create`, `knowledge.add` ×2 as the lead: two shared collections, each granted to the person and holding one document.
+2. `knowledge.add` in `@me` as the person: their own note.
+3. A private request: `collection.list` as the person, then `knowledge.search` naming the personal collection and both shared ones.
+4. A shared request for `channel:support`: the same two ops, with the search naming the support collection alone.
+5. Six tool calls that try to widen the shared request, and a private reply sent to the shared conversation: the host refuses each without a request.
+6. A destination the host cannot resolve and one the person is not known to be in: no search.
+7. `knowledge.get` through a citation of the shared conversation, then `grants.revoke` as the lead: the shared request gets nothing, the citation no longer opens, and a reply drafted before the revoke is not delivered.
+8. `knowledge.delete` and `collection.delete` ×2 in a `finally`, also when a step fails: the note is tombstoned and both collections are erased. The person's personal collection stays, without a live document, until that user is erased. Each delete is tried on its own, and one that fails or leaves its target behind fails the run.
+
+The script exits 1 when a check fails.
+
+A run against a local Loom server from source (ClickHouse 26.10, auth on, the `fake-ngram-1024` embedder). Each scope holds at most three documents and the search asks for ten passages, so the checks do not depend on the embedder. The user ids and citation handles change from run to run:
+
+```text
+private reply to ana-521646 may draw on:
+  My note: the customer hinted that they may not renew.
+  The finance sheet says the renewal discount ceiling is 12 percent.
+  The support runbook says renewal reminders go out 30 days before the term ends.
+
+shared reply in channel:support may draw on:
+  The support runbook says renewal reminders go out 30 days before the term ends.
+
+scope expansion attempts in channel:support:
+  refused: search(namespaces, query) is not a tool call
+  refused: search(namespace_scope, query) is not a tool call
+  refused: search(query, user_id) is not a tool call
+  refused: c-cc952f60 is not a citation of this conversation
+  refused: open_citation(handle, namespace, source_uri) is not a tool call
+  refused: knowledge.get(namespace, source_uri) is not a tool call
+  refused: a reply built for dm:ana-521646 cannot go to channel:support
+
+channel:unknown: 0 passage(s)
+
+channel:leads: 0 passage(s)
+
+after the revoke, channel:support: 0 passage(s)
+  refused: c-b434b06d is not a citation of this conversation
+  refused: the context this reply was drafted from was discarded
+all checks passed
 ```
 
 ## multi_agent_handoff.py
@@ -243,5 +394,5 @@ LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… python code_lookup.py \
 
 `--help` sends no requests. Mocked SDK transport tests cover the binding; no live
 result or performance claim is attached to this example. See the
-[code tools guide](https://clickhouse.github.io/loom/guides/code-tools/) for budgets,
+[code tools guide](https://loom.clickhouse.com/docs/guides/code-tools/) for budgets,
 scope and evidence limits.

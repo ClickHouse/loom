@@ -1,15 +1,15 @@
-"""What Loom has learned about each model from its provider's own answers.
+"""Known request restrictions and what provider responses teach Loom.
 
-Nothing here is keyed on model names, so a model released tomorrow needs no code
-change. A client builds the request it would like to send; the provider's
-answers then teach this process, once per model:
+Known sampling restrictions apply before the first request. Other traits
+are learned from provider responses, once per model:
 
 * **Refused fields.** A 400 that names a field the request carried (OpenAI's
   `error.param`, or the field's name in the error message) means the model does
   not take it: the call is re-sent without it, and later calls leave it out.
-  That covers `temperature` on models that only sample at their default,
-  `reasoning_effort` on models without reasoning, and an output-cap field the
-  endpoint calls by its other name.
+  That covers `temperature` on models that only sample at their default, the
+  reasoning effort (`reasoning_effort`, the Responses API's `reasoning`) on
+  models without reasoning, and an output-cap field the endpoint calls by its
+  other name.
 * **Lowest effort.** A 400 that refuses a reasoning effort and lists the
   supported values sets the model's effort to the lowest of them.
 * **Hidden reasoning.** Reasoning and thinking tokens come out of the same
@@ -25,7 +25,7 @@ answers then teach this process, once per model:
 * **Output limit.** A 400 that says the cap is over the model's maximum names
   the maximum; caps are clamped to it from then on.
 
-Learned traits live for the process; a restart relearns them in a call or two.
+Learned traits live for the process; known restrictions survive a restart.
 """
 
 from __future__ import annotations
@@ -39,16 +39,44 @@ from typing import Any
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh")
 # Re-sends one call may spend learning what its model takes.
 MAX_NEGOTIATION = 4
+
+_PARTIAL_STOPS = frozenset(
+    {
+        "content_filter",
+        "refusal",
+        "length",
+        "max_tokens",
+        "content_filtered",
+        "guardrail_intervened",
+        "model_context_window_exceeded",
+        "malformed_model_output",
+        "malformed_tool_use",
+    }
+)
 # The least reasoning a starved reply is taken to have spent: a tiny cap
 # (a 3-token judge) would otherwise grow by a few tokens per try.
 STARVED_FLOOR = 1024
 
-_EFFORT_REFUSED_RE = re.compile(r"reasoning_effort.{0,40}does not support '([a-z]+)'")
+# "'reasoning_effort' does not support 'none' with this model" (chat completions,
+# whose field the Responses API calls `reasoning.effort`), and "Unsupported value:
+# 'none' is not supported with the '<model>' model" under an effort `param`.
+_EFFORT_REFUSED_RE = re.compile(r"reasoning[._]effort.{0,40}does not support '([a-z]+)'")
+_VALUE_REFUSED_RE = re.compile(r"Unsupported value: '([a-z]+)' is not supported")
+_EFFORT_PARAMS = ("reasoning_effort", "reasoning.effort")
 _SUPPORTED_RE = re.compile(r"Supported values are:([^.]*)")
 # "max_tokens: 20000 > 8192, which is the maximum allowed ..." (Anthropic) and
 # "... supports at most 16384 completion tokens" (OpenAI).
 _OUTPUT_LIMIT_RE = re.compile(
     r"(?:>\s*(\d+),\s*which is the maximum|supports at most (\d+) (?:completion|output) tokens)"
+)
+# These model revisions reject sampling parameters even on the first request.
+# https://platform.claude.com/docs/en/about-claude/model-deprecations
+# Leave sampling at the provider default for the default extraction model.
+_DEFAULT_SAMPLING_MODELS = frozenset({"gpt-6-luna"})
+_DEFAULT_SAMPLING_RE = re.compile(
+    r"(?:(?:us|eu|apac|global|au|jp)\.)?(?:anthropic\.)?"
+    r"claude-(?:opus-(?:4-[78]|5(?:-5)?)|sonnet-5(?:-5)?|haiku-5-5)"
+    r"(?:-\d{8}|-v\d+)?(?::\d+)?"
 )
 
 
@@ -64,8 +92,20 @@ class Traits:
 _TRAITS: dict[str, Traits] = {}
 
 
+def is_complete_stop(stop_reason: str) -> bool:
+    """False when the provider reports a cut or refused reply; empty is unreported."""
+    return stop_reason not in _PARTIAL_STOPS
+
+
 def traits(model: str) -> Traits:
-    return _TRAITS.setdefault(model, Traits())
+    if model not in _TRAITS:
+        t = Traits()
+        # Bedrock accepts regional IDs and profile ARNs as well as model IDs.
+        name = model.rsplit("/", 1)[-1].removeprefix("bedrock:")
+        if name in _DEFAULT_SAMPLING_MODELS or _DEFAULT_SAMPLING_RE.fullmatch(name):
+            t.refused.add("temperature")
+        _TRAITS[model] = t
+    return _TRAITS[model]
 
 
 def reset_for_tests() -> None:
@@ -113,14 +153,45 @@ def _error_text(body: Any) -> tuple[str, str]:
 
 
 def refused_field(body: Any, payload: dict[str, Any], optional: tuple[str, ...]) -> str | None:
-    """The optional request field a 400 body says the model does not take."""
+    """The optional request field a 400 body says the model does not take. A
+    `param` names a top-level field or a path into one (`reasoning.effort`);
+    one naming a field the request carried but cannot go without is no
+    refusal to learn, whatever the message mentions."""
     message, param = _error_text(body)
-    if param in optional and param in payload:
-        return param
+    named = re.split(r"[.\[]", param, maxsplit=1)[0]
+    if named in payload:
+        return named if named in optional else None
     for name in optional:
         if name in payload and re.search(rf"[`'\"]?\b{re.escape(name)}\b[`'\"]?", message):
             return name
     return None
+
+
+def refused_key(body: Any, payload: dict[str, Any], name: str) -> str | None:
+    """`name.key` when a 400 refuses one key of the object field `name` the request
+    sent, by its `param` path or by naming `name.key` or the quoted key in its
+    message; None when it names no single key, which leaves the whole field to
+    `refused_field`."""
+    sent = payload.get(name)
+    if not isinstance(sent, dict):
+        return None
+    message, param = _error_text(body)
+    for key in sent:
+        path = f"{name}.{key}"
+        if param == path or param.startswith((f"{path}.", f"{path}[")):
+            return path
+        if re.search(rf"\b{re.escape(path)}\b|[`'\"]{re.escape(key)}[`'\"]", message):
+            return path
+    return None
+
+
+def names_inside(body: Any, path: str) -> bool:
+    """Whether a 400 points below `path` (`path.x`, `path[0]`), at something the
+    request put inside that field rather than at the field itself."""
+    message, param = _error_text(body)
+    if param.startswith((f"{path}.", f"{path}[")):
+        return True
+    return re.search(rf"\b{re.escape(path)}[.\[]\w", message) is not None
 
 
 def learn_output_limit(model: str, body: Any) -> bool:
@@ -152,8 +223,10 @@ def starved_error(body: Any) -> bool:
 def lower_effort(body: Any, sent: str) -> str | None:
     """The lowest effort a 400 says the model supports, or None when the 400 is
     not a refused effort."""
-    message, _ = _error_text(body)
+    message, param = _error_text(body)
     refused = _EFFORT_REFUSED_RE.search(message)
+    if not refused and param in _EFFORT_PARAMS:
+        refused = _VALUE_REFUSED_RE.search(message)
     if not refused:
         return None
     value = refused.group(1)

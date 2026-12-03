@@ -33,12 +33,6 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "loom.selectorLabels" $ | nindent 14 }}
-        {{- if $.Values.assistant.enabled }}
-        # The assistant's agent calls Loom's MCP server.
-        - podSelector:
-            matchLabels:
-              {{- include "loom.assistantSelectorLabels" $ | nindent 14 }}
-        {{- end }}
       {{- end }}
   egress:
     - to:
@@ -67,14 +61,6 @@ spec:
       ports:
         - port: 8790
     {{- end }}
-    {{- if .Values.assistant.enabled }}
-    - to:
-        - podSelector:
-            matchLabels:
-              {{- include "loom.assistantSelectorLabels" . | nindent 14 }}
-      ports:
-        - port: 3080
-    {{- end }}
     {{- if .Values.devClickhouse.enabled }}
     - to:
         - podSelector:
@@ -87,10 +73,6 @@ spec:
         {{- include "loom.anywhereBut" . | nindent 8 }}
       ports:
         - port: 443
-        {{- if .Values.retireLostPods }}
-        # The Kubernetes API (443 on EKS; 6443 on most other clusters).
-        - port: 6443
-        {{- end }}
         {{- if and (not .Values.devClickhouse.enabled) (ne (int .Values.clickhouse.port) 443) }}
         - port: {{ .Values.clickhouse.port }}
         {{- end }}

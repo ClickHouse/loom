@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
 from server.settings import settings
@@ -182,10 +182,11 @@ def _invariants_sql() -> str:
             -- here, on the census clock, from the lease holder.
             (SELECT count() FROM system.mutations
              WHERE database = {{loom_db:String}} AND NOT is_done) AS mutations_pending,
-            -- Memories that cannot be found by search, for ANY reason: live memory
-            -- rows minus live vectors. Not `embedding_dim = 0` alone, which is blind
-            -- to a memory with no embedding row at all.
-            sum(s.live_rows) - sum(s.e_vec) AS embed_pending,
+            -- Memories that search should find and cannot: live rows of an embedded
+            -- type and sensitivity (the memory plane's `is_embedded`) with no live
+            -- vector, whether an `embedding_dim = 0` row waits or no embedding row
+            -- exists. Episodic, profile and `high` rows never get a vector.
+            sum(s.pending) AS embed_pending,
             -- INVARIANTS, not levels: statements that must hold for ALL rows, so
             -- each catches the next instance of its class. 0 is the only right
             -- reading for every one below.
@@ -213,14 +214,14 @@ def _invariants_sql() -> str:
             sum(s.high_emb) AS high_with_embedding
         FROM (
             SELECT org, namespace,
-                   sum(live5) AS live_rows, sum(e_vec5) AS e_vec, sum(div5) AS divergent,
+                   sum(live5) AS live_rows, sum(pending5) AS pending, sum(div5) AS divergent,
                    sum(orphan_vec5) AS orphan_vec, sum(orphan_ev5) AS orphan_ev,
                    sum(dim0_vec5) AS dim0_vec, sum(drift5) AS drift, sum(past5) AS past,
                    sum(high_emb5) AS high_emb
             FROM (
                 -- The entity-vector identity: the anti join against live memory.
                 SELECT org, namespace, agent, user_id, memory_key,
-                       sum(m_live) AS live5, sum(e_vec) AS e_vec5, sum(div) AS div5,
+                       sum(m_live) AS live5, sum(pending) AS pending5, sum(div) AS div5,
                        sum(orphan_vec) AS orphan_vec5,
                        if(live5 = 0, sum(ev_rows), 0) AS orphan_ev5,
                        sum(dim0_vec) AS dim0_vec5, sum(drift) AS drift5, sum(past) AS past5,
@@ -240,6 +241,7 @@ def _invariants_sql() -> str:
                               arrayCount(x -> x != anyIf(ents, is_m), groupArrayIf(ents, is_e)),
                               0) AS div,
                            if(m_live = 0, e_vec, 0) AS orphan_vec,
+                           if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending,
                            if(m_live > 0 AND maxIf(high, is_m) = 1, countIf(is_e), 0) AS high_emb
                     FROM (
                         -- Every memory row after FINAL (the drift count reads the
@@ -251,17 +253,19 @@ def _invariants_sql() -> str:
                                1 AS is_m, 0 AS is_e, 0 AS is_v,
                                tombstoned_at IS NULL AS live, toString(status) AS st,
                                valid_to, sensitivity = 'high' AS high,
+                               memory_type NOT IN {{unembedded:Array(String)}}
+                                   AND sensitivity != 'high' AS embeds,
                                arraySort(entities) AS ents, 0 AS dim, 0 AS vlen
                         FROM loom.memory FINAL
                         UNION ALL
                         SELECT org, namespace, agent, user_id, session_id, memory_key,
-                               0, 1, 0, 1, '', NULL, 0, arraySort(entities),
+                               0, 1, 0, 1, '', NULL, 0, 0, arraySort(entities),
                                embedding_dim, embedding.size0
                         FROM loom.memory_embeddings FINAL
                         WHERE tombstoned_at IS NULL
                         UNION ALL
                         SELECT org, namespace, agent, user_id, '', memory_key,
-                               0, 0, 1, 1, '', NULL, 0, [], 0, 0
+                               0, 0, 1, 1, '', NULL, 0, 0, [], 0, 0
                         FROM loom.entity_vectors FINAL
                         WHERE tombstoned_at IS NULL
                     )
@@ -286,11 +290,16 @@ def _invariants_sql() -> str:
     """
 
 
+def _invariants_parameters() -> dict[str, Any]:
+    """The census statement's own parameters; the probe client binds the database names."""
+    return {"unembedded": list(state_inputs().unembedded_memory_types)}
+
+
 def _probe_invariants() -> dict[str, Any]:
     """The slow-clock half of the state probe: the mutation level, one
     backlog and the invariants, in one statement (`_invariants_sql`)."""
     client = _probe_client()
-    row = client.query(_invariants_sql()).result_rows
+    row = client.query(_invariants_sql(), parameters=_invariants_parameters()).result_rows
     if not row:
         return {}
     (
@@ -337,7 +346,13 @@ _CODE_STATE_SQL = """
                toFloat64(toUnixTimestamp(updated_at)) AS v, state_value AS s
         FROM loom.code_index_state FINAL
         WHERE state_key IN ('git_head', 'scip_commit', 'scip_commit_py', 'scip_commit_ts',
-                            'scip_commit_go', 'pr_cursor', 'reconcile')
+                            'scip_commit_go', 'pr_cursor', 'reconcile', 'memory_links_checked')
+        UNION ALL
+        -- The repositories the memory link pass rechecks: those holding a live link, each
+        -- version counted, which is how the pass reads them. Only their link lag is a reading.
+        SELECT DISTINCT org, code_namespace AS namespace, 'links' AS k, 0. AS v, '' AS s
+        FROM loom.memory_code_links
+        WHERE tombstoned_at IS NULL
 """
 
 _CODE_COUNTS_SQL = f"""
@@ -360,6 +375,14 @@ _CODE_COUNTS_SQL = f"""
         FROM loom.code_symbols FINAL
         WHERE tombstoned_at IS NULL
         GROUP BY org, namespace, tier
+        UNION ALL
+        -- Memory links by state, per repository: how many read `changed`, `missing` or
+        -- `unresolved`, and how many wait as `pending`.
+        SELECT org, code_namespace AS namespace, concat('links:', toString(state)) AS k,
+               toFloat64(count()) AS v, '' AS s
+        FROM loom.memory_code_links FINAL
+        WHERE tombstoned_at IS NULL
+        GROUP BY org, code_namespace, state
         UNION ALL
         -- Parser-tier edge quality. `edges_unqualified`: call edges whose
         -- target is a bare name (no `::` or `.` qualifier) — the shape a
@@ -605,7 +628,7 @@ _SLI_MISSED_SQL = f"""
             SELECT toStartOfMinute(ts) AS minute, count() AS n
             FROM loom.agent_events
             WHERE kind = 'request' AND slo_class != '' AND ts >= since
-              AND mirror_marked = 0 AND {not_mirror_sql()}
+              AND mirror_marked = 0 AND {not_reserved_sql()}
               AND ingested_at > mark - toIntervalDay(1) AND ingested_at <= mark
             GROUP BY minute
         ) AS ledger
@@ -757,9 +780,10 @@ def _probe_code_state() -> dict[str, list[tuple[float, dict[str, str]]]]:
     client = _probe_client()
     rows = list(client.query(_CODE_STATE_SQL).result_rows)
     # The FINAL counts over the four code tables read every live code row (GBs a call on
-    # a large deployment) for figures that move once an index run; the watermark rows
-    # above cost nothing. So the counts refresh on their own, slower clock:
-    # LOOM_OTEL_CODE_COUNTS_CACHE_S, default an hour, 0 = every call.
+    # a large deployment) for figures that move once an index run. The statement above
+    # reads the small state table and, of every link row, only its repository. So the
+    # counts refresh on their own, slower clock: LOOM_OTEL_CODE_COUNTS_CACHE_S, default
+    # an hour, 0 = every call.
     ttl = float(settings.otel_code_counts_cache_s)
     now_m = time.monotonic()
     never = float(_CODE_COUNTS_CACHE["at"]) <= 0.0  # monotonic() may be < ttl after boot
@@ -861,6 +885,10 @@ def _code_lag_series(
       while git_head moves grows this without bound, whatever the worker's last
       status says.
 
+    A repository holding a live memory link (a `links` row) also reads how far its
+    links trail the index, `memory_links_checked`..git_head, as `memory_link_lag_commits`
+    and `memory_link_lag_seconds`; one holding none reads neither.
+
     -1 commits (unknown) is not observed, nor is a repo whose mirror is not on this
     host (still cloning, or LOOM_GIT_HISTORY=none)."""
     import time as _time
@@ -874,24 +902,33 @@ def _code_lag_series(
         return {}
     now_s = _time.time() if now is None else now
     state: dict[tuple[str, str], dict[str, str]] = {}
+    linked: set[tuple[str, str]] = set()
     for org, namespace, key, _value, text in rows:
         key = str(key)
         if key.startswith("state:"):
             state.setdefault((str(org), str(namespace)), {})[key[len("state:") :]] = str(text or "")
+        elif key == "links":
+            linked.add((str(org), str(namespace)))
     out: dict[str, list[tuple[float, dict[str, str]]]] = {}
+
+    def _lag(git_dir: str, since: str, until: str) -> tuple[float, float] | None:
+        """(commits, seconds) `since` trails `until` by; None when unknown."""
+        n, oldest = lag_of(git_dir, since, until)
+        if n < 0:
+            return None
+        return float(n), max(0.0, now_s - oldest) if n > 0 and oldest > 0 else 0.0
 
     def _emit(
         git_dir: str, series: str, since: str, until: str, base: dict[str, str], tier: str
     ) -> None:
-        n, oldest = lag_of(git_dir, since, until)
-        if n < 0:
+        lag = _lag(git_dir, since, until)
+        if lag is None:
             return
         # the fast tier's commit series carries no tier attribute
         out.setdefault(series, []).append(
-            (float(n), base if tier == "fast" else {**base, "tier": tier})
+            (lag[0], base if tier == "fast" else {**base, "tier": tier})
         )
-        secs = max(0.0, now_s - oldest) if n > 0 and oldest > 0 else 0.0
-        out.setdefault("code_tier_lag_seconds", []).append((secs, {**base, "tier": tier}))
+        out.setdefault("code_tier_lag_seconds", []).append((lag[1], {**base, "tier": tier}))
 
     for cfg in repos:
         st = state.get((cfg.org, cfg.namespace))
@@ -906,6 +943,12 @@ def _code_lag_series(
             if st.get(t.watermark_key):
                 wm = st[t.watermark_key]
                 _emit(cfg.git_dir, "code_scip_lag_commits", wm, head, base, t.producer)
+        if (cfg.org, cfg.namespace) in linked:
+            # '' before the first recheck and while a full one is owed: unknown, no point
+            behind = _lag(cfg.git_dir, st.get("memory_links_checked", ""), head)
+            if behind is not None:
+                out.setdefault("memory_link_lag_commits", []).append((behind[0], base))
+                out.setdefault("memory_link_lag_seconds", []).append((behind[1], base))
     return out
 
 
@@ -958,4 +1001,9 @@ def _code_series_from_rows(rows: Any, *, now: Any) -> dict[str, list[tuple[float
             tier = key[len("symbols:") :]
             tier = tier if tier in ("treesitter", "scip") else "other"
             out.setdefault("code_symbols", []).append((float(value), {**attrs, "tier": tier}))
+        elif key.startswith("links:"):
+            link_state = key[len("links:") :]
+            out.setdefault("memory_code_links", []).append(
+                (float(value), {**attrs, "state": link_state})
+            )
     return out

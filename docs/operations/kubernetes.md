@@ -1,3 +1,9 @@
+---
+description: Deploy Loom on Kubernetes with its Helm chart, connect the pods to ClickHouse, and configure ingress and worker replicas.
+seo:
+  title: Self-host AI agent memory on Kubernetes
+---
+
 # Kubernetes
 
 `deploy/helm/loom` runs Loom as [N identical replicas](./replicas.md) on Kubernetes: one
@@ -19,7 +25,6 @@ Postgres](./clickhouse-cloud.md)).
 | Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                        |
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                           |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                           |
-| Optional `<release>-librechat`        | The assistant: LibreChat's Deployment, Service, ConfigMap and NetworkPolicy, and its MongoDB (`-librechat-mongo`) (`assistant.enabled`, [below](#assistant)). |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.      |
 | Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                    |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                     |
@@ -193,8 +198,7 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
 - **ClickHouse Cloud's IP access list** must allow the cluster's NAT gateway addresses.
 - **Image.** Pin `image.digest`, and `extractor.image.digest` with `extractor.enabled`;
   each release's run summary prints both, after each image passed a CVE scan. The
-  assistant's LibreChat and MongoDB images are pinned by digest in `values.yaml`
-  (`assistant.image.digest`, `assistant.mongo.image.digest`).
+  assistant runs in the Loom web image.
 
 ## Upgrades and scaling
 
@@ -228,17 +232,19 @@ graceful stop, and within the 30 s lease TTL when a pod or node dies. Every pod 
 labelled `deploy:k8s:<pod>`, so a new leader runs the workers whose last pass is
 overdue rather than waiting out their interval again.
 
-A pod that dies without stopping (node loss, eviction past the grace period) leaves its
-provider participant row, which would hold the next embedding or model change from the
-dashboard. With `retireLostPods` (the default) the workers leader retires it once its
-heartbeat expired, no query of it runs and Kubernetes says the pod is gone: its object
-deleted or replaced, or the pod `Failed` (evicted). That is a minute or two after a
-deletion or an eviction, and after a node loss once Kubernetes deletes the node's pods
-(five minutes of `NotReady` by default). It needs `get` on pods in the namespace (a Role
-the chart creates for the release's service account) and that account's token, which only
-the pods that may hold the workers lease mount. Without it, `/v1/health` names the row;
-once the pod is gone, retire it with
-`loom participant retire --participant <id> --yes` ([replicas](./replicas.md#stopping-a-replica)).
+A pod that dies without stopping leaves its provider participant row. A missing
+or replaced pod object, a Failed/Succeeded API phase and a completed rollout do
+not prove that an old process on a partitioned node stopped. Such rows remain
+blockers until guarded shutdown or verified exact physical death with settled
+queries. Loom requests no pod-read permission or service-account token for
+participant retirement. The explicit `serviceAccount.automountToken` value stays
+available for workloads that need a token for another integration.
+
+Use `loom participant retire --participant <id>` on the trusted host where its
+exact PID/namespace/start identity is verifiable. If that evidence is unavailable,
+use the [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline)
+after positively terminating or fencing every relevant runtime. API object
+cleanup alone cannot authorize retirement.
 
 There is no migration Job. Every pod migrates at boot under a ClickHouse lease, so a
 Job would only repeat that step, and a pre-upgrade hook would run the new schema while
@@ -341,7 +347,10 @@ node's storage, and the kubelet evicts a pod that outgrows it. `cache.volume: ep
 gives each pod its own volume from a StorageClass instead (`cache.ephemeral`). Size it
 for full clones of every indexed repository plus the module cache. `workers.cache` is
 merged over `cache` for the workers pods, which also keep a checkout per compiler tier:
-about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree.
+about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree, or
+about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
+repository, not measured). A checkout shares the mirror's packs by hard link, which
+needs both on the cache volume.
 
 `cache.ephemeral.dataSourceRef` starts each new pod's volume from a snapshot instead of
 empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the CSI
@@ -432,7 +441,7 @@ NetworkPolicy whose one rule allows every pod and every address but those (none 
   release: Helm refuses to take over an object it does not own, so the upgrade fails.
 - An engine that keeps address ranges off node IPs (Cilium's default) blocks host-network
   endpoints and the nodes' own addresses: NodeLocal DNSCache (so DNS), the EKS Pod
-  Identity agent, and the API server (which `retireLostPods` calls) where the engine
+  Identity agent, where the engine
   gives it an identity of its own. Turn on the engine's node matching, or set
   `guardMetadata: false` and allow them in your own policy.
 
@@ -468,9 +477,8 @@ clients to it. A client in the cluster that calls the Service by URL, such as
 `deploy/okf-sync/cronjob.yaml` (`PRIVATE_URL`), switches to `https://` and trusts the CA
 that issued the certificate. For the `loom` CLI, `SSL_CERT_FILE` names that CA and
 replaces the system roots, so set it on the command that calls the Service only, or point
-it at a bundle of the system roots and the CA. The assistant calls the port
-over plain HTTP, so the chart refuses `assistant.enabled` with `tls.secretName`. The hop
-from Loom to the release's extractor (`extractor.enabled`) stays plain HTTP. Keep
+it at a bundle of the system roots and the CA. The hop from Loom to the release's
+extractor (`extractor.enabled`) stays plain HTTP. Keep
 `tls.minVersion` at `"1.2"` unless every client of the port, the balancer included,
 speaks TLS 1.3. `helm test` calls the Service over HTTPS without verifying the
 certificate.
@@ -505,29 +513,29 @@ Deployments (web, and workers when enabled) and the extractor's, and while they 
 Loom pod and an extractor pod may hold different tokens: extraction answers unavailable
 until every roll finishes.
 
+## Vertex AI on GKE
+
+Use the Loom pods' Kubernetes service account as the workload identity. Configure
+its binding and grant the identity permission to invoke the model in the target
+project. The chart supports an IAM service account binding through
+`serviceAccount.annotations`. Set `llm_provider`, `llm_model`, `vertex_project`
+and `vertex_location` in `settingsFile`.
+
+The web and worker pods need egress to the GKE metadata server and their Vertex AI
+endpoint. See [instance metadata service](#instance-metadata-service) for the chart's
+default restrictions. Scope the identity to model invocation and allow metadata
+egress through the deployment's network policy.
+[GKE Workload Identity configuration](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
+covers identity binding and network requirements.
+
 ## Assistant
 
-`assistant.enabled: true` runs LibreChat headless beside Loom with a MongoDB of its own
-([deployment](../architecture/assistant.md#deployment)): a Deployment of one pod,
-replaced rather than rolled and restarted when its configuration changes, its Service
-and ConfigMap, and a MongoDB StatefulSet with `assistant.mongo.storage` of disk. It
-needs `assistant.existingSecret`, a Secret with `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`,
-`JWT_REFRESH_SECRET`, and `ANTHROPIC_API_KEY` while the assistant runs on Anthropic or
-`LOCAL_LLM_BASE_URL` for `LOOM_ASSISTANT_PROVIDER=local`; the chart refuses to render
-without it.
-The Loom pods get `LOOM_ASSISTANT_LIBRECHAT_URL` pointing at it, unless `env` or
-`extraEnv` sets one, and set the service user and agent up at boot. LibreChat's
-NetworkPolicy admits only the release's Loom pods and lets it reach DNS, its MongoDB,
-the Loom pods and TCP 443 for its model provider; MongoDB's admits only LibreChat and
-reaches nothing, and Loom's own policy admits LibreChat when it names its peers. Both
-run non-root on a read-only root filesystem. `assistant.nodeSelector`,
-`assistant.tolerations` and `imagePullSecrets` apply to both pods.
-
-For `LOOM_ASSISTANT_PROVIDER=local`, a model server you run instead of Anthropic, add
-`LOCAL_LLM_BASE_URL` to the Secret and write a NetworkPolicy of your own that lets the
-LibreChat pod reach the server; the
-[local-model setup](../getting-started/models-and-keys.md#a-model-server-on-your-machine-no-api-key)
-lists the rest.
+`assistant.nativeEnabled: true` runs the native assistant in each Loom web process. Configure
+its provider and model through `env` or `settingsFile`, and provider keys through the
+release Secret. It needs no separate Deployment, database, Service, or ingress peer.
+The existing model egress policy applies. See [assistant setup](assistant.md) for
+verification and the retained-volume cutover procedure. TLS on Loom's port is supported:
+internal tools run through the authenticated in-process MCP transport.
 
 ## Analytics export
 
@@ -665,7 +673,21 @@ other than 443 needs a `networkPolicy.extraEgress` rule.
 
 An `http://` proxy URL, as above, sends the identity and the token to the proxy in clear
 on every job: keep that path inside a network you trust, or give the proxy an `https://`
-URL.
+URL. Git then verifies the proxy's certificate before it sends them, against its default
+roots. For a certificate under an authority of your own, mount that authority's bundle
+and name it:
+
+```yaml
+env:
+  LOOM_CODE_GIT_PROXY_URL: https://git-proxy.example:8443
+  LOOM_CODE_GIT_PROXY_TLS_CA_FILE: /etc/git-proxy/proxy-ca.crt
+```
+
+`proxy-ca.crt` is one more key of the `git-proxy-ca` config map here. It is not
+`LOOM_CODE_GIT_PROXY_CA_FILE`, which verifies the remotes behind a proxy that terminates
+their TLS: a proxy that does both under one authority gets the same file in both
+settings. The proxy's certificate must name `git-proxy.example`, the host the URL
+spells.
 
 The proxy and the [repository-job sandbox](#repository-job-sandbox) are not used
 together. `sandbox.required: false` alone does not keep the sandbox off: a pod whose

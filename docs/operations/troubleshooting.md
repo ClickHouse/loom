@@ -129,6 +129,11 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ## Providers and search quality
 
+A provider failure can be silent: a fake fallback, a cache hit, a spend cap or an
+abstention can each return a result without a model call.
+[Diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures)
+lists the checks that prove a call reached the intended provider.
+
 ### Searches fail with 503 EMBED_TIMEOUT
 
 - **Cause:** the embedding provider did not answer the query embedding within
@@ -295,7 +300,12 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   - **The deployment is not meant to be a cell** (no directory row, or no router), or
     **an unattached later cell** (its row reads `is_first = false`,
     `state = 'attaching'` and `placed = 0`) that you are turning back into a single
-    deployment: clear the state in one transaction, in a psql session on `LOOM_PG_DSN`
+    deployment: for a registered cell, use the
+    [fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state).
+    Do not run the SQL below for a registered cell. For a deployment whose directory
+    has no row, first positively stop/fence every control client and outstanding router
+    control request and prevent restarts; with no online acceptance controller, clear
+    the state in one transaction, in a psql session on `LOOM_PG_DSN`
     (`\connect` back to it after the check) as the role that owns schema `loom`'s tables
     (the role that migrates; altering a trigger needs the table's owner). The
     deployment is then `open`. An unattached later cell's directory row stays live until
@@ -353,8 +363,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
     `state = 'attaching'` and `placed = 0`, whatever its `mode`, since an attach refused at
     its step-3 lock leaves it `enforced`; and `SELECT mode FROM loom.tenancy_mode` on its
     Postgres reads `recording`): back it out in this order. Unset `LOOM_CELL` on every
-    process, each of which then serves as in `recording`; run the state transaction and the
-    drop step above; then run `loom cell remove --cell <cell>` with the router's operator
+    process, each of which then serves as in `recording`; run the
+    [fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state),
+    with `LOOM_CELL` still set on that control client; then run `loom cell remove --cell <cell>` with the router's operator
     credential and the cell's `LOOM_PG_DSN`, which refuses until that Postgres reads `open`
     and records the row's deployment id. Removing the row first would answer every new org
     503, and clearing the state first would gate every process with `LOOM_CELL` set. The
@@ -532,13 +543,16 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   namespaces and roles the server verified. A 403 on a namespace the token does not name,
   or `IDENTITY_INCOMPLETE` from a scoped token with no namespace in the body, is
   authorization, not a bug ([tokens and grants](../guides/tokens-and-grants.md#namespace-access)).
-  Stranded `loom-flush-*.json` files in the temp directory are plugin captures that never
-  reached the server ([headless bots](../guides/headless-bots.md#5-when-the-bot-is-quiet)).
+  Stranded `loom-flush-*.json` and `loom-record-*.json` files in the temp directory are
+  plugin captures that never reached the server ([headless bots](../guides/headless-bots.md#5-when-the-bot-is-quiet)).
 - **An MCP tool is missing from the listing.** Listings vary by the MCP URL's
-  `?toolset=`, never by caller. Under `all`, an experimental op that neither the core nor
-  the atomic roster lists is left out of the listing; it is still callable by name or
-  through `loom_op`. The `code.*` tools appear on the default toolset only with
-  `LOOM_MCP_CODE_TOOLS=true` ([MCP toolsets](../reference/mcp.md#toolsets)).
+  `?toolset=`, never by caller, with one exception: a `coding` connection that the
+  `X-Loom-Code-Scope` header binds to a repository lists the code tools alone when its
+  URL carries `schema_profile=compact`, and the tools it leaves out stay callable by name
+  ([MCP endpoint](../reference/mcp.md#endpoint)). Under `all`, an experimental op that
+  neither the core nor the atomic roster lists is left out of the listing; it is still
+  callable by name or through `loom_op`. The `code.*` tools appear on the default toolset
+  only with `LOOM_MCP_CODE_TOOLS=true` ([MCP toolsets](../reference/mcp.md#toolsets)).
 - **An MCP call returns `isError: true`.** A refusal other than 401 (`LOCKED`,
   `PINNED_CONFLICT`, `BLACKLISTED`, `RATE_LIMITED`, `UNKNOWN_ARGUMENT`, …) is a tool
   result with `isError` and the HTTP error detail in `structuredContent`; a 401 or a 5xx

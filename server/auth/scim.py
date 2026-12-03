@@ -25,16 +25,46 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth import login, revocation, service_accounts
-from server.core import leases, shielded
+from server.auth.scim_people import refuses_subject as refuses_subject
+from server.auth.scim_people import requires_provisioning as requires_provisioning
+from server.core import leases, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
+from server.core.logging_config import log_value
+from server.core.scim_tokens import tokens as tokens
 from server.core.versions import next_version
 from server.observability import audit
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthorizationClaims
+
+
+async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> bool:
+    """Check the effective person and every bearer, creator and parent behind it."""
+    from server.auth.gateway import is_end_user
+    from server.auth.scim_people import MAX_ITEMS
+
+    if (
+        is_end_user(auth)
+        and auth.impersonated_by
+        and auth.read_scope == "own_user"
+        and auth.read_user_id
+    ):
+        return False
+    if len(auth.parent_subjects) >= MAX_ITEMS:
+        return True
+    extra = (*auth.parent_subjects,)
+    if auth.creator:
+        extra += (auth.creator,)
+    if auth.impersonated_by:
+        extra += (auth.impersonated_by,)
+    return await refuses_subject(auth.subject, org=auth.org if org is None else org, also=extra)
+
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +94,8 @@ _BY = "scim"
 _ID_NAMESPACE = uuid.UUID("6f1c3e0a-5b7d-4c2e-9a41-2d8f0b6e7c13")
 _LEASE_TTL_S = 60.0
 _LEASE_WAIT_S = 10.0
+# not a setting: a statement's ids stay well inside the HTTP request bounds.
+_IDS_PER_READ = 1000
 
 
 class Exists(Exception):
@@ -74,9 +106,34 @@ class Busy(Exception):
     """Another request is changing this user; retry shortly."""
 
 
-def tokens(raw: str) -> list[str]:
-    """The SCIM bearer tokens a `LOOM_SCIM_TOKEN` value lists; none means SCIM is off."""
-    return [t.strip() for t in raw.split(",") if t.strip()]
+def authorized(presented: str) -> bool:
+    """Compare all configured candidates after the cell's token policy admits them."""
+    from server.auth.jwt import AuthUnavailable, TokenError
+    from server.core import cell
+
+    configured = tokens(settings.scim_token)
+    if not configured:
+        return False
+    named = None
+    if settings.cell:
+        try:
+            named = scim_tokens.token_cell(presented)
+        except ValueError:
+            raise TokenError("invalid SCIM token", reason="invalid") from None
+        if named is not None and named != settings.cell:
+            raise TokenError("SCIM token names another cell", reason="invalid")
+        problem = scim_tokens.cell_policy_problem(
+            settings.scim_token, settings.cell, cell.first_identity()
+        )
+        if problem is None:
+            raise AuthUnavailable("the cell's SCIM identity is not read yet; retry")
+        if problem:
+            raise AuthUnavailable("the cell's SCIM token configuration is not valid")
+    matches = [hmac.compare_digest(presented.encode(), token.encode()) for token in configured]
+    matched = any(matches)
+    if named is not None and not matched:
+        raise TokenError("invalid SCIM token", reason="invalid")
+    return matched
 
 
 def normalized(address: str) -> str:
@@ -129,19 +186,30 @@ async def page(
 
 
 async def deactivated(email: str) -> bool:
-    """Whether SCIM has deactivated `email`, deleted users included, also once
-    SCIM is turned off: a deactivated email with no account has no revocation,
-    only this row, to keep it out. Raises `SignInUnavailable` when it cannot
-    read: a sign-in must not pass unchecked."""
-    try:
-        with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
-            row = await get_client().query_one(
-                f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id = {{id:String}} AND active = 0",
-                params={"id": user_id(email)},
-            )
-    except Exception as e:  # a read that failed or ran out of time: retryable
-        raise login.SignInUnavailable from e
-    return row is not None
+    """One address's `any_deactivated`: the sign-in check."""
+    return await any_deactivated([email])
+
+
+async def any_deactivated(emails: list[str]) -> bool:
+    """Whether SCIM has deactivated any of `emails`, deleted users included, also once
+    SCIM is turned off: a deactivated email with no account has no revocation, only
+    this row, to keep it out. Reads at most `_IDS_PER_READ` ids per statement and stops
+    at the first hit. Raises `SignInUnavailable` when it cannot read: a sign-in must not
+    pass unchecked."""
+    ids = sorted({user_id(email) for email in emails})
+    for start in range(0, len(ids), _IDS_PER_READ):
+        try:
+            with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
+                row = await get_client().query_one(
+                    f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} "
+                    "AND active = 0 LIMIT 1",
+                    params={"ids": ids[start : start + _IDS_PER_READ]},
+                )
+        except Exception as e:  # a read that failed or ran out of time: retryable
+            raise login.SignInUnavailable from e
+        if row is not None:
+            return True
+    return False
 
 
 async def create(
@@ -247,7 +315,8 @@ def _note_another_name(uid: str, user_name: str, email: str) -> None:
     if normalized(user_name) != normalized(email):
         # Deactivations follow the email: say so where an operator will look.
         log.warning(
-            "scim: user %s has a userName other than its email; Loom keys on the email", uid
+            "scim: user %s has a userName other than its email; Loom keys on the email",
+            log_value(uid),
         )
 
 
@@ -463,6 +532,7 @@ async def _write_audited(row: dict[str, Any], new: dict[str, Any]) -> None:
     audit nothing: so the row is read back, and what landed is audited."""
     from server.auth.authz import forget_ended
 
+    forget_ended("scim", row["email"])
     try:
         if new != row or "version" not in row:  # a change, or a user not yet written
             await _write(new)

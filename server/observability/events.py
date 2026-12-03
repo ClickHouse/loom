@@ -197,8 +197,9 @@ class EventEmitter:
         # Process-lifetime task: it must not inherit the tag, request id or
         # auth of whichever request first started it.
         from server.core.background import detached_task
+        from server.core.retirement import get_gate
 
-        self._task = detached_task(self._drain_loop(), name="loom-events-drain")
+        self._task = get_gate().track(detached_task(self._drain_loop(), name="loom-events-drain"))
 
     async def stop(self) -> None:
         self._running = False
@@ -217,9 +218,9 @@ class EventEmitter:
     def emit(self, event: AgentEvent) -> None:
         """Fire-and-forget. Never raises; never blocks the request."""
         from server.core.diagnostics import codes_only
-        from server.core.naming import is_mirror_name
+        from server.core.naming import is_reserved_name
 
-        if codes_only() or event.mirror_marked or is_mirror_name(event.namespace):
+        if codes_only() or event.mirror_marked or is_reserved_name(event.namespace):
             return
         event = for_this_cell(event)
         try:
@@ -287,10 +288,10 @@ class EventEmitter:
                 batch.append(self.queue.get_nowait())
             except asyncio.QueueEmpty:
                 break
-        from server.core.naming import is_mirror_name
+        from server.core.naming import is_reserved_name
 
         # An accidentally queued private row never enters ordinary storage or loss counts.
-        batch = [e for e in batch if not e.mirror_marked and not is_mirror_name(e.namespace)]
+        batch = [e for e in batch if not e.mirror_marked and not is_reserved_name(e.namespace)]
         if not batch:
             return
         self._inflight += 1

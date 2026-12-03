@@ -148,7 +148,7 @@ test-integration:
 # may pin one package incompatibly. SDK_ADAPTERS_RESOLUTION=lowest-direct installs
 # every direct requirement (the SDK's own, the extra's, pytest) at its lower bound.
 # mypy is the [dev] pin. `make test-sdk-adapter-crewai` runs one.
-SDK_ADAPTER_EXTRAS := agno haystack langchain llamaindex openai-agents crewai autogen pydantic-ai ag2 agent-framework claude-memory google-adk pipecat
+SDK_ADAPTER_EXTRAS := agno haystack langchain llamaindex openai-agents crewai autogen pydantic-ai ag2 agent-framework claude-memory google-adk pipecat dspy
 SDK_ADAPTERS_VENV ?= .venv-sdk-adapters
 SDK_ADAPTERS_PYTHON ?= 3.12
 SDK_ADAPTERS_RESOLUTION ?= highest
@@ -315,8 +315,8 @@ bench-clickgap-replay:
 
 # Hygiene: the CI lint job's checks, minus formatting and types (format-check,
 # typecheck). Every generated file with a --check (SDK tables, Codex plugin
-# copies, the configuration and docs/reference tables, the reach manifest) must match its
-# source; regenerate with the script named in the failure.
+# copies, the served skills, the configuration and docs/reference tables, the reach
+# manifest) must match its source; regenerate with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -325,7 +325,13 @@ lint:
 	$(PYTHON) scripts/codegen/sdk_py_client_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_py_admin_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_ts_gen.py --check
+	$(PYTHON) scripts/codegen/sdk_rb_gen.py --check
+	$(PYTHON) scripts/codegen/sdk_rust_gen.py --check
+	$(PYTHON) scripts/codegen/sdk_rust_gen.py --fixtures --check
+	$(PYTHON) scripts/codegen/sdk_go_gen.py --check
 	$(PYTHON) scripts/codegen/agent_plugin_sync.py --check
+	$(PYTHON) scripts/codegen/standalone_skills.py --check
+	$(PYTHON) scripts/codegen/served_skills.py --check
 	$(PYTHON) scripts/codegen/settings_reference.py --check
 	$(PYTHON) scripts/codegen/settings_schema.py --check
 	$(PYTHON) scripts/codegen/settings_example.py --check

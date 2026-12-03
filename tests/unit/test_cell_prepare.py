@@ -14,8 +14,8 @@ import httpx
 import pytest
 
 from server.cli import cell as cell_cli
-from server.cli import cell_prepare
-from server.core import cell
+from server.cli import cell_control, cell_prepare
+from server.core import cell, deployment_config
 from server.settings import settings
 
 SHA = "a" * 64
@@ -30,6 +30,21 @@ def _cell(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://cell.internal/loom")
     monkeypatch.setattr(settings, "router_operator_token", OPERATOR)
 
+    # The attach lock's session is Postgres's (tests/integration/test_cell_attach.py).
+    class Owner:
+        conn = None
+
+        async def transaction(self, work):
+            return await work()
+
+        async def call(self, work, **_):
+            return await work()
+
+    async def run(_what, work):
+        return await work(Owner())
+
+    monkeypatch.setattr(cell_control, "run", run)
+
 
 def _args(**over: Any) -> argparse.Namespace:
     fields = {
@@ -37,6 +52,7 @@ def _args(**over: Any) -> argparse.Namespace:
         "host": "eu-1.loom.example",
         "credential_sha256": SHA,
         "probe_url": "",
+        "upstream_url": None,
         "wait": 0,
         "router": "http://127.0.0.1:7900",
     }
@@ -219,7 +235,8 @@ def test_after_attach_its_own_row_is_the_directorys() -> None:
 
 
 def _beat(i: str, fields: dict[str, Any] | None, on: str = "eu-1") -> cell_prepare._Beat:
-    return cell_prepare._Beat(i, on, None if fields is None else cell.as_value(fields))
+    value = None if fields is None else cell.as_value(fields)
+    return cell_prepare._Beat(i, on, value, deployment_config.fingerprints(settings)["keys_fp"])
 
 
 def test_each_process_is_checked_on_its_own_before_registering(monkeypatch) -> None:
@@ -238,7 +255,7 @@ def test_each_process_is_checked_on_its_own_before_registering(monkeypatch) -> N
         ([], "start the cell first"),
         ([_beat("i-1", None)], "no readable heartbeat row"),
         ([_beat("i-1", mine, on="eu-2")], "another LOOM_CELL"),
-        ([cell_prepare._Beat("i-1", "eu-1", {"v": 99, "fields": mine})], "cannot read"),
+        ([cell_prepare._Beat("i-1", "eu-1", {"v": 99, "fields": mine}, "")], "cannot read"),
         ([_beat("i-1", {**mine, "deployment_id": "dep-2"})], "another deployment id"),
         ([_beat("i-1", {**mine, "bucket": "docs"})], "another deployment id, bucket"),
     ):
@@ -270,11 +287,11 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
 
 
 def test_the_routers_answer_must_agree_with_the_cells_rows_and_processes() -> None:
-    beat = cell_prepare._Beat("i-1", "eu-1", {})
+    beat = cell_prepare._Beat("i-1", "eu-1", {}, "")
     assert cell_prepare._answer_problem(_rows(), OK, [beat]) == ""
     later = {**OK, "is_first": False, "mode": "enforced"}
     assert "`first` row" in cell_prepare._answer_problem(_rows(first=(True, "eu-1")), later, [beat])
-    unset = cell_prepare._Beat("i-2", "", {})
+    unset = cell_prepare._Beat("i-2", "", {}, "")
     assert "without LOOM_CELL=eu-1" in cell_prepare._answer_problem(_rows(), later, [beat, unset])
     # The first cell's processes run without LOOM_CELL until attach.
     assert cell_prepare._answer_problem(_rows(), OK, [beat, unset]) == ""
@@ -324,13 +341,13 @@ async def test_each_nonce_is_deleted_only_while_it_is_this_runs(monkeypatch, cap
     monkeypatch.setattr(object_store, "read", _read)
     monkeypatch.setattr(object_store, "delete", _delete)
     # Every nonce is tried when one fails, the one that stays named.
-    await cell_prepare._delete_nonces(_CH(), nonces)
+    await cell_prepare.delete_nonces(_CH(), nonces)
     assert deleted == [{"name": "cell-probe", "me": "n-ch"}, "docs/eu-1/_cell_probe"]
     assert "the probe nonce in Postgres stays: postgres is down" in capsys.readouterr().err
     # A bucket object another run wrote meanwhile is that run's to delete.
     deleted.clear()
     in_bucket[0] = b"n-other"
-    await cell_prepare._delete_nonces(_CH(), nonces)
+    await cell_prepare.delete_nonces(_CH(), nonces)
     assert deleted == [{"name": "cell-probe", "me": "n-ch"}]
 
 
@@ -366,7 +383,7 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
     reads = [[_beat("i-old", before)], [_beat("i-new", after)]]
     written: list[Any] = []
 
-    async def _rows_read() -> cell_prepare._CellRows:
+    async def _rows_read(_conn: Any) -> cell_prepare._CellRows:
         return _rows()
 
     async def _beats(_ch: Any) -> list[cell_prepare._Beat]:
@@ -378,7 +395,7 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
     async def _register(*_a: Any) -> dict[str, Any]:
         return {**OK, "registered": True}
 
-    async def _write(_rows: Any, _answer: Any, current: Any, nxt: Any) -> list[str]:
+    async def _write(_conn: Any, _rows: Any, _answer: Any, current: Any, nxt: Any) -> list[str]:
         written.append((current, nxt))
         return ["first", "mode", "own"]
 
@@ -386,12 +403,23 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
         ("_read_rows", _rows_read),
         ("_read_beats", _beats),
         ("_prefix_objects", _nothing),
-        ("_write_nonces", _nothing),
-        ("_delete_nonces", _nothing),
+        ("write_nonces", _nothing),
+        ("delete_nonces", _nothing),
         ("_register", _register),
         ("_write_rows", _write),
     ):
         monkeypatch.setattr(cell_prepare, name, fake)
+
+    directory_mode = ["recording"]
+
+    async def snapshot(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {**OK, "mode": directory_mode[0], "current_fp": None, "next_fp": None}
+
+    async def claimed(_conn: Any, _call: Any, row: Any) -> Any:
+        return row
+
+    monkeypatch.setattr(cell_control, "request", snapshot)
+    monkeypatch.setattr(cell_control, "claim", claimed)
     assert await cell_prepare.prepare(None, _args(), ROUTER) == 0
     assert written == [(cell.as_value(after), None)] and reads == []
     # stdout stays one JSON document; a first cell's next step goes to stderr.
@@ -399,6 +427,7 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
     assert json.loads(out.out)["is_first"] is True
     assert out.err.strip() == "loom cell prepare: prepared the first cell; roll out LOOM_CELL next"
     # A rerun on a cell past recording names no next step.
+    directory_mode[0] = "enforced"
     monkeypatch.setattr(
         cell_prepare, "_register", AsyncMock(return_value={**OK, "mode": "enforced"})
     )
@@ -406,6 +435,7 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
     assert await cell_prepare.prepare(None, _args(), ROUTER) == 0
     assert capsys.readouterr().err == ""
     # A rerun in recording that writes no first row (the rollout is usually done).
+    directory_mode[0] = "recording"
     monkeypatch.setattr(cell_prepare, "_register", AsyncMock(return_value={**OK}))
 
     async def _own_only(*_a: Any) -> list[str]:
@@ -415,3 +445,27 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
     reads.extend([[_beat("i-new", after)], [_beat("i-new", after)]])
     assert await cell_prepare.prepare(None, _args(), ROUTER) == 0
     assert capsys.readouterr().err == ""
+
+    # A prior controller committed enforced after registration but before this claim.
+    directory_mode[0] = "enforced"
+    posted: list[str] = []
+
+    async def write_latest(_conn: Any, _rows: Any, answer: Any, *_fp: Any) -> list[str]:
+        posted.append(answer["mode"])
+        return ["mode"]
+
+    monkeypatch.setattr(cell_prepare, "_write_rows", write_latest)
+    reads.extend([[_beat("i-new", after)], [_beat("i-new", after)]])
+    assert await cell_prepare.prepare(None, _args(), ROUTER) == 0
+    assert posted == ["enforced"]
+
+
+def test_an_unreadable_own_next_value_is_refused_without_a_hint() -> None:
+    """A pair the router check finds unreadable is refused as such, never indexed."""
+    plain = cell.as_value(FIELDS)
+    with pytest.raises(cell_prepare.Refused) as refused:
+        cell_prepare._add_registration_pair(
+            {}, _rows(current=plain, next={"v": 1}), [FIELDS], "eu-2"
+        )
+    assert "unreadable" in str(refused.value)
+    assert "drop --probe-url" not in str(refused.value)

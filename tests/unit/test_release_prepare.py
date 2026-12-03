@@ -418,10 +418,12 @@ def test_the_notes_group_entries_in_the_templates_order() -> None:
     ) in text
     assert "### Operator steps\n\n- #4: set Y\n" in text
     assert text.count("What changed for clients") == 1
-    # The wire diff's own sections sit under the notes' section.
+    # The wire diff's own sections sit under the notes' section, and the marker
+    # release.yml reads up to ends it.
     assert text.endswith(
         "### What changed for clients since v1.1.0\n\n"
-        "#### Changed operations\n- `memory.set`: field `x` added\n"
+        "#### Changed operations\n- `memory.set`: field `x` added\n\n"
+        "<!-- end release notes -->"
     )
 
 
@@ -963,11 +965,100 @@ def test_the_github_release_notes_start_at_the_previous_final() -> None:
     (checks,) = [s for s in job["steps"] if s.get("id") == "checks"]
     assert 'previous=$(python3 scripts/release/prepare.py previous "$VERSION")' in checks["run"]
     (create,) = [
-        s
-        for s in workflow["jobs"]["github-release"]["steps"]
-        if s.get("uses", "").startswith("softprops/action-gh-release@")
+        step
+        for step in workflow["jobs"]["github-release"]["steps"]
+        if step.get("id") == "publish-release"
     ]
-    assert create["with"]["previous_tag"] == "${{ needs.version.outputs.previous }}"
+    assert create["env"]["PREVIOUS_TAG"] == "${{ needs.version.outputs.previous }}"
+    assert job["outputs"]["previous_version"] == "${{ steps.checks.outputs.previous_version }}"
+    assert 'echo "previous_version=${previous#v}" >> "$GITHUB_OUTPUT"' in checks["run"]
+    # The outside check upgrades from that final.
+    outside = workflow["jobs"]["release-check"]["with"]
+    assert outside["previous_version"] == "${{ needs.version.outputs.previous_version }}"
+
+
+@pytest.mark.parametrize("outcome", ["absent", "draft", "lookup-error", "publish-error"])
+def test_publish_release_reuses_existing_draft(tmp_path: Path, outcome: str) -> None:
+    steps = _release_workflow()["jobs"]["github-release"]["steps"]
+    (probe,) = [step for step in steps if step.get("id") == "existing"]
+    (publish,) = [step for step in steps if step.get("id") == "publish-release"]
+    files = [
+        "release/python/clickhouse-loom.whl",
+        "release/npm/clickhouse-loom.tgz",
+        "release/plugins/loom.zip",
+        "release/skills/loom-skills.zip",
+        "release/stack/loom-stack.tar.gz",
+        "release/agent/agent-setup.txt",
+    ]
+    for name in files:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/bin/bash
+if [ "$1 $2" = 'api graphql' ]; then
+  case $RELEASE_OUTCOME in
+    draft) echo true; exit 0 ;;
+    lookup-error) echo 'release API unavailable' >&2; exit 1 ;;
+    *) echo false; exit 0 ;;
+  esac
+fi
+printf '%s\\n' "$*" >> "$GH_CALLS"
+if [ "$1 $2" = 'release edit' ] && [ "$RELEASE_OUTCOME" = publish-error ]; then
+  exit 1
+fi
+"""
+    )
+    gh.chmod(0o755)
+    # release_body.sh has its own tests (test_release_notes_step.py).
+    body = tmp_path / "scripts/release/release_body.sh"
+    body.parent.mkdir(parents=True)
+    body.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n')
+    body.chmod(0o755)
+    calls = tmp_path / "calls"
+    env = dict(
+        os.environ,
+        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+        GH_CALLS=str(calls),
+        GITHUB_REF_NAME="v1.3.0",
+        GITHUB_REPOSITORY="ClickHouse/loom",
+        PREVIOUS_TAG="v1.2.9",
+        RELEASE_OUTCOME=outcome,
+        GITHUB_OUTPUT=str(tmp_path / "output"),
+        PRERELEASE="false",
+        LATEST="true",
+        RUNNER_TEMP=str(tmp_path),
+    )
+    found = subprocess.run(
+        ["bash", "-e", "-c", probe["run"]], env=env, cwd=tmp_path, capture_output=True
+    )
+    if outcome == "lookup-error":
+        assert found.returncode != 0
+        assert not Path(env["GITHUB_OUTPUT"]).exists()
+        return
+    assert found.returncode == 0, found.stderr
+    env["VERSION_EXISTS"] = Path(env["GITHUB_OUTPUT"]).read_text().strip().split("=", 1)[1]
+    result = subprocess.run(
+        ["bash", "-e", "-c", publish["run"]], env=env, cwd=tmp_path, capture_output=True
+    )
+    assert result.returncode == int(outcome == "publish-error"), result.stderr
+    *notes, assets, edit = calls.read_text().splitlines()
+    assert edit.startswith("release edit v1.3.0 ")
+    assert "--latest=true" in edit
+    assert "--draft=false" in edit
+    assert all(name in assets for name in files)
+    if outcome == "draft":
+        assert assets.startswith("release upload v1.3.0 ")
+        assert "--clobber" in assets
+        assert notes == []
+        assert "--notes" not in assets + edit
+    else:
+        body = f"{tmp_path}/release-body.md"
+        assert notes == [f"{tmp_path}/reviewed-release-notes.md {body}"]
+        assert assets.startswith("release create v1.3.0 ")
+        assert "--draft --verify-tag" in assets
+        assert f"--notes-file {body}" in assets
 
 
 def test_a_tag_whose_files_name_another_release_is_an_error_on_the_server_file(

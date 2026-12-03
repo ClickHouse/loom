@@ -394,9 +394,11 @@ async def open_storage_authority() -> None:
 
 
 async def close_storage_authority() -> None:
-    from server.core import pg
+    from server.core import pg, retirement
 
-    await pg.close_pool()
+    gate = retirement.get_gate()
+    if not (gate.role in ("server", "worker") and gate.closed):
+        await pg.close_pool()
 
 
 async def run_fenced_boot_migrations(
@@ -478,6 +480,9 @@ def _spawn_boot_loop(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Ta
     """A task that runs for the process's life: cancelled at shutdown, never
     registered as deferred, since a model transition's drain waits for those."""
     task = asyncio.get_running_loop().create_task(coro, name=name)
+    from server.core.retirement import get_gate
+
+    get_gate().track(task)
     _BOOT_TASKS.add(task)
     task.add_done_callback(_BOOT_TASKS.discard)
     return task
@@ -513,16 +518,6 @@ async def await_warm_up(timeout_s: float, names: tuple[str, ...]) -> list[str]:
             timeout_s,
         )
     return late
-
-
-async def probe_sandbox() -> None:
-    """Probe the repository-job sandbox before serving. `/v1/health` reports only what
-    this process has probed, and a stack with no repositories never runs a repository
-    job that would probe it, so the first answer would say nothing."""
-    if settings.code_ingest_enabled or settings.code_sandbox_required:
-        from server.code.app.index.sandbox import sandbox_available
-
-        await asyncio.to_thread(sandbox_available)
 
 
 def start_tracker_sources_refresher(ch: Any) -> asyncio.Task[None]:
@@ -640,6 +635,7 @@ async def start_cell_state() -> list[asyncio.Task[None]]:
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
     await cell.refresh()
+    _require_cell_scim_settings()
     return [cell.start_refresh_loop()]
 
 
@@ -662,6 +658,7 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
         )
     # With Postgres migrations pending (LOOM_BOOT_MIGRATE off) the state tables may not
     # exist yet: the process boots, gated and unready until a read lands.
+    _require_cell_scim_settings()
     loops = [cell.start_refresh_loop()]
     if settings.cell:
         from server.core import cell_router
@@ -669,6 +666,19 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
         loops.append(cell_router.start_reader())
     return loops
+
+
+def _require_cell_scim_settings() -> None:
+    from server.auth.scim_routes import require_scim_settings
+    from server.core import cell
+
+    require_scim_settings(
+        settings.scim_token,
+        settings.oauth_login_provider,
+        settings.auth_actually_required(),
+        cell_name=settings.cell,
+        first=cell.first_identity(),
+    )
 
 
 async def ensure_default_namespace() -> None:
@@ -954,7 +964,7 @@ def register_readiness_checks(ch: Any) -> None:
     # /v1/admin/models routes that finish it (the middleware keeps them open).
     readiness.register("model_work_gate", model_work_gate.readiness_check, required=False)
     # Only where an assistant is configured: a missing check means none is.
-    if settings.assistant_librechat_url:
+    if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)
     if settings.ready_requires_mirrors:
         readiness.register("mirrors", mirrors.readiness_check, ttl_s=5.0)

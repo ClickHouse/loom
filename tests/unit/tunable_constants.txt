@@ -86,8 +86,6 @@ server/code/app/conventions.py::_MAX_SETTINGS
 server/code/app/conventions.py::_MAX_SRC_FILES
 server/code/app/conventions.py::_MAX_TOUCHED
 server/code/app/conventions.py::_MAX_WIDE
-server/code/app/coverage.py::_DEPTH2_MAX_INTERMEDIATES
-server/code/app/coverage.py::_EDGE_LIMIT
 server/code/app/coverage.py::_GLOB_LEG_ROWS
 server/code/app/coverage.py::_PART_LIMIT
 server/code/app/grep.py::_GREP_RESERVE_MS
@@ -120,14 +118,12 @@ server/code/app/index/merge_shas.py::SINCE_SLACK_S
 server/code/app/index/mirrors.py::_JITTER_S
 server/code/app/index/mirrors.py::_SWEEP_MIN_AGE_S
 server/code/app/index/packs.py::_DEFAULT_BUDGET_TOKENS
-server/code/app/index/pass_stream.py::_OLDEST_FIRST_HORIZON_S
 server/code/app/index/pr_overlay.py::MAX_DIFF_BYTES
 server/code/app/index/pr_overlay.py::MAX_FILES
 server/code/app/index/pr_overlay.py::MAX_FILE_BYTES
 server/code/app/index/pr_overlay.py::MAX_NAMES
 server/code/app/index/pr_overlay.py::_CACHE_MAX
 server/code/app/index/pr_reviews.py::MAX_PER_PR
-server/code/app/index/pr_reviews.py::MAX_ROWS
 server/code/app/index/repo_registry.py::_NS_MAX
 server/code/app/index/review_brief.py::MAX_BLAME_RANGES
 server/code/app/index/review_brief.py::MAX_BLAME_RANGE_LINES
@@ -170,10 +166,10 @@ server/code/app/symbol/dispatch.py::PROBE_ERROR_TTL_S
 server/code/app/symbol/edges.py::_IMPACT_READ_LIMIT
 server/code/app/symbol/enclosing.py::_ENCLOSING_BODY_CONCURRENCY
 server/code/app/symbol/enclosing.py::_ENCLOSING_BODY_MAX_SYMBOLS
-server/code/app/symbol/gate.py::_GATE_READ_LIMIT
 server/code/app/symbol/hierarchy.py::_HIERARCHY_LIMIT
 server/code/app/symbol/neighbours.py::_DOCUMENTED_IN_MAX
 server/code/app/symbol/neighbours.py::_NEIGHBOUR_MAX_ANCHORS
+server/code/app/symbol/test_links.py::READ_LIMIT
 server/code/app/symbol/verify.py::BFS_MAX_VISITED
 server/code/app/symbol/verify.py::_BFS_READ_LIMIT
 server/code/app/symbol_context.py::MAX_NEAR_PATHS
@@ -430,7 +426,6 @@ server/memory/app/search/query_spelling.py::_MAX_DOUBLINGS
 server/memory/app/search_llm.py::_QUERY_ENTITY_CACHE_MAX
 server/memory/app/search_llm.py::_VERB_SYNONYM_CACHE_MAX
 server/memory/app/session_brief.py::_MAX_SOURCE_SESSIONS
-server/memory/app/session_summary.py::_SESSION_SUMMARY_MAX_INPUT_CHARS
 server/memory/app/session_summary.py::_SESSION_SUMMARY_MAX_KEY_FACTS
 server/memory/app/set_chunks.py::_MAX_CHUNKS_FALLBACK
 server/memory/app/set_entities.py::_SET_ENTITY_MAX_CANDIDATES
@@ -581,7 +576,6 @@ server/transport/action_schema.py::_MAX_DEPTH
 server/transport/arg_feedback.py::_MAX_ERRORS
 server/transport/arg_feedback.py::_MAX_EXAMPLE_CHARS
 server/transport/arg_feedback.py::_MAX_OPTIONAL
-server/transport/code_lean.py::_BODY_MAX_CHARS
 server/transport/mcp_config.py::LIST_TTL_MS
 server/transport/mcp_config.py::PRIMER_TTL_MS
 server/transport/mcp_config.py::_MCP_SESSION_AGENT_CAP

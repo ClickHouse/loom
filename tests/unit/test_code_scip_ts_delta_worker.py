@@ -124,7 +124,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(
 
     harness_calls: list[tuple[str, str]] = []
 
-    async def fake_harness(co, base, head, delta_path, projects=()):
+    async def fake_harness(co, base, head, delta_path, projects=(), **_):
         harness_calls.append((base, head))
         delta_path.write_text(
             json.dumps(
@@ -178,7 +178,7 @@ async def test_no_typescript_change_in_window_advances_the_watermark(
     async def fake_git(cwd, *args, **kw):
         return None
 
-    async def fake_harness(co, base, head, delta_path, projects=()):
+    async def fake_harness(co, base, head, delta_path, projects=(), **_):
         assert base == "a" * 40  # a seeded watermark: the window, not a full index
         # no delta file: the harness saw no TypeScript change
 
@@ -213,7 +213,7 @@ async def test_a_lockfile_change_in_the_window_is_named(
     async def fake_git(cwd, *args, **kw):
         return None
 
-    async def fake_harness(co, base, head, delta_path, projects=()):
+    async def fake_harness(co, base, head, delta_path, projects=(), **_):
         return None  # no TypeScript change in the window
 
     asked: list[tuple[str, str]] = []
@@ -260,3 +260,16 @@ async def test_dependency_failure_does_not_run_indexer_or_advance_watermark(monk
     harness.assert_not_awaited()
     # the only write is the failure's health record, never the watermark
     assert [c.args[2] for c in repo.set_state.await_args_list] == ["tier_health:typescript"]
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("NPM_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", " NPM_TOKEN, PATH,UNSET ")
+    env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg())
+    assert env["NPM_TOKEN"] == "t0k"
+    assert "OTHER_TOKEN" not in env and "UNSET" not in env
+    assert env["PATH"] != "/usr/bin", "a variable the tier sets keeps the tier's value"
+    registry = w._harness_env(tmp_path / "delta.json", (), True, _Cfg(source="registry"))
+    assert "NPM_TOKEN" not in registry

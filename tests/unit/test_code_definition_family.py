@@ -223,8 +223,8 @@ def test_reading_a_namespace_is_linear_in_its_rows() -> None:
 def test_reading_many_declarators_of_one_binding_is_linear() -> None:
     from tests.unit.step_count import steps
 
-    # Parser initialization is independent of the number of declarators.
-    file_definitions("a.js", b"const warm = () => 0;\n")
+    # Load grammars and start the parser child before comparing per-file work.
+    assert file_definitions("warm.js", b"const warm = () => 0;\n")
 
     def work(n: int) -> int:
         src = "const " + ",\n  ".join(f"v{i} = () => {i} /* c */" for i in range(n)) + ";\n"
@@ -570,7 +570,7 @@ def test_a_fingerprint_changes_only_with_its_rules(
     from server.code.domain.declaration import fingerprint_version
 
     (d,) = [d for d in file_definitions(path, src.encode()) if d.name == "value"]
-    pinned = ("8", body, shape)
+    pinned = ("9", body, shape)
     assert (fingerprint_version().split("-")[0], d.body_hash[:16], d.shape.exact[:16]) == pinned, (
         "fingerprints changed: bump _RULES (a grammar upgrade alone needs none) and re-pin"
     )

@@ -56,6 +56,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.blame_range",
             "code.conventions",
             "code.coverage_claim",
+            "code.edit_context",
             "code.enclosing",
             "code.examples",
             "code.files",
@@ -66,6 +67,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.outline",
             "code.path_guards",
             "code.pr_check",
+            "code.read",
             "code.review_brief",
             "code.setting_facts",
             "code.symbol_history",
@@ -166,6 +168,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.scip_status",
             "cost.record_turns",
             "knowledge.bulk_add",
+            "memory.append_batch",
             "memory.bulk_set",
             "memory.delete_version",
             "memory.export_evidence",
@@ -246,14 +249,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "insights.query": (
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
-        ),
-        "knowledge.source.update": (
-            "agents and `loom knowledge source update` change a source's items; the source "
-            "dialog registers a source with knowledge.source.add"
-        ),
-        "knowledge.source.parse_links": (
-            "agents preview pasted links with it; add and update take links directly; the "
-            "source dialog takes ids"
         ),
     },
 )

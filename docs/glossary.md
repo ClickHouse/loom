@@ -36,7 +36,7 @@ separately so retrieval can return the passage rather than the whole document.
 
 **Code link** — a memory's link to a definition or file it names, followed through
 renames and edits. Its state is `fresh`, `moved`, `changed`, `unresolved` or `missing`.
-A code name not yet on trunk waits up to `memory_code_links_pending_days` (14 days).
+Names that have yet to reach trunk stay pending for the worker to retry.
 See [memories linked to code](concepts/memory.md#memories-linked-to-code).
 
 **Code namespace** — a namespace of kind `code` holding one indexed git repository:
@@ -199,8 +199,9 @@ the rows agents write (`memory.promote` / `memory.demote`, table `loom.shared`).
 **Tier** — which extractor produced a code-index fact (parser or compiler); answers say
 which tier backs them.
 
-**Tombstone** — a higher-version row marking a memory deleted. `memory.restore` can undo
-it within the grace window; nothing is physically deleted by `memory.delete`.
+**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones can
+be reversed within the grace window when no refusal exists. Explicit deletion also records
+permanent refusal; its historical rows remain until physical erasure.
 
 **Toolset** — the MCP listing a client asks for (`core`, `coding`, `atomic`, `tasks`,
 `tracker`, `readonly`, `all`); it changes what is listed, not what the token may call.

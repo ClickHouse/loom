@@ -18,7 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
-from server.core.naming import MIRROR_REFUSED, is_mirror_name
+from server.core.logging_config import log_value
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -77,24 +78,24 @@ async def require_admin(request: Request) -> AuthInfo | None:
     identity provider over a prod-derived `LOOM_AUTH_REQUIRED=true` does not
     lock the admin surface while every other route is open.
     """
-    return _verified_admin(request, Role.PLATFORM_ADMIN)
+    return await _verified_admin(request, Role.PLATFORM_ADMIN)
 
 
 async def require_org_admin(request: Request) -> AuthInfo | None:
     """Bearer + ORG_ADMIN gate for the endpoints that act inside the one org
     their body names; each handler pins that org to the caller's own (a
     platform admin passes for any org)."""
-    return _verified_admin(request, Role.ORG_ADMIN)
+    return await _verified_admin(request, Role.ORG_ADMIN)
 
 
-def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
+async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes."""
     from server.auth.bearer import missing_bearer, verify_bearer_header
 
+    info = await verify_bearer_header(request.headers.get("Authorization"))
     if not settings.auth_actually_required():
         return None
-    info = verify_bearer_header(request.headers.get("Authorization"))
     if info is None:
         raise missing_bearer()
     if info.has_ns_roles() or not info.has_role(needed):
@@ -129,18 +130,16 @@ def _raw_event_diagnostics(auth: AuthInfo | None) -> bool:
 async def admin_schema_status() -> SchemaStatusOutput:
     """Report the gap between what migrations expect and what's in CH.
 
-    expected = what a replay of the migrations leaves (creates less drops);
-    missing = expected ∖ present (run `make migrate`);
-    extra = present ∖ expected (stale tables, drift, or MV inner-ids).
+    Expected objects include the relations created by migrations and at startup.
+    Missing and extra objects are the differences between the expected and live sets.
     """
 
     from server.core.schema.journal import live_objects
     from server.core.schema.migrate_lease import RUNNER_TABLES
+    from server.insights.domain.analysis import EVENT_VIEWS
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
-    from server.insights.domain.analysis import EVENTS_VIEW
-
-    expected |= RUNNER_TABLES | {EVENTS_VIEW}
+    expected.update(RUNNER_TABLES, EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
@@ -210,17 +209,17 @@ async def admin_workers_status() -> WorkersStatusOutput:
 # ============================================================
 
 
-def _refuse_mirror(namespace: str | None) -> None:
+def _refuse_reserved(namespace: str | None) -> None:
     """These reads run outside the gate (with auth off, for anyone), so they refuse a
-    mirror's name themselves; their statements leave mirrors out besides."""
-    if namespace and is_mirror_name(namespace):
-        raise AuthInsufficientError(MIRROR_REFUSED)
+    mirror's or a code store's name themselves; their statements leave both out besides."""
+    if namespace and is_reserved_name(namespace):
+        raise AuthInsufficientError(RESERVED_REFUSED)
 
 
 @admin_router.post("/v1/admin/audit.summary")
 async def admin_audit_summary(input: AuditSummaryInput) -> AuditSummaryOutput:
     """Aggregate audit_log by event_type in a window."""
-    _refuse_mirror(input.namespace)
+    _refuse_reserved(input.namespace)
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
@@ -249,7 +248,7 @@ async def admin_events_tail(
     input: EventsTailInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> EventsTailOutput:
     """Recent rows from `loom.agent_events` for live debugging."""
-    _refuse_mirror(input.namespace)
+    _refuse_reserved(input.namespace)
     filters: dict[str, str | bool] = {}
     for key in ("org", "namespace", "agent", "operation"):
         val = getattr(input, key)
@@ -780,7 +779,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:
-        log.exception("prompt eval: Langfuse read failed for %s", tag)
+        log.exception("prompt eval: Langfuse read failed for %s", log_value(tag))
         raise HTTPException(
             status_code=502,
             detail={
@@ -883,7 +882,7 @@ async def admin_token_mint(
         creator = info.subject
     else:
         # Auth off: a valid bearer names the owner, in its own org; else the single user.
-        bearer = tokens.dev_bearer(request)
+        bearer = await tokens.dev_bearer(request)
         await admit_org(bearer, input.org, "mint a token for")
         creator = bearer.subject if bearer is not None else auth_off_subject()
     if input.name is None and "subject" in body:

@@ -85,15 +85,17 @@ curl -s 'http://localhost:7777/v1/health?include=workers' | jq '.workers_leader'
 | `workers_lease_given_up`                  | warn                                                                                                | this process released the workers lease and stopped contending (it is draining, or its workers child kept failing to start); another process takes them                                                                                                                                                                                                                                                 |
 | `otel_erasure_index`                      | warn                                                                                                | ClickStack metrics tables lack the index erasure needs ([maintenance](./maintenance.md#clickstack-erasure-index))                                                                                                                                                                                                                                                                                       |
 | `code_tier_failing`                       | warn (error when also `LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS` behind; the fetch tier stays warn) | a code-index tier failed `LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for `LOOM_CODE_TIER_FAILING_WARN_HOURS`; the fix names what its error kind needs ([when a tier fails](./code-index-operations.md#when-a-tier-fails)). It never degrades `status`; `loom.health.problems` carries it like any problem, so an alert on `severity="error"` there must exclude `code="code_tier_failing"`. |
+| `code_repos_untriggered`                  | error                                                                                               | a repository is configured and nothing indexes it after a push: `LOOM_CODE_INGEST_ENABLED` is false, the worker ledger holds no `code_ingest` pass from the last day and `code.refresh` was never called for it. The message carries a count, no repository name ([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments))                                             |
+| `memory_links_behind`                     | warn                                                                                                | the [memory links](../concepts/memory.md#memories-linked-to-code) of that many repositories stayed at an older commit than the indexed head for longer than a link pass may take (its interval plus its deadline), as this process saw: memories linked there read their state as of that commit. A count, never which repository. Not reported with the link worker off, nor by `loom doctor`.         |
 
 Other body fields: `providers` (per-provider call state), `fake_embedding`, `fake_llm`,
 `providers_degraded`, `embedding_dim_mismatch`, `adaptive_thresholds` (the similarity
 gates derived from the embedder, with `calibration_hash` — equal on every replica serving
 the same gates — and `source`: `shared` or this replica's own `probe`), `ratelimit.backend` (`shared` or
 `per-process`), and `mode` (`ch`, plus `langfuse` and `clickstack` when
-configured). `?include=` accepts `workers`, `langfuse`, `otel`, `embedding_cache` and
-`llm_cache`; each subsystem is reported on its own and only ClickHouse decides the HTTP
-status.
+configured). `?include=` accepts the subsystems [the HTTP
+reference](../reference/http-api.md) lists (`capacity` answers only an unscoped platform
+admin); each subsystem is reported on its own and only ClickHouse decides the HTTP status.
 
 ### loom doctor
 
@@ -175,7 +177,9 @@ extracting a deferred batch, indexing a commit.
 - `/v1/health?include=workers` → `workers_leader.reason` says whether this process holds
   the deployment's workers lease (`workers_supervisor` in ClickHouse).
 - Metrics: `loom.worker.consecutive_failures{worker}` and
-  `loom.worker.partial_failures{worker}`.
+  `loom.worker.partial_failures{worker}`. A pass that finished with a failed leg counts
+  toward both: for `memory_code_links`, a repository whose links could not be made or
+  rechecked, so they stay at the commit last checked.
 - `ops.projection_failures.list` (`ORG_ADMIN`) lists secondary projections that failed
   and wait for the `projection_repair` worker; `ops.projection_failures.retry` retries
   one.
@@ -201,6 +205,7 @@ deployment, since it depends on the embedder.
 | `loom.code.index_lag_commits`                                 | above the per-pass commit budget for 15 minutes                   | the code index is falling behind the branch                                                               | [code index operations](./code-index-operations.md#failure-model)                                                                                                                                                                                                                 |
 | `loom.code.tier_lag_seconds`                                  | above 1800 for 10 minutes                                         | a compiler tier has not reached recent merges                                                             | the "code tier lag" alert in `deploy/dashboards/code_plane.json`; set it above the slowest tier's normal cycle                                                                                                                                                                    |
 | `loom.code.tier_failing`                                      | any point for 15 minutes (`severity="error"` for a page)          | a code-index tier the `code_tier_failing` problem reports, past its `LOOM_CODE_TIER_FAILING_*` thresholds | the `fix` of `code_tier_failing` in `/v1/health` ([when a tier fails](./code-index-operations.md#when-a-tier-fails))                                                                                                                                                              |
+| `loom.memory.code_link_lag_seconds`                           | above 900 for 10 minutes                                          | a repository's memory links are not following its index: reads serve an older commit's link states        | `loom.worker.partial_failures{worker="memory_code_links"}` and the worker's last passes: a failed leg names the repository, and a pass cut at its deadline needs a longer `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS`                                                               |
 | `clickhouse_parts` in `ops.health`, or error 252              | `fail`                                                            | merges failing                                                                                            | [troubleshooting](./troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)                                                                                                                                                                                     |
 | `loom.audit.checkpoint_lag_windows`                           | growing                                                           | the audit checkpoint chain is behind                                                                      | the `audit_verifier` worker's passes                                                                                                                                                                                                                                              |
 | `loom.auth.agents_provisioned{outcome=made}` per `loom.trust` | above the control plane's normal rate (start at 50 in 10 minutes) | a trust names new agents faster than its fleet grows: a leaked issuer key or a runaway control plane      | compare the trust's `auth.agent_provisioned` audit rows (`audit.list`) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key                                                                                   |
@@ -319,11 +324,11 @@ described in [ClickStack](../features/integrations/clickstack.md).
   tables (`deploy/clickstack_sources.sh` scripts that). Where no HyperDX install created
   them, apply `schemas/otel/clickstack_otel_tables.sql` once by hand; every statement is
   `IF NOT EXISTS`.
-- **Two traps the panels avoid.** FastAPI instrumentation emits ASGI child spans named
-  like their parent (`POST /v1/memory.get http send`), which inflates a span-name filter
-  about threefold; only the parent span carries `loom.*` attributes, so filter on
-  `mapContains(SpanAttributes, 'loom.operation')`. And cumulative metrics need a
-  per-series delta: `sum(Value)` over a window sums running totals.
+- **Two traps the panels avoid.** The HTTP request span is a separate root, and
+  provider spans also carry `loom.operation`. Filter request panels on
+  `SpanAttributes['loom.call.root'] = 'true'` so only exported call attempts count.
+  Cumulative metrics need a per-series delta: `sum(Value)` over a window sums running
+  totals.
 - **The code index board.** [`deploy/dashboards/code_plane.json`](../../deploy/dashboards/code_plane.json)
   is the source of truth for the "Loom — Code Plane" dashboard: every tile with its
   source and SQL, and the tiles that carry an `alert` block with threshold and reason.
@@ -412,6 +417,85 @@ so a benchmark cannot spend production's budget. Limits are enforced per replica
 every process adopts it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10); it
 survives a restart. `POST /v1/admin/budget.set` stores latency-budget overrides the same
 way. Bucket fill itself stays per host.
+
+## Loom call observations
+
+Each registered HTTP operation under `/v1/{op}` and each MCP `tools/call`
+that passes the endpoint's checks records one span with
+`loom.call.root=true`. Its attributes:
+
+| Attribute                                              | Meaning                                                                                |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `loom.call.transport`                                  | `http` or `mcp`                                                                        |
+| `loom.call.origin`                                     | Declared `tool` or `hook`; `unknown` when absent or invalid; `worker` on a worker pass |
+| `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass                  |
+| `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
+| `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
+| `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
+| `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
+| `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
+
+Origin and the supplied IDs are caller-declared. They grant no permissions and
+never change the stored session, tenant identity or capture consent. A caller
+cannot declare `worker`; the server sets it on its own worker passes, which
+are not received calls. Use opaque IDs, never credentials or prompt text:
+accepted IDs are exported as supplied. Over HTTP they are recorded before the
+token is checked, so a refused HTTP call without a valid token carries them
+too: count a benchmark's calls by its IDs together with `loom.org`. A call
+made with a token whose org is `*` or empty has `loom.org` `-` until it is
+admitted; the request span of an MCP batch keeps `-`.
+
+HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
+`X-Loom-Caller-Type`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
+`X-Loom-Conversation-Id`, `X-Loom-Prompt-Id`, `X-Loom-Tool-Call-Id`,
+`X-Loom-Benchmark-Run-Id`, `X-Loom-Benchmark-Case-Id` and
+`X-Loom-Benchmark-Variant`. An identifier is at most 128 ASCII letters,
+digits, `_`, `.`, `:` or `-`; an invalid one is dropped. MCP callers send the
+snake-case fields in `params._meta.loom` (`origin` for the origin), which
+take precedence over headers. The Claude Code and Codex plugins declare
+`tool` for the agent's MCP calls and `hook` for their hooks.
+
+Each call starts its own trace, because Langfuse erasure deletes whole traces
+and one MCP batch can hold calls for several namespaces. The call span is no
+span's child: it links to the span it runs under and to a supplied
+`traceparent`, which Langfuse also gets as `loom_parent_trace_id` metadata. A
+`traceparent` header parents the request span on both transports;
+`params._meta.traceparent` parents none. The span a call runs under (the
+request span, or the batch entry span in a batch) carries the same tenant
+identity, so ClickStack's per-span erasure finds it, and is left out of
+Langfuse. An MCP batch's request span carries only the token's org and
+subject, since its calls can name different namespaces. An HTTP op's
+`X-Trace-Id` names the call's trace, not the request span's.
+
+Count calls with `loom.call.root=true`, one span per received attempt
+(`SpanId`), not `ParentSpanId = ''`: the request span is a root too. Batch
+wrappers (`mcp.batch.entry`), `/v1/me/*` routes and MCP methods other than
+`tools/call` are not calls. Sampling and span filters still apply, so a
+missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS` drops
+request spans but not call spans. Builds that do not set `loom.call.root` are
+not counted, so panels on it undercount while such a build still serves during
+a rolling upgrade. A call's `loom.operation` is the op it resolves to, or for
+a refusal the op its ledger row names. A call that resolves no op keeps its
+tool label (`loom_op`, `loom_activate` or `tools/call`): `loom_activate`, an
+unknown tool, or a call refused before its tool resolves, such as an
+unsupported protocol version. A `loom_op` catalog read is `loom_op.help`.
+
+A call span covers the call's gates, its handler and the rows written after
+it; op budgets measure the handler alone. The request span adds response
+serialization and the request's tail writes, which is what a client waits for.
+Over HTTP the call span opens before the token check. Over MCP it opens when
+the endpoint dispatches a `tools/call` entry: a request the endpoint refuses
+before dispatching its entries (`mcp_endpoint` in `server/transport/mcp.py`:
+the bearer, the protocol header, the body, the batch size) records only its
+request span, with its HTTP status. A batch entry whose answer the endpoint
+replaces with "send this request individually" keeps the outcome of the call
+that ran. A call that fails with `error` or `timeout` sets the span status to
+`Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does
+not, so the error-rate panel leaves out load shedding. Count refusals by
+`loom.call.outcome`.
+
+Provider and retrieval stages are children of the call span and keep their
+own measured usage; missing usage or price stays unknown.
 
 ## Related
 

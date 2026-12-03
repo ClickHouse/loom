@@ -5,7 +5,7 @@
  * carries it. Check probes on open and stops when the dialog closes; Sync now records a
  * request; Retire needs the typed name and keeps the documents unless asked.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -56,6 +56,14 @@ afterEach(() => {
 
 const refused = () =>
   new ApiError({ status: 400, code: "CREDENTIAL_REFUSED", message: "the source refused the credential: http_401" });
+const selfServiceOff = () =>
+  new ApiError({
+    status: 422,
+    code: "SELF_SERVICE_OFF",
+    message:
+      "adding a document source or rotating its credential is off on this deployment " +
+      "(LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); ask the operator",
+  });
 
 /** Nothing the page shows — its text, a field's value outside the password input, a
  *  toast — carries the key. */
@@ -141,6 +149,18 @@ describe("AddSourceDialog", () => {
     expectKeyNowhere();
   });
 
+  it("words a self-service refusal by the document source it refused, not repositories", async () => {
+    vi.mocked(addKnowledgeSource).mockRejectedValue(selfServiceOff());
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The operator turned this off");
+    expect(alert).toHaveTextContent("adding a document source");
+    expect(alert).not.toHaveTextContent(/repositor/i);
+    expectKeyNowhere();
+  });
+
   it("a refused add keeps the passed check, so Add can be tried again", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => {
       if (dryRun) return addResult(true);
@@ -186,16 +206,18 @@ describe("AddSourceDialog's kinds", () => {
     expect(sentBody(1)).toEqual({ ...sentBody(0), dry_run: false });
   }
 
-  it("offers each kind, the shared folder first", () => {
+  it("offers each kind, Google Drive first", () => {
     renderAdd();
-    const kinds = screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"));
-    expect(kinds).toEqual(["Shared folder", "Project documents", "Pages", "Zoom transcripts"]);
-    expect(screen.getByRole("radio", { name: "Shared folder" })).toHaveAttribute("aria-checked", "true");
+    const kinds = within(screen.getByRole("radiogroup", { name: "Kind" }))
+      .getAllByRole("radio")
+      .map((r) => r.getAttribute("aria-label"));
+    expect(kinds).toEqual(["Google Drive", "Linear", "Notion", "Zoom transcripts"]);
+    expect(screen.getByRole("radio", { name: "Google Drive" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("adds a project tracker's projects with a read-only API key", async () => {
     renderAdd();
-    fireEvent.click(screen.getByRole("radio", { name: "Project documents" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
     expect(screen.queryByLabelText(/^Folders/)).toBeNull();
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "roadmap" } });
     await typeInto(/^Projects/, PROJECT);
@@ -219,7 +241,7 @@ describe("AddSourceDialog's kinds", () => {
 
   it("adds a page store's pages and databases with an integration token", async () => {
     renderAdd();
-    fireEvent.click(screen.getByRole("radio", { name: "Pages" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
     await typeInto(/^Pages/, `https://pages.example/team/Home-${PAGE}`);
     await typeInto(/^Databases/, DATABASE);
@@ -267,9 +289,9 @@ describe("AddSourceDialog's kinds", () => {
   it("routes Meet notes and transcripts through the shared folder form", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
-    expect(screen.getByText(/For Meet notes and transcripts, choose Shared folder/)).toBeInTheDocument();
+    expect(screen.getByText(/For Meet notes and transcripts, choose Google Drive/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
-    fireEvent.click(screen.getByRole("radio", { name: "Shared folder" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Google Drive" }));
     expect(screen.getByText(/including Meet notes and transcripts saved as documents/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
     expect(screen.getByRole("checkbox", { name: "Documents" })).toBeChecked();
@@ -291,13 +313,13 @@ describe("AddSourceDialog's kinds", () => {
     await screen.findByText(/lists 12 documents/);
     const add = screen.getByRole("button", { name: "Add source" });
     expect(add).toBeEnabled();
-    fireEvent.click(screen.getByRole("radio", { name: "Project documents" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
     expect(add).toBeDisabled();
     // The key was typed for the shared folder: another kind never sends it.
     expect(screen.getByLabelText(/^Read-only API key/)).toHaveValue("");
     // Back to the shared folder: the folders typed are still there; the key is asked
     // for again, and the same key gives the form that passed.
-    fireEvent.click(screen.getByRole("radio", { name: "Shared folder" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Google Drive" }));
     expect(screen.getByLabelText(/^Folders/)).toHaveValue(FOLDER);
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
     fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
@@ -313,10 +335,10 @@ describe("AddSourceDialog's kinds", () => {
     await typeInto(/^Meetings/, "81234567890");
     fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
-    expect(screen.getByRole("radio", { name: "Pages" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "Notion" })).toBeDisabled();
     expect(screen.queryByRole("radio", { name: "meet" })).toBeNull();
     await act(async () => answer(addResult(true)));
-    expect(screen.getByRole("radio", { name: "Pages" })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: "Notion" })).toBeEnabled();
     expect(screen.queryByRole("radio", { name: "zoom" })).toBeNull();
   });
 
@@ -324,7 +346,7 @@ describe("AddSourceDialog's kinds", () => {
     const message = "config.project_ids: at most 20 projects";
     vi.mocked(addKnowledgeSource).mockRejectedValue(new ApiError({ status: 400, code: "BAD_CONFIG", message }));
     renderAdd();
-    fireEvent.click(screen.getByRole("radio", { name: "Project documents" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "roadmap" } });
     await typeInto(/^Projects/, PROJECT);
     fireEvent.change(screen.getByLabelText(/^Read-only API key/), { target: { value: SECRET } });
@@ -347,7 +369,7 @@ describe("AddSourceDialog's kinds", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     // The error was the meeting store's: another kind does not show it.
-    fireEvent.click(screen.getByRole("radio", { name: "Pages" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
     expectKeyNowhere();
@@ -392,6 +414,20 @@ describe("RotateSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
     fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("refused the credential");
+    expectKeyNowhere();
+  });
+
+  it("words a self-service refusal of a rotation without naming repositories", async () => {
+    vi.mocked(rotateKnowledgeSource).mockRejectedValue(selfServiceOff());
+    render(
+      <RotateSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" kind="gdrive" onRotated={() => {}} />,
+    );
+    fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
+    fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The operator turned this off");
+    expect(alert).toHaveTextContent("rotating its credential");
+    expect(alert).not.toHaveTextContent(/repositor/i);
     expectKeyNowhere();
   });
 });
@@ -455,7 +491,7 @@ describe("SyncNowDialog", () => {
 });
 
 describe("RetireSourceDialog", () => {
-  function renderRetire(enabled: boolean, onRetired = vi.fn()) {
+  function renderRetire(enabled: boolean, onRetired: () => void, access: string) {
     render(
       <RetireSourceDialog
         open
@@ -463,15 +499,52 @@ describe("RetireSourceDialog", () => {
         {...NS}
         name="design-docs"
         enabled={enabled}
+        access={access}
         onRetired={onRetired}
       />,
     );
     return onRetired;
   }
 
+  it.each([true, false])("explains mandatory mirrored-copy retirement with sync enabled=%s", async (enabled) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 0 });
+    const onRetired = renderRetire(enabled, vi.fn(), "mirrored");
+    expect(screen.getByText(/Mirrored copies are always queued for retirement/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", true);
+    const message = String(vi.mocked(toast).mock.calls[0]?.[0]);
+    expect(message).toContain("mirrored copies are queued for retirement");
+    expect(message).not.toMatch(/documents stay|no documents left/);
+    if (!enabled) expect(message).toContain("once sync is on");
+  });
+
+  it.each([
+    { enabled: true, requested: false, pending: 0 },
+    { enabled: false, requested: false, pending: 7 },
+    { enabled: false, requested: true, pending: 7 },
+  ])("keeps unknown-policy retirement explicit: %j", async ({ enabled, requested, pending }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
+    const onRetired = renderRetire(enabled, vi.fn(), "delegated");
+    expect(screen.getByText(/stored access mode is one this dashboard does not know/)).toBeInTheDocument();
+    expect(screen.queryByText(/documents it wrote stay/)).not.toBeInTheDocument();
+    const request = screen.getByRole("checkbox", { name: "Request retirement of imported documents" });
+    expect(request).not.toBeChecked();
+    if (requested) fireEvent.click(request);
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", requested);
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toBe(
+      "Retired design-docs; its stored access mode decides whether imported copies are retired",
+    );
+  });
+
   it("needs the typed name and keeps the documents unless asked", async () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 0 });
-    const onRetired = renderRetire(true);
+    const onRetired = renderRetire(true, vi.fn(), "namespace");
     const retire = screen.getByRole("button", { name: "Retire source" });
     expect(retire).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
@@ -483,7 +556,7 @@ describe("RetireSourceDialog", () => {
 
   it("with sync off, says the documents wait until sync is on", async () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 1 });
-    const onRetired = renderRetire(false);
+    const onRetired = renderRetire(false, vi.fn(), "namespace");
     fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));

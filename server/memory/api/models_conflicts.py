@@ -28,8 +28,8 @@ class ConflictsListInput(BaseModel):
     limit: int = Field(default=50, ge=1, le=500)
     # Keyset cursor — pass previous response's earliest version to paginate.
     before_version: int | None = None
-    # A badge needs the number, not the rows. With
-    # count_only the answer is `total` and no row (no value column read).
+    # A badge needs the numbers, not the rows. With count_only the answer is `total` and
+    # `proposals` and no row (no value column read).
     count_only: bool = False
     # With count_only, count now instead of reading the minute-long cache; default off.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -66,6 +66,8 @@ class ConflictsListOutput(BaseModel):
     next_before_version: int | None = None
     # The live conflicted count for the namespace; set on a count_only call.
     total: int | None = None
+    # The pending proposals in the same scope, from the same read; set on a count_only call.
+    proposals: int | None = None
     # The conflicted memory keys of the namespace; set on a keys_only call.
     keys: list[str] | None = None
 

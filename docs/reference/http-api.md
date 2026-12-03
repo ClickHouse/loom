@@ -30,11 +30,11 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Health and keys
 
-| Method and path                            | Auth | What it is                                                                                                                                                                                                               |
-| ------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /v1/health`                           | none | Liveness: 200 when ClickHouse answers, 503 when it does not; the body carries subsystem state and the problem list. `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors` adds per-subsystem checks. |
-| `GET /v1/.well-known/jwks.json`            | none | The public keys of the keyring's RS256 signing keys; `{"keys": []}` while every key is HS256.                                                                                                                            |
-| `GET /v1/.well-known/openid-configuration` | none | The OIDC discovery document of the issuer of the identity tokens Loom signs for an inference gateway (`LOOM_INFERENCE_TOKEN_AUDIENCE`); 404 while it signs none.                                                         |
+| Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------ | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/health`                           | none | Liveness: 200 when ClickHouse answers, 503 when it does not; the body carries subsystem state and the problem list. `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity` adds per-subsystem checks; `capacity` answers only an unscoped platform admin, and `capacity_org` with `capacity_namespace` observes one scope ([capacity observations](../architecture/cells.md#capacity-observations)). |
+| `GET /v1/.well-known/jwks.json`            | none | The public keys of the keyring's RS256 signing keys; `{"keys": []}` while every key is HS256.                                                                                                                                                                                                                                                                                                                                             |
+| `GET /v1/.well-known/openid-configuration` | none | The OIDC discovery document of the issuer of the identity tokens Loom signs for an inference gateway (`LOOM_INFERENCE_TOKEN_AUDIENCE`); 404 while it signs none.                                                                                                                                                                                                                                                                          |
 
 The health body, its problem codes and how to use it as a readiness check are
 in [Monitoring](../operations/monitoring.md).
@@ -104,6 +104,19 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events) for ops alerting. |
+| `POST /v1/admin/cell.blacklist_global_add` | `platform_admin automation bot` | Add one exact global blacklist pattern with the verified bot as its author. |
+| `POST /v1/admin/cell.blacklist_global_list` | `platform_admin automation bot` | List exact-global blacklist rows and report whether more rows exist. |
+| `POST /v1/admin/cell.bot_identity` | `platform_admin bot` | Report the calling bot's fresh public identity; it grants no automation purpose. |
+| `POST /v1/admin/cell.budget_set` | `platform_admin automation bot` | Change one latency budget through this verified cell's ordinary budget owner. |
+| `POST /v1/admin/cell.capabilities` | `platform_admin automation bot` | Report this verified cell's supported administration actions and fixed limits. |
+| `POST /v1/admin/cell.ratelimit_namespace_set` | `platform_admin automation bot` | Change a namespace-label rate override through the cell's ordinary limiter. |
+| `POST /v1/admin/cell.settings_history` | `platform_admin automation bot` | Read the newest changes of one live setting in this verified cell. |
+| `POST /v1/admin/cell.settings_list` | `platform_admin automation bot` | List non-secret settings after fresh cell and automation authorization. |
+| `POST /v1/admin/cell.settings_set` | `platform_admin automation bot` | Change one live setting and confirm its completed cell administration audits. |
+| `POST /v1/admin/cell.signing_keys_list` | `platform_admin automation bot` | List public signing-key metadata after fresh cell and automation authorization. |
+| `POST /v1/admin/cell.signing_keys_retire` | `platform_admin automation bot` | Retire one signing key through this verified cell's ordinary retirement checks. |
+| `POST /v1/admin/cell.signing_keys_rotate` | `platform_admin automation bot` | Rotate a signing key through the ordinary cell owner and return public metadata. |
+| `POST /v1/admin/cell.subject_revoke` | `platform_admin automation bot` | Revoke one exact global subject through the ordinary subject revocation owner. |
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging. |
@@ -159,13 +172,14 @@ curl -sX POST "$LOOM/v1/memory.set" \
   blank or `"-"` org is the token's own. On a single-user server, a call with no token
   that names no `org`, or a blank or `"-"` one, runs in the install's org
   (`LOOM_SELF_SIGNUP_ORG`), the one MCP and the dashboard use; a code or tracker op
-  keeps its plane org. A call with no token to `memory.set`, `memory.bulk_set`,
-  `memory.get`, `memory.delete`, `memory.list`, `memory.history`, `memory.search`,
+  keeps its plane org. A call with no token to `memory.set`, `memory.append_batch`,
+  `memory.bulk_set`, `memory.get`, `memory.delete`, `memory.list`, `memory.history`,
+  `memory.search`,
   `memory.search_trace`, `memory.ask`, `memory.update`, `search.query` or
   `knowledge.search` may also leave out `namespace` and `agent`: it runs in the
-  install's namespace (`LOOM_DEFAULT_NAMESPACE`). With no agent, `memory.set` and
-  `memory.bulk_set` write as agent `http`; `memory.get` and `memory.delete` try the
-  key under agent `http`, then under any agent of the same user; `memory.list` reads
+  install's namespace (`LOOM_DEFAULT_NAMESPACE`). With no agent, `memory.set`,
+  `memory.append_batch` and `memory.bulk_set` write as agent `http`; `memory.get` and
+  `memory.delete` try the key under agent `http`, then under any agent of the same user; `memory.list` reads
   every agent's rows of the call's user and session (`-` when it names none) and
   `memory.history` every agent's, user's and session's versions of the key, as on
   MCP; a `memory.history` that names a `user_id` or `session_id` names its agent
@@ -230,23 +244,24 @@ each gate and the handler do.
 
 ## Headers
 
-| Direction | Header                                        | Meaning                                                                                                                                                                                 |
-| --------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| request   | `Authorization: Bearer <jwt>`                 | The token.                                                                                                                                                                              |
-| request   | `Idempotency-Key: <string>`                   | Replay key for an idempotent op; see [Idempotency](#idempotency).                                                                                                                       |
-| request   | `X-Request-Id`                                | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form. |
-| request   | `X-Loom-On-Behalf-Of: <subject>`              | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                         |
-| request   | `X-Loom-Run-Id: <run_id>`                     | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead.                                                       |
-| response  | `X-Request-Id`                                | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                        |
-| response  | `X-Schema-Version`                            | The data-plane schema version.                                                                                                                                                          |
-| response  | `Server-Timing`                               | Handler time (`app`), plus ClickHouse time, statement count and bytes read (`ch`).                                                                                                      |
-| response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset` | Token-bucket state for the call's namespace and op class.                                                                                                                               |
-| response  | `Retry-After`                                 | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                    |
-| response  | `X-Loom-Traffic-Class`                        | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                    |
-| response  | `X-Idempotent-Replay: true`                   | The body is a stored replay, not a fresh execution.                                                                                                                                     |
-| response  | `X-Loom-Ignored-Args`                         | Body keys the op did not apply: fields the op itself declined, then keys it does not read (see below).                                                                                  |
-| response  | `X-Loom-Hint` / `X-Loom-Hint-Code`            | Advice about how the caller uses Loom, when one applies to this call. The body is unchanged; the SDKs log it once per distinct text.                                                    |
-| response  | `X-Trace-Id`                                  | The OpenTelemetry trace id of the call, when tracing is on.                                                                                                                             |
+| Direction | Header                                                | Meaning                                                                                                                                                                                                                                                                                      |
+| --------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| request   | `Authorization: Bearer <jwt>`                         | The token.                                                                                                                                                                                                                                                                                   |
+| request   | `Idempotency-Key: <string>`                           | Replay key for an idempotent op; see [Idempotency](#idempotency).                                                                                                                                                                                                                            |
+| request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form.                                                                                                      |
+| request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                                                                                                                              |
+| request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead.                                                                                                                                                            |
+| request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both. |
+| response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                             |
+| response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                               |
+| response  | `Server-Timing`                                       | Handler time (`app`), plus ClickHouse time, statement count and bytes read (`ch`).                                                                                                                                                                                                           |
+| response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's namespace and op class.                                                                                                                                                                                                                                    |
+| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                                                                                                                         |
+| response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                         |
+| response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                          |
+| response  | `X-Loom-Ignored-Args`                                 | Body keys the op did not apply: fields the op itself declined, then keys it does not read (see below).                                                                                                                                                                                       |
+| response  | `X-Loom-Hint` / `X-Loom-Hint-Code`                    | Advice about how the caller uses Loom, when one applies to this call. The body is unchanged; the SDKs log it once per distinct text.                                                                                                                                                         |
+| response  | `X-Trace-Id`                                          | The OpenTelemetry trace id of the call, when tracing is on.                                                                                                                                                                                                                                  |
 
 A browser client on another origin sees only the response headers the CORS
 policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
@@ -273,6 +288,10 @@ dropping them silently (`server/transport/arg_check.py`):
   first in `ignored_args` and in the header, before the unread keys.
   `memory.set_from_messages` does this for `agent_learnings=true` while
   `memory_extract_agent_learnings` is off.
+
+`X-Loom-Ignored-Args` joins percent-encoded UTF-8 names with commas. Decode each
+component after splitting the header. JSON `ignored_args` retains the original names.
+Ordinary field names such as `unknown_field` have the same header spelling.
 
 Operations and fields can change between releases. Nothing keeps a registry of removed
 fields: `ignored_args` is how a client finds out that the server no longer reads something it

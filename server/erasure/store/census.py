@@ -21,8 +21,8 @@ from server.core import object_store, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
 from server.erasure.store.predicates import (
+    ANSWER_NS_EQ,
     LIVE,
-    MEMORY_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     ORPHAN_LEARNINGS,
@@ -76,9 +76,9 @@ class Substrate:
     # illegal there (loom.conversations). Tables whose live predicate is "1"
     # never read FINAL whatever this says.
     final: bool = True
-    # The namespace-scope predicate for a table whose `namespace` column is not the
-    # scope's: "1" counts org-wide (no namespace column), MEMORY_NS_EQ the memory a
-    # code answer quoted; None → the namespace predicate.
+    # The namespace-scope predicate for a table the plain `namespace` column does not
+    # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
+    # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
 
     def counted_in(self, scope_type: str) -> bool:
@@ -89,6 +89,8 @@ class Substrate:
 
 
 _HOLDS_TEXT = "(answer != '' OR citations != '')"
+# A negative entry holds only the question it was asked.
+_HOLDS_QUESTION = "(answer != '' OR citations != '' OR question != '')"
 
 _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
@@ -244,16 +246,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "llm_response_cache.delete",
         "llm_response_cache.delete",
     ),
-    # code.ask's answer cache: an answer that quoted memory excerpts names their
-    # namespace and keys. Every version holding text counts, a tombstone an older build
-    # wrote among them; this build's tombstones hold none.
+    # code.ask's answer cache: an answer asked in the namespace quotes its code, and one
+    # that quoted memory excerpts names their namespace and keys. Every version holding
+    # text counts in the namespace scope, its question included: a negative entry holds
+    # no more, and a tombstone keeps the question.
     Substrate(
         "loom.code_answers",
         "1",
         f"{USER_MEMORY_KEYS} AND {_HOLDS_TEXT}",
         "code_answers.delete",
         "code_answers.delete",
-        ns_pred=f"{MEMORY_NS_EQ} AND {_HOLDS_TEXT}",
+        ns_pred=f"{ANSWER_NS_EQ} AND {_HOLDS_QUESTION}",
     ),
     # User scope deletes the triples/edges only the user's memories (or summaries of
     # them) carried, through the link tables — but the census cannot count
@@ -530,6 +533,8 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
 )
 
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
+    # Captures retained hash-only consent policy; this auxiliary step erases no table.
+    "memory.refusals": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
     "agent_events.scrub": ("loom.agent_events", "loom.agent_events_private"),
     "subject_last_seen.delete": ("loom.subject_last_seen",),
@@ -548,8 +553,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "grants.revoke": ("loom.namespace_grants",),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
-    # Deactivates the namespace's sources and clears their credentials: configuration
-    # an admin wrote (ids, names, a filter's name fragment), no memory or document content.
+    # Deactivates the namespace's sources and clears their credentials, and a crawl's
+    # selected addresses, approval and registrant: configuration an admin wrote (ids,
+    # names, a filter's name fragment), no memory or document content.
     "knowledge_sources.retire": ("loom.knowledge_sources",),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
@@ -586,7 +592,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "names and scopes, no content."
     ),
     "loom.assistant_service": (
-        "One row: the assistant's LibreChat service user (its email and agent id) and its "
+        "Retained assistant provisioning metadata (email and agent id) and its "
         "sealed password and API key; no org, namespace or content."
     ),
     "loom.chunk_supersessions": (
@@ -695,8 +701,14 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "auth plane: the people the identity provider provisions (email, the emails "
         "list it sent, userName, active) and the subjects a deactivation revoked; no memory."
     ),
-    "loom.oauth_signin_state": "auth plane: sign-in state in Keeper (codes, sessions); no memory.",
-    "loom.oauth_state": "auth plane: OAuth client registrations and codes; no memory rows.",
+    "loom.oauth_signin_state": (
+        "auth plane: Keeper sign-in state (codes, devices, sessions), including optional "
+        "verified sign-in email metadata; no memory content."
+    ),
+    "loom.oauth_state": (
+        "auth plane: OAuth client registrations, refresh grants with optional verified "
+        "sign-in email metadata, and owed revocations; no memory content."
+    ),
     "loom.oauth_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.grant_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.service_accounts": "auth plane: service-account definitions.",
@@ -761,6 +773,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "profile built from one is a loom.memory row."
     ),
     "loom.blacklist": "consent patterns authored by admins; policy, not subject data.",
+    "loom.memory_refusals": (
+        "durable deletion consent fingerprints; no removed plaintext or TTL. "
+        "Retained so erasure cannot permit the same value to be learned again."
+    ),
     # -- tracker plane: org-shared reference data mirrored from CI, not anyone's
     # memory; rebuilt from the source, never read into a memory answer.
     "loom.qa_test_daily": (
@@ -871,8 +887,8 @@ _BESIDE_OTHER_ROWS = frozenset(
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
     the namespace scope's substrates less those with a predicate of their own (counted
-    org-wide, or by the memory namespace they quote) and those whose rows sit beside
-    rows of the others (`_BESIDE_OTHER_ROWS`)."""
+    org-wide, or by the namespace asked in and the memory namespace quoted) and those
+    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`)."""
     return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
 
 

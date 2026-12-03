@@ -398,10 +398,23 @@ class MemorySearchHit:
     # the number to threshold on.
     similarity: float = 0.0
     namespace: str = ""
-    # The hit's worst link to code ('' when it names no indexed code): `fresh`,
-    # `moved`, `changed` (check the code before relying on it), `unresolved` (gone
-    # where it was, maybe renamed) or `missing`.
+    # The hit's worst link to code, compared with the repository's indexed head
+    # (not the caller's checkout): `fresh`, `moved`, `changed` (check the code
+    # before relying on it), `unresolved` (gone where it was, maybe renamed) or
+    # `missing`. `unlinked` for a hit that shows no link and whose text names a
+    # file by its path: the search has no comparison with code for it. '' when
+    # it names none.
     code_state: str = ""
+    # The commit that put `code_state` at `changed`, `unresolved` or `missing`; ''
+    # for any other state, and when no commit is known.
+    code_changed_since: str = field(default="", kw_only=True)
+    # The commit the hit's worst link was anchored at: the repository's indexed
+    # head when the memory was linked or last re-anchored. '' with no link.
+    code_rev: str = field(default="", kw_only=True)
+    # The hit's links whose code is now at another path or symbol than the memory
+    # was written against: each names where it is (`path`, `symbol`, `start_line`,
+    # `end_line`) and what the text still calls it (`was_path`, `was_symbol`).
+    code_moved: list[dict[str, Any]] = field(default_factory=list, kw_only=True)
     # Final blended rank score: the value the served order follows,
     # mode-dependent (about 0.03 under rrf), not a similarity. The terms that
     # moved the row are itemised in `score_components`. After a reranker that
@@ -622,6 +635,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         similarity=float(r["similarity"]),
         namespace=str(r.get("namespace") or ""),
         code_state=str(r.get("code_state") or ""),
+        code_changed_since=str(r.get("code_changed_since") or ""),
+        code_rev=str(r.get("code_rev") or ""),
+        code_moved=list(r.get("code_moved") or []),
         rank_score=float(r.get("rank_score") or 0.0),
         below_threshold=bool(r.get("below_threshold") or False),
         governed=bool(r.get("governed") or False),
@@ -1386,8 +1402,10 @@ class MemoryClient:
         if_superseded_by: str | None = None,
         only_if_superseded: bool = False,
     ) -> dict[str, Any]:
-        """Bring back a deleted memory (within the 14-day grace window) or one
-        Loom retired on its own (status `superseded`).
+        """Reverse an automatic tombstone within its 14-day grace window, or
+        an automatic supersession. Explicit deletion and clearing record a
+        permanent refusal: restoring that content raises VALIDATION_FAILED
+        with reason `forgotten`.
 
         `if_superseded_by` restores the row only while it is still retired
         behind that memory id (as a `memory.auto_supersede` record names it);
@@ -1399,13 +1417,12 @@ class MemoryClient:
           - `memory_id: str | None` — UUID of the restored row.
           - `version: int | None` — new version assigned.
           - `expired: bool` — True when the tombstone aged past the 14d
-            grace window. The data is being GC'd; restoration is no longer
-            possible.
-          - `from_status: str` — `"tombstoned"` (a delete undone) or
+            grace window; restoration is no longer available.
+          - `from_status: str` — `"tombstoned"` (automatic expiry reversed) or
             `"superseded"` (a retirement reversed); empty on a no-op.
 
         Preserves the original char_limit, pinned, tags, and entities
-        across the restore. An undone delete clears `expires_at`, so the row
+        across the restore. Reversing an automatic tombstone clears `expires_at`, so the row
         gets a fresh lease (its old expiry may have passed, which would
         tombstone it again at once); an undone retirement keeps it.
         """
@@ -1434,9 +1451,8 @@ class MemoryClient:
 
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped}`;
         locked rows stay and are counted in `locked_skipped`.
-        Tombstone-not-hard-delete: cleared rows are recoverable for the
-        14-day grace window by re-writing the same key. For
-        cross-system erasure use `erasure.request_user_id` or
+        History remains, but restoration and re-writing refused content are
+        blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.
         """
         payload: dict[str, Any] = {

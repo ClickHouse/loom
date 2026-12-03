@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index import sandbox
+from server.code.app.index.output_mask import Unmasked
 from tests.unit.code_fixtures import git_config, repo_config
 
 EPERM = sandbox.SECCOMP_RET_ERRNO_EPERM
@@ -176,10 +177,11 @@ def test_toolchains_on_path_are_mounted_but_nothing_under_the_server_home(
     assert Path(sys.prefix).absolute() in paths or Path(sys.prefix).is_relative_to("/usr")
 
 
-def test_network_jobs_reach_the_relay_only(monkeypatch) -> None:
-    env: dict[str, str] = {}
+def test_network_jobs_reach_the_relay_only() -> None:
+    env = {"YARN_HTTP_PROXY": "", "YARN_HTTPS_PROXY": ""}
     sandbox._network_env(env)
     assert env["HTTPS_PROXY"] == env["https_proxy"] == sandbox.RELAY_URL
+    assert env["YARN_HTTP_PROXY"] == env["YARN_HTTPS_PROXY"] == sandbox.RELAY_URL
     assert git_config(env)["http.proxy"] == sandbox.RELAY_URL
     assert "ProxyCommand=" in env["GIT_SSH_COMMAND"]
     assert "connect %h %p" in env["GIT_SSH_COMMAND"]
@@ -598,14 +600,27 @@ async def test_a_job_that_closes_its_output_still_dies_at_its_timeout(monkeypatc
     assert loop.time() - started < 5
 
 
-async def test_cancelling_a_job_that_closed_its_output_kills_and_reaps_it(monkeypatch) -> None:
+@pytest.mark.parametrize("spawn_delay_s", [0.0, 0.4])
+async def test_cancelling_a_job_that_closed_its_output_kills_and_reaps_it(
+    monkeypatch, spawn_delay_s: float
+) -> None:
     monkeypatch.setattr(sandbox, "_available", False)
+    output_closed = asyncio.Event()
     pids: list[int] = []
     real_exec = asyncio.create_subprocess_exec
 
     async def spy(*args, **kwargs):
+        await asyncio.sleep(spawn_delay_s)
         proc = await real_exec(*args, **kwargs)
         pids.append(proc.pid)
+        try:
+            assert proc.stdout is not None and proc.stderr is not None
+            assert await proc.stdout.read() == b""
+            assert await proc.stderr.read() == b""
+            output_closed.set()
+        finally:
+            if not output_closed.is_set():
+                await sandbox._kill_group(proc)
         return proc
 
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", spy)
@@ -614,12 +629,20 @@ async def test_cancelling_a_job_that_closed_its_output_kills_and_reaps_it(monkey
             ["sh", "-c", "exec 1>&- 2>&-; sleep 30"], env={"PATH": "/usr/bin:/bin"}, timeout_s=30
         )
     )
-    await asyncio.sleep(0.3)
-    job.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await job
-    with pytest.raises(ProcessLookupError):  # killed and reaped: no such pid any more
-        os.kill(pids[0], 0)
+    try:
+        # EOF proves both outputs closed before cancellation reaches the child.
+        async with asyncio.timeout(5):
+            await output_closed.wait()
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        with pytest.raises(ProcessLookupError):  # killed and reaped: no such pid any more
+            os.kill(pids[0], 0)
+    finally:
+        if not job.done():
+            job.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await job
 
 
 def test_a_refused_layout_is_a_health_problem(tmp_path: Path, monkeypatch) -> None:
@@ -783,7 +806,7 @@ async def test_scip_full_runs_its_harness_as_a_gated_repository_job(
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
-    harness = AsyncMock(return_value=(1, "harness output\n"))
+    harness = AsyncMock(return_value=(1, "harness output\n", Unmasked(b"harness output\n")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(
         git_dir=str(tmp_path / "bare.git"), scip_checkout_dir=str(tmp_path / "checkout")
@@ -816,7 +839,7 @@ async def test_scip_full_runs_in_the_clang_tree_when_clang_is_an_extra_tier(
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
-    harness = AsyncMock(return_value=(1, "harness output\n"))
+    harness = AsyncMock(return_value=(1, "harness output\n", Unmasked(b"harness output\n")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(
         git_dir=str(tmp_path / "bare.git"),
@@ -913,16 +936,43 @@ async def test_a_local_remote_entry_keeps_the_file_transport_off_its_submodules(
 @pytest.mark.asyncio
 async def test_a_scip_full_harness_timeout_is_reported_as_one(tmp_path: Path, monkeypatch) -> None:
 
-    from server.code.app.index import compiler_tier, scip_full
+    from server.code.app.index import compiler_tier, scip_full, tier_health
 
-    async def _timed_out(*_a: object, **_k: object) -> tuple[int, str]:
-        raise RuntimeError("harness timed out after 21600s")
+    async def _timed_out(*_a: object, **_k: object) -> tuple[int, str, Unmasked]:
+        raise tier_health.ToolOutputError("harness timed out after 21600s")
 
     monkeypatch.setattr(compiler_tier, "run_harness", _timed_out)
-    rc, _ = await scip_full.run_full_harness(
-        tmp_path, tmp_path / "scip-clang", tmp_path / "delta.json", timeout_s=1
+    rc, out, printed = await scip_full.run_full_harness(
+        tmp_path, tmp_path / "scip-clang", tmp_path / "delta.json", cfg=repo_config(), timeout_s=1
     )
     assert rc == 124
+    assert "timed out after 21600s" in out  # the tier's own words, kept for its fix
+    assert printed.kind("harness exit 124: ", chars=2000) == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_a_scip_full_harness_error_gives_its_kind_and_logs_its_text(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    from server.code.app.index import compiler_tier, scip_full
+
+    async def _stopped(*_a: object, **_k: object) -> tuple[int, str, Unmasked]:
+        raise RuntimeError("no sandbox: /srv/loom-secret-path/bwrap missing")
+
+    monkeypatch.setattr(compiler_tier, "run_harness", _stopped)
+    with caplog.at_level("WARNING", logger="loom.code_index.scip_full"):
+        rc, out, printed = await scip_full.run_full_harness(
+            tmp_path,
+            tmp_path / "scip-clang",
+            tmp_path / "delta.json",
+            cfg=repo_config(),
+            timeout_s=1,
+        )
+    assert rc == 124
+    assert out == "RuntimeError"
+    assert "loom-secret-path" not in out + printed.masked().decode()
+    assert printed.masked() == b"RuntimeError"
+    assert "loom-secret-path" in caplog.text  # the operator log keeps the original
 
 
 @pytest.mark.asyncio
@@ -951,7 +1001,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     move = AsyncMock()
     monkeypatch.setattr(scip_full, "move_checkout", move)
-    harness = AsyncMock(return_value=(1, ""))
+    harness = AsyncMock(return_value=(1, "", Unmasked(b"")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(git_dir=str(tmp_path / "bare.git"), scip_checkout_dir="")
     args = argparse.Namespace(checkout="../checkout", jobs=0, apply_delta="", keep_delta="")

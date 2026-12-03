@@ -10,24 +10,29 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import effective_read_scope
 from server.memory.api.models_context import ContextBlock, ContextPackInput, ContextPackOutput
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
-from server.memory.domain import code_change
+from server.memory.app.provenance import writer_actor
+from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_ORDER,
@@ -76,6 +81,18 @@ def _without_transcript_rows(hits: list[Any]) -> list[Any]:
     for h in kept:
         h.tags = None
     return kept
+
+
+def _own_session(input: ContextPackInput) -> str | None:
+    """The session the memories, decisions and procedures sections are bounded to: the
+    request's under an `own_session` read scope (the request's own, or the token's
+    ceiling), else none. Under a wider scope `session_id` names the session that reads,
+    and what it reads here is what every earlier session wrote."""
+    from server.auth.context import current_auth
+
+    if effective_read_scope(input.read_scope, current_auth()) != "own_session":
+        return None
+    return named(input.session_id)
 
 
 def _explore_this_pack(input: ContextPackInput, situation: str) -> bool:
@@ -203,6 +220,8 @@ class _PackState:
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
     item_rows: dict[str, list[tuple[str, str] | None]] = field(default_factory=dict)
+    # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
+    cut: list[str] = field(default_factory=list)
 
     def put(
         self,
@@ -354,14 +373,16 @@ async def _pack_profile(st: _PackState) -> None:
 async def _pack_startup_recall(st: _PackState) -> None:
     """Zero-query startup recall: at session start an agent wants cheap
     pins + recency, not a paid semantic search. Pull pinned memories first,
-    then the most-recent active ones (recency-ordered), dedup, and render
-    the memories block — no embedding round-trip. Fires only for
-    mode='startup' with no query; real queries still go through search."""
+    then the most-recent active ones (recency-ordered), read their code links
+    as a search does, dedup, and render the memories block — no embedding
+    round-trip. Fires only for mode='startup' with no query; real queries still
+    go through search."""
     input = st.input
     default_section_tokens = st.default_section_tokens
     import json as _json
 
     import server.memory.store as memory_repo
+    from server.memory.app.code_link_reads import annotate_hits
 
     def _vtext(v: Any) -> str:
         # Stored values are often JSON-encoded strings ('"…"'); decode those
@@ -374,13 +395,14 @@ async def _pack_startup_recall(st: _PackState) -> None:
                 return v
         return _json.dumps(v, default=str)
 
-    # The identity SENTINEL ("-") means unset, as on the query path; "*" drops the axis.
+    # The user SENTINEL ("-") means unset, as on the query path; "*" drops the axis. The
+    # session axis is bound only under an own_session read scope (`_own_session`).
     ident = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
         agent="*",
         user_id=named(input.user_id) or "*",
-        session_id=named(input.session_id) or "*",
+        session_id=_own_session(input) or "*",
     )
     k = input.top_k
     # Transcripts leave in the statement, before the limit: every session's tool calls
@@ -402,22 +424,27 @@ async def _pack_startup_recall(st: _PackState) -> None:
         log.warning("context.pack startup recall failed: %s", e)
         return
 
-    seen: set[str] = set()
-    rows: list[Any] = []
-    for r in [*pinned, *recent]:  # pins first, then recency; dedup by key
-        if r.memory_key in seen or r.status not in ("active", "conflicted"):
-            continue
-        seen.add(r.memory_key)
-        rows.append(r)
-        if len(rows) >= k:
-            break
-    if not rows:
+    hits = [
+        SimpleNamespace(
+            row=r, memory_key=r.memory_key, _row_identity=(r.agent, r.user_id, r.session_id)
+        )
+        for r in [*pinned, *recent]  # pins first, then recency
+        if r.status in ("active", "conflicted")
+    ]
+    # Before the dedup by key and the cut to k, so a memory left out for gone code gives its
+    # place to the next listed row; the recent listing is 2k rows and is not read again.
+    await annotate_hits(input, hits)
+    by_key: dict[str, Any] = {}
+    for h in hits:
+        by_key.setdefault(h.memory_key, h)
+    hits = list(by_key.values())[:k]
+    if not hits:
         return
 
     evidence = [
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
-            text=_vtext(r.value),
+            text=_code_now(h) + _vtext(r.value),
             source="fact",
             group=f"fact:{input.namespace}",
             score=float(r.confidence or 0.0),
@@ -429,9 +456,16 @@ async def _pack_startup_recall(st: _PackState) -> None:
                 else ""
             ),
             conflict=(r.status == "conflicted"),
-            author=author_label([getattr(r, "actor", "")]),
+            author=_writer_label([getattr(r, "actor", "")]),
+            code_state=_code_label(h),
+            code_rev=str(getattr(h, "code_rev", "") or ""),
+            # the row's first write: a pin, a lock or a write of the text moves
+            # `updated_at`, never this
+            code_first_written=r.created_at.isoformat() if r.created_at else "",
+            changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
-        for r in rows
+        for h in hits
+        for r in [h.row]
     ]
     packed = pack_evidence(
         evidence,
@@ -441,7 +475,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             default_section_tokens.get("memories", 300),
         ),
     )
-    row_of = {f"memory:{input.namespace}/{r.memory_key}": r.memory_key for r in rows}
+    row_of = {f"memory:{input.namespace}/{h.memory_key}": h.memory_key for h in hits}
     st.put(
         "memories",
         packed.rendered,
@@ -460,11 +494,28 @@ async def _pack_startup_recall(st: _PackState) -> None:
 _KeyWriters = dict[tuple[str, str], list[dict[str, str]]]
 
 
-def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
-    """` by=` for the row a hit came from. Rows under the hit's key are narrowed by the
-    identity the hit carries (user, session, agent, where the leg read them); when the rows
-    left were written by more than one actor the label says `unknown`, never a writer whose
-    row this may not be."""
+def _writer_label(actors: Any) -> str:
+    """` by=<actor>` for a memory line (`author_label`: `unknown` for a row with no
+    recorded writer); '' when its one writer is the caller's own principal
+    (`writer_actor`). A memory line with no `by=` is therefore the reader's own write,
+    and every other person's write names its writer."""
+    names = {a for a in actors or [] if a}
+    mine = writer_actor()
+    return "" if mine and names == {mine} else author_label(names)
+
+
+def _hit_author(
+    actors: _KeyWriters,
+    input: ContextPackInput,
+    h: Any,
+    *,
+    label: Callable[[Any], str] = author_label,
+) -> str:
+    """` by=` for the row a hit came from, as `label` writes it: `author_label` for a
+    decision line, which names every writer, and `_writer_label` for a memory line.
+    Rows under the hit's key are narrowed by the identity the hit carries (user, session,
+    agent, where the leg read them); when the rows left were written by more than one
+    actor the label says `unknown`, never a writer whose row this may not be."""
     # Governed text is the approved shared copy, not a same-key private row.
     if getattr(h, "governed", False):
         return author_label([])
@@ -487,7 +538,7 @@ def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
         if value:
             rows = [r for r in rows if r[col] == value]
     names = {r["actor"] for r in rows}
-    return author_label(names if len(names) == 1 else [])
+    return label(names if len(names) == 1 else [])
 
 
 async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
@@ -506,11 +557,100 @@ async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
         return {}
 
 
+def _code_label(hit: Any) -> str:
+    """The hit's code state as a line's label: `<state>@<commit>` when a commit put it
+    there (`code_change.label`), the state alone otherwise; '' when it names no code."""
+    state, commit = _code_state_and_commit(hit)
+    return code_change.label(state, commit) or state
+
+
 def _code_state_and_commit(hit: Any) -> tuple[str, str]:
-    """The hit's code state and the commit of its worst link (`worst_commit`: '' for a
-    state no note names)."""
-    state = str(getattr(hit, "code_state", "") or "")
-    return state, code_change.worst_commit(getattr(hit, "_code_links", None) or [])
+    """The hit's `code_state` and `code_changed_since`."""
+    return (
+        str(getattr(hit, "code_state", "") or ""),
+        str(getattr(hit, "code_changed_since", "") or ""),
+    )
+
+
+def _code_now(hit: Any) -> str:
+    """`(code moved: …) ` ahead of the text of a hit whose code is now at another name or
+    path than it was written against (`code_moved`); '' otherwise. The line's label
+    carries the state."""
+    moved = code_change.note("", moved=getattr(hit, "code_moved", None) or [])
+    return f"{moved.lstrip()} " if moved else ""
+
+
+def _line_text(hit: Any) -> str:
+    """The hit's excerpt for its line, without the ` (#<key>)` it ends with
+    (`build_excerpt`) when the line's citation shows that key as stored: the key is
+    then on the line once. A key the label escapes (`label_part`) stays after the text
+    as written, where a reader copies it from."""
+    text = str(hit.content_excerpt or "")
+    key = str(hit.memory_key)
+    return text.removesuffix(f" (#{key})") if label_part(key) == key else text
+
+
+def _stored_text(hit: Any) -> str | None:
+    """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
+    it: the excerpt without the key it ends with, read as the JSON string it is. None for
+    an excerpt cut short of its value, and for a value that is no string."""
+    text = str(hit.content_excerpt or "").removesuffix(f" (#{hit.memory_key})")
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return None
+    return decoded if isinstance(decoded, str) else None
+
+
+def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str, Any]:
+    """`session_changes` for the memories section's meta, absent when it lists nothing:
+    by citation, the commit of each record served that states code as it was before a
+    change its session made, and what to state of a fix record whose commit a checkout
+    holds (`session_change.served`). A client that holds the checkout reads from it
+    which records its checkout already holds the change of. `served` is (citation, hit,
+    the hit's tags) in line order."""
+    changes = {
+        cite: note
+        for cite, hit, tags in served
+        if (note := session_change.served(tags, _stored_text(hit), _line_text(hit)))
+    }
+    return {"session_changes": changes} if changes else {}
+
+
+# A record with more places than this is listed with none: the list rides every pack
+# that serves it, and a part of it would not say which code the record is about.
+_PLACES_PER_RECORD = 6
+
+
+def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
+    """`code_places` for the memories section's meta, absent when it lists nothing: by
+    citation, the `path`, `name` and `code_namespace` of the code each record served is
+    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    each place once, in path order. A client that holds the checkout reads from it which
+    records `memory.for_file` gives it at the read of one of those files, so a place is
+    listed only where that read reaches the record: `memory.for_file` reads the request's
+    own namespace (`namespace`, the pack's) and the code namespace it follows links into,
+    so a record in any other namespace has no place listed. `served` is (citation, hit)
+    in line order."""
+    places: dict[str, list[dict[str, str]]] = {}
+    for cite, hit in served:
+        home = str(getattr(hit, "namespace", "") or namespace)
+        found = sorted(
+            {
+                (
+                    str(link["path"]),
+                    str(link.get("qualified_name") or ""),
+                    str(link["code_namespace"]),
+                )
+                for link in getattr(hit, "_code_links", None) or ()
+                if link["state"] in code_change.LOCATED
+                and link["path"]
+                and home in (namespace, link["code_namespace"])
+            }
+        )
+        if 0 < len(found) <= _PLACES_PER_RECORD:
+            places[cite] = [{"path": p, "name": n, "code_namespace": c} for p, n, c in found]
+    return {"code_places": places} if places else {}
 
 
 async def _pack_decisions_from_hits(
@@ -553,7 +693,7 @@ async def _pack_decisions_from_hits(
         made = str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}]"
-        line += (f" {made}" if made else "") + code_change.note(*_code_state_and_commit(h))
+        line += (f" {made}" if made else "") + code_change.hit_note(h)
         line += f" {scenario}"
         if outcome:
             line += f" → {rec['stage']}: {outcome}"
@@ -565,6 +705,8 @@ async def _pack_decisions_from_hits(
             line += f"; realized: {realized}{verdict}"
         lines.append(one_item(line))
         citations.append(f"decision:{ns}/{h.memory_key}")
+    if compared := code_change.compared(_code_state_and_commit(h)[0] for h in decision_hits):
+        lines.insert(0, compared)
     st.put(
         "decisions",
         "\n".join(lines),
@@ -596,14 +738,15 @@ async def _pack_memories(st: _PackState) -> None:
     _memories_token_budget = (
         _section_budget(input, "memories", default_section_tokens.get("memories", 300)) // 4
     )
-    # The identity SENTINEL ("-") means unset; memory.search reads None as
-    # "no filter", so map it rather than filtering on a literal "-".
+    # The user SENTINEL ("-") means unset; memory.search reads None as "no filter", so
+    # map it rather than filtering on a literal "-". The session filters only under an
+    # own_session read scope; otherwise it rides as the reader's, for the ledgers.
     search_input = MemorySearchInput(
         org=input.org,
         namespace=input.namespace,
         agent="*",
         user_id=named(input.user_id),
-        session_id=named(input.session_id),
+        session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
         top_k=input.top_k,
@@ -621,12 +764,16 @@ async def _pack_memories(st: _PackState) -> None:
         include_tags=True,
     )
     search_input._context_pack_block_tokens = int(_memories_token_budget)
+    search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
     # and no LLM call in any mode, while the recipe keeps its recall width. A caller
     # that wants the recipe's LLM legs calls memory.search.
     search_input._llm_free = True
     out = await handle_memory_search(search_input)
-    hits = _without_transcript_rows(list(out.results or []))
+    found = list(out.results or [])
+    # read before the filter below takes the tags off the hits
+    tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
+    hits = _without_transcript_rows(found)
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
@@ -637,6 +784,7 @@ async def _pack_memories(st: _PackState) -> None:
     if hits:
         evidence: list[EvidenceItem] = []
         row_of: dict[str, tuple[str, str]] = {}
+        hit_of: dict[str, Any] = {}
         for h in hits:
             ns = h.namespace or input.namespace
             source = getattr(h, "source", "fact") or "fact"
@@ -645,6 +793,7 @@ async def _pack_memories(st: _PackState) -> None:
             if resource:
                 cite = f"{cite}#{resource}"
             row_of[cite] = hit_row(h, input.namespace)  # a chunk's parent
+            hit_of.setdefault(cite, h)
             # A governed definition is its own group, so the per-group cap never moves one
             # below another row.
             group = (
@@ -655,7 +804,7 @@ async def _pack_memories(st: _PackState) -> None:
             evidence.append(
                 EvidenceItem(
                     citation=cite,
-                    text=h.content_excerpt,
+                    text=_code_now(h) + _line_text(h),
                     source=source,
                     group=group,
                     score=float(getattr(h, "rank_score", 0.0) or 0.0),
@@ -668,9 +817,12 @@ async def _pack_memories(st: _PackState) -> None:
                     ),
                     # the row state rides `status`; `memory_type` is never "conflicted"
                     conflict=getattr(h, "status", "") == "conflicted",
-                    author=_hit_author(actors, input, h),
+                    author=_hit_author(actors, input, h, label=_writer_label),
                     derived_from=tuple(getattr(h, "derived_from", None) or ()),
-                    code_state=code_change.label(*_code_state_and_commit(h)),
+                    code_state=_code_label(h),
+                    code_rev=str(getattr(h, "code_rev", "") or ""),
+                    code_written=str(getattr(h, "created_at", "") or ""),
+                    changed_in=session_change.changed_in(tags_of[id(h)]),
                 )
             )
         packed = pack_evidence(
@@ -698,6 +850,10 @@ async def _pack_memories(st: _PackState) -> None:
                 "retrieval_confidence": out.retrieval_confidence,
                 "retrieval_risk": out.retrieval_risk,
                 "route_agreement": out.route_agreement,
+                **_session_changes(
+                    [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
+                ),
+                **_code_places([(c, hit_of[c]) for c in packed.citations], input.namespace),
             },
         )
 
@@ -725,7 +881,7 @@ async def _pack_procedures(st: _PackState) -> None:
             namespace=input.namespace,
             agent="*",
             user_id=input.user_id,
-            session_id=input.session_id,
+            session_id=_own_session(input) or _WM_SENTINEL,
             situation=situation,
             goal=goal,
             top_k=min(input.top_k, 5),
@@ -897,8 +1053,40 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
         return None
 
 
+# Of a request's `deadline_ms`, the share its sections have, counted from the request's
+# arrival. The caller has its answer inside the deadline when the round trip and the
+# pack's assembly fit in the rest; nothing here bounds those two.
+_SECTION_SHARE = 0.75
+
+
+def _sections_until(input: ContextPackInput) -> float | None:
+    """The loop time at which the sections stop; None without a deadline."""
+    if not input.deadline_ms:
+        return None
+    left = input.deadline_ms * _SECTION_SHARE / 1000.0 - request_work.age_s()
+    return asyncio.get_running_loop().time() + left
+
+
+async def _sections_by(
+    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
+) -> list[Any]:
+    """Each section's result at loop time `until`, in the dict's order. A section still
+    running then yields None and is named in `cut`, and its task is cancelled; an inference
+    thread or a ClickHouse statement it started is not stopped with it."""
+    tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
+    try:
+        left = max(0.0, until - asyncio.get_running_loop().time())
+        done, _ = await asyncio.wait(tasks.values(), timeout=left)
+        cut.extend(name for name, task in tasks.items() if task not in done)
+        return [task.result() if task in done else None for task in tasks.values()]
+    finally:
+        for task in tasks.values():
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
 async def _gather_sections(
-    st: _PackState, request: SearchRequest | None, plan: ReadPlan
+    st: _PackState, request: SearchRequest | None, plan: ReadPlan, until: float | None = None
 ) -> tuple[CheckedStack | None, CheckedPassages | None]:
     input = st.input
     work = (
@@ -915,9 +1103,16 @@ async def _gather_sections(
         _pack_runs(st),
     )
     names = [name for name in _DEFAULT_SECTION_ORDER if name != "decisions"]
-    results = await gather_or_cancel(
-        *(_optional_section(name, task) for name, task in zip(names, work, strict=True))
-    )
+    sections: dict[str, Awaitable[Any]] = {
+        name: _optional_section(name, task) for name, task in zip(names, work, strict=True)
+    }
+    if until is None:
+        results = await gather_or_cancel(*sections.values())
+    else:
+        results = await _sections_by(until, sections, st.cut)
+        # the decisions section is written from the memories section's hits
+        if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
+            st.cut.append("decisions")
     return cast("CheckedStack | None", results[5]), cast("CheckedPassages | None", results[8])
 
 
@@ -975,6 +1170,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
+        cut=list(prefix.cut),
     )
 
 
@@ -1039,6 +1235,10 @@ def _render_checked_pack(
         stable_sections=stable_sections,
         stable_prefix_chars=prefix_len,
         stable_hash=stable_hash,
+        partial=bool(st.cut),
+        partial_reason=(
+            f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
+        ),
     )
     out._served_rows = served_rows(rendered, [name for name, _ in present], st.item_rows)
     return out
@@ -1148,6 +1348,7 @@ class CheckedPack:
 
 async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     input = input.model_copy(deep=True)
+    until = _sections_until(input)
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import knowledge_search, source_access
 
@@ -1177,7 +1378,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         else source_access.ReadPlan(input.org)
     )
     with private_work() if plan.marked else nullcontext():
-        stack, direct = await _gather_sections(st, request, plan)
+        stack, direct = await _gather_sections(st, request, plan, until)
         return CheckedPack(st, stack, direct, plan.marked)
 
 
