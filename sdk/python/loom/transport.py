@@ -301,12 +301,14 @@ class Transport:
     _MAX_PACING_SLEEP_S = 5.0
     # Total 429 waiting one call may spend before RateLimited surfaces.
     DEFAULT_RATELIMIT_MAX_WAIT_S = 15.0
+    # Redaction waits out the Postgres delivery lease and the last ClickHouse send.
+    _REDACTION_READ_TIMEOUT_S = 120.0
 
     def __init__(
         self,
         base_url: str,
         api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         *,
         pacing: bool = True,
         ratelimit_max_wait_s: float | None = None,
@@ -345,16 +347,17 @@ class Transport:
             "X-Loom-SDK": SDK_IDENT,
             "X-Loom-Runtime": runtime_ident(),
         }
+        self._uses_default_timeout = timeout_s is None
+        self._timeout_s = 60.0 if timeout_s is None else float(timeout_s)
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
-            timeout=timeout_s,
+            timeout=self._timeout_s,
             http2=True,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
             headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
             auth=auth,
             event_hooks={"request": [self._before_dispatch], "response": [self._before_response]},
         )
-        self._timeout_s = float(timeout_s)
         self._pacing = pacing
         self._ratelimit_max_wait_s = float(
             self.DEFAULT_RATELIMIT_MAX_WAIT_S
@@ -770,6 +773,10 @@ class Transport:
         request_kwargs: dict[str, Any] = {}
         if timeout_s is not None:
             request_kwargs["timeout"] = httpx.Timeout(timeout_s)
+        elif self._uses_default_timeout and op_path == "/v1/memory.redact":
+            request_kwargs["timeout"] = httpx.Timeout(
+                self._timeout_s, read=self._REDACTION_READ_TIMEOUT_S
+            )
         request_id = headers.get("X-Request-Id", "")
         idempotent = _op_is_idempotent(op_path)
         deduplicated = idempotent and _replayed(op_path)

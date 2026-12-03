@@ -296,6 +296,37 @@ async def test_timeouts_retry_only_for_ops_the_server_dedups_unless_told(
     await t.close()
 
 
+async def test_redaction_default_read_timeout_respects_explicit_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[tuple[str, float, float]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeout = request.extensions["timeout"]
+        requests.append((request.url.path, timeout["read"], timeout["connect"]))
+        return httpx.Response(200, json={"redacted": True})
+
+    async_client = httpx.AsyncClient
+
+    def mock_client(**options: Any) -> httpx.AsyncClient:
+        return async_client(**options, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+    async with Agent(base_url="http://x") as agent:
+        await agent.memory.redact("memory", 1)
+        await agent.call("memory.redact", timeout_s=12)
+        await agent.call("memory.get")
+    async with Agent(base_url="http://x", timeout_s=60) as agent:
+        await agent.memory.redact("memory", 1)
+
+    assert requests == [
+        ("/v1/memory.redact", 120, 60),
+        ("/v1/memory.redact", 12, 12),
+        ("/v1/memory.get", 60, 60),
+        ("/v1/memory.redact", 60, 60),
+    ]
+
+
 async def test_connection_errors_retry_by_default_and_not_when_told(sleeps: list[float]) -> None:
     calls = 0
 

@@ -76,7 +76,7 @@ only with a real LLM provider configured.
 ## Construction
 
 ```python
-Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=60.0,
+Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None)
 ```
@@ -84,7 +84,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                   |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `org`, `namespace`, `agent` | The identity stamped on every call; see [Identity defaults](#identity-defaults) for what may be left empty. `user_id`, `session_id` and `run_id` are per call (the wire's `"-"` when omitted).                                                                                                                                            |
-| `timeout_s`                 | Per-request timeout.                                                                                                                                                                                                                                                                                                                      |
+| `timeout_s`                 | Per-request timeout. When omitted, each request uses 60 s. The `memory.redact` read uses 120 s so it can wait for Postgres publishers before scrubbing ClickHouse.                                                                                                                                                                        |
 | `profile`                   | The `loom login` session to use, on the server it signed in to; not combined with `api_key` or another `base_url` ([Credentials](#credentials)).                                                                                                                                                                                          |
 | `consumer`                  | The product this process speaks for; stamped on every body that does not name its own and stored on the ledgers. `""` stamps nothing.                                                                                                                                                                                                     |
 | `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                           |
