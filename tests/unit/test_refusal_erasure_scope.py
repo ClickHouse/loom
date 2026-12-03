@@ -31,6 +31,7 @@ class _Ledger:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "loom.erasure_ledger" in sql and "LIMIT $5" in sql
+        assert "(scope_type <> 'namespace' OR scope_value = $2)" in sql
         assert args[:3] == ("o", "n", "u") and args[4] == refusals._ERASURE_ROWS
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
@@ -48,7 +49,7 @@ class _Ledger:
         ([("namespace_list", '{"namespaces": ["other", "n"]}')], True),
         ([("user_id", "someone-else")], True),
         ([("namespace_list", "[")], True),
-        ([("namespace", f"other-{i}") for i in range(refusals._ERASURE_ROWS)], True),
+        ([("namespace_list", f'["other-{i}"]') for i in range(refusals._ERASURE_ROWS)], True),
     ],
 )
 async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach_the_write(
@@ -144,6 +145,30 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
         with pytest.raises(
             BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
         ):
+            await refusals.check_clickhouse(ch, [_ROW])
+    else:
+        await refusals.check_clickhouse(ch, [_ROW])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("scope_type", "prefix", "suffix", "waits"),
+    [("namespace", "other-", "", False), ("namespace_list", '["other-', '"]', True)],
+)
+async def test_a_full_page_of_erasures_waits_unless_each_erases_another_single_namespace(
+    tmp_path: Path, scope_type: str, prefix: str, suffix: str, waits: bool
+) -> None:
+    """The read leaves out erasures of other single namespaces, so any number of them lets
+    the write through; a full page of the rest still holds it back."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status) "
+        "SELECT generateUUIDv4(number), 'o', {t:String}, "
+        "concat({p:String}, toString(number), {s:String}), 'r', 'queued' FROM numbers({n:UInt32})",
+        {"t": scope_type, "p": prefix, "s": suffix, "n": refusals._ERASURE_ROWS + 1},
+    )
+    if waits:
+        with pytest.raises(BackendUnavailableError, match="waits for an unfinished erasure"):
             await refusals.check_clickhouse(ch, [_ROW])
     else:
         await refusals.check_clickhouse(ch, [_ROW])

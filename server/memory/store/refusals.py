@@ -23,7 +23,8 @@ from server.memory.domain import refusals
 
 # Protocol constant: erasers acquire every stripe; every publisher acquires one.
 _STRIPES = 32
-# Unfinished erasures a policy read lists; a full page holds back intake (`_wait_for_erasures`).
+# Unfinished erasures a policy read lists, past those of other single namespaces; a full
+# page holds back intake (`_wait_for_erasures`).
 # not a setting: it bounds one read, past which the check fails closed.
 _ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
@@ -338,7 +339,8 @@ async def _matches_clickhouse(
         "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
         "FROM loom.erasure_requests FINAL "
         "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
-        "AND NOT startsWith(failure_reason, 'max_attempts (') LIMIT {erasures:UInt32}",
+        "AND NOT startsWith(failure_reason, 'max_attempts (') "
+        "AND (scope_type != 'namespace' OR scope_value = {ns:String}) LIMIT {erasures:UInt32}",
         params={**params, "erasures": _ERASURE_ROWS},
     )
     _wait_for_erasures(lengths, key[1])
@@ -417,7 +419,8 @@ async def _matches_postgres(
         "FROM loom.memory_refusals "
         "WHERE org=$1 AND " + scope + " AND kind='literal' AND units<=$4 "
         "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "
-        "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL LIMIT $5)",
+        "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
+        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $5)",
         *key,
         _max_units(inspected),
         _ERASURE_ROWS,

@@ -24,17 +24,17 @@ records refusal under the exact head's write fence. An unfinished erasure blocks
 intake it may reach while it captures fingerprints, and drains admitted sends before
 deleting content. A namespace erasure blocks writes to its own namespaces. A user erasure
 blocks every namespace of the organization: its refusals also bind the writers of derived
-copies, which its capture finds only as it runs. A scope the policy read cannot parse, or
-a full page of 100 unfinished erasures, blocks the organization too. Postgres stores
-policy beside canonical memory. Every publisher takes one admission stripe of its
-organization, namespace and user; erasure drains every stripe of its scope before
-capture, and a user erasure every organization stripe as well. Native writers share the
-organization policy lock before namespace, user, generation and head locks. Erasure takes
-its scope's lock exclusively; a user erasure also takes the organization lock
-exclusively, and a namespace erasure shares it, including when it spans several
-namespaces. A failed policy read refuses intake. Raw evidence, deferred extraction,
-canonical writes, embeddings and shared promotion use the same policy. A delayed
-projection rechecks its source under admission before publishing.
+copies, which its capture finds only as it runs. The policy read leaves out erasures of
+other single namespaces; a scope it cannot parse, or a full page of 100 of the remaining
+unfinished erasures, blocks the organization too. Postgres stores policy beside canonical
+memory. Every publisher takes one admission stripe of its organization, namespace and
+user; erasure drains every stripe of its scope before capture, and a user erasure every
+organization stripe as well. Native writers share the organization policy lock before
+namespace, user, generation and head locks. Erasure takes its scope's lock exclusively; a
+user erasure also takes the organization lock exclusively, and a namespace erasure shares
+it, including when it spans several namespaces. A failed policy read refuses intake. Raw
+evidence, deferred extraction, canonical writes, embeddings and shared promotion use the
+same policy. A delayed projection rechecks its source under admission before publishing.
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent

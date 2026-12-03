@@ -182,7 +182,7 @@ async def test_a_value_too_large_to_verify_and_an_erasure_in_progress_still_fail
         ([("namespace", "other"), ("namespace_list", '{"namespaces": [" n "]}')], True),
         ([("user_id", "someone-else")], True),
         ([("namespace_list", "not json")], True),
-        ([("namespace", f"other-{i}") for i in range(refusals._ERASURE_ROWS)], True),
+        ([("namespace_list", f'["other-{i}"]') for i in range(refusals._ERASURE_ROWS)], True),
     ],
 )
 async def test_an_unfinished_erasure_holds_back_only_the_intake_it_may_reach(
