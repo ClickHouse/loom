@@ -145,14 +145,17 @@ class _Target(NamedTuple):
     copy: str = ""
 
 
-async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | None:
+async def _target_now(
+    row: dict[str, Any], *, exact: bool = True, publish: bool = False
+) -> _Target | None:
     """The target as the caller can read it now, `_Target(0, '')` for a report with no
     target, None when the caller cannot read it or it is gone. A memory target is read
     under the report's identity tuple: `exact` reads only the row stored under it, the one
     the report is about; otherwise as `memory.get` reads it, which may find another agent's
     or session's row of the same user, never another user's. A document target is read in
     the report's copy alone, so another document at its address never stands in for it;
-    otherwise as `knowledge.get` reads it."""
+    otherwise as `knowledge.get` reads it. `publish` keeps a mirrored copy's proof for a
+    response that serves words about it; a write's answer serves none."""
     if not row["target_kind"]:
         return _Target(0, "")
     if row["target_kind"] == "memory":
@@ -179,7 +182,11 @@ async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | N
     from server.knowledge.app.document_reads import document_copy
 
     read = await document_copy(
-        row["org"], row["namespace"], row["target_key"], row["target_copy"] if exact else None
+        row["org"],
+        row["namespace"],
+        row["target_key"],
+        row["target_copy"] if exact else None,
+        publish=publish,
     )
     if read is None:
         return None
@@ -441,7 +448,7 @@ async def handle_knowledge_reports_get(
         admin = await _maintainer(input.org, input.namespace)
     if not mine and not admin:
         return KnowledgeReportsGetOutput(found=False)
-    target = await _target_now(row)
+    target = await _target_now(row, publish=True)
     readable = target is not None
     # The reporter wrote the address; anyone else reads it only if they may know of it.
     known = (

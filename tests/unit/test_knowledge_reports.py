@@ -137,7 +137,7 @@ def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER)
 def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> None:
     """The target reads as `state`; a memory key is found in the row the report names."""
 
-    async def now(row: dict[str, Any], *, exact: bool = True) -> Any:
+    async def now(row: dict[str, Any], *, exact: bool = True, publish: bool = False) -> Any:
         if not row["target_kind"]:
             return reports_app._Target(0, "")
         if state is None:
@@ -822,6 +822,57 @@ def test_a_mirrored_address_is_rechecked_before_the_response_is_sent(
     with pytest.raises(request_tail.RequiredTailError):
         asyncio.run(respond(revoke=True))
     assert sent == []
+
+
+@pytest.mark.parametrize("write", ["submit", "resolve"])
+def test_a_write_that_landed_is_answered_after_access_to_its_target_ends(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    if write == "resolve":
+        rid = _submit(target_kind="document", target_key=uri).report_id
+        copies.mirror(uri, SID_A, "Q3 price: $20", 5, readers={"alice", "maria"})
+        copies.reader = "maria"
+        _as(monkeypatch, "maria", Role.ADMIN)
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        if write == "submit":
+            out: Any = await reports_app.handle_knowledge_reports_submit(
+                KnowledgeReportsSubmitInput(
+                    org=ORG,
+                    namespace=NS,
+                    agent="claude-code",
+                    kind="incorrect",
+                    target_kind="document",
+                    target_key=uri,
+                    problem="The $10 is wrong.",
+                )
+            )
+        else:
+            out = await reports_app.handle_knowledge_reports_update(
+                KnowledgeReportsUpdateInput(
+                    org=ORG, namespace=NS, report_id=rid, action="resolve", resolution_revision="5"
+                )
+            )
+        # Access to the target ends once the version is written: the write's answer serves
+        # nothing of the document, so it still goes out.
+        row = copies.mirrored[(MIRROR, f"{uri}#{SID_A}")][0]
+        copies.mirrored[(MIRROR, f"{uri}#{SID_A}")] = (row, set())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": out.model_dump_json().encode()})
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    asyncio.run(request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send))
+    state = "open" if write == "submit" else "resolved"
+    assert store.inserts[-1]["state"] == state
+    assert json.loads(sent[-1]["body"])["state"] == state
 
 
 def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

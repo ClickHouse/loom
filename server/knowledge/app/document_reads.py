@@ -397,12 +397,13 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 
 
 async def document_copy(
-    org: str, namespace: str, source_uri: str, copy: str | None = None
+    org: str, namespace: str, source_uri: str, copy: str | None = None, *, publish: bool
 ) -> tuple[DocumentRow, str] | None:
     """The document at `source_uri` as `knowledge.get` reads it, and the copy it was read
     in: '' for the namespace's own, else a mirrored copy's `<mirror>/<source id>`. With
     `copy`, that copy alone is read, so another document that later appears at the same
-    address never stands in for it. A mirrored copy's proof is retained, as by a get."""
+    address never stands in for it. `publish` retains a mirrored copy's proof for a
+    response that serves what the read found, as a get does."""
     from server.knowledge.app import source_access, source_documents
 
     plan = await source_access.prepare(org, [namespace])
@@ -420,7 +421,8 @@ async def document_copy(
     checked = await source_documents.get(plan, namespace, source_uri, copy=pair)
     if checked is None:
         return None
-    source_publication.retain_document(plan, checked)
+    if publish:
+        source_publication.retain_document(plan, checked)
     mirror, uri = checked.row.namespace, checked.row.source_uri
     return checked.row, f"{mirror}/{uri.rpartition('#')[2]}"
 

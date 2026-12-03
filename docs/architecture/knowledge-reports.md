@@ -102,7 +102,9 @@ address, so always reads it.
 Each mirrored copy a read admits, for its words or only for its address, keeps its proof
 with the response (`source_publication`). The proof is checked again before the response
 is sent, as for `knowledge.get` and `knowledge.list`, so access that ends after the read
-refuses the response.
+refuses the response. Submit and update read the target only to check it and answer
+nothing of it, so no proof goes with their answer: a version already written is never
+answered as refused.
 
 `knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
 kind, target, assignee or reporter. Its rows carry no one's words and read no target, so
