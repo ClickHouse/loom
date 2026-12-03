@@ -123,3 +123,17 @@ def test_only_marked_fields_bypass_bigint_and_epoch_shaping() -> None:
     assert out["prior_value"] == data["prior_value"]
     assert out["version"] == str(2**60)
     assert out["created_at"] is None
+
+
+def test_projected_task_rows_keep_the_dictionary_wire_contract() -> None:
+    from server.tasks.api.models_task import TaskListOutput
+
+    class Output(BaseModel):
+        tasks: list[dict[str, Any]]
+        truncated: bool
+
+    expected = Output.model_json_schema()
+    expected["title"] = "TaskListOutput"
+    assert TaskListOutput.model_json_schema() == expected
+    data = {"tasks": [{"title": "selected", "custom": None}], "truncated": False}
+    assert TaskListOutput.model_validate(data).model_dump(mode="json") == data

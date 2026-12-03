@@ -1041,6 +1041,53 @@ async def test_a_reassign_the_destination_refuses_leaves_the_task_in_place(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [[], ["brief", "outcome", "version"], ["title"]])
+@pytest.mark.parametrize("explain", [False, True])
+async def test_task_list_preserves_payloads_like_get(
+    fake: FakeRepo, fields: list[str], explain: bool
+) -> None:
+    from server.transport.lean_results import mcp_op_result
+    from server.transport.mcp_outcome import _coerce_bigints
+
+    await _register(fake)
+    task = (await _post(fake)).task
+    value = {
+        "recipe": "customer recipe",
+        "nested": {"explanation": "", "nullable": None, "empty": {}},
+        "items": [],
+        "integer": 2**60,
+        "created_at": "1970-01-01",
+    }
+    fake.tasks[task.task_id].update(
+        brief=json.dumps(value), outcome=json.dumps(value), version=2**60
+    )
+    listed = await reads.handle_task_list(
+        wire.TaskListInput(**_caller("private"), inbox="private-bot", fields=fields)
+    )
+    got = await reads.handle_task_get(wire.TaskGetInput(**_caller("private"), task_id=task.task_id))
+    arguments = {"explain": explain}
+    result = mcp_op_result(
+        "task.list",
+        _coerce_bigints(listed.model_dump(mode="json"), wire.TaskListOutput),
+        arguments,
+        None,
+    )
+    get_result = mcp_op_result(
+        "task.get",
+        _coerce_bigints(got.model_dump(mode="json"), wire.TaskGetOutput),
+        arguments,
+        None,
+    )
+    for key in ("brief", "outcome"):
+        if not fields or key in fields:
+            assert result["tasks"][0][key] == get_result["task"][key] == value
+        else:
+            assert key not in result["tasks"][0]
+    if not fields or "version" in fields:
+        assert isinstance(result["tasks"][0]["version"], str)
+
+
+@pytest.mark.asyncio
 async def test_reads_answer_found_false_out_of_scope_and_the_cursor_advances(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

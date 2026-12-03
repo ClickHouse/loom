@@ -17,7 +17,7 @@ id exists).
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -26,7 +26,7 @@ from server.core.webhook_secrets import (
     webhook_secret_org_prefix,
     webhook_secret_ref_ok,
 )
-from server.operations.payloads import Payload
+from server.operations.payloads import Payload, ProjectedRow
 from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskStatus
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
@@ -586,7 +586,7 @@ class TaskListInput(_Caller):
 
 class TaskListOutput(BaseModel):
     # One object per task, by priority then age unless `newest_first`.
-    tasks: list[dict[str, Any]]
+    tasks: list[Annotated[dict[str, Any], ProjectedRow(TaskPayload)]]
     # True when more tasks matched than `limit`.
     truncated: bool
 
