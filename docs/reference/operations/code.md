@@ -1710,7 +1710,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `name` | `str` | `''` | A qualified symbol name or `path:line`. |
 | `symbol_id` | `str` | `''` | An index symbol id; wins over `name`. |
-| `limit` | `int` | `15` | At most this many PR rows (1–60). |
+| `limit` | `int` | `15` | At most this many PR rows, newest first (1–120, the PRs the op reads). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

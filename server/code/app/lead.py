@@ -22,8 +22,10 @@ The block is best effort, and its share of the request's resources is bounded:
   most half of them at once (`call_slots`), a statement past that waiting for one of its
   own call's, so two calls fit: a leg reads `unread: busy` when other calls hold the lane
   or the pool has no slot free.
-- The legs share one wall: what the op's latency budget for its `lead` shape leaves after
-  the time already spent, less a reserve for the rest of the answer. Each statement is
+- The legs share one wall: what the op's latency budget for the call's shape leaves
+  after the time already spent, less a reserve for the rest of the answer (the `lead`
+  shape, or for a code.symbol lookup ranked by the change at hand or with the uses brief,
+  that shape, whose budget covers its legs). Each statement is
   bounded on the server and in the client by what is left of the wall and a margin, so a
   leg cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
   `unread: deadline`, one that raised `unread: failed`. The history leg's tracker reads
@@ -36,9 +38,11 @@ The block is best effort, and its share of the request's resources is bounded:
   would read) runs outside the lane too (`server.core.ch.shared_context`, `shared_work`).
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
 
-A leg that did not answer is noted on the request's degradations and named in the
-`lead_unread` trace argument. The block is small by construction: per leg a few counts
-and at most `LEAD_ROWS` rows, each with a path.
+A leg that did not answer reads `{"unread": why}` in the entry and is named in the
+`lead_unread` trace argument and span attribute. Each kind is also noted on the request's
+degradations list, kept out of provider health; no code op's response carries that list.
+The block is small by construction: per leg a few counts and at most `LEAD_ROWS` rows,
+each with a path.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ from server.code.api.models_grep import CodeGrepInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.spans import code_span, start_stage_wall
 from server.code.app.symbol.neighbours import is_doc_path
+from server.code.domain.index.symbol_history import PR_WINDOW
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import estimate_json_tokens
 from server.core import ch, request_work
@@ -73,18 +78,18 @@ logger = logging.getLogger(__name__)
 # The budget shape a request whose legs ran is priced by (OP_SHAPE_BUDGETS_P99_MS).
 LEAD_SHAPE = "lead"
 # Rows per leg: where to look first; the counts carry the totals.
+# not a setting: the block's documented shape (the first three rows of each answer)
 LEAD_ROWS = 3
 # Callers one hop reads before it says `truncated` (code.callers' `max_nodes`).
 _CALLER_NODES = 50
-# PR rows the history leg reads to pick `LEAD_ROWS` that touch the definition: the op's
-# most, since `prs` counts every PR of its window and the newest may not touch it.
-_HISTORY_ROWS = 60
 _TITLE_CHARS = 80
 # Left of the budget for the answer after the wall: the trims, serialization and, for
 # code.grep, the lessons read that runs after the handler.
+# not a setting: part of the wall each `lead` budget is declared for; raise the budget
 RESERVE_S = 0.1
 # A leg's statements run at most this long past the wall on the server; the leg is
 # cancelled at the wall, so the margin only keeps the server's bound from firing first.
+# not a setting: the wall's cancel bounds the leg; this only backs it on the server
 _MARGIN_S = 0.25
 # Kinds a caller, a test or a PR can reach. Variables, fields, macros and document
 # sections are left out, as are definitions in test files and documents.
@@ -161,12 +166,12 @@ def named_first(rows: list[dict[str, Any]], patterns: list[str]) -> list[dict[st
     return sorted(rows, key=lambda r: not named(r))
 
 
-def wall_s(op_name: str, started: float) -> float:
-    """Seconds the legs may run: the op's effective budget for the `lead` shape (runtime and
-    per-consumer overrides and the deployment multiplier applied) less the time the request
-    has spent and the reserve. `started` is the handler's monotonic start, the clock when no
-    transport bound the request."""
-    declared = OP_SHAPE_BUDGETS_P99_MS[op_name][LEAD_SHAPE]
+def wall_s(op_name: str, started: float, shape: str = LEAD_SHAPE) -> float:
+    """Seconds the legs may run: the op's effective budget for `shape`, the one the call is
+    priced by (runtime and per-consumer overrides and the deployment multiplier applied),
+    less the time the request has spent and the reserve. `started` is the handler's
+    monotonic start, the clock when no transport bound the request."""
+    declared = OP_SHAPE_BUDGETS_P99_MS[op_name][shape]
     budget_s = effective_budget_ms(op_name, declared) / 1000.0
     spent = max(request_work.age_s(), time.monotonic() - started)
     return max(0.0, budget_s - spent - RESERVE_S)
@@ -290,7 +295,9 @@ LEGS: dict[str, tuple[str, Query, Callable[[Any], dict[str, Any]]]] = {
     ),
     "changed_by": (
         "code.symbol_history",
-        lambda d: {**_by_id(d), "limit": _HISTORY_ROWS},
+        # every PR of the op's window: `prs` counts those of them that touch the
+        # definition, and the newest may not
+        lambda d: {**_by_id(d), "limit": PR_WINDOW},
         changed_entry,
     ),
 }
@@ -433,13 +440,15 @@ async def definition_leads(
     *,
     started: float,
     cap_s: float = math.inf,
+    shape: str = LEAD_SHAPE,
 ) -> list[dict[str, Any]]:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
     answer; [] when no leg starts. `identity` is the op's input, whose `agent` and
-    `user_id` the legs carry; `cap_s` is a caller's own deadline. Never raises but on
-    cancellation, which cancels every leg."""
+    `user_id` the legs carry; `cap_s` is a caller's own deadline; `shape` is the budget
+    shape the call is priced by. Never raises but on cancellation, which cancels every
+    leg."""
     picked = lead_definition(rows)
-    wall = min(wall_s(op_name, started), cap_s)
+    wall = min(wall_s(op_name, started, shape), cap_s)
     if picked is None or wall <= 0:
         return []
     base = {

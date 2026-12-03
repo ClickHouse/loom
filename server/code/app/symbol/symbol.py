@@ -209,14 +209,16 @@ class _SymbolLegs:
             if want_brief and not self.brief_declined
             else None
         )
+        # the budget shape the call is priced by, known before the lead legs start
+        self.shape = _call_shape(input, brief_started=self.brief is not None)
         # the lead block (callers through overrides, coverage, the PRs that changed it)
-        # under the `lead` shape's wall. An edit read builds no block.
+        # under that shape's wall. An edit read builds no block.
         self.lead = (
             asyncio.ensure_future(
                 _staged(
                     "symbol.lead",
                     code_lead.definition_leads(
-                        "code.symbol", org, ns, input, head, started=started
+                        "code.symbol", org, ns, input, head, started=started, shape=self.shape
                     ),
                 )
             )
@@ -1082,7 +1084,7 @@ async def handle_code_symbol(
     )
     if matched_members:
         route = "edit_context_members"
-    shape = _served_shape(input, brief, ran)
+    shape = legs.shape if legs.shape != code_lead.LEAD_SHAPE or ran else ""
     note_budget_shape(shape)
     tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
@@ -1108,6 +1110,7 @@ async def handle_code_symbol(
             near_paths_n=len(input.near_paths) or None,
             picked_by=picked_by or None,
             shape=shape or None,
+            lead=False if not input.lead else None,
             lead_unread=code_lead.unread_of(ran) or None,
         ),
     )
@@ -1145,16 +1148,14 @@ async def handle_code_symbol(
     )
 
 
-def _served_shape(input: CodeSymbolInput, brief: dict[str, Any], ran: list[Any]) -> str:
-    """The shape this call served: it prices the request's budget and is written on the
-    trace row, so each shape's p99 is measurable. A ranked lookup and the compact uses
-    block keep their own budgets, which cover the lead legs they may run; `ran` is the
-    lead block before a token budget or the served definitions withheld it."""
+def _call_shape(input: CodeSymbolInput, *, brief_started: bool) -> str:
+    """The shape a lookup is priced by: it bounds the lead legs' wall, prices the request's
+    budget and is written on the trace row, so each shape's p99 is measurable. A ranked
+    lookup and one that reads the compact uses block keep their own budgets, which cover
+    the lead legs they run; any other prices the `lead` shape when its legs ran."""
     if input.near_paths or input.pr_number:
         return "ranked"
-    if brief:
-        return "uses_brief"
-    return code_lead.LEAD_SHAPE if ran else ""
+    return "uses_brief" if brief_started else code_lead.LEAD_SHAPE
 
 
 def _symbol_trace(

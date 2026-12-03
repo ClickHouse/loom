@@ -17,6 +17,7 @@ from pydantic import (
 
 from server.code.api.models_common import _CodeIdentity, _git_sha, _trim_namespaces
 from server.code.domain import pr_reviews
+from server.code.domain.index.symbol_history import PR_WINDOW
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
@@ -584,8 +585,8 @@ class CodeSymbolHistoryInput(_CodeIdentity):
     name: str = Field(default="", max_length=300)
     # An index symbol id; wins over `name`.
     symbol_id: str = Field(default="", max_length=200)
-    # At most this many PR rows (1–60).
-    limit: int = Field(default=15, ge=1, le=60)
+    # At most this many PR rows, newest first (1–120, the PRs the op reads).
+    limit: int = Field(default=15, ge=1, le=PR_WINDOW)
     # "name or symbol_id is required" is the handler's check, raised after
     # the namespace gate
 

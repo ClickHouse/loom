@@ -266,7 +266,7 @@ class _Ops:
 
 def _run_leads(monkeypatch, ops: _Ops, *, wall: float = 5.0, **kw: Any) -> tuple[Any, list[str]]:
     monkeypatch.setattr(lead, "_ops", ops)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: wall)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: wall)
 
     async def go() -> tuple[list[dict[str, Any]], list[str]]:
         degradations.begin()
@@ -318,6 +318,32 @@ def test_the_history_leg_reads_past_the_newest_prs_that_miss_the_definition(monk
     assert [p["pr_number"] for p in changed["top"]] == [88, 87, 86]
 
 
+def test_the_history_leg_shows_a_pr_from_anywhere_in_the_window_the_op_counts(monkeypatch):
+    """The only PR touching the definition is the 80th newest of the op's 120, which the op
+    counts in `prs`: `top` shows it, through the op's real input model."""
+    from server.code.domain.index.symbol_history import PR_WINDOW
+
+    window = [
+        {
+            "pr_number": 200 - i,
+            "title": f"PR {i}",
+            "merged_at": "2026-11-01",
+            "touches_symbol": "true" if i == 79 else "false",
+        }
+        for i in range(PR_WINDOW)
+    ]
+
+    def history(query: Any) -> CodeSymbolHistoryOutput:
+        return CodeSymbolHistoryOutput(
+            prs=window[: query.limit], summary={"prs_total": 1}, tracker_namespace="t"
+        )
+
+    out, _ = _run_leads(monkeypatch, _Ops(**{"code.symbol_history": history}))
+    changed = out[0]["changed_by"]
+    assert changed["prs"] == 1
+    assert [p["pr_number"] for p in changed["top"]] == [121]
+
+
 def test_the_ops_stage_table_holds_each_leg_once_under_its_name(monkeypatch):
     from server.code.app.spans import code_span, current_stage_ms, start_stage_wall
 
@@ -327,7 +353,7 @@ def test_the_ops_stage_table_holds_each_leg_once_under_its_name(monkeypatch):
         return CodeCoverageClaimOutput(verdict="unknown")
 
     monkeypatch.setattr(lead, "_ops", _Ops(**{"code.coverage_claim": coverage}))
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: 5.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 5.0)
 
     async def go() -> dict[str, int]:
         start_stage_wall()
@@ -429,7 +455,7 @@ def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
 
     monkeypatch.setattr(policy_gate, "gate", gate)
     monkeypatch.setattr(lead, "_ops", _Ops())
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: 0.1)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 0.1)
 
     async def go() -> list[dict[str, Any]]:
         out = await lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
@@ -475,7 +501,7 @@ def test_a_cancelled_block_retrieves_a_leg_that_raised(monkeypatch):
         }
     )
     monkeypatch.setattr(lead, "_ops", ops)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
     lost: list[dict[str, Any]] = []
 
     async def go() -> None:
@@ -510,6 +536,23 @@ def test_the_wall_is_the_lead_budget_less_the_time_spent(monkeypatch):
     assert lead.wall_s("code.symbol", 99.0) == 0.0
 
 
+def test_the_wall_starts_from_the_budget_of_the_shape_of_the_call(monkeypatch):
+    """Through the real `effective_budget_ms`: a ranked lookup's wall is its 3000 ms budget,
+    the uses brief's 1500 ms, and `latency_budget_overrides` scales each."""
+    from server.observability.budgets import get_overrides
+
+    monkeypatch.setattr(lead.time, "monotonic", lambda: 100.2)
+    monkeypatch.setattr(lead.request_work, "age_s", lambda: 0.0)
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+    monkeypatch.setattr(settings, "latency_budget_overrides", "")
+    assert get_overrides().get("code.symbol") is None
+    for shape, budget_s in (("lead", 0.6), ("ranked", 3.0), ("uses_brief", 1.5)):
+        assert lead.wall_s("code.symbol", 100.0, shape) == pytest.approx(budget_s - 0.3)
+    monkeypatch.setattr(settings, "latency_budget_overrides", '{"code.symbol": "2x"}')
+    for shape, budget_s in (("lead", 1.2), ("ranked", 6.0), ("uses_brief", 3.0)):
+        assert lead.wall_s("code.symbol", 100.0, shape) == pytest.approx(budget_s - 0.3)
+
+
 # ------------------------------------------------------------------ the wire
 
 
@@ -520,6 +563,62 @@ def test_the_block_is_first_on_the_wire_and_off_it_when_empty():
     grep = CodeGrepOutput(matches=[], chunks_matched=0, lead=block)
     assert list(grep.model_dump())[0] == "lead"
     assert "lead" not in CodeGrepOutput(matches=[], chunks_matched=0).model_dump()
+
+
+def test_the_block_survives_the_mcp_shaping_first_and_whole():
+    """An MCP `tools/call` answer goes through `lean_result` and `lean_code`: every key of
+    every leg, the flags and the rows included, stays, and the block stays first."""
+    from server.transport.lean_results import mcp_op_result
+
+    block = [
+        {
+            "symbol": "DB::Foo::bar",
+            "path": "src/Foo.cpp",
+            "line": 10,
+            "callers": {
+                "count": 2,
+                "files": 1,
+                "through_overrides": 1,
+                "dispatch": ["DB::IFoo::bar"],
+                "top": [
+                    {"path": "src/a.cpp", "line": 3, "caller": "DB::a", "via_override": "x"},
+                    {"path": "src/a.cpp", "line": 9, "caller": "DB::b", "via": "registration"},
+                ],
+                "truncated": True,
+                "epistemic": "lower_bound",
+            },
+            "tested": {
+                "verdict": "covered",
+                "tests": 3,
+                "strongest_tier": "exact_scoped",
+                "measured": "executed",
+                "top": [{"test_path": "tests/queries/0_stateless/00001_a.sql", "tier": "exact"}],
+            },
+            "changed_by": {
+                "prs": 2,
+                "level": "function",
+                "fixes": 1,
+                "reverts": 1,
+                "top": [
+                    {
+                        "pr_number": 7,
+                        "title": "Fix bar",
+                        "merged_at": "2026-11-01",
+                        "touches_symbol": "true",
+                        "is_fix": True,
+                        "is_revert": True,
+                    }
+                ],
+            },
+        }
+    ]
+    payloads = {
+        "code.symbol": CodeSymbolOutput(definitions=[], lead=block),
+        "code.grep": CodeGrepOutput(matches=[], chunks_matched=0, lead=block),
+    }
+    for op, payload in payloads.items():
+        out = mcp_op_result(op, payload.model_dump(mode="json"), {"name": "DB::Foo::bar"}, None)
+        assert next(iter(out)) == "lead" and out["lead"] == block, op
 
 
 # ------------------------------------------------------------------ the handlers
@@ -595,8 +694,17 @@ _LED = {"symbol": "DB::Foo::bar", "path": "src/Foo.cpp", "line": 10, **_LEGS}
 
 
 def _recorder(seen: list[dict[str, Any]]) -> Any:
-    async def leads(op_name, org, ns, identity, rows, *, started, cap_s=math.inf):
-        seen.append({"op": op_name, "rows": [r["qualified_name"] for r in rows], "cap_s": cap_s})
+    async def leads(
+        op_name, org, ns, identity, rows, *, started, cap_s=math.inf, shape=lead.LEAD_SHAPE
+    ):
+        seen.append(
+            {
+                "op": op_name,
+                "rows": [r["qualified_name"] for r in rows],
+                "cap_s": cap_s,
+                "shape": shape,
+            }
+        )
         first = rows[0]
         return [
             {
@@ -634,7 +742,12 @@ class _TwoRepo(_Repo):
 
 
 def _symbol(
-    monkeypatch, *, edit: bool = False, repo: Any = None, **fields: Any
+    monkeypatch,
+    *,
+    edit: bool = False,
+    repo: Any = None,
+    traces: list[dict[str, Any]] | None = None,
+    **fields: Any,
 ) -> tuple[Any, list[Any], str]:
     from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolInput
     from server.code.app.symbol import outline
@@ -653,7 +766,11 @@ def _symbol(
             patch.object(h, "CodeRepo", return_value=repo or _Repo()),
             patch.object(h, "symbol_body", new=body),
             patch.object(outline, "symbol_body", new=body),
-            patch.object(h, "schedule_code_trace", new=lambda **k: None),
+            patch.object(
+                h,
+                "schedule_code_trace",
+                new=lambda **k: None if traces is None else traces.append(k),
+            ),
         ):
             if edit:
                 out = await h.handle_code_edit_context(
@@ -681,13 +798,29 @@ def test_code_symbol_leads_by_default_and_prices_the_lead_shape(monkeypatch):
     dump = out.model_dump()
     assert list(dump)[0] == "lead"
     assert dump["lead"] == [_LED]
-    assert shape == lead.LEAD_SHAPE
+    assert shape == lead.LEAD_SHAPE == seen[0]["shape"]
+
+
+@pytest.mark.usefixtures("_intel_on")
+def test_the_legs_run_under_the_shape_of_the_call_its_request_is_priced_by(monkeypatch):
+    for fields, expected in (
+        ({"near_paths": ["src/Foo.cpp"]}, "ranked"),
+        ({"pr_number": 7}, "ranked"),
+        ({"uses_brief": True}, "uses_brief"),
+        ({"uses_brief": True, "token_budget": 1}, "uses_brief"),
+    ):
+        _out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", **fields)
+        assert (seen[0]["shape"], shape) == (expected, expected), fields
 
 
 @pytest.mark.usefixtures("_intel_on")
 def test_lead_false_and_the_edit_read_run_no_leg(monkeypatch):
-    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", lead=False)
+    traces: list[dict[str, Any]] = []
+    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", lead=False, traces=traces)
     assert seen == [] and "lead" not in out.model_dump() and shape == ""
+    assert traces[-1]["args"]["lead"] is False
+    _symbol(monkeypatch, name="DB::Foo::bar", traces=traces)
+    assert "lead" not in traces[-1]["args"]
     out, seen, _ = _symbol(monkeypatch, edit=True, name="DB::Foo::bar")
     assert seen == [] and "lead" not in out.model_dump()
 
@@ -874,7 +1007,7 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
     wait for their own call's slots, and two calls at once both answer: `busy` means other
     calls hold the lane."""
     driver = real_client(_resolved_only)
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
     assert _unread_of_calls(1) == [""]
     assert driver.peak == lead.call_slots() == 4
     driver.peak = 0
@@ -891,18 +1024,20 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
 
 def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_client):
     """With the lane full, a leg's reads still run the schema guard's ledger refresh, the
-    namespace probes and the tracker-link snapshot refresh, outside the lane: a refusal is
-    never kept as every request's answer (an idle guard, a namespace held on the dispatch
-    heuristics, an empty snapshot)."""
+    namespace probes, the tracker-link snapshot refresh and the tracker registry refresh,
+    outside the lane: a refusal is never kept as every request's answer (an idle guard, a
+    namespace held on the dispatch heuristics, an empty snapshot)."""
     from server.code.app.symbol import coverage as symbol_coverage
     from server.code.app.symbol import dispatch
     from server.code.store.index import CodeRepo
     from server.core import ch_schema_guard
     from server.core.schema import status
-    from server.tracker.app import binding
+    from server.tracker.app import binding, registry_sources
+    from server.tracker.domain import sources
 
     ledger = [{"filename": f} for f in status.repo_migrations()]
     ctor = {"state_key": "scip_ctor_calls", "state_value": "1", "detail": "", "updated_at": None}
+    source = {"org": "o", "name": "qa", "host": "tracker.invalid", "database": "qa"}
 
     def rows(sql: str) -> list[dict[str, Any]]:
         if "loom._migrations" in sql:
@@ -911,10 +1046,15 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
             return [{"one": 1}]
         if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
             return [ctor]
+        if "FROM loom.qa_sources" in sql:
+            return [source]
         return []
 
     driver = real_client(rows)
     monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    monkeypatch.setattr(registry_sources, "_LOADED_AT", 0.0)
+    monkeypatch.setattr(sources, "_registered", [])
     full = ch.BestEffortClaim(ch.BestEffortSlots(limit=0), asyncio.Semaphore(1))
 
     async def go() -> tuple[bool, tuple[bool, bool]]:
@@ -922,6 +1062,7 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
             with pytest.raises(ch.BusyError):
                 await CodeRepo().symbols_by_ids("o", "n", ["f1"])
             await binding.refresh_overrides()
+            assert [s.name for s in await registry_sources.refresh_db_sources()] == ["qa"]
             repo = CodeRepo()
             return (
                 await dispatch._namespace_has_override_edges(repo, "o", "n"),
@@ -932,8 +1073,8 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
     assert has_overrides and scip_ctor
     assert status._cache["value"]["pending"] == [] and "error" not in status._cache["value"]
     assert ch_schema_guard._schema_guard["at"] is not None
-    assert binding._OVERRIDES_AT > -math.inf
-    assert len(driver.seen) == 4 and not any(in_lane for _sql, in_lane in driver.seen)
+    assert binding._OVERRIDES_AT > -math.inf and registry_sources._LOADED_AT > 0
+    assert len(driver.seen) == 5 and not any(in_lane for _sql, in_lane in driver.seen)
 
 
 def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkeypatch, real_client):
@@ -967,7 +1108,7 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
 
     driver = real_client(rows)
     driver.delay = 0.0
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
     monkeypatch.setattr(settings, "code_coverage_control_symbol", _DEF["qualified_name"])
     monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
     refuse = {"at": 0, "count": 0}
@@ -1052,7 +1193,7 @@ def test_the_tested_leg_counts_the_tests_code_coverage_claim_counts(monkeypatch,
         return out
 
     driver.query = limited  # the statement's LIMIT, as ClickHouse applies it
-    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape: 30.0)
     (leg,) = _unread_of_calls(1, keep=True)
     claim = asyncio.run(
         handle_code_coverage_claim(
@@ -1138,6 +1279,14 @@ def test_code_grep_leads_only_a_first_page_of_bodies(monkeypatch):
     for kw in ({"lead": False}, {"include_body": False}):
         out, seen, shape = _grep(monkeypatch, **kw)
         assert seen == [] and "lead" not in out.model_dump() and shape == "", kw
+
+
+def test_the_grep_trace_row_names_lead_only_when_it_is_false():
+    from server.code.app.grep import _grep_trace_args
+
+    query = CodeGrepInput(org="o", namespace="n", pattern="bar")
+    assert "lead" not in _grep_trace_args(query)
+    assert _grep_trace_args(query.model_copy(update={"lead": False}))["lead"] is False
 
 
 def test_code_grep_leads_no_continuation_or_related_answer(monkeypatch):

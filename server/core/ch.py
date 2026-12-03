@@ -564,6 +564,7 @@ class BusyError(OverloadedError):
 
 
 # The bound of a best-effort statement sent once its block's deadline has passed.
+# not a setting: the least bound ClickHouse keeps, since 0 means no limit
 _PAST_DEADLINE_S = 0.001
 
 

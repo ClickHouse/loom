@@ -114,13 +114,14 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
     if not force and _LOADED_AT and now - _LOADED_AT < ttl:
         return sources.registered()
     try:
-        from server.core.ch import get_client, sequential_reads
+        from server.core.ch import get_client, sequential_reads, shared_work
 
         client = ch or get_client()
         # A forced refresh follows a write (add, rotate, retire)
         # or a miss right after one on another process; on Cloud a plain read
-        # can land on a replica that has not seen that write yet
-        with sequential_reads() if force else contextlib.nullcontext():
+        # can land on a replica that has not seen that write yet. Every request reads
+        # the snapshot, so the read runs outside a best-effort lane.
+        with shared_work(), sequential_reads() if force else contextlib.nullcontext():
             rows = await _read_rows(client)
         sources.set_registered([row_to_source(r) for r in rows if r.get("name") and r.get("host")])
         _LOADED_AT = now

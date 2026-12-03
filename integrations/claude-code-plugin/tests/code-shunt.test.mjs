@@ -930,7 +930,8 @@ test("a symbol-grep denial carries the index's answer, the indexed commit as inf
     same,
   );
   assert.ok(deny.startsWith('loom-code-shunt: "renameTempPartAndAdd" names a symbol. Index answer'));
-  assert.match(deny, /uses_brief: true/);
+  assert.match(deny, /name="renameTempPartAndAdd": its lead lists them\./);
+  assert.doesNotMatch(deny, /uses_brief/);
   assert.match(deny, /code-example-private/);
 });
 

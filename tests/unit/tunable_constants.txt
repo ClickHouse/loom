@@ -174,7 +174,6 @@ server/code/app/symbol/verify.py::BFS_MAX_VISITED
 server/code/app/symbol/verify.py::_BFS_READ_LIMIT
 server/code/app/symbol_context.py::MAX_NEAR_PATHS
 server/code/app/symbol_history.py::_COMMENT_WINDOW
-server/code/app/symbol_history.py::_PR_WINDOW
 server/code/app/symbol_uses.py::READ_CAP
 server/code/app/unit_risk.py::COMMIT_CALLEE_PATHS_MAX
 server/code/app/unit_risk.py::INSERT_BATCH

@@ -1367,7 +1367,7 @@ def _grep_trace_args(
 ) -> dict[str, Any]:
     """The grep arguments that change the answer, for the trace row, so a flip between two
     same-second calls (0 -> N matches) can be pinned on the argument that differed; with
-    the lead block's legs that did not answer (`lead_unread`)."""
+    `lead` when it is false and the lead block's legs that did not answer (`lead_unread`)."""
     return answer_args(
         input,
         "mode",
@@ -1388,6 +1388,7 @@ def _grep_trace_args(
         "prefer_complete_context",
         context_lines=context_lines,
         paged=bool(input.cursor) or None,
+        lead=False if not input.lead else None,
         lead_unread=_lead_unread(lead or []) or None,
     )
 

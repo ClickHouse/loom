@@ -40,7 +40,7 @@ make it a literal-search request.
 |---|---|
 | where is X defined / its signature and doc | `loom_code_symbol` (`name`) |
 | what could changing X affect | `loom_code_impact` (`name`, or the current diff) |
-| who calls X | `loom_code_callers`, or `loom_code_symbol` with `uses_brief: true` |
+| who calls X | `loom_code_symbol` (its `lead` lists the callers), or `loom_code_callers` for more hops |
 | a concept with no greppable keyword ("where do we retry s3 uploads") | `loom_code_search` |
 | an exact literal or error string | `loom_code_grep` (each hit with its enclosing symbol) |
 | what is in a file | `loom_code_outline` (`path`) — then read one span |

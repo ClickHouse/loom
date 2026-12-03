@@ -101,27 +101,43 @@ definition of a first page's bodies whose name the pattern holds as a whole
 identifier, else the first such one. Its entry carries `symbol`, `path` and
 `line` and three answers:
 
-| Key          | From                                                                           | Holds                                                                                                                                                         |
-| ------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `callers`    | [`code.callers`](../../reference/operations/code.md#codecallers), one hop      | `count`, `files`, `through_overrides` (callers reached through a base or an override), `dispatch` seeds, the first three call sites, `truncated`, `epistemic` |
-| `tested`     | [`code.coverage_claim`](../../reference/operations/code.md#codecoverage_claim) | `verdict`, `tests`, `strongest_tier`, `measured` (`executed` or `unexecuted` by a verified coverage run) and the first three test files                       |
-| `changed_by` | [`code.symbol_history`](../../reference/operations/code.md#codesymbol_history) | `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise), `fixes`, `reverts` and the first three PRs, those naming the definition first  |
+- `callers`, from [`code.callers`](../../reference/operations/code.md#codecallers)
+  one hop: `count`, `files`, `through_overrides` (callers reached through a base
+  or an override), `dispatch` seeds, the first three call sites, `truncated` and
+  `epistemic`.
+- `tested`, from
+  [`code.coverage_claim`](../../reference/operations/code.md#codecoverage_claim):
+  `verdict`, `tests`, `strongest_tier`, `measured` (`executed` or `unexecuted` by
+  a verified coverage run) and the first three test files.
+- `changed_by`, from
+  [`code.symbol_history`](../../reference/operations/code.md#codesymbol_history):
+  `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise),
+  `fixes`, `reverts` and the first three PRs, those naming the definition first.
 
 The three answers run at once: in `code.symbol` beside the op's own reads, in
-`code.grep` once the page's reads are done. Each passes the history policy gate
-its op has. They share what the op's `lead` latency budget leaves after the time
-already spent (under `deadline_ms`, at most the caller's deadline), and
-ClickHouse stops their statements soon after. The tracker reads of the
-`changed_by` answer are the exception: they go through the tracker source's own
-client and keep its limits (300 ms for a point read, 900 ms for a text read,
-and `LOOM_TRACKER_LIVE_TIMEOUT_S`, 1.5 s, on the tracker's server), so one can
-run there after the budget ends. The `lead` budget is the op's own
-plus a few hundred milliseconds: 600 ms for `code.symbol` and 1000 ms for
-`code.grep`. These values are not measured. They let `code.callers` answer in
-the common case, while `code.coverage_claim` and `code.symbol_history` answer
-when they are fast and read `deadline` otherwise. A deployment whose answers need
-longer raises the op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
-`{"code.symbol": "2x"}`, which scales the `lead` budget too) or
+`code.grep` once the page's reads are done. Each passes the
+[history policy](../tasks-and-decisions.md#history-policies) gate its op has.
+The answers write no `agent_events` row of their own, so a rule leaf that reads
+past events (`formerly`, `count_within`, `not_since`) on `code.callers`,
+`code.coverage_claim` or `code.symbol_history` does not count them: a rule meant
+to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
+
+The answers share what the latency budget of the call's shape leaves after the
+time already spent, less a reserve for the rest of the answer (under
+`deadline_ms`, at most the caller's deadline), and ClickHouse stops their
+statements soon after. The shape is `lead`, 600 ms for `code.symbol` and
+1000 ms for `code.grep`; a `code.symbol` lookup ranked by `near_paths` or
+`pr_number` keeps its `ranked` budget (3000 ms) and one that reads the uses
+brief its `uses_brief` budget (1500 ms), each covering its answers. The tracker
+reads of the `changed_by` answer are the exception: they go through the tracker
+source's own client and keep its limits (300 ms for a point read, 900 ms for a
+text read, and `LOOM_TRACKER_LIVE_TIMEOUT_S`, 1.5 s, on the tracker's server),
+so one can run there after the budget ends. The `lead` budgets are not
+measured. They let `code.callers` answer in the common case, while
+`code.coverage_claim` and `code.symbol_history` answer when they are fast and
+read `deadline` otherwise. A deployment whose answers need longer raises the
+op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
+`{"code.symbol": "2x"}`, which scales every shape's budget too) or
 `POST /v1/admin/budget.set`. The block is best effort: the three answers'
 statements hold at most a share of the server's ClickHouse pool between all
 calls and never wait for a pool slot. One call's answers hold at most half of
@@ -132,20 +148,19 @@ takes it whole. Outside that share, and not counted in
 it, run the history policy gate's statements, a grant load other requests
 join, the fills of three caches that would keep a refused read as every
 request's answer (the schema guard's ledger read and the override-edge and
-constructor-edge probes) and the tracker-link snapshot's refresh, which keeps
-no refusal but would log a warning for each. The coverage positive control
+constructor-edge probes) and the refreshes of the tracker-link snapshot and
+the tracker source registry, which keep no refusal but would log a warning for
+each. The coverage positive control
 keeps only a read that answered, so it fills inside the share. The tracker
 reads above hold none of its slots. An answer that does not come back reads
 `{"unread": why}`, and the rest of the response is served:
 
-| `unread`     | Why                                                              |
-| ------------ | ---------------------------------------------------------------- |
-| `deadline`   | still running when the budget ran out                            |
-| `busy`       | other calls held the share, or the pool had no slot free at once |
-| `failed`     | the op raised                                                    |
-| `policy`     | a history policy rule denies the op                              |
-| `ambiguous`  | the op refused an ambiguous name                                 |
-| `unresolved` | the op did not resolve the definition                            |
+- `deadline`: still running when the budget ran out.
+- `busy`: other calls held the share, or the pool had no slot free at once.
+- `failed`: the op raised.
+- `policy`: a history policy rule denies the op.
+- `ambiguous`: the op refused an ambiguous name.
+- `unresolved`: the op did not resolve the definition.
 
 The uses brief and the definitions are fitted to `token_budget` first; a block
 that does not fit what they leave is withheld whole. When no answer can start in time the block is

@@ -889,9 +889,9 @@ client. A task that outlives the block, such as a load other requests join or a
 deferred write, runs outside the lane and its deadline (`shared_context()`). So do the
 fills awaited inline of three caches that would keep a refused read as every request's
 answer: the schema guard's ledger read and the code index's override-edge and
-constructor-edge probes (`shared_work()`). The tracker-link snapshot refreshes outside
-the lane too: a refused refresh keeps nothing, but it would log a warning each time and
-leave its call on the previous snapshot. A cache that keeps only reads that answered,
+constructor-edge probes (`shared_work()`). The tracker-link snapshot and the tracker
+source registry refresh outside the lane too: a refused refresh keeps nothing, but it
+would log a warning each time and leave its call on the previous snapshot. A cache that keeps only reads that answered,
 such as the code index's coverage positive control, fills inside the lane.
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
