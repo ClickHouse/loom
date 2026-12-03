@@ -222,7 +222,7 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     org, ns = unique_org("grep-bodies"), "source"
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     # the block's content, not its wall (tests/unit/test_code_lead.py holds the wall)
-    monkeypatch.setattr(lead, "wall_s", lambda op_name, started: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
     await _ingest(CodeRepo(), org, ns)
     plain = await handle_code_grep(
         CodeGrepInput(org=org, namespace=ns, pattern="squashImpl", include_body=False)
@@ -474,7 +474,7 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
         include_history=False,
         include_lessons=False,
     )
-    monkeypatch.setattr(lead, "wall_s", lambda op_name, started: 30.0)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
     plain_response = await handle_code_symbol(query)
     plain = plain_response.definitions[0].examples
     # the definition leads with its caller, its coverage and its history

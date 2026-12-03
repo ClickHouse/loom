@@ -273,6 +273,14 @@ def _code_registry_read() -> Iterator[None]:
     repos._registry_loaded = before
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _operations_imported() -> None:
+    """The server imports every op at boot (`server.transport.http`); in-process calls
+    import them first too, or the first `code.symbol` lead leg imports the registry for
+    its policy gate inside the call, and the definition's bounded reads time out."""
+    import server.operations.registry  # noqa: F401
+
+
 @pytest.fixture(autouse=True)
 def _fresh_request_log() -> None:
     _requests.clear()

@@ -396,7 +396,7 @@ export function denySymbolGrepWithAnswer(ctx, answer) {
   const { pattern, symbol } = ctx;
   return (
     `loom-code-shunt: ${JSON.stringify(String(pattern))} names a symbol. ${answer}${answer.includes("\n") ? "\n" : " "}` +
-    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))}: its lead lists them.` +
+    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))}: its lead counts the callers and lists the first three; loom_code_callers for all or more hops.` +
     scopeSentence(ctx)
   );
 }

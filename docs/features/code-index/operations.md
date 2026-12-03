@@ -123,37 +123,20 @@ past events (`formerly`, `count_within`, `not_since`) on `code.callers`,
 to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
 
 The answers share what the latency budget of the call's shape leaves after the
-time already spent, less a reserve for the rest of the answer (under
-`deadline_ms`, at most the caller's deadline), and ClickHouse stops their
-statements soon after. The shape is `lead`, 600 ms for `code.symbol` and
-1000 ms for `code.grep`; a `code.symbol` lookup ranked by `near_paths` or
-`pr_number` keeps its `ranked` budget (3000 ms) and one that reads the uses
-brief its `uses_brief` budget (1500 ms), each covering its answers. The tracker
-reads of the `changed_by` answer are the exception: they go through the tracker
-source's own client and keep its limits (300 ms for a point read, 900 ms for a
-text read, and `LOOM_TRACKER_LIVE_TIMEOUT_S`, 1.5 s, on the tracker's server),
-so one can run there after the budget ends. The `lead` budgets are not
-measured. They let `code.callers` answer in the common case, while
-`code.coverage_claim` and `code.symbol_history` answer when they are fast and
-read `deadline` otherwise. A deployment whose answers need longer raises the
-op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
-`{"code.symbol": "2x"}`, which scales every shape's budget too) or
-`POST /v1/admin/budget.set`. The block is best effort: the three answers'
-statements hold at most a share of the server's ClickHouse pool between all
-calls and never wait for a pool slot. One call's answers hold at most half of
-that share at once and wait for their own call's slots past it. At the default
-pool size (`ch_pool_maxsize` 64) the share is 8 slots, an eighth, and one call
-holds 4, so two calls fit; below 16 slots the share is one slot and one call
-takes it whole. Outside that share, and not counted in
-it, run the history policy gate's statements, a grant load other requests
-join, the fills of three caches that would keep a refused read as every
-request's answer (the schema guard's ledger read and the override-edge and
-constructor-edge probes) and the refreshes of the tracker-link snapshot and
-the tracker source registry, which keep no refusal but would log a warning for
-each. The coverage positive control
-keeps only a read that answered, so it fills inside the share. The tracker
-reads above hold none of its slots. An answer that does not come back reads
-`{"unread": why}`, and the rest of the response is served:
+time already spent, less a reserve for the rest of the answer, and at most what
+`deadline_ms` leaves. The shape is `lead`, 600 ms for `code.symbol` and 1000 ms
+for `code.grep`; a `code.symbol` lookup ranked by `near_paths` or `pr_number`
+keeps its `ranked` budget (3000 ms) and one that reads the uses brief its
+`uses_brief` budget (1500 ms). These budgets are not measured. Raise them with
+`LOOM_LATENCY_BUDGET_OVERRIDES` (`{"code.symbol": "2x"}` scales every shape) or
+`POST /v1/admin/budget.set`. The tracker reads of `changed_by` keep the tracker
+client's own limits (`LOOM_TRACKER_LIVE_TIMEOUT_S`, 1.5 s), so one can run past
+the budget. The answers' ClickHouse statements hold a bounded share of the pool
+(`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
+[statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
+gives the share, each call's width and the work that runs outside it. An answer
+that does not come back reads `{"unread": why}`, and the rest of the response is
+served:
 
 - `deadline`: still running when the budget ran out.
 - `busy`: other calls held the share, or the pool had no slot free at once.
