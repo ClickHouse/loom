@@ -729,8 +729,10 @@ def test_a_candidate_comes_before_its_final_and_the_final_goes_where_it_was_soak
     git_repo.git(tmp_path, "tag", "v1.2.0")
     error = prepare.check_tag("1.2.0", tmp_path)
     assert error and "v1.2.0 is not on v1.2.0-rc.1's commit" in error
-    assert ":refs/tags/v1.2.0) and tag it on v1.2.0-rc.1's commit" in error
-    assert "delete v1.2.0-rc.1 (git push origin :refs/tags/v1.2.0-rc.1) if it is a stray" in error
+    assert error.endswith(
+        "add v1.2.0 to UNRELEASED in scripts/release/prepare.py and release the next patch on the commit that should ship"
+    )
+    assert "refs/tags" not in error  # a v* tag is never deleted
     git_repo.git(tmp_path, "tag", "v1.2.0-rc.2")  # the fix soaked as rc.2: its commit is HEAD
     assert prepare.check_tag("1.2.0", tmp_path) is None
 
@@ -1174,7 +1176,7 @@ def test_a_candidate_below_the_finals_is_not_told_to_delete_itself(
     assert prepare.check_tag("1.2.0", tmp_path) is None  # the final's runs still pass
 
 
-def test_every_stray_above_the_finals_candidate_is_told_to_go(tmp_path: Path) -> None:
+def test_every_stray_above_the_finals_candidate_is_refused_and_stays(tmp_path: Path) -> None:
     """rc.3 and rc.4 pushed after the final on rc.2: rc.3 is not an older candidate."""
     git_repo.git(tmp_path, "init", "-q")
     _commit(tmp_path, "rc.2")
@@ -1186,10 +1188,11 @@ def test_every_stray_above_the_finals_candidate_is_told_to_go(tmp_path: Path) ->
     for n in (3, 4):
         git_repo.git(tmp_path, "checkout", "-q", f"v1.2.0-rc.{n}")
         error = prepare.check_tag(f"1.2.0-rc.{n}", tmp_path)
-        assert error and f":refs/tags/v1.2.0-rc.{n}" in error  # the stray tag to delete
+        assert error and f"v1.2.0-rc.{n} is not run and its tag stays" in error
+        assert "refs/tags" not in error
     git_repo.git(tmp_path, "checkout", "-q", "v1.2.0")
     error = prepare.check_tag("1.2.0", tmp_path)
-    assert error and "v1.2.0 is not on v1.2.0-rc.4's commit" in error  # until it is deleted
+    assert error and "v1.2.0 is not on v1.2.0-rc.4's commit" in error  # the strays' tags stay
 
 
 def test_a_candidate_is_compared_with_the_highest_on_the_finals_commit(tmp_path: Path) -> None:
@@ -1239,7 +1242,5 @@ def test_a_soaked_candidate_run_again_after_its_final_is_not_told_to_delete_itse
     git_repo.git(tmp_path, "tag", "v1.2.0-rc.3")  # a stray, on another commit than the final
     error = prepare.check_tag("1.2.0-rc.3", tmp_path)
     assert error and "v1.2.0 is already tagged" in error
-    assert ":refs/tags/v1.2.0-rc.3" in error  # the stray tag to delete
-    assert error.endswith(
-        "when v1.2.0's run published nothing, delete v1.2.0 instead (git push origin :refs/tags/v1.2.0)"
-    )
+    assert "v1.2.0-rc.3 is not run and its tag stays" in error
+    assert "When v1.2.0's run published nothing, add v1.2.0 to UNRELEASED" in error

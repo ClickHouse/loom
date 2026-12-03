@@ -107,10 +107,20 @@ jobs:
     timeout-minutes: 10
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      release: ${{ steps.gate.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Whether this run gates a release: then it builds uncached and its scans fail on a
+      # finding, as the release's do (the script names the runs).
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE: ${{ github.base_ref }}
+          TITLE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+        run: sh scripts/gates/docker_smoke_gate.sh >> "$GITHUB_OUTPUT"
       # Both architectures install the release `latest` names now.
       - id: resolve
         run: |
@@ -129,9 +139,9 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # An uncached build (weekly, dispatched) about doubles the build; the
+    # An uncached build (a run that gates a release) about doubles the build; the
     # installer rehearsal adds about a quarter of an hour.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 75 || 45 }}
+    timeout-minutes: ${{ needs.clickhouse.outputs.release == 'true' && 75 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,8 +164,8 @@ jobs:
           context: .
           load: true
           tags: loom:docker-smoke
-          # The weekly or dispatched scan sees the packages the archives serve today.
-          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          # A run that gates a release sees the packages the archives serve today, as the release does.
+          no-cache: ${{ needs.clickhouse.outputs.release == 'true' }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=docker-smoke-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-smoke-${{ matrix.arch }}
@@ -167,8 +177,8 @@ jobs:
           file: extractor/Dockerfile
           load: true
           tags: loom-extractor:docker-smoke
-          # The weekly or dispatched scan sees the packages the archives serve today.
-          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          # A run that gates a release sees the packages the archives serve today, as the release does.
+          no-cache: ${{ needs.clickhouse.outputs.release == 'true' }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=docker-smoke-extractor-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-smoke-extractor-${{ matrix.arch }}
@@ -208,14 +218,13 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           docker buildx prune -af >/dev/null
           df -h /
-      # The release refuses a fixed critical CVE, so a pull request whose title starts
-      # with "Release " (the release pull request's), one into a release/X.Y line, a push
-      # there, and a weekly or dispatched run fail on one; elsewhere a CVE new to the
-      # scan's database only warns.
+      # The release refuses a fixed critical CVE, so a run that gates a release fails on
+      # one (scripts/gates/docker_smoke_gate.sh); elsewhere a CVE new to the scan's
+      # database only warns.
       - name: Scan the server image with the release's scan settings
         if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/') || startsWith(github.event.pull_request.title, 'Release ')) }}
+        continue-on-error: ${{ needs.clickhouse.outputs.release != 'true' }}
         env:
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:
@@ -226,7 +235,7 @@ jobs:
       - name: Scan the extractor image with the release's scan settings
         if: ${{ !cancelled() && steps.extractor.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/') || startsWith(github.event.pull_request.title, 'Release ')) }}
+        continue-on-error: ${{ needs.clickhouse.outputs.release != 'true' }}
         env:
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:

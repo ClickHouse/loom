@@ -14,6 +14,7 @@ Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, th
 | Web app                       | `frontend/package.json` and `frontend/package-lock.json`                                                                                                                                                                                                                                |
 | Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom/SKILL.md`, `skills/loom-memory/SKILL.md`, `skills/loom-code/SKILL.md` and `skills/loom-status/SKILL.md`; the last three also state it under the title              |
 | Gemini CLI extension          | `gemini-extension.json`                                                                                                                                                                                                                                                                 |
+| Install commands in the docs  | every `clickhouse-loom==` and `@clickhouse/loom@` install in `docs/features/integrations/frameworks.md`, and the `--ref vX.Y.Z` in `docs/features/integrations/mcp-clients.md`                                                                                                          |
 | Helm chart                    | `deploy/helm/loom/Chart.yaml`: `appVersion` (the default tag of the server and extractor images, and the chart's `app.kubernetes.io/version` label) and the chart's own `version`: a minor for a major or minor release, a patch for a patch release                                    |
 | Rust SDK                      | `sdk/rust/Cargo.toml` (its own version; bump it by hand when `sdk/rust/` has changed since the last published crate, and check it with `scripts/release/rust_sdk.py check-version`)                                                                                                     |
 | Claude Code and Codex plugins | `integrations/claude-code-plugin/.claude-plugin/plugin.json`, `integrations/codex-plugin/.codex-plugin/plugin.json` (their own version; bump it on a behaviour change to any file the plugin ships: `hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`) |
@@ -48,7 +49,8 @@ Reserve `release/` for maintained `release/X.Y` lines. Check the repository's br
 creating a preparation branch. A refused update requires resolution under those rules; renaming a
 branch or changing its target does not resolve the refusal.
 
-Create the maintained line after publishing its first final release. Preparation branches carry
+Create the maintained line after publishing its first final release, or from a final tag whose run
+published nothing ([what the release workflow does](#what-the-release-workflow-does)). Preparation branches carry
 the version bump and notes through their pull request; they do not become maintained lines. Keep
 published tags fixed. Select backports according to the [supported release lines](../operations/supported-versions.md#release-lines).
 
@@ -108,9 +110,10 @@ final's run reads it there.
    Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and read
    it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as the
    release does, and a scheduled run's failure notifies only the last editor of its schedule. The
-   scan also fails a pull request whose title starts with `Release ` (as the release pull request's
-   does), a pull request into a `release/X.Y` line and a push there; on other pull requests and on
-   `main` it warns. A red
+   runs that gate a release build both images uncached and fail on a scan finding: a weekly or
+   dispatched run, the release pull request (titled exactly `Release X.Y.Z`), its merge commit
+   (subject `Release X.Y.Z (#N)`), a pull request into a `release/X.Y` line and a push there
+   (`scripts/gates/docker_smoke_gate.sh`). On other pull requests and pushes the scan warns. A red
    scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
    or a lock file) on `main` first. The base image's own packages move only with a new base-image
    digest; a package an `apt-get install` layer adds moves with any uncached build.
@@ -123,11 +126,13 @@ final's run reads it there.
    pull request raises `MIN_SERVER_VERSION` in
    `integrations/claude-code-plugin/lib/server-version.mjs` to this version, syncs it into the
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
-3. After the release pull request merges, push the final tag once the checks pass. For a requested
-   candidate soak, push `vX.Y.Z-rc.1` first and publish the final on the highest candidate's
-   commit after the soak.
+3. After the release pull request merges, wait for docker-smoke on its merge commit: that run builds
+   and scans the commit the tag will name, as the tag run does, and a pushed `vX.Y.Z` tag is never
+   moved or deleted. Push the final tag only once it passed. For a requested candidate soak, push
+   `vX.Y.Z-rc.1` first and publish the final on the highest candidate's commit after the soak.
 
    ```bash
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json conclusion,event   # a push run, success
    git tag vX.Y.Z <merge commit>
    git push origin vX.Y.Z
    ```
@@ -148,14 +153,14 @@ candidate on that commit with a published bundle; its images are built again fro
 commit, uncached, so an OS package may be newer than in the soaked image. A run of a
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
 numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
-tag stays. Any other is a stray: it
-also fails the final's later runs until it is deleted. The chart's `appVersion` names `X.Y.Z` too,
+tag stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails the
+final's later runs. The chart's `appVersion` names `X.Y.Z` too,
 so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
-The versions are read from the repository's tags, so delete a final tag that will not ship, or
-Latest stays below it.
+The versions are read from the repository's tags: a final tag whose run published nothing stays,
+and holds Latest below it until the next patch of its line ships.
 
 ## Rehearsing a release
 
@@ -342,10 +347,12 @@ Never move a published `X.Y.Z` tag: `published_images.sh` fails when a published
 from another commit than the run's, and a fix needs a new version.
 
 A tag run that fails before `docker-tag` (a scan, a build) publishes nothing, and its `vX.Y.Z` tag
-stays, since the repository's tag rules refuse moving or deleting one. Release the fix as the next
-patch from the line's `release/X.Y` branch, cut from that tag, and add the tag to `UNRELEASED` in
-`scripts/release/prepare.py`, so that no release's notes start from it and no upgrade rehearsal
-installs it.
+stays, since the repository's tag rules refuse moving or deleting one. Create `release/X.Y` from
+that tag when the line has none, release the fix as the next patch there, and add the tag to
+`UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start from it and no
+upgrade rehearsal installs it. Then merge `release/X.Y`'s head into `main` with a merge commit,
+not a squash: `main` gets the fix and the patch's tag is in its history, so the next release's
+notes start from it.
 
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or
@@ -432,18 +439,18 @@ A run that stopped in `clickhouse` published nothing.
 - **The release does not dump the tag's `schemas/schema.sql`**: regenerate it on that release (the
   [schema dump](./migrations.md#schema-dump-and-check) commands with
   `LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:A.B.C.D`) and commit it. For a candidate, tag
-  the next `-rc.N` on the fix's commit. For a final (one with no candidate on its commit that
-  published a bundle, as only that one resolves `latest`), delete its tag
-  (`git push origin :refs/tags/vX.Y.Z`, and `git tag -d vX.Y.Z` in every clone that fetched it, as a
-  fetch never removes a tag), then tag a new candidate on the fix's commit. Either way dispatch the
-  new candidate with the same `-f clickhouse_image=...`, as its tag push resolves `latest` again;
-  soak it, and tag the final there, which keeps that release.
+  the next `-rc.N` on the fix's commit, dispatch it with the same `-f clickhouse_image=...`, as its
+  tag push resolves `latest` again, soak it, and tag the final there, which keeps that release. A
+  final (one with no candidate on its commit that published a bundle, as only that one resolves
+  `latest`) published nothing and its tag stays: release the fix as the next patch, with the same
+  `-f clickhouse_image=...` on its dispatch, and add the final's tag to `UNRELEASED`, as for
+  [a tag run that published nothing](#what-the-release-workflow-does).
 - **A downgrade during the soak**: a final carrying its candidate's release is checked too, so a
   patch to an older line published during the soak with a newer release stops it. Two ways out:
-  - delete the final's tag as above (it published nothing), tag a new candidate on that commit,
-    soak it, and tag the final there again. The candidate's tag push resolves `latest`; when that
-    is older than the release the error names, dispatch the candidate with that release:
-    `gh workflow run release.yml --ref vX.Y.Z-rc.N -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`;
+  - the final published nothing and its tag stays: release that commit as the next patch, adding
+    the final's tag to `UNRELEASED` as above. Its tag push resolves `latest`; when that is older
+    than the release the error names, dispatch the patch with that release:
+    `gh workflow run release.yml --ref vX.Y.<Z+1> -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`;
   - or dispatch the final with `-f allow_clickhouse_downgrade=true` and accept the downgrade for
     that patch's installs.
 

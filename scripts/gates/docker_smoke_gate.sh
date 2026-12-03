@@ -1,0 +1,20 @@
+#!/bin/sh
+# Prints `release=true` when this docker-smoke run gates a release, else `release=false`.
+# Such a run builds both images without the cache and fails on a scan finding, as the
+# release's own scan does, since a pushed vX.Y.Z tag is never moved: a weekly or
+# dispatched run, a pull request into a release/X.Y line or a push there, the release
+# pull request (titled exactly `Release X.Y.Z`) and its merge commit (`Release X.Y.Z (#N)`).
+#
+#   EVENT=push REF=refs/heads/main TITLE="Release 1.5.0 (#2100)" sh scripts/gates/docker_smoke_gate.sh
+set -eu
+
+release=false
+case "${EVENT:-}" in schedule | workflow_dispatch) release=true ;; esac
+case "${REF:-}" in refs/heads/release/*) release=true ;; esac
+case "${BASE:-}" in release/*) release=true ;; esac
+# A pull request's title, or a pushed commit's subject: its message's first line.
+subject=$(printf '%s\n' "${TITLE:-}" | head -n 1)
+if printf '%s\n' "$subject" | grep -Eq '^Release [0-9]+\.[0-9]+\.[0-9]+( \(#[0-9]+\))?$'; then
+  release=true
+fi
+echo "release=$release"
