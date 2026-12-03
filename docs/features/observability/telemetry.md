@@ -137,9 +137,10 @@ The overview and directory use the selected 30, 90, or 365 complete UTC days.
 A user, installation, or domain is active after at least one eligible successful
 request in that window. Each row sums the available distinct user counts and
 shows partial coverage when some active installations have yet to report a
-matching count. Use the plus button on a named domain to see each installation's
-requests, users, and software versions. The domain row shows the totals and
-distinct versions across its installations. Each installation's Loom version and
+matching count. A named domain with more than one installation has a plus button
+that shows each installation's requests, users, and software versions. The
+domain row shows the totals and distinct versions across its installations.
+Each installation's Loom version and
 ClickHouse and Postgres hosting and versions come from its latest active UTC day
 in the window. The public directory uses numbered rows for installations and
 keeps reporting UUIDs in the warehouse. The unassigned row shows aggregate

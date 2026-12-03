@@ -89,8 +89,10 @@ const rows = displayed.flatMap((domain) => {
   const installations = row?.installations ?? [];
   const partial = row?.active_accounts != null && row.account_reporting_installations < row.active_installations;
   const name = domain === "-" ? "—" : domain;
+  // One installation would repeat the domain's own row.
+  const breakdown = installations.length > 1 ? installations : [];
   const label =
-    installations.length > 0
+    breakdown.length > 0
       ? createElement(
           "span",
           { className: "directory-domain-name" },
@@ -130,7 +132,7 @@ const rows = displayed.flatMap((domain) => {
   };
   return [
     summary,
-    ...installations.map((installation, index) => ({
+    ...breakdown.map((installation, index) => ({
       id: `${domain}:${index}`,
       hidden: true,
       "data-installation-row": "",
@@ -166,7 +168,7 @@ const rows = displayed.flatMap((domain) => {
     <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. Use + to show a domain’s installations. The — row contains unassigned activity. Activity covers the selected window through the last complete UTC day. Users are each installation's signed-up users. Until an installation reports them, its users are the distinct contact addresses at domains with requests on its latest complete day. An asterisk marks user counts from some of the active installations. Versions use each installation’s latest active day.</Text>
+      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. Use + to show the installations of a domain with more than one. The — row contains unassigned activity. Activity covers the selected window through the last complete UTC day. Users are each installation's signed-up users. Until an installation reports them, its users are the distinct contact addresses at domains with requests on its latest complete day. An asterisk marks user counts from some of the active installations. Versions use each installation’s latest active day.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
