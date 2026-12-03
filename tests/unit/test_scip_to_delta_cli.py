@@ -61,8 +61,9 @@ def _index(tmp_path: Path, name: str = "index.scip") -> Path:
 
 
 def _lines(tmp_path: Path, name: str, paths: list[str]) -> Path:
+    """A window list as `git_paths` writes it: NUL-separated raw names."""
     p = tmp_path / name
-    p.write_text("".join(f"{x}\n" for x in paths))
+    p.write_bytes(b"".join(x.encode() + b"\0" for x in paths))
     return p
 
 

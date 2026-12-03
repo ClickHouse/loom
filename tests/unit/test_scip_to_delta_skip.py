@@ -122,24 +122,48 @@ def test_the_server_logs_the_converters_warning_line() -> None:
     assert _converter().SKIPPED_WARNING == SKIPPED_WARNING
 
 
-def test_a_run_over_every_document_fails_on_one_whose_path_cannot_be_read(
+def test_a_full_run_names_a_document_whose_path_is_not_utf8_by_its_replace_key(
     tmp_path: Path,
 ) -> None:
-    """The server reads a file a full run's delta does not name as gone: a failed document
-    whose path cannot be recovered (here not UTF-8) fails the run, and no delta is written.
-    A window, which names its own files, counts it and converts."""
+    """A path that is not UTF-8 still has a key: `replace` decoding, the one the store
+    holds. A failed document is listed under it, so the server marks that one file; ""
+    would have collapsed every such path onto one shared key, unnameable even to the
+    skip list."""
     index = _bad_utf8_index(tmp_path)
     raw = index.read_bytes()
     assert raw.count(b"src/bad.cpp") == 1
     index.write_bytes(raw.replace(b"src/bad.cpp", b"src/\xffad.cpp"))
     out = tmp_path / "delta.json"
     proc = _run(index, out)
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
+    assert delta["skipped_files"] == ["src/\ufffdad.cpp"]
+    assert delta["stats"]["skipped_failed"] == 1
+    assert "warning: skipped document 'src/\ufffdad.cpp'" in proc.stderr, proc.stderr
+    window = _converter().convert(str(index), {"src/a.cpp"}, [], "h" * 40, "b" * 40, source_root="")
+    assert [f["path"] for f in window["files"]] == ["src/a.cpp"]
+    assert window["skipped_files"] == [] and window["stats"]["skipped_failed"] == 1
+
+
+def test_a_full_run_fails_on_a_failed_document_with_no_path_at_all(tmp_path: Path) -> None:
+    """The server reads a file a full run's delta does not name as gone. A document that
+    fails and carries no path cannot be named, so the run fails rather than retire rows
+    it cannot name."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///nonexistent-checkout"
+    _add_doc(index, "src/a.cpp", [(_fn("f", "aa"), 0)], [])
+    _add_doc(index, "", [(_fn(_MARK.decode(), "bb"), 0)], [])
+    raw = index.SerializeToString()
+    assert raw.count(_MARK) == 1
+    path = tmp_path / "nopath.scip"
+    path.write_bytes(raw.replace(_MARK, b"\xff\xfe" + _MARK[2:]))
+    out = tmp_path / "delta.json"
+    proc = _run(path, out)
     assert proc.returncode != 0
     assert "document 1 failed and its path cannot be read" in proc.stderr, proc.stderr
     assert not out.exists()
-    delta = _converter().convert(str(index), {"src/a.cpp"}, [], "h" * 40, "b" * 40, source_root="")
-    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
-    assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
 
 
 def test_a_document_that_fails_to_convert_is_skipped_and_listed(

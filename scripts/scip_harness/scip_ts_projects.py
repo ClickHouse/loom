@@ -266,15 +266,19 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
         return []
     if any(is_shared_change(path) for path in changed_paths):
         return list(projects)
+    keys = {project: _key(project) for project in projects}
     selected = [
         project
         for project in projects
-        if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
+        if any(
+            project_owns(keys[project], path) and is_index_trigger(path) for path in changed_paths
+        )
     ]
     unowned_ts = [
         path
         for path in changed_paths
-        if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
+        if is_typescript_path(path)
+        and not any(project_owns(keys[project], path) for project in projects)
     ]
     if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
         # The converter reads definition kinds from the members it is given, so a
@@ -284,14 +288,20 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
     return selected
 
 
+def _key(path: str) -> str:
+    """A path as the store keys it: its bytes decoded as UTF-8 with `replace`, which is
+    what `scip_to_delta.py` keys a document by. A valid name is unchanged; a member
+    directory whose own name is not UTF-8 still matches the list entry for its files."""
+    return path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def _read_lines(path: Path | None) -> list[str]:
+    """A `git_paths` list: NUL-separated names, each decoded as UTF-8 with `replace`
+    (the delta's one key), so a window entry names the document the store holds. A name
+    may hold a newline, so the list is split on NUL only and nothing is stripped."""
     if path is None or not path.is_file():
         return []
-    # git_paths prints a name as the tree stores it, which need not be UTF-8.
-    # Decode it as argv is decoded, so it compares equal to a member path
-    # passed on the command line and is printed back unchanged.
-    text = os.fsdecode(path.read_bytes())
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    return [name.decode("utf-8", "replace") for name in path.read_bytes().split(b"\0") if name]
 
 
 def main(argv: list[str] | None = None) -> int:

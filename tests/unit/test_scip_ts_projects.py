@@ -226,7 +226,7 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
 def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None:
     """Window lists carry raw git names; a member path is printed back byte for byte."""
     changed = tmp_path / "changed.txt"
-    changed.write_bytes(b"packages/caf\xe9/src/a.ts\npackages/lib/caf\xe9.md\n")
+    changed.write_bytes(b"packages/caf\xe9/src/a.ts\0packages/lib/caf\xe9.md\0")
     # A UTF-8 locale other than C gives stdout the strict error handler;
     # pin it so the test does not depend on the host's locale.
     env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
@@ -247,7 +247,7 @@ def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None
         capture_output=True,
     )
     assert out.stdout == b"packages/caf\xe9\n"
-    changed.write_bytes(b"caf\xe9.md\npackage.json\n")
+    changed.write_bytes(b"caf\xe9.md\0package.json\0")
     for cmd in (b"has-config", b"has-shared"):
         argv = [sys.executable, os.fsencode(_SCRIPT), cmd, b"--changed-file-list"]
         rc = subprocess.run([*argv, os.fsencode(changed)], env=env, capture_output=True)

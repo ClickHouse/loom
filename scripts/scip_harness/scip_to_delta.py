@@ -904,13 +904,13 @@ def _document_path_bytes(payload: bytes) -> bytes:
 
 
 def _document_path(payload) -> str:
-    """A serialized Document's relative_path (field 1) as text, its last value as the
-    protobuf parser takes it; "" when it is not UTF-8, which a run reads as a path it
-    cannot read."""
-    try:
-        return _document_path_bytes(payload).decode("utf-8")
-    except (IndexError, ValueError):  # UnicodeDecodeError is a ValueError
-        return ""
+    """The relative_path as text; a malformed byte reads as U+FFFD.
+
+    This string is the key a document is ordered and paired by and the name a skip is
+    reported under, so it must stay distinct per path: an undecodable path decodes with
+    `replace` (the one decode policy of the harness, and the key the store holds), where
+    "" would collapse every such path onto one shared key."""
+    return _document_path_bytes(payload).decode("utf-8", "replace")
 
 
 class _Skips:
@@ -918,8 +918,8 @@ class _Skips:
     is not UTF-8, say) or one that fails to convert. Each is named once on stderr, the
     delta lists the named ones (`skipped_files`: the server keeps their rows and marks
     them stale) and counts all of them. With `stop` the failure fails the run instead.
-    So does one whose path cannot be read in a run over every document (`whole`): the
-    server reads a file such a delta does not name as gone and retires its rows."""
+    So does one with no path at all in a run over every document (`whole`): the server
+    reads a file such a delta does not name as gone and retires its rows."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
@@ -1558,9 +1558,14 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
+    """A `git_paths` list: NUL-separated names, each decoded as UTF-8 with `replace` —
+    the policy `_document_path` keys a document by, so a deleted path names the row the
+    store holds even when its bytes are not UTF-8. A name may hold a newline, so the
+    list is split on NUL only, and nothing is stripped off its ends."""
     if not path:
         return []
-    return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
+    raw = Path(path).read_bytes()
+    return [name.decode("utf-8", "replace") for name in raw.split(b"\0") if name]
 
 
 def _summary(counts: dict) -> str:

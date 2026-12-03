@@ -58,7 +58,8 @@ fi
 if [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
-  mapfile -t DIRS < <(cd "$CHECKOUT" && git_paths ls-files -- '**/go.mod' 'go.mod' | while IFS= read -r m; do dirname -- "$m"; done | sort -u)
+  mapfile -t -d '' DIRS < <(cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod' \
+    | while IFS= read -r -d '' m; do printf '%s\0' "$(dirname -- "$m")"; done | sort -zu)
 fi
 
 run_module() {
@@ -68,7 +69,7 @@ run_module() {
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
   local n
-  n=$(cd "$CHECKOUT/$dir" && git_paths ls-files -- '*.go' ':!:*/vendor/*' | wc -l)
+  n=$(cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:*/vendor/*' | grep -zc '')
   if ((n < MIN_GO_FILES)); then
     echo "skip $dir ($n go files)"
     return 0
@@ -113,4 +114,4 @@ run_module() {
 }
 export -f run_module git_paths window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
-printf '%s\n' "${DIRS[@]}" | xargs -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}
+printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}
