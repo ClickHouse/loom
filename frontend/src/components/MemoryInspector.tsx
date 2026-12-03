@@ -477,6 +477,7 @@ export function MemoryInspector({
   // known to allow conflicts.list: an unknown role sends nothing and the badge is simply
   // absent.
   const whoami = useStore((s) => s.whoami);
+  const pageNamespace = useStore((s) => s.identity?.namespace);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
@@ -1543,7 +1544,13 @@ export function MemoryInspector({
                   chip: `key ${memoryKey}`,
                   line: memoryLine(memoryKey, detail.agent, identity),
                 }}
-                reason={formOpen ? "Save or cancel the edit first." : null}
+                reason={
+                  formOpen
+                    ? "Save or cancel the edit first."
+                    : identity.namespace !== pageNamespace
+                      ? "Ask AI reads the page's namespace, not this memory's."
+                      : null
+                }
                 leave={() => {
                   leaving.current = true;
                   onClose();
