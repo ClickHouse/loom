@@ -19,16 +19,37 @@ value in another JSON object does not bypass the check. These fingerprints compa
 content; they do not recognize arbitrary semantic paraphrases. Verification work is
 bounded and an incomplete check refuses the write.
 
+A deleted string of at most eight tokens is looked for at every position of a later
+string. A longer one also records an anchor, the hash of its first eight tokens, and a
+mark that names its literal hash. The check hashes each eight-token run of the later
+string once, looks those hashes up as anchors, and hashes the full length only where an
+anchor matched. The hashing therefore grows with the write and the anchors it matches,
+not with how many values its scope deleted: one run per token for each short length
+deleted, one for the anchors, and one full-length hash per anchor match. A long literal
+without the mark is looked for at every position. Each run is hashed from one encoding of
+the string, and the work bound counts hash calls, a long run as several. The policy reads
+still scan the scope's literal rows, so their cost grows with the values the scope
+deleted.
+
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
-records refusal under the exact head's write fence. Erasure blocks new intake while it
-captures fingerprints and drains admitted sends before deleting content. Postgres stores
-policy beside canonical memory. Every publisher takes an organization admission stripe;
-erasure drains every stripe before capture. Native writers take the organization policy
-lock before namespace, user, generation and head locks. Erasure takes that organization
-lock exclusively, including when it spans several namespaces.
-A failed policy read refuses intake. Raw evidence, deferred extraction, canonical writes,
-embeddings and shared promotion use the same policy. A delayed projection rechecks its
-source under admission before publishing.
+records refusal under the exact head's write fence. Every publisher takes one admission
+stripe of its organization, namespace and user. Erasure drains every stripe of its scope
+before capture, and a user erasure every organization stripe as well; it drains admitted
+sends before deleting content. Postgres stores policy beside canonical memory. Native
+writers share the organization policy lock before namespace, user, generation and head
+locks. Erasure takes its scope's lock exclusively; a user erasure also takes the
+organization lock exclusively, and a namespace erasure shares it, including when it spans
+several namespaces.
+
+An unfinished erasure blocks the new intake it may reach until it completes or is
+abandoned. A namespace erasure blocks writes to its own namespaces. A user erasure
+blocks every namespace of the organization: its refusals also bind the writers of
+derived copies, which its capture finds only as it runs. The policy read leaves out
+erasures of other single namespaces; a scope it cannot parse, or a full page of 100 of
+the remaining unfinished erasures, blocks the organization too. A failed policy read
+refuses intake. Raw evidence, deferred extraction, canonical writes, embeddings and
+shared promotion use the same policy. A delayed projection rechecks its source under
+admission before publishing.
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
@@ -79,11 +100,11 @@ queued capture would repeat that refusal on every attempt. A deletion is a decis
 a failure: the extraction skips that fact, reports it in `refused` with the verdict
 `forgotten`, and writes the other facts, so the capture ends `done` with no attempt spent.
 The check costs one policy read per extraction write, and one more per fact only when the
-batch matches. A value too large to verify and an erasure in progress still fail the
-write. The fence remains the authority: a deletion that lands between this check and the
-insert refuses the batch once, and the next replay skips the fact. `memory.set`,
-`memory.bulk_set` and `memory.import` state their values themselves and answer 422 with
-the reason `forgotten`.
+batch matches. A value too large to verify and an unfinished erasure that may reach the
+write still fail it. The fence remains the authority: a deletion that lands between this
+check and the insert refuses the batch once, and the next replay skips the fact.
+`memory.set`, `memory.bulk_set` and `memory.import` state their values themselves and
+answer 422 with the reason `forgotten`.
 
 An owed `memory.delete_version` check carries a hash of the exact checked state.
 Recovery compares that hash before writing a missing tombstone. A numeric version

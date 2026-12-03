@@ -24,7 +24,13 @@
 // otherwise. A run after either changed replaces the block. The
 // `prompt_context` option does not change the text. The only request is an
 // agent token's exchange, at the hooks' server, where the saved one expired.
-import { applyInstructions, blockPointers, noBlockReason, setupPointers } from "../lib/agent-instructions.mjs";
+import {
+  applyInstructions,
+  blockPointers,
+  noBlockReason,
+  setupPointers,
+  unreadCause,
+} from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, hooksServerUrl, installMode, installPointers, useHooksServer } from "../lib/plugin-options.mjs";
@@ -42,11 +48,16 @@ const SAID = {
 };
 
 /** What a run that added the import line says: the file that holds the line,
- *  the CLAUDE.md it deleted when that is another file, and the block's file. */
-const imported = ({ file, importer, line, deleted }) =>
-  `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself beside a ` +
-  "CLAUDE.local.md or below a CLAUDE.md of your own" +
-  `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`;
+ *  why the block's file went unread (`unreadCause`), the CLAUDE.md it deleted
+ *  when that is another file, and the block's file. */
+const imported = (done) => {
+  const { file, importer, line, deleted } = done;
+  return (
+    `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself ` +
+    `while ${unreadCause(done)}` +
+    `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`
+  );
+};
 
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");

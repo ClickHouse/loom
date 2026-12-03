@@ -73,7 +73,7 @@ describe("Sources", () => {
   it.each([
     ["memory", "[memory:billing/invoices@v3]", "billing/invoices", "Memory billing/invoices, version 3"],
     ["doc", "[doc:spec.pdf § Billing]", "spec.pdf § Billing", "Document spec.pdf § Billing"],
-    ["help", "[help:guides/x.md § Y]", "guides/x.md § Y", "Help page guides/x.md § Y"],
+    ["help", "[help:guides/x.md § Y]", "guides/x.md § Y", "Docs page guides/x.md § Y"],
     ["code", "[code:server/a.py:3]", "server/a.py:3", "Code server/a.py:3"],
   ] as const)("names a %s citation as the reader knows it", (kind, text, name, detail) => {
     const named = sourceName({ kind, text, verified: true, reason: "", ref: "" });

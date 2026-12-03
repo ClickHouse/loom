@@ -575,10 +575,11 @@ export function git(args, cwd, { timeoutMs = 1500, raw = false, maxBuffer = 16 *
   }
 }
 
-/** `p` as the file system names it: symlinks resolved and, on Windows,
- *  long names, drive-letter case and backslashes. Two spellings of one place
- *  (macOS /tmp and /private/tmp, a Windows 8.3 temp path, git's C:/ form)
- *  come out equal. The part of `p` that does not exist yet is kept as given. */
+/** `p` as the file system names it: symlinks resolved, letter case on macOS
+ *  and Windows and, on Windows, long names and backslashes. Two spellings of
+ *  one place (macOS /tmp and /private/tmp, a Windows 8.3 temp path, git's C:/
+ *  form) come out equal. The part of `p` that does not exist yet is kept as
+ *  given. */
 export function realPath(p) {
   let head = resolve(String(p));
   const rest = [];

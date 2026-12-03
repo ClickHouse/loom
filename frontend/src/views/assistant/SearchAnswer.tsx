@@ -131,7 +131,7 @@ export function SearchAnswer({
       <>
         {text && (
           <p className="line-clamp-4 text-sm text-text break-words" data-testid="search-answer-text">
-            {inline(text, undefined, numberedCitations(numbers, rows, rowPrefix))}
+            {inline(text, numberedCitations(numbers, rows, rowPrefix))}
           </p>
         )}
         {/* A finished answer that is only a table or code: the preview has no words for

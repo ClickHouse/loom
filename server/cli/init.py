@@ -21,7 +21,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from server.cli._client import TOKEN_FILE, agent_mode, default_base_url, post_json
+from server.cli._client import (
+    DEFAULT_BASE_URL,
+    TOKEN_FILE,
+    agent_mode,
+    default_base_url,
+    post_json,
+)
 from server.cli._paths import write_private
 from server.identity.app.token_clients import CODING_TOOLSET
 
@@ -172,7 +178,12 @@ def _add_init_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--agent", metavar="NAME", default="", help="Sign this agent up (becomes agent-<slug>)."
     )
-    p.add_argument("--server-url", default=default_base_url())
+    p.add_argument(
+        "--server-url",
+        default=default_base_url(),
+        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
+        f"{DEFAULT_BASE_URL}).",
+    )
     p.add_argument("--org", default=None, help="Org (default: the server's self-signup org).")
     p.add_argument("--purpose", default="", help="One line stored as the namespace description.")
     p.add_argument("--ttl-days", type=int, default=None, help="Token lifetime (default 365).")

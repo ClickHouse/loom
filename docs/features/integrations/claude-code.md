@@ -351,25 +351,45 @@ instructions (`managed-only`), Claude Code loads no instruction file of the repo
 no block in it reaches a session.
 
 A file of your own ends the reading of `AGENTS.md` in the same way: a `CLAUDE.local.md` in
-the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder
-above it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`,
-or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under
-your home folder: the client reads it in every checkout, and `AGENTS.md` beside it.
-Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
-file that imports it. Setup picks the block's file from the repository alone, so it
-names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
-(a line `@AGENTS.md`, the path from that file's folder, outside a fenced code block),
-Claude Code reads it and setup adds nothing more. Where none does, setup adds the line `@AGENTS.md` to the
-`CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
-held only the block becomes that one line. Your sessions then read the repository's
-`AGENTS.md`, which they did not before. Every machine reads the two files, with or
-without a file of its own above the checkout, so commit them together. Where a
-teammate's setup wrote the block into `AGENTS.md` and your machine has such a file, the
-session-start line and `/loom:loom-status` say that the block is not read, and
-`/loom:loom-setup` adds the line. `--remove` takes the block out and leaves the
-import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text does not import
-is the one Codex reads: setup under Claude Code writes its own into that `CLAUDE.md`, and
-`--remove` there leaves the `AGENTS.md` one to the Codex plugin's `$loom-setup --remove`.
+the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder above
+it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`, or the
+folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under your home
+folder: the client reads it in every checkout, and `AGENTS.md` beside it.
+
+The client knows its own `CLAUDE.md` by the spelling of `HOME` (`USERPROFILE` on Windows)
+or of `CLAUDE_CONFIG_DIR` as written, and walks up from the checkout's path as the file
+system names it. A file it passes is its own where its path, or the path its symbolic links
+resolve to, is that spelling: a `~/.claude/CLAUDE.md` that links to a dotfiles checkout is
+its own, and so is a `CLAUDE.md` above the checkout that links to a plain
+`~/.claude/CLAUDE.md`. One that reaches a dotfiles file, directly or through
+`~/.claude/CLAUDE.md`, is a file of yours above the checkout. Where the spelling differs,
+in letter case or through a symbolic link, the file counts as one of yours above the
+checkout (checked on Claude Code 2.1.335 on macOS only).
+
+Where a file of your own holds text, Claude Code reads the repository's `AGENTS.md` only
+through a file that imports it. Setup picks the block's file from the repository alone, so
+it names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
+(a line `@` and its path: from that file's folder, from the home folder as `~/`, or
+absolute; not inside a fenced code block), Claude Code reads it and setup adds nothing
+more. From a file above the checkout, Claude Code also follows an import whose path differs
+only in letter case where the file system ignores it, but none through a linked home
+folder, whether or not you approved imports from outside the checkout. From the root's
+`CLAUDE.local.md` it follows an import of a path inside the checkout through a symbolic
+link there or under another letter case (all checked on Claude Code 2.1.335 on macOS only).
+Setup counts no other import through a symbolic link. Where no file of yours imports
+`AGENTS.md`, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates
+the file where there is none, and a `CLAUDE.md` that held only the block becomes that one
+line. Your sessions then read the repository's `AGENTS.md`, which they did not before.
+Every machine reads the two files, with or without a file of its own above the checkout, so
+commit them together.
+
+Where a teammate's setup wrote the block into `AGENTS.md` and your machine has such a file,
+the session-start line and `/loom:loom-status` say that the block is not read and name the
+file that keeps it unread, and `/loom:loom-setup` adds the line. `--remove` takes the block
+out and leaves the import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text
+does not import is the one Codex reads: setup under Claude Code writes its own into that
+`CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
+`$loom-setup --remove`.
 
 The block has two texts. Where prompts get no code pointers
 ([`prompt_pack`](#what-a-prompt-gets) off, or a checkout no lookup has found in an index

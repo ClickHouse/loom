@@ -10,6 +10,7 @@ async function painted(): Promise<void> {
 }
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, ReviewCounts, WhoAmI } from "../api";
+import { DOCS_URL } from "../lib/docsLinks";
 import { useStore, viewHref } from "../lib/state";
 import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
@@ -567,5 +568,15 @@ describe("Sidebar collapsed rail", () => {
     useStore.setState({ sidebarCollapsed: true });
     render(<Sidebar />);
     expect(glyph("Expand sidebar")).toBe("slide-in");
+  });
+
+  it.each([false, true])("links Documentation to the docs site in a new tab (collapsed: %s)", (collapsed) => {
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ sidebarCollapsed: collapsed });
+    render(<Sidebar />);
+    const docs = screen.getByRole("link", { name: "Documentation (opens in a new tab)" });
+    expect(docs).toHaveAttribute("href", DOCS_URL);
+    expect(docs).toHaveAttribute("target", "_blank");
+    expect(docs).toHaveAttribute("rel", "noreferrer");
   });
 });

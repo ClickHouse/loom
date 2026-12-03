@@ -97,6 +97,27 @@ both process and shared serving caches. Sibling requests finish cancellation
 before a failed batch releases ownership. Activation clears process-cache vectors
 and the old probed width before rebuilding serving calibration.
 
+### Where a stopped participant can be retired
+
+`loom participant retire` verifies a stopped process only from the participant's
+recorded verification context: the same host name, kernel boot and PID namespace.
+It does not compare container identities, so the context lasts as long as the
+recorded PID namespace and kernel boot do.
+
+| The recorded context                                                                                                                      | Where the command can verify the process                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| The PID namespace still exists: the container still runs, or a pod sandbox with `shareProcessNamespace` survived an app-container restart | from a process in that namespace, for example `docker compose exec loom loom participant retire --participant <id>` |
+| A process on a host, outside any container, before the host reboots                                                                       | on that host                                                                                                        |
+| The PID namespace is gone: the container was removed or recreated, or the pod was deleted or moved                                        | nowhere                                                                                                             |
+| The host rebooted                                                                                                                         | nowhere: the kernel boot differs                                                                                    |
+
+Once the recorded context is lost, the command refuses, because it cannot tell a
+dead process from a paused one, and the participant's row still blocks provider
+reconfiguration. The command takes no flag that skips this verification. The
+[quiescent lifecycle recovery](./cells.md#participant-lifecycle-baseline) does not
+clear such a row: its audited cleanup covers only unknown legacy participant
+identities, not a current lifecycle participant whose context was lost.
+
 ## Rebuild staging
 
 The rebuild inventory accounts for all known live vector columns. History vectors

@@ -16,7 +16,6 @@ export const PAGE_NAMES: Record<View, string> = {
   sessions: "Conversations",
   runs: "Runs",
   graph: "Graph",
-  help: "Help",
   browse: "Namespaces in your org",
   code: "Repositories",
   tasks: "Tasks",
