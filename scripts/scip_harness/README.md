@@ -202,12 +202,12 @@ What the converter makes of a scip-typescript symbol
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
-enough), `pnpm` on PATH for a pnpm workspace or `yarn-modern` for a modern-Yarn
-workspace. **An unbuilt monorepo loses
-every cross-package reference**: a package's `exports` table points at its
-`dist/`, which does not exist, so `import { f } from "@langfuse/shared"`
-resolves to nothing. Run `scip_ts_paths.py <checkout>` first — it derives
-`compilerOptions.paths` from the workspace packages' `exports` (dist → src)
-into each consumer's `tsconfig.json` (backups beside them; `--restore`
-puts them back) — or build the packages. Measured on langfuse: 4,603 files,
-~4 min, a 384 MB index.
+enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for a Yarn classic one,
+or `yarn-modern` (from `scripts/install-code-toolchains.sh`) for a modern-Yarn
+one. **An unbuilt monorepo loses every cross-package reference**: a package's
+`exports` table points at its `dist/`, which does not exist, so `import { f }
+from "@langfuse/shared"` resolves to nothing. Run `scip_ts_paths.py <checkout>`
+first — it derives `compilerOptions.paths` from the workspace packages'
+`exports` (dist → src) into each consumer's `tsconfig.json` (backups beside
+them; `--restore` puts them back) — or build the packages. Measured on langfuse:
+4,603 files, ~4 min, a 384 MB index.
