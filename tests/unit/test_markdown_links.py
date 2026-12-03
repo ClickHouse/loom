@@ -34,7 +34,8 @@ def test_links_skip_images_and_fenced_code(tmp_path: Path) -> None:
 
 def test_site_ids_are_the_docs_site_ids() -> None:
     # The expected ids are github-slugger's and `procedureHeadingId`'s output for these
-    # headings: a step drops the underscore that github-slugger keeps.
+    # headings: a step drops the underscore that github-slugger keeps, and github-slugger
+    # reads a link by its label, emphasis without its markers and an entity decoded.
     headings = [
         (1, "Guide"),
         (2, "1. Set `max_rows`"),
@@ -45,6 +46,9 @@ def test_site_ids_are_the_docs_site_ids() -> None:
         (2, "A"),
         (2, "A-1"),
         (2, "3. Set `max_rows`"),
+        (2, "See [the roles](roles.md)"),
+        (2, "The _quick_ path"),
+        (2, "A &amp; B"),
     ]
     assert site_ids(headings) == [
         None,
@@ -56,4 +60,7 @@ def test_site_ids_are_the_docs_site_ids() -> None:
         "a-1",
         "a-1-1",
         "3-set-max_rows",
+        "see-the-roles",
+        "the-quick-path",
+        "a--b",
     ]
