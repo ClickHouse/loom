@@ -318,9 +318,10 @@ through a file that imports it. Setup picks the block's file from the repository
 it names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
 (a line `@` and its path: from that file's folder, from the home folder as `~/`, or
 absolute; not inside a fenced code block), Claude Code reads it and setup adds nothing more.
-That holds under another letter case where the file system ignores it, but not for a path
-through a symbolic link: Claude Code does not follow one through a linked home folder, and
-setup counts none (both checked on Claude Code 2.1.335 on macOS only). Where none does,
+From a file above the checkout, that holds under another letter case where the file system
+ignores it, but not for a path through a symbolic link: Claude Code does not follow one
+through a linked home folder, external imports approved or not, and setup counts none from
+any file of yours (both checked on Claude Code 2.1.335 on macOS only). Where none does,
 setup adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates the file where
 there is none, and a `CLAUDE.md` that held only the block becomes that one line. Your
 sessions then read the repository's `AGENTS.md`, which they did not before. Every machine

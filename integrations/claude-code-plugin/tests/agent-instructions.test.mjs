@@ -942,7 +942,12 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   // With the configuration folder elsewhere the file is one of a folder above the checkout, which the client
   // reads in place of AGENTS.md.
   const elsewhere = setup(root, [], { LOOM_MODE: "code", CLAUDE_CONFIG_DIR: scratch() }, home);
-  assert.equal(elsewhere.stdout.startsWith(`loom: ${claude} now holds the line \`@AGENTS.md\`: `), true);
+  assert.equal(
+    elsewhere.stdout,
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself ` +
+      `while ${mine} holds text; the block is in ${agents}\n`,
+    elsewhere.stderr,
+  );
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
 });
 
@@ -969,7 +974,7 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
   // case but not through the link.
   const reads = (at) => ({ own: at === home, imported: at !== link });
   // Setup puts the block in AGENTS.md where Claude Code reads it; elsewhere it adds the import line, which names
-  // the file that keeps AGENTS.md unread.
+  // the file that keeps AGENTS.md unread. The check then deletes the CLAUDE.md setup wrote, for the next case.
   const expectSetup = (run, read, because, note, label) => {
     if (read) {
       assert.equal(run.stdout, `loom: wrote the Loom block to ${agents}\n`, `${label}: ${run.stderr}`);

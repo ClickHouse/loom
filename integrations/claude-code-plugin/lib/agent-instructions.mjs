@@ -216,9 +216,9 @@ function imports(file, target, spelling) {
  *  rule). The client knows that file only as `clientFile` spells it: in
  *  another letter case or through a symbolic link, it is one above the
  *  checkout. It follows an import line under another letter case the file
- *  system ignores, but not through a linked home folder; setup counts no
- *  import through a symbolic link. Both checked on Claude Code 2.1.335 on
- *  macOS. */
+ *  system ignores from a file above the checkout, but not through a linked
+ *  home folder, with external imports approved or not; setup counts no import
+ *  through a symbolic link. Both checked on Claude Code 2.1.335 on macOS. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const files = [join(root, "CLAUDE.local.md")];
@@ -252,7 +252,7 @@ export function instructionFile(root, client) {
     return files.find((f) => existsSync(f)) || files[0];
   }
   // The repository's own import by its letter case as written, so a file system that folds case
-  // picks no other file, and through a symbolic link inside it, which Claude Code 2.1.335 follows.
+  // picks no other file, and through a symbolic link inside it, which Claude Code 2.1.335 follows on macOS.
   const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
@@ -321,16 +321,16 @@ export function noBlockReason(dir, mode, asked = {}) {
   return cachedUnindexed(dir, { asked }) ? "no Loom code index holds this checkout" : "";
 }
 
-/** Where the repository's block stands for `client` and for prompts that
- *  get the index's pointers or do not (`blockPointers`): {file, state,
- *  client}, and `because` and `spelled` for "unread" (`missingImport`). The state is the block's
- *  (`blockState`), "alone" for a CLAUDE.md that holds only the block beside
- *  the repository's AGENTS.md (`blockOnlyClaude`), or "unread" for a current
- *  block in an AGENTS.md that Claude Code reads on this machine only through
- *  a CLAUDE.md that imports it. With `either`, the block of the other text is current
- *  too: under `auto` the text follows each checkout's index, and the file is
- *  one the repository's checkouts share (a clone of it and a clone of a fork
- *  of it). */
+/** Where the repository's block stands for `client` and for prompts that get
+ *  the index's pointers or do not (`blockPointers`): {file, state, client},
+ *  and `because` and `spelled` for "unread" (`missingImport`). The state is
+ *  the block's (`blockState`), "alone" for a CLAUDE.md that holds only the
+ *  block beside the repository's AGENTS.md (`blockOnlyClaude`), or "unread"
+ *  for a current block in an AGENTS.md that Claude Code reads on this
+ *  machine only through a CLAUDE.md that imports it. With `either`, the
+ *  block of the other text is current too: under `auto` the text follows
+ *  each checkout's index, and the file is one the repository's checkouts
+ *  share (a clone of it and a clone of a fork of it). */
 export function instructionStatus(root, client, pointers = false, either = false) {
   const file = instructionFile(root, client);
   if (blockOnlyClaude(root, client)) return { file, state: "alone", client };
@@ -408,15 +408,16 @@ export function unreadCause({ because, spelled }) {
     : `${because} holds text`;
 }
 
-/** What a check says about a repository without the current block, with the
- *  command the person types: the skill runs only when invoked. `unread`, for
- *  "unread", carries `because` and `spelled` (`unreadCause`). */
-export function missingBlockMessage(file, state, client, unread = {}) {
+/** What a check says about a repository without the current block
+ *  (`instructionStatus`), with the command the person types: the skill runs
+ *  only when invoked. */
+export function missingBlockMessage(status) {
+  const { file, state, client } = status;
   const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
   if (state === "alone")
     return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` moves the block into AGENTS.md`;
   if (state === "unread")
-    return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where ${unreadCause(unread)}; \`${run}\` adds the line that imports it to the root's CLAUDE.md`;
+    return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where ${unreadCause(status)}; \`${run}\` adds the line that imports it to the root's CLAUDE.md`;
   return state === "outdated"
     ? `${file} holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;
@@ -435,5 +436,5 @@ export function setupNotice(root, { client, tmp, pointers = false, either = fals
   const marker = tmpStatePath("setup-notice", file, { tmp });
   if (readJsonFile(marker, null)) return "";
   writeJsonFile(marker, { state });
-  return `Loom: ${missingBlockMessage(file, state, client, status)}. Tell the user once.`;
+  return `Loom: ${missingBlockMessage(status)}. Tell the user once.`;
 }
