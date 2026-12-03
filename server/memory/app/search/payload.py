@@ -400,32 +400,23 @@ async def _expand_unit_bodies(
             # The row was not readable under any session we could name: say so. A clip that
             # claims to be the whole body is an invisible failure; body_truncated + next make it
             # visible and give the caller the one call that fetches it.
-            try:
-                if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
-                    h.body_truncated = True
-                    h.next = _get_call(h, input)
-                    elided += 1
-            except Exception:  # noqa: BLE001
-                pass
+            if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
+                h.body_truncated = True
+                h.next = _get_call(h, input)
+                elided += 1
             continue
         v = body_row.value
         text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
         cost = max(1, len(text) // 4)
         if spent + cost <= budget:
-            try:
-                h.content_excerpt = text
-                h.body_truncated = False
-            except Exception:  # noqa: BLE001
-                continue
+            h.content_excerpt = text
+            h.body_truncated = False
             spent += cost
             returned += 1
             tokens += cost
         else:
-            try:
-                h.body_truncated = True
-                h.next = _get_call(h, input)
-            except Exception:  # noqa: BLE001
-                continue
+            h.body_truncated = True
+            h.next = _get_call(h, input)
             elided += 1
     return (returned, elided, tokens)
 

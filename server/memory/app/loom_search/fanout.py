@@ -470,8 +470,9 @@ async def search_sections(
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
         lead = answer_first(payload, namespace, explain=explain, moved=moved)
-        if not page:  # `kinds_first` does not reorder a later page
-            _serve_kinds_first(payload, models, kinds_first, lead)
+        read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
+        # `kinds_first` does not reorder a later page
+        _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
@@ -479,9 +480,7 @@ async def search_sections(
             # repository's rows are labelled, unless the search is addressed to it.
             label = "" if repo_namespace == namespace else repo_namespace
             payload["memory"]["reader_block"] = render_reader_block(
-                [marked(m) for m in _served_models(payload, models)],
-                settled.query,
-                label_namespace=label,
+                [marked(m) for m in read_in], settled.query, label_namespace=label
             )
         return payload
 
@@ -510,7 +509,7 @@ def _serve_kinds_first(
         return
     held = {id(models[id(d)][1]) for d in rows if d is lead.row or id(d) in lead.kept_by_explain}
     served = serve_kinds_first(
-        [models[id(d)][1] for d in rows], tags, lambda m: id(m) in held or keeps_served_place(m)
+        _served_models(payload, models), tags, lambda m: id(m) in held or keeps_served_place(m)
     )
     dump_of = {id(m): d for d, m in models.values()}
     payload["memory"]["results"] = [dump_of[id(m)] for m in served]

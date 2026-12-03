@@ -325,6 +325,7 @@ async def _shape_final_hits(
         else:
             final_hits = move_stale(final_hits, input)
         # last: a row whose place either branch settled keeps it (`holds_place`)
+        ctx.reader_order = list(final_hits)
         final_hits = _kinds_first(final_hits, input, actual_work)
     _unit_bodies = await _expand_unit_bodies(
         final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
@@ -436,8 +437,10 @@ def _build_search_output(
     if getattr(input, "render", "") == "reader":
         from server.memory.app.ask.reader_render import reader_instructions, render_reader_block
 
-        # a row served short ends with the call that reads the rest
-        _output.reader_block = render_reader_block([marked(h) for h in final_hits], input.query)
+        # in memory.ask's order, not `kinds_first`'s; a row served short ends with the call
+        # that reads the rest
+        rows = ctx.reader_order or final_hits
+        _output.reader_block = render_reader_block([marked(h) for h in rows], input.query)
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output

@@ -407,6 +407,58 @@ def test_on_a_question_about_time_the_reader_block_keeps_its_date_order(search_s
     assert block.index("[s0]") < block.index("[s1]") < block.index("[fp]")
 
 
+def test_without_a_time_cue_the_reader_block_reads_the_rank_order(search_state):
+    """`kinds_first` orders `results` only: for a question with no time cue the reader block
+    reads the rows in rank order, as memory.ask does, the block served without it."""
+    search_state.hits_by_ns["ns"] = [
+        _svc("s0", 0.62, "kind:summary"),
+        _svc("fp", 0.50, "kind:false_positive"),
+    ]
+    ranked = _search(top_k=2, render="reader")
+    led = _search(top_k=2, render="reader", kinds_first=["false_positive"])
+    assert _keys(ranked.results) == ["s0", "fp"] and _keys(led.results) == ["fp", "s0"]
+    assert led.reader_block == ranked.reader_block
+    assert led.reader_block.index("[s0]") < led.reader_block.index("[fp]")
+
+
+def test_loom_search_reads_its_reader_block_in_the_order_answer_first_leaves(
+    search_state, monkeypatch
+):
+    """In `loom_search`'s memory section `kinds_first` orders `results` only; the reader
+    block is the one served without it."""
+    search_state.hits_by_ns["ns"] = [
+        _svc("s0", 0.62, "kind:summary"),
+        _svc("s1", 0.58, "kind:summary"),
+        _svc("fp", 0.50, "kind:false_positive"),
+    ]
+    _stub_loom_search_legs(monkeypatch, [])
+    ranked = _sections([], namespace_scope="this")["memory"]
+    led = _sections(["false_positive"], namespace_scope="this")["memory"]
+    assert _keys(ranked["results"]) == ["s0", "s1", "fp"]
+    # s0 is the home fact that leads, so it keeps the first place
+    assert _keys(led["results"]) == ["s0", "fp", "s1"]
+    assert led["reader_block"] == ranked["reader_block"]
+
+
+def test_the_mark_a_row_served_short_ends_with_is_the_one_the_plugins_keep() -> None:
+    """The plugins' per-prompt recall keeps the server's call when it cuts a line that ends
+    with `cut_mark`; a mark reworded on one side would leave the plugins naming only the
+    key."""
+    import pathlib
+    import re
+
+    from server.memory.domain.memory_kinds import cut_mark
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")'
+    for plugin in ("claude-code-plugin", "codex-plugin"):
+        lib = root / "integrations" / plugin / "lib" / "prompt-recall.mjs"
+        server_rest = re.search(r"^const SERVER_REST = /(.+)/;$", lib.read_text(), re.M)
+        assert server_rest, plugin
+        rest = re.search(server_rest.group(1), f"- [memory:ns/pr/7] PR#7 head…{cut_mark(call)}")
+        assert rest and rest.group(1) == call, plugin
+
+
 def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):
     import server.memory.store as repo
 

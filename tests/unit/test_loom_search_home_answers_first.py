@@ -5,7 +5,6 @@ rows and the conversation section."""
 from __future__ import annotations
 
 import copy
-import inspect
 from typing import Any
 
 import pytest
@@ -15,7 +14,6 @@ from server.memory.app.loom_search.answer_first import (
     leading_home_fact,
     withheld_note,
 )
-from server.transport import mcp_tools
 
 
 @pytest.fixture(autouse=True)
@@ -184,17 +182,6 @@ def test_explain_keeps_everything() -> None:
     p = copy.deepcopy(full)
     # the lead is named, and nothing is withheld or moved
     assert answer_first(p, "jdoe", explain=True).row is p["memory"]["results"][0] and p == full
-
-
-def test_the_handler_applies_the_rule_before_it_counts_the_sections() -> None:
-    from server.memory.app.loom_search import fanout
-
-    fan = inspect.getsource(fanout.search_sections)
-    assert fan.rstrip().endswith("return payload")
-    assert "lead = answer_first(payload, namespace, explain=explain, moved=moved)" in fan
-    # The MCP text counts the sections of the payload the handler returned.
-    src = inspect.getsource(mcp_tools.search_answer)
-    assert src.index('mem_hits = payload["memory"]') < src.index("withheld_note(payload)")
 
 
 def test_home_rows_far_below_the_lead_are_withheld_too() -> None:

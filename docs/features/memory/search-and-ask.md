@@ -151,9 +151,9 @@ from the tags the search legs already read with each hit:
   (served lower, or left in place for a question about which came first) stay where the
   search put them. Under `bodies="unit"`, `memory.search` spends the body budget on the
   rows in the order they are served; `search.query` spends it in rank order. It orders
-  `results`; a `reader_block` (`render="reader"`, and `loom_search`'s memory section)
-  reads its rows in `memory.ask`'s evidence order, by date for a question about time. A
-  `tags` filter serves only the named kinds instead.
+  `results` only: a `reader_block` (`render="reader"`, and `loom_search`'s memory section)
+  reads its rows in `memory.ask`'s evidence order, rank order or by date for a question
+  about time. A `tags` filter serves only the named kinds instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
   `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in

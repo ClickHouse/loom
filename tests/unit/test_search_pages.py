@@ -299,6 +299,21 @@ async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatc
     assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
 
 
+@pytest.mark.asyncio
+async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(monkeypatch) -> None:
+    """Under `excerpt` a page serves a decision and a constraint parked with their tags as
+    stored, as the first page does, and clips a plain row parked with its tags."""
+    decision, constraint = _hit("d", 0.8, ns="n"), _hit("c", 0.7, ns="n")
+    plain = _hit("x", 0.5, ns="n")
+    rows = [decision, constraint, plain]
+    for row in rows:
+        row.content_excerpt = "never " * 100
+    decision._row_tags, constraint._row_tags, plain._row_tags = ("decision",), ("constraint",), ()
+    out = await _serve_page(monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt")
+    assert [r.memory_key for r in out.results] == ["d", "c", "x"]
+    assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, True, False]
+
+
 def _callers_namespaces(monkeypatch: pytest.MonkeyPatch, mine: list[str]) -> list[str]:
     """A caller whose fan-out is `mine` now; returns the orgs each read of it
     was made for."""
