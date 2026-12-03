@@ -17,7 +17,7 @@ from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.sensitivity import reads_high
 
 log = logging.getLogger(__package__)
@@ -284,9 +284,9 @@ def _get_call(h: Any, input: Any) -> str:
     namespace the search addressed. Every MCP toolset lists `agent`, `user_id` and
     `session_id` on `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass
     what the call names."""
-    who = getattr(h, "_row_identity", None)
-    if who is not None and who[0] == SHARED_AGENT:
+    if is_shared_row(h):
         return ""
+    who = getattr(h, "_row_identity", None)
     fields = [("memory_key", str(h.memory_key))]
     if ns := str(getattr(h, "namespace", "") or getattr(input, "namespace", "") or ""):
         fields.insert(0, ("namespace", ns))

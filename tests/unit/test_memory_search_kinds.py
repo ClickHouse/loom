@@ -442,25 +442,26 @@ def test_loom_search_reads_its_reader_block_in_the_order_answer_first_leaves(
 
 def test_the_mark_a_row_served_short_ends_with_is_the_one_the_plugins_keep() -> None:
     """The plugins' per-prompt recall keeps the server's call when it cuts a line that ends
-    with `cut_mark`; a mark reworded on one side would leave the plugins naming only the
-    key."""
+    with `cut_mark`, over the several lines `one_item` makes of a head; a mark reworded on
+    one side would leave the plugins naming only the key. The mark of no call is not the
+    server's to them: `context.pack` writes a mark only with a call."""
     import pathlib
     import re
 
+    from server.memory.domain.context_layout import one_item
     from server.memory.domain.memory_kinds import cut_mark
 
     root = pathlib.Path(__file__).resolve().parents[2]
     call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")'
+    line = one_item("- [memory:ns/pr/7] PR#7 head…\nits second line…")
     for plugin in ("claude-code-plugin", "codex-plugin"):
         lib = root / "integrations" / plugin / "lib" / "prompt-recall.mjs"
-        server_rest = re.search(r"^const SERVER_REST = /(.+)/;$", lib.read_text(), re.M)
-        assert server_rest, plugin
-        line = "- [memory:ns/pr/7] PR#7 head…"
-        rest = re.search(server_rest.group(1), f"{line}{cut_mark(call)}")
+        server_rest = re.search(r"^const SERVER_REST = /(.+)/(\w*);$", lib.read_text(), re.M)
+        assert server_rest and set(server_rest.group(2)) <= {"s"}, plugin
+        pattern = re.compile(server_rest.group(1), re.S if server_rest.group(2) else 0)
+        rest = pattern.search(f"{line}{cut_mark(call)}")
         assert rest and (rest.group(1), rest.group(2)) == (line, call), plugin
-        # a row no call reads (a shared row): the mark alone, and no call is captured
-        bare = re.search(server_rest.group(1), f"{line}{cut_mark('')}")
-        assert bare and (bare.group(1), bare.group(2)) == (line, None), plugin
+        assert not pattern.search(f"{line}{cut_mark('')}"), plugin
 
 
 def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):

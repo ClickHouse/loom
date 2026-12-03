@@ -401,17 +401,26 @@ test("a summary the server served by its head keeps the call that reads its row"
   ]);
 });
 
-test("a record the server cut with no call that reads the rest is cut again with none", () => {
-  // A shared row: no call reads its copy by key, so the server's mark names none, and the
-  // key would read another row of the key.
+test("a summary served by its head over several lines keeps the call that reads its row", () => {
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
+  const head = `PR#7 (SQL): lightweight updates refuse TTL columns.\n  ${"changes ".repeat(60).trim()}…`;
+  const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const cut = renderRecall(memories([["memory:ns/pr/7", line]]), [], { maxChars: 560 }).text;
+  assert.ok(cut.length <= 560, cut);
+  assert.ok(noIds(cut).endsWith(`columns. ...[cut here: ${call} reads the whole record]\n</loom-recalled-data>`), cut);
+});
+
+test("a record whose own text ends with a cut mark is cut under its key", () => {
+  // The server's mark names the call that reads the line's own row. A mark with no call,
+  // or one that names another key, is the record's text (a quoted line).
   const head = `The release checklist the team shares. ${"step ".repeat(120).trim()}`;
-  const line = `- [memory:ns/release/checklist by=release-bot] ${head} [cut here]`;
-  const pack = memories([["memory:ns/release/checklist", line]]);
-  assert.deepEqual(recalled(renderRecall(pack, []).text), [line]);
-  const cut = renderRecall(pack, [], { maxChars: 560 });
-  const [got] = recalled(cut.text);
-  assert.ok(cut.text.length <= 560 && got.endsWith(" ...[cut here]"), got);
-  assert.doesNotMatch(got, /whole record/);
+  const other = 'memory.get(namespace="ns", memory_key="pr/6")';
+  for (const tail of ["[cut here]", `[cut here: ${other} reads the whole record]`]) {
+    const line = `- [memory:ns/pr/7 by=release-bot] ${head} ${tail}`;
+    const cut = renderRecall(memories([["memory:ns/pr/7", line]]), [], { maxChars: 560 }).text;
+    const [got] = recalled(cut);
+    assert.ok(cut.length <= 560 && got.endsWith(CUT_MARK("memory:ns/pr/7")), got);
+  }
 });
 
 test("a record whose text quotes a cut mark keeps the call the server's last mark names", () => {
