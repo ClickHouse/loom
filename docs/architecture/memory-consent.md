@@ -19,6 +19,18 @@ value in another JSON object does not bypass the check. These fingerprints compa
 content; they do not recognize arbitrary semantic paraphrases. Verification work is
 bounded and an incomplete check refuses the write.
 
+A deleted string of at most eight tokens is looked for at every position of a later
+string. A longer one also records an anchor, the hash of its first eight tokens, and a
+mark that names its literal hash. The check hashes each eight-token run of the later
+string once, looks those hashes up as anchors, and hashes the full length only where an
+anchor matched. The hashing therefore grows with the write and the anchors it matches,
+not with how many values its scope deleted: one run per token for each short length
+deleted, one for the anchors, and one full-length hash per anchor match. A long literal
+without the mark is looked for at every position. Each run is hashed from one encoding of
+the string, and the work bound counts hash calls, a long run as several. The policy reads
+still scan the scope's literal rows, so their cost grows with the values the scope
+deleted.
+
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
 records refusal under the exact head's write fence. Every publisher takes one admission
 stripe of its organization, namespace and user. Erasure drains every stripe of its scope
