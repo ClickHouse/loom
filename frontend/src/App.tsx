@@ -39,6 +39,7 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
   useStore,
@@ -268,6 +269,9 @@ export default function App() {
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
       if (!v) {
+        // A /help entry an earlier build pushed: its page on the docs site.
+        const docs = helpAddressDocs(window.location);
+        if (docs) return window.location.replace(docs);
         // An /assistant entry (an earlier build pushed it): the landing page, the assistant over it.
         if (assistantAddress()) void loadDockRuntime().then((m) => m.openFromAssistantAddress(true));
         return;

@@ -11,3 +11,11 @@ export function docsUrl(page: string, anchor = ""): string {
   const route = page.replace(/\.md$/, "").replace(/(^|\/)index$/, "");
   return `${DOCS_URL}${route ? `/${route}` : ""}${anchor ? `#${anchor}` : ""}`;
 }
+
+/** The docs-site page a bookmarked `/help?page=<page>#<anchor>` address names, or null for
+ *  any other address. The server still serves the `help` segment so these reach the site. */
+export function helpAddressDocs({ pathname, search, hash }: Pick<Location, "pathname" | "search" | "hash">) {
+  const query = new URLSearchParams(search);
+  if (!/^\/help(\/|$)/.test(pathname) && query.get("view") !== "help") return null;
+  return docsUrl(query.get("page") || "index.md", hash.slice(1));
+}

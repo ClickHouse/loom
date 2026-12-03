@@ -1048,6 +1048,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
     the delta N-1 reads, and the mixed-version gate does not check this rule.
 
+71. **A `/help` address** (N drops the dashboard's docs view and opens docs on the docs
+    site): an N-1 tab pushed `/help?page=<page>#<anchor>` entries, and after the
+    ReloadBar's reload on N, Back or Forward onto one reaches N in the same document. N
+    replaces the entry with that page and section on the docs site (`helpAddressDocs` in
+    `frontend/src/lib/docsLinks.ts`), which describes the latest `main` and can be ahead
+    of N. The server keeps serving the `help` page segment for bookmarks, which N answers
+    the same way at boot, so this answer stays as long as the segment is served. The
+    mixed-version gate does not check this rule; `frontend/src/lib/docsLinks.test.ts`
+    checks the address each entry maps to.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

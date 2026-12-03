@@ -3,8 +3,8 @@
 `GET /` and every page path (`/memories`, `/admin/review_queue`, ...) answer
 `index.html` with the boot snippet; `/assets/*` serves the built Vite bundle
 and `/favicon.svg` the tab icon. Only the first path segments of the app's
-views (`PAGE_SEGMENTS`) are pages, with `assistant`, and `/me`, where a sign-in
-lands; any other path keeps the router's 404.
+views (`PAGE_SEGMENTS`) are pages, with `assistant` and `help` for bookmarked
+addresses, and `/me`, where a sign-in lands; any other path keeps the router's 404.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ PAGE_SEGMENTS = frozenset(
         "conversations",
         "flow",
         "graph",
+        "help",
         "library",
         "memories",
         "profile",

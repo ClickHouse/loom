@@ -432,16 +432,23 @@ def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
     # renders a page's first run of numbered level-two headings as steps and ids each from
     # its Markdown (`procedureMdx` and `procedureHeadingId` in
     # docs/scripts/prepare-content.mjs). It ids any other heading with github-slugger over
-    # its rendered text, numbering a repeat. Both are ported here.
+    # its rendered text, numbering a repeat as github-slugger does, except the page title,
+    # which it renders without an id. Both are ported here.
     mismatched = []
     for path, text in docs.pages(DOCS_DIR):
         steps = "before"
         seen: dict[str, int] = {}
+        title = True
         for section in docs_index.split_page(path, text):
             if not section.breadcrumb:
                 continue
             first, _, rest = section.text.partition("\n")
-            level_two = first.startswith("## ") or bool(re.match(r"-+\s*(\n|$)", rest))
+            if title and (first.startswith("# ") or re.match(r"=+\s*(\n|$)", rest)):
+                title = False
+                continue
+            title = False
+            setext_two = not first.startswith("#") and bool(re.match(r"-+\s*(\n|$)", rest))
+            level_two = first.startswith("## ") or setext_two
             step = re.fullmatch(r"## (\d+)\. (.+)", first)
             if level_two:
                 if steps == "before" and step:
@@ -452,10 +459,12 @@ def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
                 site = re.sub(r"[^\w\s-]|_", "", f"{step[1]}-{step[2]}".lower()).strip()
                 site = re.sub(r"\s+", "-", site)
             else:
-                base = re.sub(r"[^\w\- ]", "", _rendered(section.heading).lower()).replace(" ", "-")
-                n = seen.get(base, 0)
-                seen[base] = n + 1
-                site = base if n == 0 else f"{base}-{n}"
+                words = re.sub(r"[^\w\- ]", "", _rendered(section.heading).lower())
+                base = site = words.replace(" ", "-")
+                while site in seen:
+                    seen[base] += 1
+                    site = f"{base}-{seen[base]}"
+                seen[site] = 0
             if section.anchor != site:
                 mismatched.append(f"{path}: {section.heading} -> {section.anchor}, site {site}")
     assert mismatched == []
