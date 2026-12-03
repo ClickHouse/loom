@@ -15,12 +15,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
+from server.core.ch_names import split_table
+from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.usage import LABEL_COLUMNS
+
+log = logging.getLogger(__name__)
 
 TABLE = "loom.memory_usage_events"
 # The agent labels a retraction cancels. `recall`, `used_cited` (memory.ask's own
@@ -161,6 +166,31 @@ def compensation_token(org: str, namespace: str, groups: list[dict[str, Any]]) -
     return "usage.retract:" + hashlib.sha256(body.encode()).hexdigest()
 
 
+# A mutation that rewrites or removes rows, as `system.mutations.command` spells it:
+# `(UPDATE …)`, `(DELETE …)`, and a lightweight delete's `(UPDATE _row_exists = 0 …)`.
+# An index or column rebuild (`MATERIALIZE INDEX`) changes no label.
+_ROW_MUTATION = "match(command, '^[( ]*(UPDATE|DELETE) ')"
+
+
+async def mutation_running(ch: _CHClient | None = None) -> bool:
+    """Whether a mutation that rewrites or removes the usage events' rows is unfinished.
+    BackendUnavailableError (Retry-After 5 s) when the queue cannot be read: a
+    retraction that cannot tell refuses rather than read a half-rewritten label."""
+    db, name = split_table(TABLE)
+    try:
+        row = await (ch or _default_client()).query_one(
+            "SELECT count() AS n FROM system.mutations WHERE database = {db:String} "
+            f"AND table = {{name:String}} AND NOT is_done AND {_ROW_MUTATION}",
+            {"db": db, "name": name},
+        )
+    except Exception as e:  # any failure reading the queue refuses the retraction
+        log.warning("usage credit: could not read the mutation queue of %s: %s", TABLE, e)
+        raise BackendUnavailableError(
+            "could not read the mutation queue; retry", retry_after_s=5
+        ) from e
+    return bool(row and int(row["n"]))
+
+
 async def insert_compensation(
     rows: list[dict[str, Any]], *, token: str, ch: _CHClient | None = None
 ) -> None:
@@ -186,6 +216,7 @@ __all__ = [
     "compensating_rows",
     "compensation_token",
     "insert_compensation",
+    "mutation_running",
     "net_credit",
     "net_credit_sql",
     "run_has_labels",

@@ -879,17 +879,17 @@ def census_tables(scope_type: str) -> list[str]:
     return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census()]
 
 
-# Census tables a namespace lookup leaves out: none is ordered by (org, namespace), so
-# each would be scanned, and each row sits beside rows the lookup reads already. The
-# link queue and the LLM cache are a week-long queue and cache, not ordered by org;
-# a code link goes with its loom.memory row, and an upload records who uploaded which
-# original, with no content.
+# Census tables a namespace lookup leaves out: each row sits beside rows the lookup reads
+# already. The link queue and the LLM cache are a week-long queue and cache, not ordered
+# by org; a code link goes with its loom.memory row; an upload records who uploaded which
+# original, and a usage event a request's use of a memory, with no content.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
         "loom.llm_response_cache",
         "loom.memory_code_links",
         "loom.blob_uploads",
+        "loom.memory_usage_events",
     }
 )
 

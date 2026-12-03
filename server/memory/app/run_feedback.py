@@ -16,7 +16,6 @@ import server.memory.store as memory_repo
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError
-from server.core.repo_base import _default_client
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -28,7 +27,6 @@ from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
-from server.storage.retention_overrides import unfinished_mutations
 
 
 async def record_usage(
@@ -95,7 +93,8 @@ async def retract_credit(
     wrote. OverloadedError (503) when another keeps the claim past the wait; the lease
     store's refusal, an unanswered insert and a label of this process's buffer that did
     not land in time are 503s too, and so is a retraction that finds a mutation of the
-    usage events still running (BackendUnavailableError, Retry-After 5 s)."""
+    usage events still running or cannot read the mutation queue (BackendUnavailableError,
+    Retry-After 5 s)."""
     # This process's buffered labels land first, so a retraction right after a
     # run.complete on the same process cancels them too. One that cannot land would be
     # left counting after the retraction: refuse instead. The wait is the op's budget
@@ -124,13 +123,10 @@ async def retract_credit(
             raise OverloadedError("another credit retraction is running in this namespace")
         # An erasure step's mutation that outlived its claim (its wait ran out, or it lost
         # the lease) may have rewritten a compensation's run and principal but not its
-        # label's yet: read then, the label nets alone and is cancelled again. Under the
-        # claim no new one starts here, so only such a mutation is left to wait for; an
-        # unreadable queue (None) refuses too.
-        if (
-            not dry_run
-            and await unfinished_mutations(ch or _default_client(), usage_credit.TABLE) != 0
-        ):
+        # label's yet: read then, the label nets alone and is cancelled again. Every
+        # erasure mutation of a namespace's events starts under its claim, so while this
+        # retraction holds it only such a mutation is left to wait for.
+        if not dry_run and await usage_credit.mutation_running(ch):
             raise BackendUnavailableError(
                 "a mutation of the usage events is still running; retry", retry_after_s=5
             )

@@ -85,7 +85,7 @@ async def test_a_resent_compensation_lands_once_in_the_events_and_the_totals(ch:
         params,
     )
     assert int(totals["used"]) == -2
-    await ch.execute("SYSTEM FLUSH LOGS")
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
     # `written_rows` counts a dropped block's rows too; the dedup counter tells them apart.
     sent = await ch.query_all(
         "SELECT ProfileEvents['DuplicatedInsertedBlocks'] AS dropped, query "

@@ -971,7 +971,7 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 # labels (a call that reaches it answers `more`; the next continues, as the cancelled
 # ones net to zero). A dry run counts the same first page and answers `more` too.
 RETRACT_WINDOW_MAX = timedelta(days=30)
-RETRACT_MAX_LABELS = 5000
+RETRACT_MAX_LABELS = 5000  # not a setting: a page; any size cancels the same labels
 # How far before `since` a window's read starts on `ts`. `ts >= ts_from` filters rows: a
 # label and its compensations are written at or after the credit, by any replica's
 # clock, so a day covers one running behind (a compensation it wrote before the label's

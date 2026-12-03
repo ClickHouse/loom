@@ -21,7 +21,7 @@ from server.memory.app import run_feedback
 from server.memory.store import usage_credit
 from server.memory.workers import usage_fold
 from tests.unit.claims_fake import FakeLockTable
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -440,7 +440,7 @@ async def test_a_scrubbed_label_and_its_compensation_still_net_in_the_fold(
     )
     await _retract(kept, run_id="r7", ts_from=STARTED, actors=["human:user:U42"])
     before = await _target(kept, M1)
-    assert await steps_ledgers.scrub_usage_labels_by_user("o", ["u42"], ch=kept) == 2
+    assert await steps_ledgers.scrub_usage_labels_by_user("o", ["u42"], ["n"], ch=kept) == 2
     after = await _target(kept, M1)
     assert after.last_activity == before.last_activity
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 4, 10, 0, 0)
@@ -500,7 +500,7 @@ async def test_a_user_erasure_scrubs_the_labels_the_user_posted(kept: KeptCH) ->
     residue = f"SELECT count() AS n FROM loom.memory_usage_events WHERE org = 'o' AND {LABEL_ACTOR}"
     assert (await kept.query_all(residue, params={"spellings": spellings}))[0]["n"] == 2
     totals = await _totals(kept)
-    n = await steps_ledgers.scrub_usage_labels_by_user("o", spellings, ch=kept)
+    n = await steps_ledgers.scrub_usage_labels_by_user("o", spellings, ["n"], ch=kept)
     assert n == 2
     assert (await kept.query_all(residue, params={"spellings": spellings}))[0]["n"] == 0
     rows = await kept.query_all(
@@ -574,6 +574,120 @@ async def test_an_erasure_step_waits_for_a_retraction_and_takes_its_compensation
             (-1, "<erased>", "<erased>"),
             (1, "<erased>", "<erased>"),
         ]
+
+
+@pytest.mark.parametrize("earlier", [True, False], ids=["one-namespace", "none"])
+async def test_a_label_posted_after_the_users_namespaces_were_read_waits_for_the_rerun(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, earlier: bool
+) -> None:
+    """The user step scrubs only in the namespaces its read named and it claimed, and
+    with none named it claims and scrubs nothing. A label posted in another namespace
+    after that read is left alone; the census, which counts the user's labels across the
+    org, re-opens the step, and the rerun claims that namespace and scrubs it."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import census, mutations
+
+    monkeypatch.setattr(mutations, "_default_client", lambda: kept)
+    monkeypatch.setattr(steps_ledgers, "_default_client", lambda: kept)
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return ["u42"]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    claimed: list[str] = []
+    take = leases.take
+
+    async def recorded(name: str, **kw: Any) -> leases.Lease | None:
+        claimed.append(name)
+        return await take(name, **kw)
+
+    monkeypatch.setattr(leases, "take", recorded)
+    if earlier:
+        await _labels(kept, (M1, "used", 1, "r7", "human:user:U42", "2026-01-05 10:00:00"))
+    read = steps_ledgers.usage_label_namespaces
+
+    async def then_a_label_in_n2(org: str, spellings: Any, **kw: Any) -> list[str]:
+        names = await read(org, spellings, **kw)
+        await kept.execute(
+            "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+            f"event_count, run_id, actor, agent, ts) VALUES ('{M2}', 'o', 'n2', 'used', 1, "
+            "'r9', 'human:user:U42', 'bot', '2026-01-06 10:00:00')"
+        )
+        return names
+
+    monkeypatch.setattr(steps_ledgers, "usage_label_namespaces", then_a_label_in_n2)
+    assert await saga_steps._step_scrub_usage_labels_by_user("o", "U42") == int(earlier)
+    assert claimed == ["run.retract_credit/o/n"] * earlier
+    labels = "SELECT namespace, run_id, actor FROM loom.memory_usage_events ORDER BY namespace"
+    assert [(r["namespace"], r["run_id"], r["actor"]) for r in await kept.query_all(labels)] == [
+        *[("n", "<erased>", "<erased>")] * earlier,
+        ("n2", "r9", "human:user:U42"),
+    ]
+    (left,) = await kept.query_all(
+        f"SELECT count() AS n FROM loom.memory_usage_events WHERE org = 'o' AND {LABEL_ACTOR}",
+        params={"spellings": ["u42"]},
+    )
+    assert left["n"] == 1
+    reopened = census.steps_to_reopen({"loom.memory_usage_events": left["n"]}, "user_id")
+    assert "memory_usage_events.scrub" in reopened
+    monkeypatch.setattr(steps_ledgers, "usage_label_namespaces", read)
+    assert await saga_steps._step_scrub_usage_labels_by_user("o", "U42") == 1
+    assert claimed[-1] == "run.retract_credit/o/n2"
+    assert [(r["namespace"], r["run_id"], r["actor"]) for r in await kept.query_all(labels)] == [
+        *[("n", "<erased>", "<erased>")] * earlier,
+        ("n2", "<erased>", "<erased>"),
+    ]
+
+
+# Each kind of mutation, left pending: merges are stopped, and a mutation runs as a merge.
+_SCRUB = f"ALTER TABLE loom.memory_usage_events {steps_ledgers.USAGE_LABEL_SCRUB} WHERE 1"
+
+
+@pytest.mark.parametrize(
+    ("statement", "running"),
+    [
+        (f"{_SCRUB} SETTINGS mutations_sync = 0", True),
+        ("ALTER TABLE loom.memory_usage_events DELETE WHERE 1 SETTINGS mutations_sync = 0", True),
+        (
+            "DELETE FROM loom.memory_usage_events WHERE 1 SETTINGS lightweight_deletes_sync = 0",
+            True,
+        ),
+        (
+            "ALTER TABLE loom.memory_usage_events MATERIALIZE INDEX credited_at_minmax "
+            "SETTINGS mutations_sync = 0",
+            False,
+        ),
+        (None, False),
+    ],
+    ids=["update", "delete", "lightweight-delete", "materialize-index", "none"],
+)
+async def test_only_a_mutation_that_rewrites_or_removes_rows_holds_a_retraction(
+    statement: str | None, running: bool
+) -> None:
+    """`system.mutations` spells an update `(UPDATE …)`, a delete `(DELETE …)` and a
+    lightweight delete `(UPDATE _row_exists = 0 …)`: each can rewrite a label, so each
+    holds a retraction while it runs. An index rebuild changes no label and does not."""
+    setup = [
+        ddl("memory_usage_events"),
+        *migration("120_usage_label_provenance.sql"),
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n', 'used', 1, 'r7', 'human:user:U42')",
+        "SYSTEM STOP MERGES loom.memory_usage_events",
+        *([statement] if statement else []),
+    ]
+    assert await usage_credit.mutation_running(LocalCH(*setup)) is running
+
+
+async def test_a_finished_mutation_holds_no_retraction() -> None:
+    """A mutation that has run (`is_done`) is over, whatever its kind."""
+    setup = [
+        ddl("memory_usage_events"),
+        *migration("120_usage_label_provenance.sql"),
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, run_id, actor) VALUES ('{M1}', 'o', 'n', 'used', 1, 'r7', 'human:user:U42')",
+        f"{_SCRUB} SETTINGS mutations_sync = 2",
+    ]
+    assert await usage_credit.mutation_running(LocalCH(*setup)) is False
 
 
 async def test_an_erasure_step_keeps_the_claim_while_its_mutation_runs_long(

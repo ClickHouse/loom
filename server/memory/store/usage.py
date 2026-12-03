@@ -70,32 +70,30 @@ LABEL_COLUMNS = frozenset({"run_id", "actor"})
 _LABEL_RETRY: list[dict[str, Any]] = []
 
 
-async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> bool:
+async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> None:
     """Drain the usage-event buffer: one CH insert of the server's events, one of the
     agents' labels. No-op when empty. `background=False` for the flush a request waits
-    on (the buffer is full). False when agents' labels did not land and were queued
-    again."""
-    landed, _, _ = await _flush_once(ch, background=background)
-    return landed
+    on (the buffer is full)."""
+    await _flush_once(ch, background=background)
 
 
-async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[bool, set[int], int]:
-    """This flush's answer, and at its swap the flushes in flight and the label failures."""
+async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[set[int], int]:
+    """One flush; returns the flushes in flight and the label failures at its swap."""
     global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
         earlier, failures = set(_IN_FLIGHT), _LABEL_FAILURES
         if not _USAGE_BUFFER and not _LABEL_RETRY:
-            return True, earlier, failures
+            return earlier, failures
         batch, _USAGE_BUFFER = _USAGE_BUFFER, []
         retry, _LABEL_RETRY = _LABEL_RETRY, []
         me = next(_FLUSH_SEQ)
         _IN_FLIGHT.add(me)
     # A cancelled caller (a request whose event filled the buffer) never cuts the flush:
     # its labels land, or are requeued and counted, before the caller's cancel goes on.
-    landed = await to_its_end(
+    await to_its_end(
         _send(ch or _default_client(), batch, retry, background, me), name="memory_usage.flush"
     )
-    return landed, earlier, failures
+    return earlier, failures
 
 
 async def _send(
@@ -104,9 +102,9 @@ async def _send(
     retry: list[dict[str, Any]],
     background: bool,
     me: int,
-) -> bool:
+) -> None:
     try:
-        return await _insert_batch(ch, batch, retry, background)
+        await _insert_batch(ch, batch, retry, background)
     finally:
         # Out of the set before any await, so no drain waits on this flush forever.
         _IN_FLIGHT.discard(me)
@@ -116,9 +114,8 @@ async def _send(
 
 async def _insert_batch(
     ch: _CHClient, batch: list[dict[str, Any]], retry: list[dict[str, Any]], background: bool
-) -> bool:
+) -> None:
     global _USAGE_BUFFER, _LABEL_RETRY, _LABEL_FAILURES
-    landed = True
     labels = retry + [e for e in batch if e["actor"]]
     events = [e for e in batch if not e["actor"]]
     for rows, required in ((events, frozenset[str]()), (labels, LABEL_COLUMNS)):
@@ -141,13 +138,11 @@ async def _insert_batch(
             )
             async with _buffer_lock():
                 if rows is labels:
-                    landed = False
                     _LABEL_FAILURES += 1
                     if len(_LABEL_RETRY) + len(rows) <= _USAGE_BUFFER_MAX * 10:
                         _LABEL_RETRY = rows + _LABEL_RETRY
                 elif len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
                     _USAGE_BUFFER = rows + _USAGE_BUFFER
-    return landed
 
 
 async def _flushes_ended(earlier: set[int], wait_s: float) -> bool:
@@ -165,10 +160,10 @@ async def drain(*, wait_s: float = math.inf) -> bool:
     """Shutdown: the buffered events land before the ClickHouse client goes
     (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. It
     waits, at most `wait_s`, for the flushes in flight when it swapped too, a loop tick
-    still sending among them."""
-    landed, earlier, _ = await _flush_once(None, background=True)
+    still sending among them; False when one is still sending then."""
+    earlier, _ = await _flush_once(None, background=True)
     if await _flushes_ended(earlier, wait_s):
-        return landed
+        return True
     log.warning(
         "usage-event drain: %d flushes still sending after %.1fs; their events may not land",
         len(earlier & _IN_FLIGHT),
@@ -181,7 +176,7 @@ async def labels_landed(wait_s: float) -> bool:
     """Whether every label this process buffered has landed, those of a flush in flight
     when it swapped among them: a request that reads its own labels next reads them
     only on True. It flushes in the foreground and waits at most `wait_s`."""
-    _, earlier, failures = await _flush_once(None, background=False)
+    earlier, failures = await _flush_once(None, background=False)
     # Read with no await after the wait. A label any flush since the swap could not land,
     # this one's included, raised the count: it is queued again, or already in a later
     # flush that has not answered, and either way not in.

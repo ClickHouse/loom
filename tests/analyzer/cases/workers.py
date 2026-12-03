@@ -209,10 +209,12 @@ _ADMIN_ROWS = rows_by_substring(
 
 
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """run.retract_credit's read of the labels still counting: a run's or a window's,
-    every principal's (an admin on a run) or the caller's own."""
+    """run.retract_credit's check for a mutation still rewriting the events, and its read
+    of the labels still counting: a run's or a window's, every principal's (an admin on a
+    run) or the caller's own."""
     from server.memory.store import usage_credit
 
+    await usage_credit.mutation_running(ch)
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
     await usage_credit.net_credit(

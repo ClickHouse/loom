@@ -147,7 +147,8 @@ async def test_the_label_check_waits_for_the_flush_already_sending_its_labels(
         await asyncio.sleep(0)
         assert not check.done()
         answer.set()
-        assert await check is True and await loop_flush is True
+        assert await check is True
+        await loop_flush
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()
@@ -188,7 +189,7 @@ async def test_a_full_buffer_flushes_beside_a_flush_already_sending(
         assert not loop_flush.done()
         assert [len(rows) for _, rows in ch.inserted] == [usage._USAGE_BUFFER_MAX]
         answer.set()
-        assert await loop_flush is True
+        await loop_flush
         assert [len(rows) for _, rows in ch.inserted] == [usage._USAGE_BUFFER_MAX, 1]
     finally:
         usage._reset_for_tests()
@@ -240,10 +241,10 @@ async def test_the_label_check_refuses_when_a_later_flush_holds_the_labels_an_ea
         await asyncio.sleep(0)
         lock.release()
         await second_sent.wait()
-        assert await first is False
+        await first
         assert await check is False and usage._LABEL_RETRY == []
         answer_second.set()
-        assert await second is True
+        await second
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()
@@ -372,7 +373,8 @@ async def test_the_label_check_answers_false_once_its_wait_runs_out(
         check = usage.labels_landed(0.05)
         assert await asyncio.wait_for(check, timeout=1) is False
         answer.set()
-        assert await loop_flush is True
+        await loop_flush
+        assert [len(rows) for _, rows in ch.inserted] == [1]
         assert usage._IN_FLIGHT == set()
     finally:
         usage._reset_for_tests()
@@ -409,7 +411,8 @@ async def test_the_shutdown_drain_waits_for_a_tick_still_sending(
             await asyncio.sleep(0)
         assert not drain.done()
         answer.set()
-        assert await drain is True and await tick is True
+        assert await drain is True
+        await tick
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()

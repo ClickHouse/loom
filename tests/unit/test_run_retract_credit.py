@@ -362,14 +362,23 @@ def _one_group() -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("pending", [1, 0, None], ids=["running", "done", "unreadable"])
+@pytest.mark.parametrize(
+    ("pending", "refusal"),
+    [
+        (1, "a mutation of the usage events is still running; retry"),
+        (0, None),
+        (None, "could not read the mutation queue; retry"),
+    ],
+    ids=["running", "done", "unreadable"],
+)
 async def test_a_retraction_waits_out_a_mutation_of_the_usage_events(
-    monkeypatch: pytest.MonkeyPatch, pending: int | None
+    monkeypatch: pytest.MonkeyPatch, pending: int | None, refusal: str | None
 ) -> None:
     """Under its claim and before its read, a retraction asks whether a mutation of
     `loom.memory_usage_events` is still running (an erasure step's that outlived its
-    claim): one running, or a queue it cannot read, answers 503 with Retry-After and
-    reads and writes nothing; once none runs, it reads and cancels."""
+    claim): one running, or a queue it cannot read, answers 503 with Retry-After and a
+    message that says which, and reads and writes nothing; once none runs, it reads and
+    cancels."""
     from contextlib import asynccontextmanager
 
     from server.core import leases
@@ -396,13 +405,13 @@ async def test_a_retraction_waits_out_a_mutation_of_the_usage_events(
     retract = run_feedback.retract_credit(
         "o", "n", ts_from=STARTED, run_id="r1", dry_run=False, limit=10, ch=ch
     )
-    if pending == 0:
+    if refusal is None:
         assert (await retract).events_written == 1
         assert [r["event_count"] for _, rows, _ in ch.inserted for r in rows] == [-1]
     else:
         with pytest.raises(BackendUnavailableError) as e:
             await retract
-        assert e.value.headers() == {"Retry-After": "5"}
+        assert (e.value.message, e.value.headers()) == (refusal, {"Retry-After": "5"})
         assert ch.inserted == [] and ch.all == [[_one_group()]]
     assert asked == [{"db": "loom", "name": "memory_usage_events"}]
 

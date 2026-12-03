@@ -175,12 +175,17 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
-    """The usage labels the user posted, under every spelling of their principal, under
-    the credit-retraction claim of each namespace that holds one, as for a namespace."""
+    """The usage labels the user posted, under every spelling of their principal, in the
+    namespaces that held one when read, each under its credit-retraction claim as for a
+    namespace. A label posted in another namespace after the read is left alone: the
+    census counts the user's labels across the org, so the saga runs the step again, and
+    the rerun claims that namespace."""
     spellings = await folded_spellings(org, user_id)
     namespaces = await ledger_steps.usage_label_namespaces(org, spellings)
+    if not namespaces:
+        return 0
     async with run_feedback.retractions_held(org, namespaces):
-        return await ledger_steps.scrub_usage_labels_by_user(org, spellings)
+        return await ledger_steps.scrub_usage_labels_by_user(org, spellings, namespaces)
 
 
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:

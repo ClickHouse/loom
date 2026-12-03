@@ -247,16 +247,21 @@ async def usage_label_namespaces(
 
 
 async def scrub_usage_labels_by_user(
-    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    spellings: Sequence[str],
+    namespaces: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> int:
-    """The labels the user posted under any of their spellings (`LABEL_ACTOR`)."""
-    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    """The labels the user posted under any of their spellings (`LABEL_ACTOR`) in the
+    namespaces given, the ones whose credit-retraction claims the step holds."""
+    where = f"org = {{org:String}} AND {NS_EQ} AND {LABEL_ACTOR}"
     return await erasure_mutations.count_then_mutate(
         "loom.memory_usage_events",
         count_where=where,
         mutation=USAGE_LABEL_SCRUB,
         mutation_where=where,
-        params={"org": org, "spellings": list(spellings)},
+        params={"org": org, "ns": list(namespaces), "spellings": list(spellings)},
         final=False,
         ch=ch,
     )

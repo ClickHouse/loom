@@ -247,10 +247,10 @@ flowchart TD
   after the step. A claim still held after 30 seconds fails the step with
   `BACKEND_UNAVAILABLE`, and `erasure_recovery` retries the saga. A step whose mutation
   outlives its claim (its wait runs out, or it loses the lease) leaves the mutation
-  running, and a retraction refuses with `503` until it ends. A label the user posts
-  while the step runs, in a namespace that held none of theirs when the step read the
-  list, is a later call's new row, as after any step. A compensation that cancels it and
-  lands before the census is counted there, and the saga runs the step again.
+  running, and a retraction refuses with `503` until it ends. A user's step rewrites only
+  the namespaces it read, so a label the user posts in another one after that read is
+  left alone. The census counts the user's labels across the org, so the saga runs the
+  step again, and the rerun claims that namespace and rewrites the label.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule

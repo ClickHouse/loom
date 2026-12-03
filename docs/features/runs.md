@@ -136,10 +136,12 @@ the decay a boost fades by does not restart.
 - A namespace's retractions run one at a time across all server processes, so two over
   overlapping labels never both cancel them. A call that waits more than 10 seconds for
   another answers `503 OVERLOADED`, writes nothing, and is safe to resend. A call that
-  finds a mutation of the usage events still running, such as an erasure's in any
-  namespace, answers `503 BACKEND_UNAVAILABLE` with `Retry-After: 5` and writes nothing
-  too: while one rewrites a label's run and principal, a read could see the label without
-  its cancellation.
+  finds an update or delete of the usage events still running, such as an erasure's in
+  any namespace, answers `503 BACKEND_UNAVAILABLE` with `Retry-After: 5` and "a mutation
+  of the usage events is still running; retry", and writes nothing too: while one
+  rewrites a label's run and principal, a read could see the label without its
+  cancellation. A call that cannot read ClickHouse's mutation queue answers the same way
+  with "could not read the mutation queue; retry".
 - `dry_run=true` reports the counts and writes nothing, without waiting for another
   retraction in the namespace. One call cancels at most 5,000
   labels; `more=true` says some are left, and the next call continues. A dry run counts
@@ -149,7 +151,8 @@ the decay a boost fades by does not restart.
 ```python
 from datetime import UTC, datetime, timedelta
 
-await agent.run.retract_credit(run.run_id)  # every label of the run the caller may cancel
+run_id = "..."  # the id run.start returned
+await agent.run.retract_credit(run_id)  # every label of the run the caller may cancel
 # The caller's own labels credited in the last week, counted but not cancelled:
 week_ago = datetime.now(UTC) - timedelta(days=7)
 preview = await agent.run.retract_credit(since=week_ago, dry_run=True)

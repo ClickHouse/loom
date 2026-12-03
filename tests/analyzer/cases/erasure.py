@@ -82,8 +82,10 @@ async def _run_steps(
     saga = "erasure-corpus" if c["saga"] else ""
     with erasure_mutations.purge_scope(c["purge"]), erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
+            # A user step scoped to the namespaces it claimed (the label scrub) takes them.
+            claimed = (["n", "n2"],) if "namespaces" in inspect.signature(fn).parameters else ()
             try:
-                await fn(ORG, value, ch=ch)
+                await fn(ORG, value, *claimed, ch=ch)
             except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
                 continue
 
