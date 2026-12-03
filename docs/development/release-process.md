@@ -134,8 +134,9 @@ final's run reads it there.
    title, or after a scan fix merged to the target, dispatch `docker-smoke.yml` on the target and
    tag that run's `headSha` once it passed; when that commit is past the release pull request,
    refresh the [release notes](#release-notes) there first. For a requested candidate soak, push
-   `vX.Y.Z-rc.1` there instead, once that gating run passed, and tag a candidate fix on a gating
-   run's commit the same way. Publish the final on the highest candidate's commit after the soak,
+   `vX.Y.Z-rc.1` on the merge commit instead, without waiting: a candidate whose scan fails
+   publishes nothing and costs only its number, and a candidate fix is tagged on its merge commit
+   the same way. Publish the final on the highest candidate's commit after the soak,
    once a dispatch on that candidate's tag passed
    (`gh workflow run docker-smoke.yml --ref vX.Y.Z-rc.N`): the final's images are built again,
    uncached, so a CVE fixed during the soak fails its scan.
@@ -157,7 +158,7 @@ final's run reads it there.
 A release candidate is a `vX.Y.Z-rc.N` tag, and makes a GitHub pre-release; the release refuses any
 other prerelease tag. The first candidate goes on the release pull request's merge commit, whose
 files name `X.Y.Z`, so the candidate's server already reports `X.Y.Z`; a later one, after a fix,
-goes on a later commit of `main`. The final `vX.Y.Z` tag goes on the highest-numbered candidate's
+goes on the fix's merge commit on the release target. The final `vX.Y.Z` tag goes on the highest-numbered candidate's
 commit after the soak. The final's bundle keeps the ClickHouse release of the highest-numbered
 candidate on that commit with a published bundle; its images are built again from the same
 commit, uncached, so an OS package may be newer than in the soaked image. A run of a
@@ -364,7 +365,7 @@ the commit that should ship when the line has none (the tag's commit after a fai
 build, the highest candidate's for a misplaced final), release the fix as the next patch there,
 and add the tag to `UNRELEASED` in `scripts/release/prepare.py`, so that no release's notes start
 from it and no upgrade rehearsal installs it. The entry reaches `main` too, whose next release
-would otherwise start from the dead tag. When `main` still names the dead version, merge a branch
+could otherwise start from the dead tag. When `main` still names the dead version, merge a branch
 at `release/X.Y`'s head into `main` with a merge commit, not a squash: `main` gets the entry and
 the version files naming the published patch, and a later merge of the line starts from this
 one. Otherwise a one-line pull request adds the entry. `release/X.Y` itself is never deleted.
