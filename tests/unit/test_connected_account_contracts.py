@@ -479,7 +479,30 @@ async def test_owner_deletion_reads_no_worker_owner_without_the_postgres_authori
     await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
 
 
-async def test_a_hanging_owner_erasure_ends_in_its_own_window(
+async def test_the_owner_erasure_has_a_window_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each step takes most of one window, so the two fit only in a window each.
+    import asyncio
+
+    erased: list[bool] = []
+
+    async def slow_owned(*args: Any, **kwargs: Any) -> list[Any]:
+        await asyncio.sleep(0.07)
+        return []
+
+    async def slow_erasure(*args: Any) -> None:
+        await asyncio.sleep(0.07)
+        erased.append(True)
+
+    monkeypatch.setattr(accounts.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(accounts.store, "owned", slow_owned)
+    monkeypatch.setattr(accounts, "_erase_worker_owners", slow_erasure)
+    await accounts.stop_subjects(["owner"], revoke=False, erase_owner=True)
+    assert erased == [True]
+
+
+async def test_a_hanging_owner_erasure_ends_in_its_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio

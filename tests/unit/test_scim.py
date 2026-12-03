@@ -3294,8 +3294,11 @@ async def test_a_repair_whose_directory_lookup_hangs_ends_in_one_window(
     monkeypatch.setattr(scim.settings, "knowledge_connected_stop_timeout_s", 0.1)
     monkeypatch.setattr(scim, "_subjects", hanging)
     monkeypatch.setattr(account_lifecycle, "stop_connections", stop)
-    async with asyncio.timeout(2):
-        await scim._repair_failed_connections(
-            {"subjects": ["owner"], "email": "e"}, erase_owner=True
-        )
-    assert stopped == []
+    # The repair shields itself from cancellation, so the test waits on it as a task.
+    task = asyncio.create_task(
+        scim._repair_failed_connections({"subjects": ["owner"], "email": "e"}, erase_owner=True)
+    )
+    done, _ = await asyncio.wait({task}, timeout=2)
+    if task not in done:
+        task.cancel()
+    assert task in done and stopped == []

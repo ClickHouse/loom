@@ -3426,7 +3426,7 @@
           "default": 20.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds for each local cleanup window: the connection stops with their source retirement writes, then an owner's source worker row erasure."
+          "description": "Seconds for each local cleanup window: a SCIM repair's directory lookup, the connection stops with their source retirement writes, then an owner's source worker row erasure."
         },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,
