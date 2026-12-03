@@ -45,9 +45,9 @@ server/code/app/index/packs.py::_co_change_gaps::1                              
 server/code/app/index/packs.py::_envelope_line::1                                      logged_only_nonanswer  # the ingest's PR pack
 server/code/app/index/packs.py::_reviews_for::1                                        logged_only_nonanswer  # the ingest's PR pack
 server/code/app/index/packs.py::_tracker_lines::1                                      logged_only_nonanswer  # the ingest's PR pack
-server/code/app/index/pr_overlay.py::_file_edges::1                                    noted_by_caller  # _parse_post_image counts the file in overlay_note
+server/code/app/index/pr_overlay.py::_file_edges::1                                    noted_by_caller  # _note_left_out notes code_index: overlay_files_unread and counts it in overlay_note
 server/code/app/index/pr_overlay.py::_index_head::1                                    cache_fallback  # the names are read, nothing kept
-server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # _parse_post_image counts the file in overlay_note
+server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # _note_left_out notes code_index: overlay_files_unread and counts it in overlay_note
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
 server/code/app/index/retire.py::refresh_code_views::1                                 write

@@ -451,6 +451,40 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     assert ov.note == "1 changed file(s) whose parse ran past its limits" and ov.unreached == 0
 
 
+def test_a_kept_files_reparse_that_raised_is_counted_and_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Facts kept from an earlier parse hold no tree, so the edges parse the file again; a
+    parse that raises there binds no edge, and the overlay says so."""
+    from server.code.app.index import ingest_parse
+    from server.code.domain.extract.treesitter import ParsedFile
+    from server.observability import degradations
+
+    async def read(path: str) -> bytes:
+        return POST.encode()
+
+    async def parse() -> tuple[po.PrOverlay, list[str]]:
+        ov = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 20)]})
+        with degradations.unit():
+            await po._parse_post_image(
+                _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+            )
+            return ov, degradations.current()
+
+    first, notes = asyncio.run(parse())
+    assert first.edges and first.note == "" and notes == []
+    po._FILE_EDGES.clear()
+
+    def raised(path: str, source: bytes) -> tuple[ParsedFile, str]:
+        return ParsedFile(path=path, lang="cpp", source=source), "parse: RuntimeError: boom"
+
+    monkeypatch.setattr(ingest_parse, "parse_for_ingest", raised)
+    second, notes = asyncio.run(parse())
+    assert second.symbols and second.edges == []
+    assert second.note == "1 changed file(s) whose parse or call extraction failed"
+    assert notes == ["code_index: overlay_files_unread (1 changed file(s))"]
+
+
 def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

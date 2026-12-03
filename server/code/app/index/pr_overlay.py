@@ -703,8 +703,8 @@ def _file_edges(
     if pf is None:
         pf, err = parse_for_ingest(path, source)
         timed_out = parse_timed_out(err)
-        if pf is None or timed_out:
-            return _Edges((), timed_out)
+        if pf is None or err:  # a parse that raised binds nothing, as in `_parsed_facts`
+            return _Edges((), timed_out, unread=bool(err) and not timed_out)
     try:
         edges, _misses = extract_edges_and_misses(pf, table, None)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
@@ -814,6 +814,7 @@ def _note_left_out(ov: PrOverlay, timed_out: int, unread: int) -> None:
         parts.append(f"{timed_out} changed file(s) whose parse ran past its limits")
     if unread:
         parts.append(f"{unread} changed file(s) whose parse or call extraction failed")
+        degradations.partial("code_index", "overlay_files_unread", f"{unread} changed file(s)")
     if ov.unreached:
         parts.append(
             f"{ov.unreached} changed file(s) {NOT_REACHED}: the request's parse time was spent"
