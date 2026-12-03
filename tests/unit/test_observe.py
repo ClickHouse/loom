@@ -268,16 +268,15 @@ async def test_crystallize_reads_a_large_flush_in_field_sized_slices(install_ch,
 
 
 @pytest.mark.asyncio
-async def test_crystallize_at_the_cap_reads_two_slices_and_writes_fence_sized_ones(
+async def test_crystallize_at_the_cap_reads_two_slices_and_writes_sixteen_rows_at_a_time(
     install_ch, monkeypatch
 ):
-    """2,000 keys under a UUID session id are read in two slices and written in slices
-    of one fence wave's rows, and every row is counted."""
+    """2,000 keys under a UUID session id are read in two slices and written 16 rows at a
+    time, and every row is counted."""
     import datetime as _dt
     import uuid
 
     from server.memory import store as memory_repo
-    from server.settings import settings
 
     sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
     keys = [f"obs:{sid}:{i:08x}" for i in range(2000)]
@@ -314,7 +313,6 @@ async def test_crystallize_at_the_cap_reads_two_slices_and_writes_fence_sized_on
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _fake_insert)
-    monkeypatch.setattr(settings, "ch_write_fence_concurrency", 16)
     ch = install_ch(StubCH())
     ch.query_all_returns.append([{"memory_key": k} for k in keys])
 

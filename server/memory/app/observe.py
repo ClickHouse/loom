@@ -47,10 +47,13 @@ from server.memory.domain.observation_tags import (
 )
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
-from server.settings import settings
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
+# Not a setting: a write of 16 rows holds about 13 of the 32 stripes each of its org,
+# namespace and user share with every other writer, about 55 fences; one of hundreds
+# would need nearly all of them at once and retry while any is busy.
+_ROWS_PER_WRITE = 16
 
 # Episodic rows are replay fodder for the extractor, not durable facts;
 # truncate hard so a long tool_output can't bloat the extraction prompt.
@@ -442,17 +445,14 @@ async def handle_observe_crystallize(
 
     # One strong read (whole rows, for the version builder) per slice that fits one
     # ClickHouse field as its keys and as the read's (memory_id, version) pairs.
-    # Writes are smaller: a ClickHouse write holds every row's fences at once,
-    # and one of many rows would hold most of the org's shared stripes against
-    # every other writer, so each write takes one fence wave's rows.
-    write_rows = max(1, settings.ch_write_fence_concurrency)
+    # Writes are smaller: a ClickHouse write holds every row's fences at once.
     enqueued = 0
     for batch in itertools.batched(keys, _PAIRS_PER_FIELD):
         for part in chunks(batch):
             heads = await memory_repo.get_many_by_keys(
                 identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
-            for some in itertools.batched(heads, write_rows):
+            for some in itertools.batched(heads, _ROWS_PER_WRITE):
                 version_rows = [_ready_version(existing) for existing in some]
                 await memory_repo.insert_versions_over_heads(version_rows, list(some), ch=ch)
                 enqueued += len(version_rows)
