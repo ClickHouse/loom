@@ -29,13 +29,16 @@ def checkout(tmp_path: Path) -> Path:
     return root
 
 
-def _installer(tmp_path: Path, name: str = "npm", *, fail: bool = False) -> dict[str, str]:
+def _installer(
+    tmp_path: Path, name: str = "npm", *, fail: bool = False, then: str = ""
+) -> dict[str, str]:
     executable = tmp_path / name
     executable.write_text(
         "#!/bin/sh\n"
         'printf "%s\\n" "$*" >> calls\n'
         "mkdir -p node_modules\n"
         'test "${LOOM_JWT_SECRET:-}" = "" || exit 10\n'
+        f"{then}\n"
         f"exit {1 if fail else 0}\n"
     )
     executable.chmod(0o755)
@@ -79,10 +82,7 @@ async def test_a_rewritten_tracked_yarn_lock_does_not_trigger_a_reinstall(
     (checkout / "package-lock.json").unlink()
     (checkout / "yarn.lock").write_text("__metadata:\n  version: 9\n")
     await asyncio.to_thread(subprocess.run, ["git", "-C", str(checkout), "add", "-A"], check=True)
-    env = _installer(tmp_path, "yarn-modern")
-    rewrite = "printf '  version: 10\\n' >> yarn.lock\n"
-    script = (tmp_path / "yarn-modern").read_text().replace("exit 0", rewrite + "exit 0")
-    (tmp_path / "yarn-modern").write_text(script)
+    env = _installer(tmp_path, "yarn-modern", then="printf '  version: 10\\n' >> yarn.lock")
     await deps.prepare_dependencies(checkout, (), env)
     await deps.prepare_dependencies(checkout, (), env)
     assert "version: 10" in (checkout / "yarn.lock").read_text()

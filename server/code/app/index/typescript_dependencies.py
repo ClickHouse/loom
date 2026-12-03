@@ -102,7 +102,7 @@ def _install_command(checkout: Path, root: Path) -> tuple[list[str], dict[str, s
         modern = b"__metadata:" in read_checkout_file(root / "yarn.lock")
         if modern:
             # Not --immutable: it refuses the format version and builtin patch hashes
-            # another Yarn 4 release wrote. Entries the lockfile lacks are resolved.
+            # another Yarn 4 release wrote. Ranges no locked entry matches are resolved.
             return ["yarn-modern", "install", "--no-immutable", "--mode=skip-build"], {
                 "YARN_ENABLE_SCRIPTS": "false",
                 "YARN_IGNORE_PATH": "true",
