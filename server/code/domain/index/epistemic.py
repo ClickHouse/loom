@@ -69,7 +69,7 @@ CAUSE_UNMAPPED = "unmapped_changes"
 CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
 # code.impact's diff shape, with `new_side_sha`. A read of the new side failed that a
 # later call may read (a git call that raised, a mirror not ready, a parse the window did
-# not run); `new_side_unread` is also named.
+# not run or that could not run here); `new_side_unread` is also named.
 CAUSE_NEW_SIDE_FAILED = "new_side_failed"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.

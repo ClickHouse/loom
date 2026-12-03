@@ -281,8 +281,8 @@ async def _parsed_at(
     have passed. A file the mirror lacks at `sha`, or past the ingest's size cap, is left
     out, as every build leaves it, and so is one whose parse raised or ran past its
     limits, as the overlay leaves it out of `PrOverlay.parsed`: the same blob parses the
-    same way. A git call that failed, a mirror not ready and a parse the window did not
-    run are left out and failed: a later read may read them."""
+    same way. A git call that failed, a mirror not ready, a parse the window did not run
+    and one that could not run here are left out and failed: a later read may read them."""
     from server.code.app.index import gitrepo
     from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.repos import repo_for_namespace
