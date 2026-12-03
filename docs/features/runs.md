@@ -122,7 +122,9 @@ the decay a boost fades by does not restart.
   answers as not found. A namespace admin cancels every principal's labels, and also
   reaches labels whose run has no ledger row in the namespace, since `X-Loom-Run-Id` and
   `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
-  ledger row nor a label of the run, the call answers as not found.
+  ledger row nor a label of the run, the call answers as not found. When the server cannot
+  read the caller's grants to tell whether it is an admin, the call answers
+  `503 BACKEND_UNAVAILABLE`, writes nothing, and is safe to resend.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A label's credit time is a whole second.

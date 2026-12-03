@@ -29,6 +29,7 @@ from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     IdentityIncompleteError,
     NotFoundError,
     ValidationError,
@@ -1024,7 +1025,7 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     An admin also reaches labels whose run has no ledger row in the namespace (a
     `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
     label, the run answers as missing."""
-    from server.auth.authz import row_in_scope
+    from server.auth.authz import row_reach
     from server.operations.base import Role
 
     missing = NotFoundError(
@@ -1035,8 +1036,11 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     if run is not None and not _run_in_scope(run):
         raise missing
     # Its answer decides the result (a 404, or the caller's own labels only), so a grant
-    # read that failed marks the answer the server's, not the client's.
-    admin = await row_in_scope(input.org, input.namespace, Role.ADMIN)
+    # read that failed refuses with a 503: read as "not an admin", it would cancel only
+    # an admin's own labels and answer 200.
+    admin = await row_reach(input.org, input.namespace, Role.ADMIN)
+    if admin is None:
+        raise BackendUnavailableError("the caller's grants could not be read; retry")
     if run is None and not admin:
         raise missing
     done = await run_feedback.retract_credit(

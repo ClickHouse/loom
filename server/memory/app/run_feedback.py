@@ -16,7 +16,6 @@ import server.memory.store as memory_repo
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError
-from server.erasure.domain.failure_reason import CLAIM_BUSY_REASON
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -168,27 +167,48 @@ def _claim_name(org: str, namespace: str) -> str:
     return f"run.retract_credit/{org}/{namespace}"
 
 
+class ClaimBusyError(BackendUnavailableError):
+    """A namespace's credit-retraction claim stayed taken past an erasure step's wait
+    (`retractions_held`). `same_saga`: another run of the step's own saga holds it and is
+    still working, so the run that raised leaves the saga's row to that one."""
+
+    def __init__(self, namespace: str, *, same_saga: bool) -> None:
+        holder = (
+            "another run of this erasure" if same_saga else "a credit retraction or another erasure"
+        )
+        super().__init__(f"namespace {namespace}: {holder} holds its claim; recovery retries")
+        self.same_saga = same_saga
+
+
 @asynccontextmanager
-async def retractions_held(org: str, namespaces: Iterable[str]) -> AsyncIterator[None]:
+async def retractions_held(
+    org: str, namespaces: Iterable[str], *, saga: str
+) -> AsyncIterator[None]:
     """Each namespace's retraction claim, for an erasure step that rewrites its usage
     events, renewed until the step's mutation has settled however long it runs. A
     retraction holds it from its read until its compensation can no longer land, so none
-    lands after the step. BackendUnavailableError with CLAIM_BUSY_REASON when a claim
-    stays taken past 30 s, as another erasure's step keeps it while its mutation runs: the
-    claims taken first are released, the step fails, and recovery runs the saga again
-    without counting the attempt."""
+    lands after the step. ClaimBusyError when a claim stays taken past 30 s, as another
+    erasure's step keeps it while its mutation runs: the claims taken first are released
+    and the step fails. Each claim's holder names `saga` (the erasure id; '' outside a
+    saga), so a run of the saga that finds a claim held by another run of the same saga,
+    still in its mutation, can tell (`same_saga`)."""
+    prefix = f"erasure/{saga}/" if saga else ""
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
+            name = _claim_name(org, ns)
             try:
                 await stack.enter_async_context(
                     leases.cluster_lease(
-                        _claim_name(org, ns),
+                        name,
                         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
                         wait_s=30,
+                        holder=prefix + leases.default_holder(),
                     )
                 )
             except leases.LeaseBusy as e:
-                raise BackendUnavailableError(f"namespace {ns}: {CLAIM_BUSY_REASON}") from e
+                live = await leases.live_holder(name) if prefix else None
+                same = live is not None and live.startswith(prefix)
+                raise ClaimBusyError(ns, same_saga=same) from e
         yield
 
 

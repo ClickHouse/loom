@@ -581,13 +581,12 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: str
 ) -> None:
     """Another erasure's step holds a namespace's claim for as long as its mutation runs.
-    A step waits 30 s for each claim, in namespace order, then fails with
-    CLAIM_BUSY_REASON (an attempt recovery does not count) before it writes anything, and
-    the claims it took first are released."""
-    from server.core.errors import BackendUnavailableError
+    A step waits 30 s for each claim, in namespace order, then fails with ClaimBusyError
+    (an attempt a young saga gets back) before it writes anything, and the claims it took
+    first are released."""
     from server.erasure.app import saga_steps
-    from server.erasure.domain.failure_reason import CLAIM_BUSY_REASON
     from server.erasure.store import mutations
+    from server.memory.app.run_feedback import ClaimBusyError
 
     monkeypatch.setattr(mutations, "_default_client", lambda: kept)
     monkeypatch.setattr(steps_ledgers, "_default_client", lambda: kept)
@@ -612,12 +611,15 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
         return await take(name, **{**kw, "wait_s": 0.1})  # the 30 s, cut short
 
     monkeypatch.setattr(leases, "take", recorded)
-    with pytest.raises(BackendUnavailableError) as busy:
+    with pytest.raises(ClaimBusyError) as busy:
         if scope == "namespace":
             await saga_steps._step_delete_usage_events_by_ns("o", ["n2", "n"])
         else:
             await saga_steps._step_scrub_usage_labels_by_user("o", "U42")
-    assert busy.value.message == f"namespace n2: {CLAIM_BUSY_REASON}"
+    assert busy.value.message == (
+        "namespace n2: a credit retraction or another erasure holds its claim; recovery retries"
+    )
+    assert busy.value.code == "BACKEND_UNAVAILABLE" and not busy.value.same_saga
     assert waits == [("run.retract_credit/o/n", 30), ("run.retract_credit/o/n2", 30)]
     freed = await take("run.retract_credit/o/n", ttl_s=60)  # n's, taken first, released
     assert freed is not None
@@ -631,6 +633,35 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
         ("n", 1, "r7", "human:user:U42"),
         ("n2", 1, "r9", "human:user:U42"),
     ]
+
+
+@pytest.mark.parametrize("holder", ["e1", "e2"], ids=["same-erasure", "another-erasure"])
+async def test_a_step_tells_its_own_erasures_claim_from_another_holders(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, holder: str
+) -> None:
+    """Each claim a step takes names its erasure in the holder. A step of erasure e1 that
+    finds the claim held by another run of e1 (a recovery copy beside a first run still in
+    its mutation) raises ClaimBusyError with `same_saga`; held by erasure e2's step, it
+    raises the busy error the saga gives an attempt back for."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations
+    from server.memory.app.run_feedback import ClaimBusyError
+
+    take = leases.take
+
+    async def short(name: str, **kw: Any) -> leases.Lease | None:
+        return await take(name, **{**kw, "wait_s": 0.1})  # the 30 s, cut short
+
+    async with run_feedback.retractions_held("o", ["n"], saga=holder):
+        assert str(await leases.live_holder("run.retract_credit/o/n")).startswith(
+            f"erasure/{holder}/"
+        )
+        monkeypatch.setattr(leases, "take", short)
+        with mutations.saga_scope("e1"), pytest.raises(ClaimBusyError) as busy:
+            await saga_steps._step_delete_usage_events_by_ns("o", "n")
+    assert busy.value.same_saga is (holder == "e1")
+    who = "another run of this erasure" if holder == "e1" else "a credit retraction"
+    assert busy.value.message.startswith(f"namespace n: {who}")
 
 
 @pytest.mark.parametrize("earlier", [True, False], ids=["one-namespace", "none"])

@@ -247,8 +247,13 @@ flowchart TD
   after the step. A claim still held after 30 seconds, as another erasure's step keeps it
   for as long as its mutation runs, fails the step with `BACKEND_UNAVAILABLE` and releases
   the claims it took first. `erasure_recovery` runs the saga again once its checkpoint is
-  5 minutes old and does not count that attempt, so another erasure's long mutation never
-  spends the attempts budget. A step whose mutation outlives its claim (its wait runs out,
+  5 minutes old and does not count that attempt while the saga is younger than four
+  mutation waits (`LOOM_ERASURE_MUTATION_WAIT_S`, four hours by default), so another
+  erasure's long mutation does not spend the attempts budget. Past that, such attempts
+  count, and a claim that stays busy ends the saga abandoned. Each claim's holder names
+  its erasure: a run that finds the claim held by another run of the same erasure (a
+  resumed copy beside a first run still in its mutation) leaves the saga's row to that
+  run and writes nothing. A step whose mutation outlives its claim (its wait runs out,
   or it loses the lease) leaves the mutation running, and a retraction refuses with `503`
   until it ends. A user's step rewrites only the namespaces it read, so a label the user
   posts in another one after that read is left alone. The census counts the user's labels
@@ -393,7 +398,9 @@ ClickHouse and the Helm chart's dev ClickHouse keep `system.query_log` and
 After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
 then escalate. An attempt that found a namespace's credit-retraction claim held is not
-counted. `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
+counted while the saga is younger than four mutation waits
+(`LOOM_ERASURE_MUTATION_WAIT_S`); after that it counts like any other.
+`loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones, for the erasures a previous build

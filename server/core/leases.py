@@ -364,16 +364,21 @@ async def _live_holder_name(name: str, ch: Any) -> str | None:
     return None if row is None or row["stale"] else str(row["holder"])
 
 
-async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
-    """Whether `holder` holds `name` now, on the store's clock: a third party's
-    fence for work a holder hands off. LeaseUnavailable when the store cannot answer."""
+async def live_holder(name: str, *, ch: Any = None) -> str | None:
+    """Who holds `name` now, on the store's clock; None when nobody does.
+    LeaseUnavailable when the store cannot answer."""
     try:
-        live = await _live_holder_name(name, ch)
+        return await _live_holder_name(name, ch)
     except Exception as e:
         # The driver's text can carry a statement or the server's address: logged only.
         log.warning("lease %s: the holder read failed: %s: %s", name, type(e).__name__, e)
         raise LeaseUnavailable("the lease store did not answer", operation=name) from e
-    return live == holder
+
+
+async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
+    """Whether `holder` holds `name` now, on the store's clock: a third party's
+    fence for work a holder hands off. LeaseUnavailable when the store cannot answer."""
+    return await live_holder(name, ch=ch) == holder
 
 
 async def has_live_holder(name: str, *, ch: Any = None) -> bool:
@@ -508,6 +513,7 @@ __all__ = [
     "held_by",
     "holding",
     "key_exists",
+    "live_holder",
     "lost_race",
     "sweep_dead_keys",
     "take",

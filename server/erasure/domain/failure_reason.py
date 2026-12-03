@@ -24,12 +24,6 @@ ABANDONED_REASON_PREFIX = "max_attempts ("
 # since the reconcile owns it and a resumed saga's census would count the user's writes
 # made after the erasure. A completed run replaces it; one that failed leaves it.
 REPLAY_PENDING_REASON = "replay after a restore pending: run loom reconcile again"
-# The tail of a step's reason when a namespace's credit-retraction claim stayed held past
-# the step's wait (`run_feedback.retractions_held`): a retraction or another erasure's
-# mutation holds it. Unlike REPLAY_PENDING_REASON, the recovery worker resumes the saga,
-# and the saga gives the attempt back, so another holder's long work never spends the
-# attempts budget.
-CLAIM_BUSY_REASON = "a credit retraction or another erasure holds its claim; recovery retries"
 # What separates an abandoned saga's head from the last reason it failed with.
 LAST_REASON_SEP = "; last: "
 
@@ -91,7 +85,6 @@ def _one_reason(reason: str) -> str:
 
 __all__ = [
     "ABANDONED_REASON_PREFIX",
-    "CLAIM_BUSY_REASON",
     "LAST_REASON_SEP",
     "REPLAY_PENDING_REASON",
     "UNSHOWN_REASON",

@@ -17,11 +17,12 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import pg
 from server.core.background import register_deferred_task
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
 from server.core.naming import is_mirror_name
@@ -43,7 +44,6 @@ from server.erasure.app.saga_steps import (
     census_spellings,
     erased_scope,
 )
-from server.erasure.domain.failure_reason import CLAIM_BUSY_REASON
 from server.erasure.domain.receipts import audit_subject, receipt_version
 from server.erasure.domain.scopes import (
     applied_purge,
@@ -60,7 +60,9 @@ from server.erasure.store.provider_copies import fold_census
 from server.erasure.store.rows import CheckpointRow, RequestRow, VerifyColumns, census_kept
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
+from server.memory.app.run_feedback import ClaimBusyError
 from server.observability import audit
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +74,43 @@ _TRANSIENT_FAILURES = (
     PostgresUnavailableError,
     OverloadedError,
 )
+
+
+# How long after its request a saga gets back an attempt whose step found a namespace's
+# credit-retraction claim held, in mutation waits: another erasure's step keeps the claim
+# for at most one, so a claim still busy after several is held by steady retraction
+# traffic, and counting the attempts again lets the saga end abandoned for a person.
+CLAIM_BUSY_GRACE_WAITS = 4
+
+
+def _gives_back_attempt(e: BaseException, requested_at: datetime) -> bool:
+    """Whether a failed run does not count its attempt: a step found a claim held
+    (`ClaimBusyError`) inside CLAIM_BUSY_GRACE_WAITS mutation waits of the request."""
+    if not isinstance(getattr(e, "cause", None), ClaimBusyError):
+        return False
+    grace = timedelta(seconds=CLAIM_BUSY_GRACE_WAITS * settings.erasure_mutation_wait_s)
+    return naive_utc_now() - to_naive_utc(requested_at) < grace
+
+
+def _left_to_another_run(
+    e: BaseException, erasure_id: str, requested_at: datetime, purge: bool, completed: set[str]
+) -> ErasureRequestOutput | None:
+    """`in_progress` when a step found its claim held by another run of this saga, still
+    working (a recovery copy of a saga whose mutation outlasts the stale threshold): that
+    run writes the saga's row, so this one writes nothing, no failed checkpoint, audit
+    row or census. None for any other failure."""
+    cause = getattr(e, "cause", None)
+    if not (isinstance(cause, ClaimBusyError) and cause.same_saga):
+        return None
+    log.info("erasure %s: another run of the saga holds a claim; leaving the row to it", erasure_id)
+    return ErasureRequestOutput(
+        erasure_id=erasure_id,
+        status="in_progress",
+        steps=[],
+        requested_at=requested_at,
+        purge=purge,
+        steps_completed=sorted(completed),
+    )
 
 
 def audit_namespace(scope_type: str, scope_value: str) -> str:
@@ -409,6 +448,9 @@ async def run_saga(
             else:  # pragma: no cover — Pydantic enforces ScopeType
                 raise ValueError(f"unsupported scope_type: {input.scope_type}")
         except Exception as e:
+            running = _left_to_another_run(e, erasure_id, requested_at, census_purge, completed)
+            if running is not None:
+                return running
             # A backend that refused, timed out or dropped its connection is the
             # fail-closed path working: the recovery worker retries it, so log one line;
             # a traceback is for the unexpected case.
@@ -447,9 +489,7 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
-            if reason.endswith(CLAIM_BUSY_REASON):
-                # Another holder's work, not this saga's failure: the attempt is given
-                # back, so recovery runs the saga again however long that work runs.
+            if _gives_back_attempt(e, requested_at):  # another holder's work, not a failure
                 row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,

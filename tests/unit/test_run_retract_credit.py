@@ -13,7 +13,12 @@ from unittest.mock import patch
 import pytest
 
 from server.auth import authz
-from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.memory.api.models_temporal import MemoryOutcomeInput, MemoryOutcomeRunInput
 from server.memory.app.run_feedback import CreditRetraction
 from server.memory.store import usage_credit
@@ -21,7 +26,6 @@ from server.tasks.api.models_run import RunCompleteInput, RunRetractCreditInput
 
 NOW = datetime(2026, 3, 1, 12, 0, 0)
 STARTED = datetime(2026, 2, 27, 8, 0, 0)
-ROW_IN_SCOPE = authz.row_in_scope  # the real gate, before the fixture scripts it
 
 
 class _FakeCH:
@@ -59,8 +63,8 @@ def env(monkeypatch: pytest.MonkeyPatch):
     async def fetch_run(ch, org, namespace, run_id):
         return state["run"]
 
-    async def row_in_scope(org, namespace, role, *, hides_answer=True):
-        return state["admin"]
+    async def row_reach(org, namespace, role):
+        return state["admin"]  # None: the grant read failed
 
     async def reader_actors(org, me):
         return [me, "user:alice@example.test"]
@@ -70,7 +74,7 @@ def env(monkeypatch: pytest.MonkeyPatch):
         return CreditRetraction(used=2, evidence=1, harm=0, events_written=3, more=False)
 
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
-    monkeypatch.setattr("server.auth.authz.row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(trace, "reader_actors", reader_actors)
     monkeypatch.setattr(provenance, "label_actor", lambda: "user:alice")
     monkeypatch.setattr(run_feedback, "retract_credit", retract)
@@ -132,30 +136,19 @@ async def test_an_admin_reaches_labels_whose_run_has_no_ledger_row(env) -> None:
 
 
 @pytest.mark.parametrize("run", [None, {"run_id": "r1", "started_at": STARTED}])
-async def test_an_admin_gate_whose_grant_read_failed_marks_the_answer_the_servers(
-    env, monkeypatch, run
-) -> None:
+async def test_an_admin_gate_whose_grant_read_failed_refuses_with_a_503(env, run) -> None:
     """The admin gate decides the answer: a 404 for a run with no ledger row, or only the
-    caller's own labels. When the grant read behind it failed, the request is noted as
-    answered unverified, so the refusal counts as the server's and not the client's."""
+    caller's own labels. When the grant read behind it failed, the call answers a
+    retryable 503 that names neither the run nor its namespace, and cancels nothing: read
+    as "not an admin", it cancelled only the admin's own labels and answered 200."""
     h, state, calls = env
-    state["run"] = run
-    noted: list[bool] = []
-
-    async def row_reach(org, namespace, role=None):
-        return None  # the grant read failed
-
-    monkeypatch.setattr(authz, "row_in_scope", ROW_IN_SCOPE)
-    monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(authz, "note_answered_unverified", lambda: noted.append(True))
-    body = RunRetractCreditInput(org="o", namespace="n", run_id="r1")
-    if run is None:
-        with pytest.raises(NotFoundError):
-            await h.handle_run_retract_credit(body)
-    else:
-        await h.handle_run_retract_credit(body)
-        assert calls[0]["actors"] == ["user:alice", "user:alice@example.test"]
-    assert noted == [True]
+    state["run"], state["admin"] = run, None
+    with pytest.raises(BackendUnavailableError) as refused:
+        await h.handle_run_retract_credit(
+            RunRetractCreditInput(org="o", namespace="n", run_id="r1")
+        )
+    assert "r1" not in refused.value.message and "o/n" not in refused.value.message
+    assert calls == []
 
 
 @pytest.mark.parametrize("labelled", [False, True])

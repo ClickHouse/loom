@@ -73,7 +73,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `erasure_id` | `str` | Id of the saga; pass it to `erasure.status`. |
-| `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, or `failed` when a step or the residue check failed; the recovery worker retries a failed saga. |
+| `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `failed` when a step or the residue check failed (the recovery worker retries a failed saga), or `in_progress` when another run of the saga is still at work. |
 | `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage. |
 | `requested_at` | `datetime` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while it runs. |
