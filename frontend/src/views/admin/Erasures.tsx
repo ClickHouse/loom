@@ -226,6 +226,10 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
   );
 }
 
+// The toast for an erasure still running when the dialog closes: no answer, or the
+// saga's run stepped aside for another run of it that is still working.
+const STILL_RUNNING = "The erasure may still be running; it shows below as in progress until it ends";
+
 const SCOPE_LABEL: Record<ScopeKind, string> = {
   namespace: "This namespace",
   user_id: "One user, across the org",
@@ -279,10 +283,9 @@ function ScopeDialog({
     try {
       if (erase) {
         const r = await requestErasure(identity.org, scope, requester, purges, signal);
-        toast(
-          r.status === "failed" ? `Erasure failed: ${r.failure_reason}` : `Erasure ${r.status}`,
-          r.status === "failed" ? "error" : "ok",
-        );
+        if (r.status === "in_progress") toast(STILL_RUNNING, "info");
+        else if (r.status === "failed") toast(`Erasure failed: ${r.failure_reason}`, "error");
+        else toast(`Erasure ${r.status}`, "ok");
         onClose(true);
       } else {
         const data = await exportErasureScope(identity.org, scope, requester, SECTION_LIMIT, signal);
@@ -296,7 +299,7 @@ function ScopeDialog({
       // after the saga was registered), the saga may still be running, and a second Erase
       // would start another.
       if (erase && !(e instanceof ApiError && e.status < 500)) {
-        toast("The erasure may still be running; it shows below as in progress until it ends", "info");
+        toast(STILL_RUNNING, "info");
         onClose(true);
         return;
       }

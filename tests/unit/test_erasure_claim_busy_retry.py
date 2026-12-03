@@ -1,9 +1,10 @@
-"""An erasure step that finds a namespace's credit-retraction claim held. A young saga
-does not spend the attempt: the recovery worker resumes it, never abandons it for that,
-and the resume that finds the claim free completes. A saga older than the grace spends
-it, so a claim that stays busy still ends abandoned; another failure of the same step
-always spends it. A run that finds the claim held by another run of its own saga leaves
-the row to that run. CH-free."""
+"""An erasure step that finds a namespace's credit-retraction claim held, judged by the
+holder the step's last take attempt read. Held by another erasure's step, the saga does
+not spend the attempt, however old: the recovery worker resumes it, never abandons it for
+that, and the resume that finds the claim free completes. Held by a retraction, the
+attempt counts, so steady retraction traffic still ends the saga abandoned; another
+failure of the same step counts too. A run that finds the claim held by another run of
+its own saga leaves the row to that run. CH-free."""
 
 from __future__ import annotations
 
@@ -24,6 +25,9 @@ pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 BUSY = "namespace A: a credit retraction or another erasure holds its claim; recovery retries"
 CLAIM = "run.retract_credit/"
+# What the last take attempt read: another erasure's step, and a retraction's process.
+OTHER_ERASURE = "erasure/e2/host-b:2:0b1c2d3e"
+RETRACTION = "host-c:3:0c1d2e3f"
 
 
 def _now() -> datetime:
@@ -80,7 +84,8 @@ async def test_a_saga_that_finds_a_claim_held_resumes_without_spending_an_attemp
 
     async def claim(name: str, **kw: Any) -> leases.Lease | None:
         if held["claim"] and name.startswith(CLAIM):
-            return None  # another erasure's step keeps it while its mutation runs
+            # another erasure's step keeps it while its mutation runs
+            raise leases.LeaseBusy(name, OTHER_ERASURE)
         return await take(name, **kw)
 
     monkeypatch.setattr(leases, "take", claim)
@@ -115,34 +120,34 @@ async def test_a_saga_that_finds_a_claim_held_resumes_without_spending_an_attemp
 @pytest.mark.parametrize(
     ("failure", "age", "counted"),
     [
-        ("busy", "young", False),
-        ("busy", "old", True),  # past the grace: a claim that stays busy ends abandoned
+        ("erasure", "young", False),
+        # however old: that step keeps the claim at most one mutation wait
+        ("erasure", "old", False),
+        # steady retraction traffic: counting it ends the saga abandoned for a person
+        ("retraction", "young", True),
+        ("retraction", "old", True),
+        ("unread", "young", True),  # the last attempt read no holder: not an erasure's
         ("store", "young", True),  # the lease store did not answer: the saga's own failure
-        ("unread", "young", False),  # busy, and who holds it could not be read: still busy
     ],
 )
-async def test_only_a_young_sagas_busy_claim_gives_its_attempt_back(
+async def test_only_a_claim_another_erasure_holds_gives_the_attempt_back(
     monkeypatch: pytest.MonkeyPatch, failure: str, age: str, counted: bool
 ) -> None:
     rows, audits = _recorded(monkeypatch)
     take = leases.take
+    holder = {"erasure": OTHER_ERASURE, "retraction": RETRACTION, "unread": None}
 
     async def claim(name: str, **kw: Any) -> leases.Lease | None:
         if not name.startswith(CLAIM):
             return await take(name, **kw)
         if failure == "store":
             raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
-        return None
-
-    async def live_holder(name: str, **kw: Any) -> str | None:
-        if failure == "unread":
-            raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
-        return None
+        raise leases.LeaseBusy(name, holder[failure])
 
     monkeypatch.setattr(leases, "take", claim)
-    monkeypatch.setattr(leases, "live_holder", live_holder)
-    grace = timedelta(seconds=saga.CLAIM_BUSY_GRACE_WAITS * settings.erasure_mutation_wait_s)
-    requested_at = _now() - (grace + timedelta(minutes=1) if age == "old" else timedelta(0))
+    # Old: past the request by four mutation waits and more.
+    old = timedelta(seconds=4 * settings.erasure_mutation_wait_s + 60)
+    requested_at = _now() - (old if age == "old" else timedelta(0))
     row = _ledger_row(attempts=4, requested_at=requested_at, done=[])
     result = recovery.RecoveryResult()
     cfg = recovery.RecoveryConfig(max_attempts=5)
@@ -160,19 +165,19 @@ async def test_a_run_that_finds_its_own_sagas_claim_held_leaves_the_row_to_it(
 ) -> None:
     """The saga's first run is still in the usage step, waiting on its mutation past the
     stale threshold, so recovery resumes a copy. The copy's claim names the erasure, and
-    when the live holder is a run of the same erasure the copy writes nothing: no failed
-    checkpoint, no audit row, no census, and no abandonment at the attempts budget. A
-    holder of another erasure fails the step as before."""
+    when the holder its last attempt read is a run of the same erasure the copy writes
+    nothing: no failed checkpoint, no audit row, no census, and no abandonment at the
+    attempts budget. The holder is not read again: here it has let go by the time the step
+    gives up (the stub store holds no key). A holder of another erasure fails the step as
+    before, an attempt given back."""
     rows, audits = _recorded(monkeypatch)
     holders: list[str] = []
     other = "e1" if same_saga else "e2"
 
     async def claim(name: str, **kw: Any) -> leases.Lease | None:
         holders.append(kw["holder"])
-        return None  # the first run keeps it while its mutation runs
-
-    async def live_holder(name: str, **kw: Any) -> str:
-        return f"erasure/{other}/host-a:1:0a1b2c3d"
+        # the first run keeps it while its mutation runs
+        raise leases.LeaseBusy(name, f"erasure/{other}/host-a:1:0a1b2c3d")
 
     tails: list[str] = []
 
@@ -180,7 +185,6 @@ async def test_a_run_that_finds_its_own_sagas_claim_held_leaves_the_row_to_it(
         tails.append("census")
 
     monkeypatch.setattr(leases, "take", claim)
-    monkeypatch.setattr(leases, "live_holder", live_holder)
     monkeypatch.setattr(saga, "_census_tail", census_tail)
     row = _ledger_row(attempts=3, requested_at=_now(), done=_before_usage_step())
     result = recovery.RecoveryResult()

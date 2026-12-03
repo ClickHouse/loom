@@ -167,17 +167,26 @@ def _claim_name(org: str, namespace: str) -> str:
     return f"run.retract_credit/{org}/{namespace}"
 
 
+# What an erasure step's claim holder starts with (`erasure/<erasure_id>/<process>`). A
+# retraction's is the process's own (`leases.default_holder`, `<host>:<pid>:<nonce>`),
+# and a host name holds no `/`, so it never starts this way.
+_ERASURE_HOLDER = "erasure/"
+
+
 class ClaimBusyError(BackendUnavailableError):
     """A namespace's credit-retraction claim stayed taken past an erasure step's wait
-    (`retractions_held`). `same_saga`: another run of the step's own saga holds it and is
-    still working, so the run that raised leaves the saga's row to that one."""
+    (`retractions_held`), judged by the holder the step's last attempt read.
+    `by_erasure`: another erasure's step holds it, for at most one mutation wait.
+    `same_saga`: that step is another run of this step's own saga, still working, so the
+    run that raised leaves the saga's row to it."""
 
-    def __init__(self, namespace: str, *, same_saga: bool) -> None:
-        holder = (
-            "another run of this erasure" if same_saga else "a credit retraction or another erasure"
+    def __init__(self, namespace: str, *, holder: str | None, saga: str) -> None:
+        super().__init__(
+            f"namespace {namespace}: a credit retraction or another erasure holds its claim; "
+            "recovery retries"
         )
-        super().__init__(f"namespace {namespace}: {holder} holds its claim; recovery retries")
-        self.same_saga = same_saga
+        self.by_erasure = bool(holder and holder.startswith(_ERASURE_HOLDER))
+        self.same_saga = bool(saga and holder and holder.startswith(f"{_ERASURE_HOLDER}{saga}/"))
 
 
 @asynccontextmanager
@@ -190,29 +199,22 @@ async def retractions_held(
     lands after the step. ClaimBusyError when a claim stays taken past 30 s, as another
     erasure's step keeps it while its mutation runs: the claims taken first are released
     and the step fails. Each claim's holder names `saga` (the erasure id; '' outside a
-    saga), so a run of the saga that finds a claim held by another run of the same saga,
-    still in its mutation, can tell (`same_saga`); a holder read that fails answers as
-    another holder's."""
-    prefix = f"erasure/{saga}/" if saga else ""
+    saga), so the step that finds a claim held can tell an erasure's step, and another
+    run of its own saga, from a retraction."""
+    holder = f"{_ERASURE_HOLDER}{saga}/{leases.default_holder()}"
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
-            name = _claim_name(org, ns)
             try:
                 await stack.enter_async_context(
                     leases.cluster_lease(
-                        name,
+                        _claim_name(org, ns),
                         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
                         wait_s=30,
-                        holder=prefix + leases.default_holder(),
+                        holder=holder,
                     )
                 )
             except leases.LeaseBusy as e:
-                try:
-                    live = await leases.live_holder(name) if prefix else None
-                except leases.LeaseUnavailable:  # logged there; the claim is busy either way
-                    live = None
-                same = live is not None and live.startswith(prefix)
-                raise ClaimBusyError(ns, same_saga=same) from e
+                raise ClaimBusyError(ns, holder=e.holder, saga=saga) from e
         yield
 
 

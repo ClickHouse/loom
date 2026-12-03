@@ -582,8 +582,8 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
 ) -> None:
     """Another erasure's step holds a namespace's claim for as long as its mutation runs.
     A step waits 30 s for each claim, in namespace order, then fails with ClaimBusyError
-    (an attempt a young saga gets back) before it writes anything, and the claims it took
-    first are released."""
+    naming another erasure's hold (an attempt the saga gives back) before it writes
+    anything, and the claims it took first are released."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations
     from server.memory.app.run_feedback import ClaimBusyError
@@ -602,7 +602,8 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
         "'r9', 'human:user:U42', 'bot', '2026-01-06 10:00:00')"
     )
     take = leases.take
-    other = await take("run.retract_credit/o/n2", ttl_s=60)  # the other step's claim
+    # the other erasure's step's claim
+    other = await take("run.retract_credit/o/n2", ttl_s=60, holder="erasure/e9/host-b:2:0b1c")
     assert other is not None
     waits: list[tuple[str, float]] = []
 
@@ -619,7 +620,8 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
     assert busy.value.message == (
         "namespace n2: a credit retraction or another erasure holds its claim; recovery retries"
     )
-    assert busy.value.code == "BACKEND_UNAVAILABLE" and not busy.value.same_saga
+    assert busy.value.code == "BACKEND_UNAVAILABLE"
+    assert busy.value.by_erasure and not busy.value.same_saga
     assert waits == [("run.retract_credit/o/n", 30), ("run.retract_credit/o/n2", 30)]
     freed = await take("run.retract_credit/o/n", ttl_s=60)  # n's, taken first, released
     assert freed is not None
@@ -635,33 +637,50 @@ async def test_an_erasure_step_that_finds_a_claim_held_fails_uncounted_and_frees
     ]
 
 
-@pytest.mark.parametrize("holder", ["e1", "e2"], ids=["same-erasure", "another-erasure"])
-async def test_a_step_tells_its_own_erasures_claim_from_another_holders(
-    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, holder: str
+@pytest.mark.parametrize(
+    ("holder", "by_erasure", "same_saga"),
+    [("e1", True, True), ("e2", True, False), ("retraction", False, False)],
+    ids=["same-erasure", "another-erasure", "retraction"],
+)
+async def test_a_step_judges_a_held_claim_by_the_holder_its_last_attempt_read(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, holder: str, by_erasure: bool, same_saga: bool
 ) -> None:
-    """Each claim a step takes names its erasure in the holder. A step of erasure e1 that
-    finds the claim held by another run of e1 (a recovery copy beside a first run still in
-    its mutation) raises ClaimBusyError with `same_saga`; held by erasure e2's step, it
-    raises the busy error the saga gives an attempt back for."""
+    """A step's claim names its erasure in the holder (`erasure/<id>/<process>`); a
+    retraction's names its process alone. A step of erasure e1 that finds the claim held
+    judges it by the holder its last take attempt read, here one that lets go before the
+    step gives up: another run of e1 (a recovery copy beside a first run still in its
+    mutation) is `same_saga`, erasure e2's step `by_erasure` alone (an attempt the saga
+    gives back), and a retraction neither (an attempt that counts)."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations
     from server.memory.app.run_feedback import ClaimBusyError
 
-    take = leases.take
+    name = "run.retract_credit/o/n"
+    process = leases.default_holder()
+    who = process if holder == "retraction" else f"erasure/{holder}/{process}"
+    first = await leases.take(name, ttl_s=60, holder=who)
+    assert first is not None
+    take, attempt = leases.take, leases.Lease.attempt
+    holders: list[str] = []
 
-    async def short(name: str, **kw: Any) -> leases.Lease | None:
-        return await take(name, **{**kw, "wait_s": 0.1})  # the 30 s, cut short
+    async def once(name: str, **kw: Any) -> leases.Lease | None:
+        holders.append(kw["holder"])
+        return await take(name, **{**kw, "wait_s": 0})  # one attempt, then the step gives up
 
-    async with run_feedback.retractions_held("o", ["n"], saga=holder):
-        assert str(await leases.live_holder("run.retract_credit/o/n")).startswith(
-            f"erasure/{holder}/"
-        )
-        monkeypatch.setattr(leases, "take", short)
-        with mutations.saga_scope("e1"), pytest.raises(ClaimBusyError) as busy:
-            await saga_steps._step_delete_usage_events_by_ns("o", "n")
-    assert busy.value.same_saga is (holder == "e1")
-    who = "another run of this erasure" if holder == "e1" else "a credit retraction"
-    assert busy.value.message.startswith(f"namespace n: {who}")
+    async def then_let_go(self: leases.Lease) -> bool:
+        won = await attempt(self)
+        if not won:
+            await first.release()  # the holder lets go after the step's last attempt
+        return won
+
+    monkeypatch.setattr(leases, "take", once)
+    monkeypatch.setattr(leases.Lease, "attempt", then_let_go)
+    with mutations.saga_scope("e1"), pytest.raises(ClaimBusyError) as busy:
+        await saga_steps._step_delete_usage_events_by_ns("o", "n")
+    assert leases._client(None).holder(name) is None  # free when the step decided
+    (mine,) = holders
+    assert mine.startswith("erasure/e1/") and mine != who
+    assert (busy.value.by_erasure, busy.value.same_saga) == (by_erasure, same_saga)
 
 
 @pytest.mark.parametrize("earlier", [True, False], ids=["one-namespace", "none"])

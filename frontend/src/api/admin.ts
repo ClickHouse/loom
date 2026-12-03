@@ -547,8 +547,9 @@ export interface ErasureRequestResult {
   failure_reason: string;
 }
 
-/** POST /v1/erasure.request: runs the delete saga and answers when it ends. `purge`
- *  hard-deletes instead of tombstoning, with no restore window. */
+/** POST /v1/erasure.request: runs the delete saga and answers when it ends, or
+ *  `in_progress` when another run of it is still at work. `purge` hard-deletes instead
+ *  of tombstoning, with no restore window. */
 export async function requestErasure(
   org: string,
   scope: ErasureScope,

@@ -242,8 +242,8 @@ async def _recover_one(
 
     if request_row is not None and request_row.get("mirror_marked"):
         row["mirror_marked"] = True
-    # The attempts the saga left: one less when a young saga's step found a claim held
-    # (`saga._gives_back_attempt`).
+    # The attempts the saga left: one less when a step found a claim another erasure
+    # holds (`saga._gives_back_attempt`).
     attempts = int(request_row["attempts"]) if request_row is not None else new_attempts
 
     # Permanent-fail once attempts hit max and the Saga failed (not completed, nor left

@@ -17,12 +17,11 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
 from server.core.background import register_deferred_task
-from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
 from server.core.naming import is_mirror_name
@@ -62,7 +61,6 @@ from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.app.run_feedback import ClaimBusyError
 from server.observability import audit
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -76,20 +74,14 @@ _TRANSIENT_FAILURES = (
 )
 
 
-# How long after its request a saga gets back an attempt whose step found a namespace's
-# credit-retraction claim held, in mutation waits: another erasure's step keeps the claim
-# for at most one, so a claim still busy after several is held by steady retraction
-# traffic, and counting the attempts again lets the saga end abandoned for a person.
-CLAIM_BUSY_GRACE_WAITS = 4
-
-
-def _gives_back_attempt(e: BaseException, requested_at: datetime) -> bool:
-    """Whether a failed run does not count its attempt: a step found a claim held
-    (`ClaimBusyError`) inside CLAIM_BUSY_GRACE_WAITS mutation waits of the request."""
-    if not isinstance(getattr(e, "cause", None), ClaimBusyError):
-        return False
-    grace = timedelta(seconds=CLAIM_BUSY_GRACE_WAITS * settings.erasure_mutation_wait_s)
-    return naive_utc_now() - to_naive_utc(requested_at) < grace
+def _gives_back_attempt(e: BaseException) -> bool:
+    """Whether a failed run does not count its attempt: a step found a claim another
+    erasure's step holds (`ClaimBusyError.by_erasure`). That step keeps it for at most
+    one mutation wait, and claims are taken in namespace order, so no two wait on each
+    other. A claim a retraction holds counts: steady retraction traffic, which `take`
+    does not queue behind, then still ends the saga abandoned for a person to see."""
+    cause = getattr(e, "cause", None)
+    return isinstance(cause, ClaimBusyError) and cause.by_erasure
 
 
 def _left_to_another_run(
@@ -489,7 +481,7 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
-            if _gives_back_attempt(e, requested_at):  # another holder's work, not a failure
+            if _gives_back_attempt(e):  # another erasure's work, not this one's failure
                 row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,

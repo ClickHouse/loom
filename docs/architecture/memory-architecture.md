@@ -1512,13 +1512,17 @@ a resumed run too (a row an older build checkpointed holds no actor, and its res
 names the resuming process); the body's `requester` goes in their subject.
 `erasure_recovery` replays sagas stuck `in_progress` and names itself on the
 `erasure.recovered` row; after `max_attempts` it marks the request `failed` and emits
-`erasure.abandoned`. An attempt whose usage events step found a namespace's
-credit-retraction claim held (`run_feedback.ClaimBusyError`) is not counted while the saga
-is younger than four mutation waits (`LOOM_ERASURE_MUTATION_WAIT_S`;
-`saga.CLAIM_BUSY_GRACE_WAITS`), so another erasure's long mutation does not spend the
-budget and a claim that stays busy still ends abandoned. A run that finds the claim held
-by another run of the same saga, whose holder names the erasure id, writes nothing and
-answers `in_progress`. Configured external backends (Langfuse traces and ClickStack rows)
+`erasure.abandoned`. A usage events step that finds a namespace's credit-retraction claim
+held (`run_feedback.ClaimBusyError`) judges it by the holder its last take attempt read
+(`leases.LeaseBusy.holder`), and each erasure step's holder names its erasure id. When
+another erasure's step holds it, the attempt is not counted (`saga._gives_back_attempt`):
+that step keeps it for at most one mutation wait, and claims are taken in namespace order,
+so none waits on another in a cycle. When a credit retraction holds it, the attempt
+counts, so steady retraction traffic still ends the saga abandoned. A run that finds the
+claim held by another run of the same saga writes nothing and answers `in_progress`, and
+`_recover_one` does not abandon it. The exhausted sweep (`list_unabandoned_exhausted`)
+still can, when that run checkpointed an earlier step at the attempts budget before it
+stepped aside. Configured external backends (Langfuse traces and ClickStack rows)
 are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
 promoted rows in `loom.shared` (`shared.tombstone`); a user erasure matches them by
 provenance. A namespace scope that holds a document mirror is erased as a purge, in one

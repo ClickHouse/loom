@@ -79,7 +79,12 @@ LOCK_RELEASE = (
 
 
 class LeaseBusy(Exception):
-    """Another holder keeps the lease."""
+    """Another holder keeps the lease. `holder`: who held it when the last attempt read
+    the key (`take(raise_busy=True)`), None when it read none or the raiser does not say."""
+
+    def __init__(self, name: str, holder: str | None = None) -> None:
+        super().__init__(name)
+        self.holder = holder
 
 
 class LeaseLost(Exception):
@@ -131,6 +136,8 @@ class Lease:
         self.may_take_over = may_take_over
         self.expect_free = expect_free
         self.lost = False
+        # Who held the key when the last attempt that failed read it.
+        self.blocker: str | None = None
         # When the last attempt or renewal that landed was sent (monotonic).
         self._renewed = 0.0
         # Whether a statement that may have written my key was sent.
@@ -268,10 +275,12 @@ class Lease:
                 self._sent = False
             row = await self._holder_row()
             if row is None:  # released between the insert and the read
+                self.blocker = None
                 return False
         holder, stale = row
         if holder == self.holder:  # an insert that landed, or renewals that lapsed
             return await self._keeper_renew()
+        self.blocker = holder
         if not stale or (self.may_take_over is not None and not await self.may_take_over(holder)):
             return False
         self._sent = True
@@ -280,7 +289,10 @@ class Lease:
         except Exception as e:
             if not lost_race(e):
                 raise
-        won = await self._holder_row() == (self.holder, False)
+        after = await self._holder_row()
+        won = after == (self.holder, False)
+        if not won:  # another take won the race
+            self.blocker = None if after is None else after[0]
         self._sent = won
         if won:
             log.info(
@@ -307,10 +319,11 @@ async def take(
     holder: str | None = None,
     may_take_over: Callable[[str], Awaitable[bool]] | None = None,
     expect_free: bool = False,
+    raise_busy: bool = False,
 ) -> Lease | None:
-    """The lease on `name`, or None while another holder keeps it past `wait_s`.
-    `renew` keeps it renewed until `release`. Raises LeaseUnavailable when the store
-    cannot answer."""
+    """The lease on `name`, or None while another holder keeps it past `wait_s`
+    (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
+    renewed until `release`. Raises LeaseUnavailable when the store cannot answer."""
     until = time.monotonic() + wait_s
     lease: Lease | None = None
     try:
@@ -340,6 +353,8 @@ async def take(
         raise
     if not won:
         await lease.release()  # a key my attempt may have written
+        if raise_busy:
+            raise LeaseBusy(name, lease.blocker)
         return None
     if renew:
         lease.keep_renewed()
@@ -348,11 +363,12 @@ async def take(
 
 @asynccontextmanager
 async def cluster_lease(name: str, *, ttl_s: float, **options: Any) -> AsyncIterator[Lease]:
-    """Hold `name` for the block, renewed (`options` as for `take`). LeaseBusy when
-    another holder keeps it past `wait_s`, LeaseUnavailable when the store cannot
-    answer; once the lease is lost the block is cancelled and LeaseLost raised."""
-    lease = await take(name, ttl_s=ttl_s, **options)
-    if lease is None:
+    """Hold `name` for the block, renewed (`options` as for `take`). LeaseBusy, naming
+    the holder the last attempt read, when another holder keeps it past `wait_s`,
+    LeaseUnavailable when the store cannot answer; once the lease is lost the block is
+    cancelled and LeaseLost raised."""
+    lease = await take(name, ttl_s=ttl_s, raise_busy=True, **options)
+    if lease is None:  # raise_busy answers LeaseBusy instead; None narrows the type
         raise LeaseBusy(name)
     async with lease.renewed():
         yield lease
@@ -364,21 +380,16 @@ async def _live_holder_name(name: str, ch: Any) -> str | None:
     return None if row is None or row["stale"] else str(row["holder"])
 
 
-async def live_holder(name: str, *, ch: Any = None) -> str | None:
-    """Who holds `name` now, on the store's clock; None when nobody does.
-    LeaseUnavailable when the store cannot answer."""
+async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
+    """Whether `holder` holds `name` now, on the store's clock: a third party's
+    fence for work a holder hands off. LeaseUnavailable when the store cannot answer."""
     try:
-        return await _live_holder_name(name, ch)
+        live = await _live_holder_name(name, ch)
     except Exception as e:
         # The driver's text can carry a statement or the server's address: logged only.
         log.warning("lease %s: the holder read failed: %s: %s", name, type(e).__name__, e)
         raise LeaseUnavailable("the lease store did not answer", operation=name) from e
-
-
-async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
-    """Whether `holder` holds `name` now, on the store's clock: a third party's
-    fence for work a holder hands off. LeaseUnavailable when the store cannot answer."""
-    return await live_holder(name, ch=ch) == holder
+    return live == holder
 
 
 async def has_live_holder(name: str, *, ch: Any = None) -> bool:
@@ -513,7 +524,6 @@ __all__ = [
     "held_by",
     "holding",
     "key_exists",
-    "live_holder",
     "lost_race",
     "sweep_dead_keys",
     "take",

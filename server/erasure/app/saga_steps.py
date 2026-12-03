@@ -170,7 +170,7 @@ async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
 async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's usage events, under its credit-retraction claim, which a
     retraction holds until its compensation can no longer land: none lands after this."""
-    saga = current_saga()[0]
+    saga, _ = current_saga()
     async with run_feedback.retractions_held(org, namespaces_of(namespace), saga=saga):
         return await ledger_steps.delete_usage_events_by_namespace(org, namespace)
 
@@ -185,7 +185,8 @@ async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
     namespaces = await ledger_steps.usage_label_namespaces(org, spellings)
     if not namespaces:
         return 0
-    async with run_feedback.retractions_held(org, namespaces, saga=current_saga()[0]):
+    saga, _ = current_saga()
+    async with run_feedback.retractions_held(org, namespaces, saga=saga):
         return await ledger_steps.scrub_usage_labels_by_user(org, spellings, namespaces)
 
 

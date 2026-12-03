@@ -276,6 +276,28 @@ describe("ErasuresPanel", () => {
     );
   });
 
+  it.each([
+    ["completed", "", "Erasure completed", "ok"],
+    ["failed", "memory.tombstone: TIMEOUT", "Erasure failed: memory.tombstone: TIMEOUT", "error"],
+    // The request's run stepped aside for another run of the saga that is still working.
+    ["in_progress", "", "The erasure may still be running; it shows below as in progress until it ends", "info"],
+  ] as const)("toasts an erasure answered %s", async (status, reason, text, kind) => {
+    signIn(["writer"], "admin");
+    vi.mocked(api.requestErasure).mockResolvedValueOnce({
+      erasure_id: "e2",
+      status,
+      steps: [],
+      residue_count: 0,
+      failure_reason: reason,
+    });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith(text, kind);
+  });
+
   it("keeps a refused erase in its dialog, and closes on no answer, the saga perhaps still running", async () => {
     signIn(["writer"], "admin");
     vi.mocked(api.requestErasure).mockRejectedValueOnce(new ApiError({ status: 403, message: "not admin" }));
