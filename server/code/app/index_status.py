@@ -803,18 +803,22 @@ async def _table_summary_cached(
     cache_key = (org, ns)
     now = time.monotonic()
     hit = cache.get(cache_key)
-    if hit is not None and now - hit[0] < (
+    fresh = hit is not None and now - hit[0] < (
         min(max_age_s, PROBE_ERROR_TTL_S) if hit[3] else max_age_s
-    ):
-        if hit[3]:
-            degradations.partial("code_index", effect, hit[3])
+    )
+    if hit is not None and fresh and not hit[3]:
         return hit[1], hit[2]
     if len(cache) > 256:
         cache.clear()
+    # A published row in hand answers even while a failed count is kept: that entry only
+    # spares the count.
     row = parse_published_summary(published) if published is not _NOT_LOOKED_UP else None
     if row is not None:
         cache[cache_key] = (now, row[0], row[1], "")
         return row
+    if hit is not None and fresh:
+        degradations.partial("code_index", effect, hit[3])
+        return hit[1], hit[2]
     rows, at = 0, ""
     try:
         n, stamp = await read(CodeRepo())

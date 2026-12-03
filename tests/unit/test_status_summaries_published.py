@@ -193,8 +193,15 @@ async def test_a_failed_count_is_kept_briefly_and_named_on_each_answer(
         assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
         assert degradations.current() == note
     assert counts == 1
+    # a published row in hand answers while the failure is kept, with no note
+    degradations.begin()
+    got = await index_status.symbol_stats_summary_cached("o", "n", published=_row(4, "x"))
+    assert got == (4, "x") and degradations.current() == [] and counts == 1
+    index_status._SYMBOL_STATS_CACHE.clear()
+    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+    assert counts == 2
     # past PROBE_ERROR_TTL_S the count runs again, though the ten-minute memo has not run out
     at, rows, stamp, kind = index_status._SYMBOL_STATS_CACHE[("o", "n")]
     index_status._SYMBOL_STATS_CACHE[("o", "n")] = (at - PROBE_ERROR_TTL_S - 1, rows, stamp, kind)
     await index_status.symbol_stats_summary_cached("o", "n")
-    assert counts == 2
+    assert counts == 3
