@@ -199,7 +199,7 @@ so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
 The versions are read from the repository's tags: a final tag whose run published nothing stays,
-and holds Latest below it until the next patch of its line ships.
+and holds Latest below it until a higher final ships, normally the next patch of its line.
 
 ## Rehearsing a release
 

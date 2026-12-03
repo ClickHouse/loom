@@ -329,6 +329,7 @@ NOT_DENIED = (
     # refuses every deletion or move of a v* tag, whatever the spelling.
     "git push origin v1.2.3",
     "git push origin 'v1.2.3^{commit}:refs/heads/release/1.2'",
+    "git push origin --delete fix/release-one-command",
     "gh workflow run release.yml --ref v1.2.3",
     "gh release create v1.2.3",
     "git push -u origin HEAD",
