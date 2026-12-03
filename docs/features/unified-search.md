@@ -118,8 +118,8 @@ similar, and the hit's `code_changed_places` counts only the home rows. A hit se
 served by its head or a `bodies="unit"` value over the body budget, ends with
 `[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
 is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
-not `-` ([kinds](./memory/search-and-ask.md#kinds)), and a shared row's names its namespace and key, which reads
-`loom.memory`, not the shared copy; for a governed definition over the budget it is the same
+not `-` ([kinds](./memory/search-and-ask.md#kinds)); a shared row has none and ends with `[cut here]` alone, and
+for a governed definition over the budget it is the same
 `memory.search` with a larger `body_budget_tokens`.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client

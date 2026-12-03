@@ -488,21 +488,24 @@ const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
 
 // The server's mark: a line that ends with it ends with the server's call that reads the
 // rest of that row, naming the row's writer, user and session where its key alone can read
-// another row of the key. The last mark on the line is the server's: the record's own text
-// can quote one.
-const SERVER_REST = /^(.*) \[cut here: (.+?) reads the whole record\]$/;
+// another row of the key, or with no call where none reads the rest (a shared row, whose key
+// reads another row). The last mark on the line is the server's: the record's own text can
+// quote one.
+const SERVER_REST = /^(.*) \[cut here(?:: (.+?) reads the whole record)?\]$/;
 
 /** `text`, one record's line, in at most `max` characters, as a record that is
  *  cut: its text up to the end of the last sentence, step or line that fits
  *  (the last word when it holds no such end), then a mark that says it is cut
  *  and names `key`, under which the whole record is read, or the call the
- *  server's own mark on the line names (SERVER_REST). null when `max` leaves no
+ *  server's own mark on the line names (SERVER_REST), or no call where the server's
+ *  mark names none. null when `max` leaves no
  *  room for the line's labels and some of its text: a citation cut short names
  *  no record. */
 function cutRecord(text, max, key) {
   const rest = text.match(SERVER_REST);
   const line = rest ? rest[1] : text;
-  const mark = ` ...[cut here: ${rest ? `${rest[2]} reads the whole record` : `the whole record is under ${key}`}]`;
+  const said = !rest ? `: the whole record is under ${key}` : rest[2] ? `: ${rest[2]} reads the whole record` : "";
+  const mark = ` ...[cut here${said}]`;
   const labels = line.indexOf("] ") + 2;
   const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
   if (labels < 2 || !body) return null;

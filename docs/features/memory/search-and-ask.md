@@ -160,11 +160,10 @@ from the tags the search legs already read with each hit:
   `next`. The call names the row's `namespace`, `memory_key` and `agent`, and its `user_id`
   and `session_id` where they are not `-`, so it reads that row: one key holds a row per
   writer and session, and a client that follows the call fills a missing namespace with its
-  own default. A shared row's call names its namespace and key only: no op reads a
-  `loom.shared` row by key, so the call reads the key's row in `loom.memory` that the
-  caller's identity reaches, not the shared copy (over HTTP the body names the caller's
-  `agent`, as on every call). A shared row carries no tags, so only `bodies="unit"` serves
-  one short. Every MCP toolset and profile lists `agent`, `user_id` and `session_id` on
+  own default. A shared row carries no tags, so only `bodies="unit"` serves one short, and
+  then no call reads the rest: its copy is in `loom.shared`, which no op reads by key, and
+  `memory.get` of its key reads another row. Its `next` is empty. Every MCP toolset and
+  profile lists `agent`, `user_id` and `session_id` on
   `loom_memory_get`, each with its description, so a model passes what the call names.
   Every other row keeps `bodies`, a decision or constraint is served as stored, and `unit`
   and `source` serve whole values as asked. The stored row is not changed.
@@ -175,7 +174,8 @@ from the tags the search legs already read with each hit:
   body budget, ends with `[cut here: <its next> reads the whole record]` in its paragraph
   of `reader_block` (`render="reader"`), its excerpt cut so the two fit the block's
   2,000 characters a row, and in its `loom_search` line. For a governed definition over the
-  budget, `next` is the same `memory.search` with a larger `body_budget_tokens`.
+  budget, `next` is the same `memory.search` with a larger `body_budget_tokens`. A shared
+  row, which no call reads, ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance
 

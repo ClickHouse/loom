@@ -270,24 +270,27 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s row. memory.get reads the addressed namespace
-    as the caller's agent, user '-' and session '-' unless the call names others, and its
-    first read is of that identity (`handlers._point_lookup`); its fallback reads the
-    newest row of the key, which one key's other writers and sessions can hold. So the call
-    names the row's namespace, its agent, and its user and session where they are not '-'.
-    The namespace is named even when it is the addressed one: the client that follows the
-    call (an MCP tool, a hook) fills a missing one with its own default, which need not be
-    the namespace the search addressed. A shared row names its namespace and key only: its
-    copy is in loom.shared, which no client read reaches by key (memory.get reads
-    loom.memory), so the call reads the key's loom.memory row the caller's identity reaches,
-    not the shared copy. It carries no tags, so only `bodies="unit"` serves one short. Every
-    MCP toolset lists `agent`, `user_id` and `session_id` on `loom_memory_get`
-    (`mcp_tools._with_identity`), so a model can pass what the call names."""
+    """The `memory.get` call that reads `h`'s row, or "" for a shared row, which no call
+    reads: its copy is in loom.shared, which no client read reaches by key, and memory.get
+    of its key reads another row of the key (it reads loom.memory). The row then ends with
+    the mark alone (`memory_kinds.cut_mark`); it carries no tags, so only `bodies="unit"`
+    serves one short. memory.get reads the addressed namespace as the caller's agent, user
+    '-' and session '-' unless the call names others, and its first read is of that
+    identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
+    which one key's other writers and sessions can hold. So the call names the row's
+    namespace, its agent, and its user and session where they are not '-'. The namespace
+    is named even when it is the addressed one: the client that follows the call (an MCP
+    tool, a hook) fills a missing one with its own default, which need not be the
+    namespace the search addressed. Every MCP toolset lists `agent`, `user_id` and
+    `session_id` on `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass
+    what the call names."""
+    who = getattr(h, "_row_identity", None)
+    if who is not None and who[0] == SHARED_AGENT:
+        return ""
     fields = [("memory_key", str(h.memory_key))]
     if ns := str(getattr(h, "namespace", "") or getattr(input, "namespace", "") or ""):
         fields.insert(0, ("namespace", ns))
-    who = getattr(h, "_row_identity", None)
-    if who is not None and who[0] != SHARED_AGENT:
+    if who is not None:
         agent, user_id, session_id = (str(v) for v in who)
         fields.append(("agent", agent))
         fields += [
@@ -304,8 +307,9 @@ async def _expand_unit_bodies(
     """bodies="unit": replace each hit's clip with
     the STORED VALUE, in rank order, until `body_budget_tokens` (len/4) is
     spent; hits past the budget keep the clip, get body_truncated=True and a
-    `next` naming the memory.get that reads that row (`_get_call`). Only rows of
-    loom.memory qualify (a chunk / summary / code hit keeps its excerpt).
+    `next` naming the memory.get that reads that row (`_get_call`; none for a shared
+    row). Only rows of loom.memory qualify (a chunk / summary / code hit keeps its
+    excerpt).
     One bulk read per distinct (namespace, identity). Fail-open: a read error
     leaves every hit as it was. Returns (bodies_returned, bodies_elided,
     tokens_returned)."""

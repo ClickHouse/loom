@@ -173,7 +173,7 @@ def test_a_summary_names_the_identity_of_its_row_in_next(
     """One key holds a row per writer and session, and memory.get reads as the caller's
     agent with user and session '-' unless told otherwise: the call names the row's agent,
     and its user and session where they are not '-', however the search was narrowed. A
-    shared row names none."""
+    shared row is served short with no call: none reads its copy by key."""
     other, dashed, shared = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "acd")
     other._row_identity = ("writer", "u2", "s1")
     dashed._row_identity = ("writer", "-", "-")
@@ -184,7 +184,7 @@ def test_a_summary_names_the_identity_of_its_row_in_next(
         'memory.get(namespace="n", memory_key="a", agent="writer", user_id="u2", session_id="s1")'
     )
     assert dashed.next == 'memory.get(namespace="n", memory_key="c", agent="writer")'
-    assert shared.next == 'memory.get(namespace="n", memory_key="d")'
+    assert shared.body_truncated is True and shared.next == ""
 
 
 def test_a_quote_in_an_id_stays_in_the_get_named_in_next(excerpt_chars: int):
@@ -458,6 +458,9 @@ def test_the_mark_a_row_served_short_ends_with_is_the_one_the_plugins_keep() -> 
         line = "- [memory:ns/pr/7] PR#7 head…"
         rest = re.search(server_rest.group(1), f"{line}{cut_mark(call)}")
         assert rest and (rest.group(1), rest.group(2)) == (line, call), plugin
+        # a row no call reads (a shared row): the mark alone, and no call is captured
+        bare = re.search(server_rest.group(1), f"{line}{cut_mark('')}")
+        assert bare and (bare.group(1), bare.group(2)) == (line, None), plugin
 
 
 def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):
@@ -819,6 +822,37 @@ def test_a_long_row_left_out_for_the_body_budget_ends_its_paragraph_with_its_cal
     assert paragraph.endswith(mark)
     excerpt = paragraph.split("(semantic) ", 1)[1]
     assert len(excerpt) == READER_EXCERPT_CHARS and answer.startswith(excerpt[: -len(mark)])
+
+
+@pytest.mark.parametrize("reader", ["memory.search", "loom_search"])
+def test_a_shared_row_left_out_for_the_body_budget_is_marked_with_no_call(
+    search_state, monkeypatch, reader: str
+):
+    """A shared row's copy is in loom.shared, which no client read reaches by key, so no
+    call reads the rest of it: served short, it ends with the mark alone."""
+    from dataclasses import replace
+
+    import server.memory.store as repo
+    from server.memory.domain.memory_kinds import rest_call
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    text = "The release checklist the team shares. " + "step " * 300
+    shared = replace(_svc("release/checklist", 0.60, text=text), identity=(SHARED_AGENT, "-", "-"))
+    search_state.hits_by_ns["ns"] = [shared]
+    if reader == "memory.search":
+        out = _search(top_k=1, bodies="unit", body_budget_tokens=200, render="reader")
+        (row,) = (r.model_dump() for r in out.results)
+        block = out.reader_block
+    else:
+        _stub_loom_search_legs(monkeypatch, [])
+        payload = _sections([], namespace_scope="this", bodies="unit")
+        (row,) = payload["memory"]["results"]
+        block = payload["memory"]["reader_block"]
+    assert row["body_truncated"] is True and row["next"] == "" and rest_call(row) == ""
+    assert block.endswith(" [cut here]") and "memory.get" not in block
 
 
 def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
