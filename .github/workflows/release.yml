@@ -989,7 +989,7 @@ jobs:
     name: Published release from outside
     if: ${{ !cancelled() && needs.attach-signatures.result == 'success' }}
     needs: [version, attach-signatures]
-    uses: ./.github/workflows/release-check.yml
+    uses: $/.github/workflows/release-check.yml
     with:
       version: ${{ needs.version.outputs.version }}
       previous_version: ${{ needs.version.outputs.previous_version }}
@@ -1166,7 +1166,7 @@ jobs:
     # PyPI and npm are checked even when crates.io failed; the crate only once it published.
     if: ${{ !cancelled() && needs.pypi.result == 'success' && needs.npm.result == 'success' }}
     needs: [version, rust-package, pypi, npm, crates-io]
-    uses: ./.github/workflows/release-check.yml
+    uses: $/.github/workflows/release-check.yml
     with:
       version: ${{ needs.version.outputs.version }}
       installer: false
