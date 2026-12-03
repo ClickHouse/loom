@@ -1,5 +1,6 @@
-"""How long an op that waits out the publishers of what it removes (`pg.wait_out`) can
-wait before it answers, for a test client's timeout."""
+"""How long one `pg.wait_out` can wait before the op that runs it goes on, for a test
+client's timeout. A redaction runs it once; an erasure runs it for memory and again for
+knowledge, so this bounds only part of an erasure's wait."""
 
 from __future__ import annotations
 

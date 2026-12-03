@@ -19,19 +19,15 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 
-def _timeout_s(op: str) -> float:
-    """60 s for a call; a redaction first waits out the publishers of the version's
-    deliveries."""
-    return 60.0 + (publisher_wait_s() if op == "memory.redact" else 0.0)
-
-
 @pytest.fixture
 def call(control_plane_url: str, mint_test_token: Any) -> Any:
     org = unique_org("restids")
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
 
     async def _call(op: str, body: dict[str, Any]) -> httpx.Response:
-        async with httpx.AsyncClient(base_url=control_plane_url, timeout=_timeout_s(op)) as c:
+        # A redaction first waits out the publishers of the version's deliveries.
+        timeout = 60.0 + (publisher_wait_s() if op == "memory.redact" else 0.0)
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=timeout) as c:
             return await c.post(
                 f"/v1/{op}",
                 json={"org": org, **body},
