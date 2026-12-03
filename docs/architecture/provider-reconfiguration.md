@@ -97,6 +97,25 @@ both process and shared serving caches. Sibling requests finish cancellation
 before a failed batch releases ownership. Activation clears process-cache vectors
 and the old probed width before rebuilding serving calibration.
 
+### Where a stopped participant can be retired
+
+`loom participant retire` verifies the stopped process only when it runs with the
+same host name, kernel boot and PID namespace that the participant's row records:
+
+| The stopped process ran                                                  | Where the command can verify it                                                                      |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| in a container that is still running (a workers child, a native command) | in that container, for example `docker compose exec loom loom participant retire --participant <id>` |
+| on a host, outside any container                                         | on that host, before it reboots                                                                      |
+| in a container that was removed, replaced or restarted                   | nowhere: the new container has another PID namespace                                                 |
+| in a pod that was deleted or moved to another node                       | nowhere: the new pod has another PID namespace, and may run on another host                          |
+| on a host that has rebooted since                                        | nowhere: the host has another kernel boot                                                            |
+
+A participant in the last three rows stays a blocker, because the command cannot
+tell a dead process from a paused one there and refuses. Positively terminate or
+fence the runtime it ran in, then follow the
+[quiescent lifecycle recovery](./cells.md#participant-lifecycle-baseline). The
+command takes no flag that skips this verification.
+
 ## Rebuild staging
 
 The rebuild inventory accounts for all known live vector columns. History vectors

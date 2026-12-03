@@ -117,6 +117,10 @@ loom participant retire --participant <participant_id>
 The command verifies retained boot, PID namespace and process-start identity; it
 refuses remote or unknown identity evidence and live/uncountable queries. A
 changed container namespace or Kubernetes API object is insufficient. An operator
-assertion does not override these checks. For an inaccessible host, positively
+assertion does not override these checks. Run it inside the container the stopped
+process ran in. Once `docker compose up -d` or `docker run` replaced that container,
+or the host rebooted, the command cannot verify the process; see
+[where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired).
+For an inaccessible host, positively
 terminate or fence the exact runtime before the documented
 [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
