@@ -54,7 +54,8 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 | 1.4.0 | `LOOM_MEMORY_ASK_CODE_SYMBOL_TOKEN_BUDGET` | `400` | `0` | Return selected retrieval context without an implicit token cap; positive values opt in to a cap. |
 | 1.4.0 | `LOOM_CODE_RESULT_LESSONS_TOKENS` | `250` | `0` | Return selected retrieval context without an implicit token cap; positive values opt in to a cap. |
 | 1.4.0 | `LOOM_CODE_ASK_TOKEN_BUDGET` | `4000` | `0` | Return selected retrieval context without an implicit token cap; positive values opt in to a cap. |
-| 1.4.0 | `LOOM_MCP_ALWAYS_LOAD_TOOLS` | `'code.search,code.symbol'` | `'search.query,code.search,code.symbol,loom_op'` | Expose search and operation discovery without a preliminary tool lookup; other schemas stay under client discovery. An explicit list selects entrypoints, and an empty value leaves loading to the host. |
+| 1.4.0 | `LOOM_MCP_ALWAYS_LOAD_TOOLS` | `''` | `'search.query,code.search,code.symbol,loom_op'` | Expose search and operation discovery without a preliminary tool lookup; other schemas stay under client discovery. An explicit list selects entrypoints, and an empty value leaves loading to the host. |
+| 1.3.0 | `LOOM_MCP_ALWAYS_LOAD_TOOLS` | `'code.search,code.symbol'` | `''` | Leave tool loading to the host so sessions do not need unused code schemas upfront. Set an explicit operation list to request eager loading. |
 | 1.2.0 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `2` | `0` | The ingest worker takes the next job as soon as one ends instead of waiting 2 s after every job, so a queue of small documents drains at the speed of its jobs; a pass that finds no job still waits `LOOM_KNOWLEDGE_INGEST_IDLE_INTERVAL_SECONDS`. |
 | 1.2.0 | `LOOM_CLICKSTACK_USER_ID_KEYS` | `'user_id,user.id,enduser.id'` | `'user_id,user.id,enduser.id,loom.user_id,langfuse.user.id'` | A user-scoped ClickStack erasure also matches the user-id keys Loom's own child spans carry, so they are erased with the request span. A deployment that sets the variable keeps its own list and should add both keys. |
 | 1.0.0 | `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` | `3` | `8` | A failed replay now waits 15 s, 1, 5, then 30 minutes before the next attempt, and an unreachable provider spends none: eight attempts span about two hours instead of three back to back. |
@@ -1196,6 +1197,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_RECALIBRATION_ENABLED` | `bool` | `True` |  | Periodically re-run the embedder calibration probe so thresholds follow a silently revised embedder. Fake providers skip. |
 | `LOOM_RECALIBRATION_INTERVAL_SECONDS` | `int` | `604800` |  | Seconds between embedder calibration probes. |
+| `LOOM_CODE_CALIBRATION_ENABLED` | `bool` | `False` |  | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass. |
+| `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between code calibration passes. |
 | `LOOM_ENTITY_HEAL_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence arrives a few rows a day. |
 | `LOOM_PROJECTION_REPAIR_ENABLED` | `bool` | `True` |  | Retry best-effort projections (chunks, evidence links, graph side tables) that failed after the primary write. Bounded and idempotent; unsupported ones stay in ops.projection_failures.list. |
 | `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between projection repair passes. |

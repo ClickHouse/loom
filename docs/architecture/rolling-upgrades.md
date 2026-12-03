@@ -1045,6 +1045,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
     does not.
 
+70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
+    `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
+    reference to a term the index holds no definition of apart from the file's `edges`,
+    and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
+    its target is a function. The delta stays `delta_version` 1. N-1 does not know the
+    list: Pydantic ignores it, so an N-1 apply of the same delta, in a code-only rollout
+    where the workers' leader is still N-1 or after a rollback, writes the edges it wrote
+    before and none of the held ones, and nothing fails. An edge N-1 left out stays out
+    until N applies the file again. A held edge is never an `edges` entry, so N-1 cannot
+    write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
+    the delta N-1 reads, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

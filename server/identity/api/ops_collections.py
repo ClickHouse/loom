@@ -23,7 +23,7 @@ from server.identity.app.collections import (
     handle_collection_list,
     handle_collection_move,
 )
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 collection_create = Operation(
     name="collection.create",
@@ -91,6 +91,7 @@ collection_delete = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # the erasure runs inline
 )
 
 OPERATIONS: list[Operation] = [
