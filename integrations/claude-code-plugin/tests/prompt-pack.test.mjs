@@ -907,6 +907,25 @@ test("a search the pick is asked for carries a deadline the server takes", () =>
   assert.equal(pickDeadline(1500.4), 1200);
 });
 
+test("the texts name what the server starts a pick with, and the bound that leaves it none", () => {
+  // The server skips a pick with less than the floor left of its deadline, and the
+  // deadline is the prompt's bound less the margin.
+  const floor = INTENT.pick_start_floor_ms;
+  const least = floor + DEADLINE_MARGIN_MS;
+  const ms = (n) => `${n.toLocaleString("en-US")} ms`;
+  const seconds = (n) => `${n / 1000} s`;
+  for (const [file, say] of [
+    ["../hooks/loom-prompt-pack.mjs", ms],
+    ["../hooks/HOOKS.md", ms],
+    ["../../../docs/features/integrations/claude-code.md", seconds],
+  ]) {
+    // one line, with a comment's markers off
+    const text = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\s*\n[\s/]*/g, " ");
+    assert.ok(text.includes(`only with ${say(floor)} of its deadline left`), `${file}: ${say(floor)}`);
+    assert.ok(text.includes(`under about ${say(least)} plus`), `${file}: ${say(least)}`);
+  }
+});
+
 test("the pick is asked for every bug report and for no other request", () => {
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
