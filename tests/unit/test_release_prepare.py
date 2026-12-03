@@ -165,7 +165,7 @@ def test_every_install_pin_in_the_docs_is_one_the_bump_moves() -> None:
         path, text = page.relative_to(ROOT).as_posix(), page.read_text()
         for m in install.finditer(text):
             if m.end() - 1 not in moved.get(path, set()):  # the version's first digit
-                stray.append(f"{path}:{text.count("\n", 0, m.start()) + 1}")
+                stray.append(f"{path}:{text.count('\n', 0, m.start()) + 1}")
     assert not stray
 
 
