@@ -627,6 +627,7 @@ async def test_owner_erasure_waits_for_a_registration_holding_the_account(
 async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
+    from server.core.ch import get_client
     from server.knowledge.api.models_worker_setup import WorkerPreviewInput
     from server.knowledge.app import mcp_worker_setup_source as setup_source
     from server.knowledge.app.sources import sources_lease
@@ -645,7 +646,6 @@ async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatc
         mode="live",
         selection=[{"type": "resource", "id": "synthetic-resource"}],
     )
-    from server.core.ch import get_client
 
     await get_client().connect()
     org, namespace = case.scope.org, case.scope.namespace

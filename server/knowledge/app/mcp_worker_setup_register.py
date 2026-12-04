@@ -76,7 +76,7 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
                 # Stamped before the caller's authority is checked: an owner erasure keeps
                 # only rows registered at or after its revocation cutoff, so one whose
                 # authority came before that cutoff must not carry a later stamp.
-                checked_at = naive_utc_now_seconds()
+                registered_at = naive_utc_now_seconds()
                 # Pooled reads the knowledge lock does not fence run before its transaction.
                 await require_caller(input, auth, owner)
                 async with account_fence(input, owner, routes) as authority:
@@ -86,7 +86,7 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
                     plan = confirm_worker_setup(
                         input.fingerprint, state=state, intent=intent_of(input)
                     )
-                    await _write(input, plan, checked_at)
+                    await _write(input, plan, registered_at)
         except EvidenceStale:
             return WorkerRegisterOutput(status="stale")
         except SetupRefused as refusal:
