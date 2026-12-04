@@ -724,8 +724,8 @@ def test_the_caller_is_the_one_the_calls_read_scope_resolves(
     claims: dict[str, str], arguments: dict[str, str], expected: Any
 ) -> None:
     """The caller is resolved from the call's arguments. None is a call with no run, not
-    a refused call: the gate resolves the scope from the op's input, so an op whose input
-    has no user or session field can be served where this answers None."""
+    a refused call: the gate reads the op's input, and admits an op outside `SCOPED_OPS`
+    under a scope that does not resolve, so a call can be served where this answers None."""
     from server.auth.jwt import AuthInfo
 
     auth = AuthInfo(
@@ -772,6 +772,7 @@ def test_a_read_whose_arguments_resolve_no_scope_is_served_with_no_run(
     from server.memory.app import read_receipts
     from server.memory.store import read_receipts as receipts_store
     from server.settings import settings
+    from server.transport import mcp_outcome
     from tests.unit.mcp_probe import serve_probe
 
     base = OPERATIONS_BY_NAME["knowledge.get"]
@@ -795,6 +796,14 @@ def test_a_read_whose_arguments_resolve_no_scope_is_served_with_no_run(
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     live = [{"schema_version": receipts_store.MIGRATION}]
     monkeypatch.setattr(instances, "live_rows", lambda: live)
+    # The run the op ledger row of each call stores: the emitter reads it from these
+    # arguments, in the call ('' is no run there).
+    ledger_runs: list[str] = []
+    monkeypatch.setattr(
+        mcp_outcome,
+        "_emit_mcp_event",
+        lambda _name, raw, *_a, **_k: ledger_runs.append(run_id_of(raw)),
+    )
     token = dataclasses.replace(probe["tokens"]["alice"], subject="svc-reader", **claims)
     label = session_run_id("acme", "svc-reader", "c")
 
@@ -814,6 +823,7 @@ def test_a_read_whose_arguments_resolve_no_scope_is_served_with_no_run(
     asyncio.run(_run())
     filed = [(r["actor"], r["user_id"], r["run_id"]) for r in rows]
     assert filed == [("svc-reader", user, "-"), ("svc-reader", user, label)]
+    assert ledger_runs == ["", label]
 
 
 def test_a_pinned_token_naming_another_user_is_served_by_the_ops_the_page_names() -> None:

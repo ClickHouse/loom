@@ -257,13 +257,14 @@ request therefore name one run. A read's `run_id` also filters the rows it reads
 read that filters on another run's rows is filed under that run.
 
 A run opened over MCP with `run.begin` has an id of its own. A read of the session is
-filed under that id only when it names it in `run_id`; every other read of the session
-is filed under the session's run. The run's row therefore names the session's run in
-`metadata.session_run` (`_begin_metadata` in `server/tasks/app/run.py`). The receipts
-under either id made while the run was open are what its session read in that time,
-which is more than the run's own reads when the session did other work meanwhile
-([reading the table](#reading-the-table) names the cases). The label is set when the
-request runs: a receipt filed without it joins no run later.
+filed under that id only when it names it in `run_id`; its other reads are filed under
+the session's run, or under `-` where that run does not label the call. The run's row
+therefore names the session's run in `metadata.session_run` (`_begin_metadata` in
+`server/tasks/app/run.py`). The receipts under either id made while the run was open
+are the session's reads of that time filed under either id. That is more than the
+run's own reads when the session did other work meanwhile, and it leaves out a session
+read filed under `-` ([reading the table](#reading-the-table) names the cases). The
+label is set when the request runs: a receipt filed without it joins no run later.
 
 `metadata.session_run` is read by its form, `mcp-` and 40 hexadecimal digits
 (`session_run_of` in `server/tasks/domain/session_runs.py`). The form is not proof that
@@ -336,11 +337,11 @@ GROUP BY namespace, kind, item_key, content_sha256,
 ORDER BY first_read
 ```
 
-What the session read while a run opened over MCP was open: the receipts under the
-run's own id and under its session's run, from the run's start to its close. `ts` is a
-whole second, so the window is whole seconds at both ends: a session read made in the
-second the run opened in, before it opened, or in the second it closed in, after it
-closed, is in the answer.
+The session's reads filed under either id while a run opened over MCP was open: the
+receipts under the run's own id and under its session's run, from the run's start to
+its close. `ts` is a whole second, so the window is whole seconds at both ends: a
+session read made in the second the run opened in, before it opened, or in the second
+it closed in, after it closed, is in the answer.
 
 ```sql
 WITH run AS (
@@ -367,7 +368,9 @@ adds nothing. For a run whose row names no session run, the statement returns th
 filed under the run's own id: those that named it in `run_id` and, over HTTP, those sent
 with it in `X-Loom-Run-Id`.
 
-The answer is what the session read, which is not always what the run read. Five cases
+The answer is the session's reads filed under either id, which is not always what the
+run read. A session read filed under neither is not in it: one filed under `-`, or
+under another run it names (the rule on MCP reads below lists the calls). Five cases
 have no statement:
 
 - **Two runs open at once in one session** name the same session run, so each answer
@@ -399,21 +402,29 @@ When writing a statement over the table:
   receipted op whose input has none: `search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file` and `procedure.match` (`_LABELLED_READS` in
   `server/transport/mcp_runs.py`, which also lists `knowledge.search`, an op only the
-  assistant toolset serves). The op ledger row of each such call carries the same run.
+  assistant toolset serves). The op ledger row of a call names the run its receipts
+  name, and no run where they name `-`.
   Four kinds of call are filed otherwise: a read that names a `run_id`, under that run;
   a call of the assistant toolset, under the answer it serves; a call in a session
   that has no run, under `-`; and a call whose arguments resolve no read scope, under
   `-`. A session has no run when its calls send no `Mcp-Session-Id` and when its token
   has no default namespace (`session_label`); a `run.begin` in such a session records
-  no `session_run`. A call's arguments resolve no read scope when a token pinned to a
-  user names another `user_id`, and when they name a `read_scope` whose user or session
-  neither they nor the token supply. The session's run takes its caller from the
-  arguments (`Caller.of_call`), and the read scope gate reads the op's input, so such
-  a call is refused only where the input has the field. Where it has none, the
-  read is served under the token's own scope, and the call neither begins nor joins the
-  session's run: `knowledge.get`, `memory.get_by_id` and `search.query` have no
-  `user_id` field and serve a pinned token as its user, and an op with no `read_scope`
-  field does not see one the arguments name. For a minute after a web process failed to
+  no `session_run`. A call's arguments resolve no read scope in three cases: a token
+  pinned to a user names another `user_id`; they name a `read_scope` whose user or
+  session neither they nor the token supply; or the token's own scope needs a user or
+  session they do not name (an `own_session` token with no `session_id`, an `own_user`
+  token with no pin and no `user_id`). The session's run takes its caller from the
+  arguments (`Caller.of_call`), and the read scope gate reads the op's input, so the
+  gate does not see a key the input has no field for. In the first two cases it
+  resolves the token's own scope, and where the token may call the op under that scope
+  the read is served, and the call neither begins nor joins the session's run. Of the
+  reads named above with no `user_id` field, a token narrowed below the namespace may
+  call `knowledge.get`, `memory.get_by_id` and `search.query`, which serve a pinned
+  token as its user; `memory.for_file` is refused for such a token. An op with no
+  `read_scope` field does not see one the arguments name. In the third case the gate
+  cannot complete the scope either: it refuses the other reads named above and serves
+  `knowledge.get`, which then has no session run and gets no receipt
+  ([what gets none](#what-gets-none)). For a minute after a web process failed to
   begin the session's run, the session's reads that reach that process are filed under
   `-` too (`run_id_for`). A `run.begin` in that minute still records the session's run:
   the id is the same on every process, and the reads after the minute, or on another

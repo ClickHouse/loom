@@ -33,8 +33,9 @@ changes. Not every read writes a receipt
 ([what gets none](../architecture/read-receipts.md#what-gets-none)): a missing one means
 "not recorded", not "not served". No op serves the table; it is read with SQL
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). For a run
-opened over MCP, what its session read while it was open is there under the run's own
-id and under its session's run ([MCP sessions](#mcp-sessions)).
+opened over MCP, its session's reads made while it was open are there under the run's
+own id and under its session's run, but for those filed under `-`
+([MCP sessions](#mcp-sessions)).
 
 `metadata` holds the client's key/values beside keys the server writes. One key has a
 fixed meaning and is the server's alone: `session_run`, the id of the MCP session's run,
@@ -302,14 +303,15 @@ documents has a run too. A write that names no run carries the session's run,
 and a read is labelled with it: its receipts, its request ledger row and its
 exposure row are filed under it.
 [Reading the table](../architecture/read-receipts.md#reading-the-table) names
-the calls that are filed otherwise.
+the calls that are filed otherwise, and those that begin no run.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,
 so the session's reads name none and stay under the session's run, and the row
 of the run that was opened names that run in `metadata.session_run`. The
 receipts under the run's own id and under its session's run, made while the run
-was open, are therefore what the session read in that time
+was open, are therefore the session's reads of that time filed under either id;
+a session read filed under `-` is not among them
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). A
 `run.begin` sent again with the same `run_id` keeps the session it was first
 opened in, unless it is sent from another MCP session, which it then names.

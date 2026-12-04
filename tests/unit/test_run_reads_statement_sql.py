@@ -24,7 +24,8 @@ PARAMS = {"org": "o", "namespace": "n", "run": "r1"}
 def statement_for_a_run_opened_over_mcp() -> str:
     """The statement as the page prints it, so the one a reader copies is the one run."""
     page = (ROOT / "docs" / "architecture" / "read-receipts.md").read_text()
-    after = page.split("What the session read while a run opened over MCP was open:", 1)[1]
+    lead = "The session's reads filed under either id while a run opened over MCP was open:"
+    after = page.split(lead, 1)[1]
     return re.findall(r"```sql\n(.*?)```", after, re.S)[0]
 
 
