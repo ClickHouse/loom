@@ -13,9 +13,10 @@ A denial the worker reports as the upstream's (its 403 with reason `upstream_acc
 retires that resource's copy, once the registration and the owner's authority are read
 again and still hold; any other denial (a grant the worker refused, Loom's own check, a
 reply that failed validation) ends the turn with every copy kept. A `timeout` or
-`unsupported` answer keeps that resource's copy and the turn goes on, until the copy has
-gone unconfirmed for the whole stale window: it is then retired, so the others are
-vouched for again. Any other refusal keeps every copy, ends the turn and records no
+`unsupported` answer keeps that resource's copy and the turn goes on, until the copy's
+confirmation would lapse before the next pass (and no sooner than half the stale
+window): with the owner's authority read again and still holding, it is then retired, so
+the others stay vouched for. Any other refusal keeps every copy, ends the turn and records no
 listing. A resource left without a copy is tried again after a wait: its refresh
 interval, or half the stale window. The listing the mirror read gate needs records the
 oldest confirmation of every stored copy, so a copy whose access was not confirmed
@@ -168,6 +169,14 @@ async def _end_registration(src: KnowledgeSource, directory: LiveSourceDirectory
 
 def _stale() -> timedelta:
     return timedelta(seconds=settings.knowledge_source_acl_stale_seconds)
+
+
+def _lapsing() -> timedelta:
+    """The age at which an unconfirmable copy goes: its confirmation would lapse before the
+    next pass could confirm it, and no sooner than half the stale window, when its check
+    falls due."""
+    interval = timedelta(seconds=settings.knowledge_source_sync_interval_seconds)
+    return max(_stale() / 2, _stale() - interval)
 
 
 def _at(raw: Any) -> datetime | None:
@@ -352,13 +361,16 @@ class _Turn:
             copy.entry["retry_at"] = (asked + self._wait()).isoformat()
             result.note = reason
             return True
-        # Every other refusal keeps the copy, unconfirmed. One resource's timeout or
-        # unsupported answer lets the others go on; the worker at capacity, the owner's
-        # account to link again or the worker unavailable ends the turn.
+        # A timeout or unsupported answer keeps that copy unconfirmed and the others go on,
+        # until its confirmation is about to lapse; any other refusal ends the turn.
         if reason in ("timeout", "unsupported"):
-            if copy.stored and not copy.confirmed_within(_stale(), asked):
-                # Unconfirmed for the whole stale window, it is served no more and would
-                # hold back the listing of every other copy: it goes, and waits.
+            if (
+                copy.stored
+                and not copy.confirmed_within(_lapsing(), asked)
+                and await self._authority_holds()
+            ):
+                # Its confirmation lapses before the next pass, and with it the listing of
+                # every other copy: it goes before that, and waits.
                 if await sync.retire(self.src, copy.uri):
                     result.removed += 1
                 copy.stored = False
@@ -484,6 +496,5 @@ async def _vouch(
         result.fail("owner_unavailable", "owner_unavailable")
         return
     pass_context.check_stop()
-    async with sync.publication_guard(src):
-        await mirror_store.record_listing(src.org, src.mirror, src.source_id, src.name, oldest)
+    await mirror_store.record_listing(src.org, src.mirror, src.source_id, src.name, oldest)
     result.kind_state[_LISTED] = oldest.isoformat()

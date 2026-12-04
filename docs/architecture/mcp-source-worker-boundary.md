@@ -401,7 +401,8 @@ mirror document bound; checks count against its time alone. A copy's address is 
 its source ID and its resource, and a registration's selection never changes, so every
 stored copy belongs to a selected resource.
 
-Only the worker's report that the upstream refused the account retires a copy: a `403`
+Of the worker's answers, only its report that the upstream refused the account retires a
+copy at once: a `403`
 whose body is exactly `{"status": "denied", "reason": "upstream_access"}`, read whole
 within 256 bytes, which the worker sends only for the upstream's own HTTP 403 to the
 resource request itself, the `resources/read` or the mapped read's `tools/call` ([source
@@ -415,9 +416,13 @@ failed validation. A worker build that names no reason never causes a retirement
 copies stop being served once their access goes unconfirmed past the stale window.
 `reconnect`, `overloaded` and `unavailable` end the turn and keep every copy;
 `timeout` and `unsupported` keep that resource's copy and let the turn go on, until the
-copy's last confirmation is older than the whole `knowledge_source_acl_stale_seconds`:
-such a copy is served no more and would hold back the listing of the others, so it is
-retired (its state notes `copy_unconfirmable`) and read again after the wait below. A
+copy's confirmation would lapse before the next pass: older than
+`knowledge_source_acl_stale_seconds` less `knowledge_source_sync_interval_seconds`, and
+no sooner than half the stale window. With the registration and the owner's authority
+read again and still holding, it is then retired (its state notes `copy_unconfirmable`)
+before it can hold back the listing of the others, and read again after the wait below.
+Removal, namespace retirement, owner erasure and the end of a registration (below) also
+retire every copy of the source. A
 resource left without a copy, denied or unsupported, is read again only after its
 refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`. The
 mirror read gate needs a listing no older than `knowledge_source_acl_stale_seconds`, and

@@ -874,6 +874,53 @@ async def test_a_copy_unconfirmed_for_the_whole_stale_window_is_retired(world) -
     assert listed > lapsed + timedelta(seconds=3000)
 
 
+def _lapsed_detail(age_s: int) -> dict:
+    detail = _detail(datetime.now(UTC) - timedelta(seconds=2000))
+    lapsed = datetime.now(UTC) - timedelta(seconds=age_s)
+    detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
+        lapsed.isoformat()
+    )
+    return detail
+
+
+@pytest.mark.asyncio
+async def test_a_copy_goes_before_its_confirmation_lapses(world) -> None:
+    # 2800 s of a 3600 s window with a 900 s pass: the next pass would come too late.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = "unsupported"
+    result, _ = await world.turn(_lapsed_detail(2800))
+    assert world.retired == [_uri("doc:one")] and result.note == "copy_unconfirmable"
+    assert len(world.listings) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["reconnect", "overloaded", "unavailable", "denied"])
+async def test_a_lapsed_copy_is_kept_by_a_refusal_that_ends_the_turn(world, reason) -> None:
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = reason
+    world.worker.upstream["doc:one"] = False
+    result, _ = await world.turn(_lapsed_detail(4000))
+    assert not world.retired and not world.listings and result.status == reason
+
+
+@pytest.mark.asyncio
+async def test_a_lapsed_copy_is_kept_when_the_owners_authority_is_gone(world) -> None:
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = "timeout"
+    original = world.worker.check_access
+
+    async def check(scope, *, require_current):
+        try:
+            return await original(scope, require_current=require_current)
+        except WorkerReadRefused:
+            world.role = None  # the owner's writer grant goes during the request
+            raise
+
+    world.worker.check_access = check
+    await world.turn(_lapsed_detail(4000))
+    assert not world.retired and not world.listings
+
+
 @pytest.mark.asyncio
 async def test_resources_without_a_copy_go_before_the_oldest_confirmation(world) -> None:
     world.stored = {_uri("doc:two")}

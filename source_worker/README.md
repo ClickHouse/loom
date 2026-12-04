@@ -368,7 +368,8 @@ A refusal body is `{"status": "<code>"}`. One read refusal adds a reason: when t
 upstream answers the resource request itself with HTTP 403 (the `resources/read`, or
 the mapped read's `tools/call`, inside an opened session), the worker answers `403`
 with `{"status": "denied", "reason": "upstream_access"}`, the upstream's word that the
-account cannot read the resource. Loom retires a stored copy only on that body. An
+account cannot read the resource. Of the worker's answers, only that body retires a
+stored copy. An
 upstream 403 to `initialize`, to tool discovery (`tools/list`), to the GET stream or to
 the closing `DELETE` may come from a network policy in front of the upstream, so it
 stays a plain `denied`, as does every refusal the worker makes itself (a grant that
