@@ -559,8 +559,8 @@ async def test_a_user_who_keeps_reading_is_still_erased(
     control_plane_url: str, ch_client: Any, admin: Any
 ) -> None:
     """Each read the user makes while the saga runs writes a receipt behind its step. The
-    census counts the reads from before the erasure was recorded, so the erasure completes
-    and the later receipts stay."""
+    census counts the reads stamped up to the second the erasure was recorded in, so the
+    erasure completes and the later receipts stay."""
     from loom import Agent
 
     ns = _ns("busy")

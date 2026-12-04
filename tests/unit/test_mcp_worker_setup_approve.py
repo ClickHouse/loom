@@ -2,12 +2,13 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import pydantic
 import pytest
 
-from server.core.errors import ValidationError
 from server.erasure.app import ledger_reads
 from server.knowledge.api.models_worker_setup import WorkerApproveInput
 from server.knowledge.app import mcp_worker_setup_approve as approve
+from server.knowledge.app.mcp_worker_approval import namespace_erasing
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
     SNAPSHOT,
@@ -48,14 +49,13 @@ async def test_an_approval_answers_its_new_exact_generation(monkeypatch) -> None
     assert change.expected_generation == 2**53 + 1
     assert change.modes == LIVE | SNAPSHOT and change.team_access
     assert apply.await_args.kwargs["routes"] is approve.current_routes()
-    assert apply.await_args.kwargs["not_erasing"] is approve._not_erasing
 
 
 @pytest.mark.asyncio
 async def test_a_stale_generation_is_told_apart_from_a_refusal(monkeypatch) -> None:
     _apply(monkeypatch, side_effect=approve.WorkerApprovalStale())
     assert (await approve.handle_worker_approve(_input())).status == "stale"
-    _apply(monkeypatch, side_effect=approve.WorkerApprovalRefused())
+    _apply(monkeypatch, side_effect=approve.WorkerSetupRefused())
     result = await approve.handle_worker_approve(_input())
     assert result.status == "denied" and result.approval_generation is None
 
@@ -79,12 +79,10 @@ async def test_an_empty_mode_list_revokes(monkeypatch) -> None:
     assert change.modes == 0 and change.expected_generation == 8
 
 
-@pytest.mark.asyncio
-async def test_a_generation_past_the_bigint_range_is_invalid(monkeypatch) -> None:
-    apply = _apply(monkeypatch)
-    with pytest.raises(ValidationError):
-        await approve.handle_worker_approve(_input(expected_generation=str(2**63)))
-    apply.assert_not_awaited()
+def test_a_generation_past_the_bigint_range_is_invalid() -> None:
+    assert _input(expected_generation=str(2**63 - 1)).expected_generation == str(2**63 - 1)
+    with pytest.raises(pydantic.ValidationError):
+        _input(expected_generation=str(2**63))
 
 
 @pytest.mark.parametrize(
@@ -114,7 +112,7 @@ async def test_an_unfinished_namespace_erasure_fences_the_approval(
     scopes = AsyncMock(return_value=rows)
     monkeypatch.setattr(ledger_reads.pg_ledger, "open_namespace_scopes_on", scopes)
     conn = object()
-    assert await approve._not_erasing("org", "team", "alice", conn) is not erasing
+    assert await namespace_erasing(conn, "org", "team") is erasing
     scopes.assert_awaited_once_with(conn, "org", "team", 100)
 
 

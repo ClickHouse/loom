@@ -608,6 +608,8 @@ def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(m
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     payload = _sections(["false_positive"])
     assert _keys(payload["memory"]["results"]) == ["review/false_positive/ttl", "other/fact"]
+    # beside the dumped rows, their search models in served order, for the read receipt
+    assert [id(m) for m in payload[fanout.SERVED_MEMORY_HITS]] == [id(lesson), id(foreign)]
     assert "withheld" not in payload
     assert len(payload["conversations"]["results"]) == 1
     # the memory search ran in rank order; loom_search ordered its kept rows
@@ -640,6 +642,9 @@ def test_search_query_serves_the_kinds_first(monkeypatch):
     )
     out = asyncio.run(handler.handle_search(query))
     assert _keys(out.memory["results"]) == ["fp", "other/fact"]
+    # the answer keeps the served rows' models for its receipt and serves none of them
+    assert [id(m) for m in out._memory_hits] == [id(rows[1]), id(rows[0])]
+    assert set(out.model_dump()) >= {"memory"} and "_memory_hits" not in out.model_dump()
 
 
 def test_loom_search_leaves_a_lesson_moved_for_stale_code_where_it_is(monkeypatch):

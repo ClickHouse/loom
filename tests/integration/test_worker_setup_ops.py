@@ -1,11 +1,13 @@
-"""Source worker setup answers only a collection administrator, and refuses with a status
-that says nothing about the collection's approvals.
+"""Source worker setup answers only a collection administrator, or for an account link a
+collection member, and refuses with a status that says nothing about the collection's
+approvals or accounts.
 
-A writer is refused by the role gate, and a token bounded below the namespace by the
-read-scope gate. An administrator's service token is not a personal protected sign-in,
-and the administrator check runs before the deployment's provision is consulted, so it
-gets `denied` whether or not the server has a worker routes file, never `unavailable`, a
-profile or a generation. Needs a server that enforces auth; skips otherwise.
+A writer is refused the administrator operations by the role gate, and a token bounded
+below the namespace every operation by the read-scope gate. A service token is not a
+personal protected sign-in, and the caller check runs before the deployment's provision
+is consulted, so it gets `denied` whether or not the server has a worker routes file,
+never `unavailable`, a profile, a generation or a connection. Needs a server that
+enforces auth; skips otherwise.
 """
 
 from __future__ import annotations
@@ -25,7 +27,14 @@ _BODIES = {
         "modes": ["live"],
         "expected_generation": "0",
     },
+    "knowledge.source.worker_enroll": {
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "a" * 64,
+        "connection_id": str(uuid.uuid4()),
+        "connection_generation": "1",
+    },
 }
+_ADMIN_OPS = ["knowledge.source.worker_approve", "knowledge.source.worker_profiles"]
 
 
 def _call(base: str, token: str, op: str, org: str, namespace: str) -> httpx.Response:
@@ -45,7 +54,7 @@ def scope(control_plane_url: str) -> tuple[str, str]:
     return unique_org("worker-setup"), f"docs-{uuid.uuid4().hex[:8]}"
 
 
-@pytest.mark.parametrize("op", sorted(_BODIES))
+@pytest.mark.parametrize("op", _ADMIN_OPS)
 def test_a_writer_is_refused_by_the_role_gate(
     control_plane_url: str, mint_test_token, scope: tuple[str, str], op: str
 ) -> None:
@@ -65,6 +74,19 @@ def test_an_administrator_without_a_protected_session_learns_nothing(
     body = r.json()
     assert body["status"] == "denied", body
     assert not body.get("profiles") and not body.get("approval_generation"), body
+    assert not body.get("connection_id") and not body.get("connection_generation"), body
+
+
+def test_a_viewer_without_a_protected_session_links_no_account(
+    control_plane_url: str, mint_test_token, scope: tuple[str, str]
+) -> None:
+    org, namespace = scope
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
+    r = _call(control_plane_url, token, "knowledge.source.worker_enroll", org, namespace)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "denied", body
+    assert not body.get("connection_id") and not body.get("connection_generation"), body
 
 
 @pytest.mark.parametrize("op", sorted(_BODIES))

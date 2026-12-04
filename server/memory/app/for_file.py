@@ -14,6 +14,7 @@ from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import as_valid_unicode
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
@@ -145,7 +146,7 @@ def value_text(hit: dict[str, Any]) -> str:
             value = json.loads(raw)
         except ValueError:
             return raw  # memory.set always stores JSON; any other text prints as stored
-        return _encodable(
+        return as_valid_unicode(
             value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         )
     if not raw.startswith('"'):
@@ -159,13 +160,8 @@ def value_text(hit: dict[str, Any]) -> str:
         # A cut between the two escapes of a surrogate pair leaves half of one.
         text = text[:-1] if text and "\ud800" <= text[-1] <= "\udbff" else text
         # Escaped text decodes to far fewer characters than the line holds: mark the cut.
-        return _encodable(text.rstrip()) + "…"
+        return as_valid_unicode(text.rstrip()) + "…"
     return raw
-
-
-def _encodable(text: str) -> str:
-    """`text` with any lone surrogate (JSON can hold one; UTF-8 cannot) as `?`."""
-    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _one_line(text: str, limit: int) -> str:

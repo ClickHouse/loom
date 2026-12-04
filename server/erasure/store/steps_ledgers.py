@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import lease_writes, leases, rmt_carry
-from server.core.ch import sequential_reads
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -242,14 +242,19 @@ async def delete_read_receipts_by_user(
 ) -> int:
     """The receipts of reads made under any of `spellings`, the user's id and its other
     spellings."""
-    return await delete_scoped(
-        "loom.read_receipts",
-        org=org,
-        scope_where=RECEIPT_READER,
-        params={"spellings": list(spellings)},
-        ch=ch,
-        lightweight=True,
-    )
+    # The sort key does not order a reader's rows, so the step's count reads every receipt
+    # of the org: it takes the DDL class's deadline, as the delete after it does, where
+    # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
+    # scope sets nothing and the read deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            "loom.read_receipts",
+            org=org,
+            scope_where=RECEIPT_READER,
+            params={"spellings": list(spellings)},
+            ch=ch,
+            lightweight=True,
+        )
 
 
 # The usage ledger: counts by memory id and, on an agent's label, the run id and the

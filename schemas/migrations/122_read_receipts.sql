@@ -6,8 +6,9 @@
 -- under the namespace that holds the item, so one read over several namespaces writes
 -- under each. Sorted by item: an item's reads are one primary-key range, filtered by
 -- revision, and the bloom index serves "what was this run served". A trace that expires
--- after 180 days; whole monthly parts drop, so a row can outlive that by the rest of
--- its month. Erased per namespace and per user (user_id or actor).
+-- after 190 days, so every row is kept at least six calendar months (184 days at
+-- most); whole monthly parts drop, so a row can outlive that by the rest of its
+-- month. Erased per namespace and per user (user_id or actor).
 CREATE TABLE IF NOT EXISTS loom.read_receipts
 (
     `ts` DateTime DEFAULT now(),
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     -- The reader: the token's subject and id, and the identity tuple it read as.
     `actor` String DEFAULT '',
     `token_id` String DEFAULT '',
-    `agent` LowCardinality(String) DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -45,5 +46,5 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, kind, item_key, ts)
-TTL ts + INTERVAL 180 DAY
+TTL ts + INTERVAL 190 DAY
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1;

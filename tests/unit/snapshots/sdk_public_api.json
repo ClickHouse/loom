@@ -1027,6 +1027,10 @@
               "body",
               "options"
             ],
+            "source_worker_enroll": [
+              "body",
+              "options"
+            ],
             "source_worker_profiles": [
               "body",
               "options"

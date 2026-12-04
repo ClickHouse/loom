@@ -1092,12 +1092,28 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     answer cited), and N-1 credits the same keys as N.
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
-73. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
+
+73. **Owner erasure covers worker sources** (`connected_accounts._erase_worker_owners`):
+    N's SCIM user delete erases the user's worker source rows, which N-1 only preserves.
+    N-1 still answers such a delete 409 `PRECONDITION_FAILED` for an owner with worker
+    rows, after it has stopped and revoked their accounts and erased their Postgres
+    worker rows, and erases none of the owner's registry rows, native or worker. The
+    errors reference marks that 409 not retryable, so a provider need not send the
+    delete again: once N serves every replica, the operator sends each such delete
+    again, which N completes (step 20 of the [upgrade
+    procedure](../operations/upgrades.md#upgrade-procedure)). Each build erases only rows
+    of the deleted owner, so neither undoes the other. N-1 refuses
+    `knowledge.source.remove` of a worker source with `SOURCE_WORKER_OWNED`, which N
+    serves. No gate holds the rollout, and the mixed-version gate does not check this
+    rule.
+
+74. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
     erasure saga has no step for the table. So while any live replica's schema version is
     below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
     under rule 48; reads answer as before. Before a rollback, turn
-    `LOOM_READ_RECEIPTS_ENABLED` off and truncate the table, then truncate it again after
-    the first N-1 replica serves ([read receipts](read-receipts.md#rolling-upgrades), the
+    `read_receipts_enabled` off with `loom settings set` and truncate the table, then
+    truncate it again after the first N-1 replica serves
+    ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 

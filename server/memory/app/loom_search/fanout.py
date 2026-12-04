@@ -509,7 +509,14 @@ async def search_sections(
                 settled.query,
                 label_namespace=label,
             )
+        payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload
+
+
+# The key `search_sections` returns the search models of the served memory rows under.
+# It is no section of the answer: the op's handler takes it off the payload and keeps the
+# models on the output (`SearchOutput._memory_hits`).
+SERVED_MEMORY_HITS = "_memory_hits"
 
 
 def _clear_governed_hints_and_dump(result: MemorySearchOutput) -> dict[str, Any]:

@@ -3961,7 +3961,7 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     `run_id` String DEFAULT '-',
     `actor` String DEFAULT '',
     `token_id` String DEFAULT '',
-    `agent` LowCardinality(String) DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -3970,7 +3970,7 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, kind, item_key, ts)
-TTL ts + toIntervalDay(180)
+TTL ts + toIntervalDay(190)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom.revoked_tokens

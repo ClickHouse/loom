@@ -4695,7 +4695,7 @@ settings:
   # Carries no user content. [live]
   # memory_exposure_ledger_enabled: true
 
-  # Read receipts in loom.read_receipts: one row per memory row or document an agent
+  # Read receipts in loom.read_receipts: one row per memory row or document chunk a
   # read's answer carried, with the revision the read held (version and hash, never
   # content or query text). Off stops new rows; stored ones expire by the table's TTL.
   # [live]
