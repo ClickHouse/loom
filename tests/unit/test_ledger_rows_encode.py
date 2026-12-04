@@ -25,13 +25,10 @@ TEXT = "x-\ud800"
 
 
 def _empty_buffers() -> None:
-    usage._reset_for_tests()
-    drops._reset_for_tests()
+    # The events stream has no reset seam. The suite's conftest empties the usage and
+    # drop ledgers and cancels the tasks a test leaves, the drain task among them.
     es._queue.clear()
     es._dropped.clear()
-    if es._drain_task is not None:
-        es._drain_task.cancel()
-        es._drain_task = None
 
 
 @pytest.fixture(autouse=True)
