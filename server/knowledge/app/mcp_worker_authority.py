@@ -65,6 +65,9 @@ class CurrentRead:
     connection: GetConnection
     enrollment: GetEnrollment
     worker_approval: GetWorkerApproval
+    # `live` serves a live registration's live read; `stored` confirms current access to a
+    # snapshot or selected-refresh registration's stored copy.
+    purpose: Literal["live", "stored"] = "live"
 
     async def _registration(
         self,
@@ -85,7 +88,7 @@ class CurrentRead:
         except WorkerSourceRefused:
             raise WorkerReadRefused("denied") from None
         # A snapshot or selected-refresh registration serves its stored copy, never a live read.
-        if config.paused or config.mode != "live":
+        if config.paused or (config.mode == "live") != (self.purpose == "live"):
             raise WorkerReadRefused("denied")
         return source, config, selected, standing.subject
 
@@ -136,7 +139,7 @@ class CurrentRead:
             requested.namespace,
             config.worker_id,
             config.profile_digest,
-            "live",
+            "live" if self.purpose == "live" else config.mode,
             team,
         )
         if approval != config.approval_generation:

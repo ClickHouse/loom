@@ -2,12 +2,13 @@ import json
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from server.knowledge.domain.mcp_worker_source import (
     WORKER_REGISTRATION,
     WorkerSourceRefused,
     decode_worker_source,
+    encode_worker_source,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -120,3 +121,65 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
             "ns": self.source.namespace,
             "name": self.source.name,
         }
+
+    def _encode(self, **fields) -> KnowledgeSource:
+        config, selected = decode_worker_source(self.source)
+        arguments = {
+            "org": self.source.org,
+            "namespace": self.source.namespace,
+            "name": self.source.name,
+            "source_id": UUID(self.source.source_id),
+            "owner": self.source.owner_subject,
+            "config": config,
+            "selection": selected,
+        }
+        return encode_worker_source(**{**arguments, **fields})
+
+    def test_registration_roundtrip_preserves_identity_without_credential_fields(self) -> None:
+        row = self._encode()
+        self.assertEqual(decode_worker_source(row), decode_worker_source(self.source))
+        self.assertEqual(row.source_id, self.source.source_id)
+        self.assertEqual(row.connection_id, self.source.connection_id)
+        self.assertEqual((row.credential_enc, row.secret_enc), ("", ""))
+        self.assertEqual(row.created_by, row.owner_subject)
+        # The registration lives only in the raw history, as a stored worker row holds it.
+        self.assertEqual((row.config, row.items), ({}, []))
+
+    async def test_an_encoded_registration_decodes_after_a_store_read(self) -> None:
+        row = self._encode()
+        assert row.worker_history is not None
+        client = AsyncMock()
+        client.query_one.return_value = {
+            "org": row.org,
+            "namespace": row.namespace,
+            "name": row.name,
+            "source_id": row.source_id,
+            "kind": row.worker_history.legacy_kind,
+            "source_kind": row.worker_history.source_kind,
+            "credential_mode": row.credential_mode,
+            "access": row.access,
+            "owner_subject": row.owner_subject,
+            "connection_id": row.connection_id,
+            "config_json": row.worker_history.config_json,
+            "items_json": row.worker_history.items_json,
+            "options_json": row.worker_history.options_json,
+            "active": True,
+            "pending_delete": False,
+        }
+        stored = await get_source(row.org, row.namespace, row.name, ch=client)
+        assert stored is not None
+        self.assertEqual(stored.worker_history, row.worker_history)
+        self.assertEqual(decode_worker_source(stored), decode_worker_source(row))
+
+    def test_encoding_refuses_an_unowned_or_ambiguous_registration(self) -> None:
+        _, selected = decode_worker_source(self.source)
+        for fields in (
+            {"owner": "-"},
+            {"owner": ""},
+            {"name": ""},
+            {"source_id": UUID(int=0)},
+            {"selection": selected * 2},
+            {"selection": ()},
+        ):
+            with self.subTest(fields=tuple(fields)), self.assertRaises(WorkerSourceRefused):
+                self._encode(**fields)

@@ -19,10 +19,12 @@ profile digest. The worker resolves the connection within its own credential
 authority. Neither side uses the other side's credential at the upstream endpoint.
 
 This build serves only the live read. No operation writes a collection approval,
-enrolls an account, links a team reader or registers a worker source. The Postgres
-tables a live read checks ship with their store writers. A write to an approval,
-account or team link row locks that row, which the frame fence locks shared, so a
-revocation that commits before a frame's handoff withholds that frame.
+enrolls an account, runs the selection proof, links a team reader or registers a worker
+source. The Postgres tables a live read checks ship with their store writers, and the
+checks the setup operations will use ship uncalled; this page describes what they
+require. A write to an approval, account or team link row locks that row, which the
+frame fence locks shared, so a revocation that commits before a frame's handoff
+withholds that frame.
 
 ## Worker provisioning
 
@@ -38,16 +40,22 @@ a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles` map from exact
 organization names to lists of profile entries. Each entry lists a `digest`, approved
 `modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`.
 A collection approval cannot add an organization, profile, mode or team permission that
-the operator did not allow. A worker's optional `max_live_requests`, 8 by default and at
-most 64, caps its concurrent live reads on each server process; a read over the cap
-answers `overloaded`.
+the operator did not allow, and team access needs a profile with `team_access`. Only an
+administrator of the collection, in a protected session under their own sign-in, can
+change an approval: an impersonated or answer token cannot, and the change applies only
+to the approval generation the administrator read. Removing an approval needs no
+provisioned profile. A worker's optional `max_live_requests`, 8 by default and at most
+64, caps its concurrent live reads on each server process; a read over the cap answers
+`overloaded`.
 
 The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
 mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's
-Ed25519 key for signing requests. File paths are relative to the routes file or
-absolute. These files authenticate communication between Loom and the worker. The
-operator does not put upstream credentials or upstream endpoint configuration in this
-file.
+Ed25519 key for signing requests. `enrollment_verifier_file`, when present, names the
+worker's separate public Ed25519 key for its enrollment statements; it cannot be Loom's
+grant key, and without it the worker enrolls no account. File paths are relative to the
+routes file or absolute. These files authenticate communication between Loom and the
+worker. The operator does not put upstream credentials or upstream endpoint
+configuration in this file.
 
 A worker source uses the existing source registry. Its versioned configuration
 contains opaque identifiers and generations. The items hold exact selected resource
@@ -142,12 +150,29 @@ passed or the worker's read timed out; both may be retried. `unavailable` means 
 worker or the source cannot be reached or failed to answer. `unsupported` means the
 document is beyond the live size limits or the source cannot serve it.
 
+## Account enrollment
+
+An authenticated owner selects an externally provisioned connection. Loom issues a short
+challenge for its exact organization, owner, worker, profile, nonce, opaque connection
+ID and generation, and records it under the collection whose approval it checks; neither
+the challenge the worker receives nor its signed statement names the collection. The
+worker signs its statement about the current account with its enrollment key. Neither
+the challenge nor the statement includes the token or endpoint, and the statement
+carries opaque connection metadata only. Loom verifies the statement, checks the
+approval again under the same store locks as it consumes the challenge, and never uses
+an enrollment statement to authorize a read. A newer connection generation replaces
+older authority without erasing a copy or moving it to another account, and a retired
+generation cannot be restored by replaying a statement. Team readers enroll their own
+accounts separately for the selected source.
+
 ## Worker account stores
 
 The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
-upstream endpoint. Account revocation keeps its generation fence until erasure.
+upstream endpoint. Issuing a challenge removes its connection's consumed and expired
+ones, and the expired challenges of an org can be removed in bounded batches. Account
+revocation keeps its generation fence until erasure.
 
 An account, its challenges and a reader link belong to an authenticated person, like a
 connected account: their `subject` column holds the canonical sign-in subject, which

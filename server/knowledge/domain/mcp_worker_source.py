@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -12,6 +13,7 @@ from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
+    WorkerSourceHistory,
     json_object,
     stored_items,
 )
@@ -127,5 +129,47 @@ def decode_worker_source(
         if not _matches_row(source, config) or len({item.id for item in items}) != len(items):
             raise WorkerSourceRefused("worker source unavailable")
         return config, items
+    except (ValueError, TypeError, RecursionError):
+        raise WorkerSourceRefused("worker source unavailable") from None
+
+
+def encode_worker_source(
+    *,
+    org: str,
+    namespace: str,
+    name: str,
+    source_id: UUID,
+    owner: str,
+    config: WorkerSourceConfig,
+    selection: tuple[ResourceIdentity, ...],
+) -> KnowledgeSource:
+    """Encode an authorized registration without an upstream credential or endpoint, as
+    the raw history columns `decode_worker_source` reads back."""
+    if not org or not namespace or not owner or owner == "-" or not name or not source_id.int:
+        raise WorkerSourceRefused("worker source unavailable")
+    try:
+        items = _Items.validate_python(selection, strict=True)
+        history = WorkerSourceHistory(
+            legacy_kind="",
+            source_kind="mcp",
+            config_json=json.dumps({WORKER_REGISTRATION: config.model_dump_json()}),
+            items_json=_Items.dump_json(items).decode("utf-8"),
+            options_json="{}",
+        )
+        row = KnowledgeSource(
+            org=org,
+            namespace=namespace,
+            name=name,
+            kind="mcp",
+            source_id=str(source_id),
+            access=MIRRORED_ACCESS,
+            credential_mode="worker",
+            owner_subject=owner,
+            created_by=owner,
+            connection_id=str(config.owner_connection_id),
+            worker_history=history,
+        )
+        decode_worker_source(row)
+        return row
     except (ValueError, TypeError, RecursionError):
         raise WorkerSourceRefused("worker source unavailable") from None

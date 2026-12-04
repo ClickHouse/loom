@@ -26,6 +26,11 @@ from server.knowledge.app.mcp_worker_read import (
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 
+def _json_response(body: dict) -> httpx.Response:
+    stream = httpx.ByteStream(json.dumps(body).encode())
+    return httpx.Response(200, headers={"Content-Type": "application/json"}, stream=stream)
+
+
 class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.key = Ed25519PrivateKey.generate()
@@ -68,15 +73,21 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(binding["connection_id"], str(self.scope.connection_id))
         if binding["requester"] != "alice":
             return httpx.Response(403)
-        self.assertEqual((request.url.path, claims["operation"]), ("/v1/live", "live"))
-        document = {
-            "resource_id": binding["resource_id"],
-            "title": "Unpublished",
-            "text": text,
-            "revision": None,
-            "source_link": None,
-            "mime_type": "text/plain",
-        }
+        if request.url.path == "/v1/live":
+            self.assertEqual(claims["operation"], "live")
+            document = {
+                "resource_id": binding["resource_id"],
+                "title": "Unpublished",
+                "text": text,
+                "revision": None,
+                "source_link": None,
+                "mime_type": "text/plain",
+            }
+        else:
+            self.assertEqual(
+                (request.url.path, claims["operation"]), ("/v1/check-access", "check_access")
+            )
+            document = None
 
         async def wire():
             yield json.dumps(
@@ -123,6 +134,57 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.document.resource_id, self.scope.resource_id)
         self.assertEqual(result.document.text, "alpha")
         self.assertEqual(result.content_sha256, hashlib.sha256(b"alpha").hexdigest())
+
+    async def test_access_check_returns_the_digest_without_the_document(self) -> None:
+        proof = await self._channel().check_access(self.scope, require_current=self._authorized)
+        self.assertEqual(proof.content_sha256, hashlib.sha256(b"alpha").hexdigest())
+        self.assertIsNone(proof.document)
+
+    async def test_access_check_rechecks_authority_before_sending(self) -> None:
+        sent = Mock(side_effect=self._wire_fixture)
+
+        async def revoked() -> WorkerReadScope:
+            return replace(self.scope, approval_generation=5)
+
+        channel = self._channel(httpx.MockTransport(sent))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.check_access(self.scope, require_current=revoked)
+        sent.assert_not_called()
+
+    async def test_access_check_refuses_an_answer_that_carries_content(self) -> None:
+        async def with_document(request: httpx.Request) -> httpx.Response:
+            claims = jwt.decode(
+                request.headers["authorization"].removeprefix("Bearer "),
+                options={"verify_signature": False},
+            )
+            body = {
+                "status": "ok",
+                "request_id": claims["grant"]["request_id"],
+                "fetched_at": claims["iat"],
+                "content_sha256": "a" * 64,
+                "document": {"resource_id": self.scope.resource_id},
+            }
+            return _json_response(body)
+
+        channel = self._channel(httpx.MockTransport(with_document))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.check_access(self.scope, require_current=self._authorized)
+
+    async def test_enrollment_posts_the_grant_to_its_own_path_within_its_capacity(self) -> None:
+        seen: list[tuple[str, bytes, str]] = []
+
+        async def enroll(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.path, request.content, request.headers["authorization"]))
+            return _json_response({"statement": "signed"})
+
+        channel = self._channel(httpx.MockTransport(enroll))
+        body = await channel.request_enrollment(self.scope.worker_id, "grant")
+        self.assertEqual(json.loads(body), {"statement": "signed"})
+        self.assertEqual(seen, [("/v1/enroll", b"{}", "Bearer grant")])
+        for worker, token in ((uuid4(), "grant"), (self.scope.worker_id, "é")):
+            with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                await channel.request_enrollment(worker, token)
+        self.assertEqual(len(seen), 1)
 
     async def test_channel_refuses_empty_or_oversize_text_after_the_digest(self) -> None:
         cases = (

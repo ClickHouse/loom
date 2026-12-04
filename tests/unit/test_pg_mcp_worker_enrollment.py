@@ -77,6 +77,8 @@ async def test_writes_require_callers_transaction(conn: Mock) -> None:
         await enrollment.consume_challenge(conn, _CHALLENGE, resource_space=None)
     with pytest.raises(RuntimeError, match="requires an authority transaction"):
         await enrollment.revoke_account(conn, _ACCOUNT, generation=_GENERATION, origin=_ORIGIN)
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.prune_expired_challenges(conn, _ORG)
     conn.fetchval.assert_not_awaited()
     conn.execute.assert_not_awaited()
 
@@ -129,6 +131,42 @@ async def test_revocation_uses_same_lock_and_preserves_the_generation(conn: Mock
     assert "SET active = false" in sql
     assert "generation = $7 AND active" in sql
     assert "DELETE" not in sql
+
+
+@pytest.mark.asyncio
+async def test_prune_limits_work_to_expired_challenges_in_one_org(conn: Mock) -> None:
+    conn.fetchval.return_value = 2
+    assert await enrollment.prune_expired_challenges(conn, _ORG) == 2
+    conn.fetchval.assert_awaited_once_with(enrollment._PRUNE_EXPIRED, _ORG)
+    sql = enrollment._PRUNE_EXPIRED
+    assert "WHERE org = $1 AND expires_at <=" in sql
+    assert "LIMIT 1000 FOR UPDATE SKIP LOCKED" in sql
+    assert "WHERE challenge.org = $1" in sql
+    assert "loom.mcp_worker_accounts" not in sql
+
+
+@pytest.mark.asyncio
+async def test_owner_transaction_takes_the_scope_lock_shared_first(
+    conn: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Mock]:
+        yield conn
+
+    monkeypatch.setattr(enrollment.pg, "transaction", transaction)
+    async with enrollment.owner_transaction(_ACCOUNT) as held:
+        assert held is conn
+        assert _statements(conn) == [
+            call.execute(
+                f"SELECT pg_advisory_xact_lock_shared({enrollment.pg.KNOWLEDGE_LOCK_KEY})",
+                _ORG,
+                _NAMESPACE,
+            )
+        ]
+    monkeypatch.setattr(enrollment.pg, "enabled", lambda: False)
+    with pytest.raises(RuntimeError, match="requires Postgres authority"):
+        async with enrollment.owner_transaction(_ACCOUNT):
+            pytest.fail("an enrollment transaction opened without Postgres")
 
 
 def test_migration_is_additive_and_stores_metadata_only() -> None:

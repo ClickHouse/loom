@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,7 @@ from server.knowledge.store.pg_worker_row_lock import (
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from uuid import UUID
 
     from asyncpg import Connection, Record
@@ -65,6 +67,19 @@ _PRUNE_STALE = """
 DELETE FROM loom.mcp_worker_enrollment_challenges
 WHERE org = $1 AND connection_id = $2
   AND (consumed OR expires_at <= extract(epoch FROM statement_timestamp()))
+"""
+
+# One org's expired challenges, a bounded batch at a time; account rows are never touched.
+_PRUNE_EXPIRED = """
+WITH expired AS (
+    SELECT nonce FROM loom.mcp_worker_enrollment_challenges
+    WHERE org = $1 AND expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint
+    ORDER BY expires_at, nonce LIMIT 1000 FOR UPDATE SKIP LOCKED
+), removed AS (
+    DELETE FROM loom.mcp_worker_enrollment_challenges AS challenge USING expired
+    WHERE challenge.org = $1 AND challenge.nonce = expired.nonce RETURNING 1
+)
+SELECT count(*) FROM removed
 """
 
 _ISSUE = """
@@ -190,6 +205,20 @@ def _origin_args(origin: WriteOrigin) -> tuple[str, str, str, str]:
     return origin.agent, origin.session_id, origin.actor, origin.source_class
 
 
+@asynccontextmanager
+async def owner_transaction(account: AccountKey) -> AsyncIterator[Connection]:
+    """Take the existing knowledge scope lock before the account enrollment lock."""
+    if not pg.enabled():
+        raise RuntimeError("account enrollment requires Postgres authority")
+    async with pg.transaction() as conn:
+        await conn.execute(
+            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})",
+            account.org,
+            account.namespace,
+        )
+        yield conn
+
+
 async def lock_account(conn: Connection, account: AccountKey) -> None:
     """Lock one account ID, including before its first write; use Read Committed."""
     require_authority_transaction(conn)
@@ -217,6 +246,14 @@ async def consume_challenge(
     """
     await lock_account(conn, challenge.account)
     return (await conn.fetchval(_CONSUME, *_challenge_args(challenge), resource_space)) is True
+
+
+async def prune_expired_challenges(conn: Connection, org: str) -> int:
+    """Remove at most one batch of `org`'s expired challenges, never an account fence.
+    An issue removes only its own connection's stale challenges; this removes those of
+    connections that issue no more."""
+    require_authority_transaction(conn)
+    return int(await conn.fetchval(_PRUNE_EXPIRED, org))
 
 
 async def current_reader_account(

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from server.knowledge.app.mcp_worker_enrollment_flow import EnrollmentRoute
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, live_grant_seconds
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.settings import settings
@@ -16,7 +17,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
     from uuid import UUID
 
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+        Ed25519PublicKey,
+    )
 
 _MAX_PROFILES_PER_WORKER = 4096  # not a setting: bounds profile lookup for one worker
 # not a setting: a 4,000,000-byte document at worst-case JSON escaping, plus its envelope
@@ -45,6 +49,8 @@ class WorkerRoute:
     grant_key: Ed25519PrivateKey
     profiles: tuple[WorkerProfile, ...]
     max_live_requests: int
+    # The worker's separate key for its enrollment statements; none disables enrollment.
+    enrollment_verifier: Ed25519PublicKey | None = None
 
     def __post_init__(self) -> None:
         if not (
@@ -53,23 +59,65 @@ class WorkerRoute:
             and 0 < len(self.profiles) <= _MAX_PROFILES_PER_WORKER
             and len({(profile.org, profile.digest) for profile in self.profiles})
             == len(self.profiles)
+            and (
+                self.enrollment_verifier is None
+                or self.enrollment_verifier.public_bytes_raw()
+                != self.grant_key.public_key().public_bytes_raw()
+            )
         ):
             raise ValueError("invalid source worker route")
+
+
+@dataclass(frozen=True, repr=False)
+class _EnrollmentIdentity:
+    issuer: str
+    request_signer: Ed25519PrivateKey
+    statement_verifier: Ed25519PublicKey
 
 
 @dataclass(frozen=True, repr=False)
 class WorkerRoutes:
     _channels: Mapping[UUID, WorkerReadChannel]
     _profiles: Mapping[tuple[UUID, str, str], WorkerProfile]
+    _enrollment: Mapping[UUID, _EnrollmentIdentity]
 
     def get(self, worker_id: UUID) -> WorkerReadChannel | None:
         return self._channels.get(worker_id)
 
+    def profile(self, worker_id: UUID, org: str, profile_digest: str) -> WorkerProfile | None:
+        return self._profiles.get((worker_id, org, profile_digest))
+
     def permits(
         self, worker_id: UUID, org: str, profile_digest: str, mode: WorkerMode, team: bool
     ) -> bool:
-        profile = self._profiles.get((worker_id, org, profile_digest))
+        profile = self.profile(worker_id, org, profile_digest)
         return profile is not None and mode in profile.modes and (not team or profile.team_access)
+
+    def enrollment_route(
+        self, worker_id: UUID, org: str, namespace: str, profile_digest: str, generation: int
+    ) -> EnrollmentRoute | None:
+        """The keys to enroll an account under one current collection approval, or None
+        when the operator provisioned no enrollment key or not this profile."""
+        identity = self._enrollment.get(worker_id)
+        channel = self.get(worker_id)
+        if (
+            identity is None
+            or channel is None
+            or self.profile(worker_id, org, profile_digest) is None
+            or generation <= 0
+        ):
+            return None
+        return EnrollmentRoute(
+            org,
+            namespace,
+            worker_id,
+            profile_digest,
+            generation,
+            identity.issuer,
+            identity.request_signer,
+            identity.statement_verifier,
+            channel,
+        )
 
 
 @asynccontextmanager
@@ -80,6 +128,7 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
     async with AsyncExitStack() as stack:
         channels = {}
         profiles = {}
+        enrollment = {}
         for route in routes:
             channel = WorkerReadChannel(
                 worker_id=route.worker_id,
@@ -95,4 +144,10 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
             channels[route.worker_id] = channel
             for profile in route.profiles:
                 profiles[(route.worker_id, profile.org, profile.digest)] = profile
-        yield WorkerRoutes(MappingProxyType(channels), MappingProxyType(profiles))
+            if route.enrollment_verifier is not None:
+                enrollment[route.worker_id] = _EnrollmentIdentity(
+                    route.issuer, route.grant_key, route.enrollment_verifier
+                )
+        yield WorkerRoutes(
+            MappingProxyType(channels), MappingProxyType(profiles), MappingProxyType(enrollment)
+        )

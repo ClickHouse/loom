@@ -67,3 +67,27 @@ async def test_routes_reject_duplicate_workers_and_insecure_credentials() -> Non
             pytest.fail("an unverified worker channel opened")
     with pytest.raises(ValueError, match="invalid source worker profile"):
         WorkerProfile("*", _PROFILE, frozenset({"live"}))
+
+
+def test_a_route_refuses_its_grant_key_as_the_enrollment_verifier() -> None:
+    route = _route()
+    with pytest.raises(ValueError, match="invalid source worker route"):
+        replace(route, enrollment_verifier=route.grant_key.public_key())
+
+
+@pytest.mark.asyncio
+async def test_enrollment_keys_require_the_exact_provision_and_a_current_generation() -> None:
+    route = replace(_route(), enrollment_verifier=Ed25519PrivateKey.generate().public_key())
+    async with open_worker_routes((route,)) as routes:
+        assert routes.enrollment_route(route.worker_id, "other", "docs", _PROFILE, 1) is None
+        assert routes.enrollment_route(route.worker_id, "org", "docs", "9" * 64, 1) is None
+        assert routes.enrollment_route(route.worker_id, "org", "docs", _PROFILE, 0) is None
+        assert routes.enrollment_route(uuid4(), "org", "docs", _PROFILE, 17) is None
+        binding = routes.enrollment_route(route.worker_id, "org", "docs", _PROFILE, 17)
+        assert binding is not None
+        assert binding.approval_namespace == "docs" and binding.approval_generation == 17
+        assert binding.worker_key is route.enrollment_verifier
+        assert binding.grant_key is route.grant_key
+        assert binding.channel is routes.get(route.worker_id)
+    async with open_worker_routes((replace(route, enrollment_verifier=None),)) as routes:
+        assert routes.enrollment_route(route.worker_id, "org", "docs", _PROFILE, 17) is None
