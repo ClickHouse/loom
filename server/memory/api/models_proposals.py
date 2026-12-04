@@ -12,7 +12,7 @@ of the proposer. An automatic policy may reject, but cannot accept.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +26,11 @@ class MemoryProposalsInput(BaseModel):
     prefix: str = Field(default="", max_length=256)
     # Only proposals carrying any of these tags; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=20)
+    # Only pending proposals under these keys; empty lists every proposal. `limit` still
+    # applies and `total` counts the matching rows before it.
+    memory_keys: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list, max_length=500
+    )
     # `ready` keeps only proposals the policy thresholds would decide now
     # (accept or reject); "" lists every proposal.
     only: Literal["", "ready"] = ""
@@ -39,8 +44,13 @@ class MemoryProposalsInput(BaseModel):
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
+    # The stored content hash; "" for a high row, whose hash comes with its value
+    # (memory.get_by_id).
     content_sha256: str = ""
     agent: str = ""
+    # Who proposed it, as the server recorded it from the token: `human:<subject>` or
+    # `process:<subject>`. `agent` is the label the writing client sent.
+    actor: str = ""
     memory_type: str = ""
     # The first 400 characters of the value; "" for a high row, read by key (memory.get).
     value_preview: str = ""

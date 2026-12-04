@@ -1555,7 +1555,7 @@ Accept (→ active, served by default) or reject a list of proposals.
 
 ## `memory.proposals`
 
-List facts on trial (written with memory.set proposed=true) with the graded runs that relied on each — passes, fails — and what the namespace's proposal policy says (`ready`: accept / reject).
+List facts on trial (written with memory.set proposed=true) with who proposed each (`actor`), the graded runs that relied on it — passes, fails — and what the namespace's proposal policy says…
 
 `POST /v1/memory.proposals` · MCP `loom_memory_proposals` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -1565,6 +1565,7 @@ List facts on trial (written with memory.set proposed=true) with the graded runs
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `prefix` | `str` | `''` | Narrow the listing: a key prefix (`lesson_`), any-match tags. |
 | `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
+| `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals the policy thresholds would decide now (accept or reject); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, newest first. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix and tags, and the namespace's `policy`, with no proposal or graded count read; default off. |

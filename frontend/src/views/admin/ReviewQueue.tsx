@@ -33,7 +33,7 @@ import {
 } from "../../api";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
-import { useIdentity, useStore } from "../../lib/state";
+import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
@@ -77,6 +77,18 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   proposals: "Proposals",
   duplicates: "Duplicates",
 };
+
+function isQueueTab(v: string | null): v is QueueTab {
+  return v !== null && Object.hasOwn(QUEUE_TABS, v);
+}
+
+/** The tab the address asks for: its `tab`, else Proposals when it names a proposal's
+ *  `key`; null when it asks for none. */
+function readTab(): QueueTab | null {
+  const tab = urlParam("tab");
+  if (isQueueTab(tab)) return tab;
+  return urlParam("key") === null ? null : "proposals";
+}
 
 export function ReviewQueue() {
   const identity = useIdentity();
@@ -122,18 +134,35 @@ export function ReviewQueue() {
   // Shown to every role; one that cannot read them sees what it needs, and nothing is read.
   // No probe: the tab reads when it opens, so the page costs no read for them.
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
-  const [tab, setTab] = useState<QueueTab>("conflicts");
+  // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
+  const [asked] = useState(readTab);
+  const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
   // The page's first count of a namespace moves it to Proposals when proposals wait and no
-  // conflict is open, unless a tab was picked first. Later counts leave the tab alone, and a
-  // count a decision overtook (null) keeps Conflicts, where that decision was made.
-  const settled = useRef(false);
+  // conflict is open, unless a tab was asked for or picked first; that move writes nothing
+  // to the address. Later counts leave the tab alone, and a count a decision overtook
+  // (null) keeps Conflicts, where that decision was made.
+  const settled = useRef(asked !== null);
   const settle = useCallback((r: ReviewCounts | null) => {
     if (settled.current) return;
     settled.current = true;
     if (r && r.total === 0 && (r.proposals ?? 0) > 0) setTab("proposals");
   }, []);
-  // A tab that is no longer offered (its probe found nothing, or its access went) hands the
-  // page back to Conflicts.
+  // A link or browser history can change the tab without remounting the page. An address
+  // that asks for none leaves the tab as it is.
+  const navSeq = useStore((s) => s.navSeq);
+  useEffect(() => {
+    const sync = () => {
+      // Settings owns `tab` too, and a navigation carries the key between the two pages.
+      if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
+      const next = readTab();
+      if (!next) return;
+      settled.current = true;
+      setTab(next);
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, [navSeq]);
   const offered: Record<QueueTab, boolean> = {
     conflicts: true,
     learnings: hasLearnings,
@@ -142,10 +171,31 @@ export function ReviewQueue() {
     proposals: true,
     duplicates: true,
   };
+  // A tab the address asks for is held while the probe that offers it is unanswered.
+  const pending: Record<QueueTab, boolean> = {
+    conflicts: false,
+    learnings: probedLearnings === null,
+    auto: !roleKnown || (autoReadable && probedAuto?.scope !== scopeKey),
+    exceptions: probedExceptions === null,
+    proposals: false,
+    duplicates: false,
+  };
   const tabOffered = offered[tab];
+  const tabPending = pending[tab];
+  // A tab that is not offered (its probe found nothing, or its access went) hands the page
+  // back to Conflicts, in the address too.
   useEffect(() => {
-    if (!tabOffered) setTab("conflicts");
-  }, [tabOffered]);
+    if (tabOffered || tabPending) return;
+    setTab("conflicts");
+    setViewParam("tab", null);
+  }, [tabOffered, tabPending]);
+  // What the page shows while a held tab waits for its probe.
+  const shown: QueueTab = tabOffered ? tab : "conflicts";
+  useEffect(() => {
+    if (shown === "auto") setAutoOpened(true);
+  }, [shown]);
+  // The namespace the tab belongs to: a switch starts over, a mount does not.
+  const tabScope = useRef(scopeKey);
   // A probe seeds its panel's first view once: a panel opened again (the tabs unmount an
   // inactive one) reads afresh, so a learning promoted or an exception removed since does
   // not come back from the probe.
@@ -156,10 +206,14 @@ export function ReviewQueue() {
       setProbedExceptions(null);
       setSeedsUsed({ learnings: false, exceptions: false });
       // A namespace switch starts from Conflicts: the previous namespace's probes (and a tab
-      // they revealed) must not outlive it.
-      settled.current = false;
-      setTab("conflicts");
-      setAutoOpened(false);
+      // they revealed) must not outlive it. The mount keeps the tab the address asked for.
+      if (tabScope.current !== scopeKey) {
+        tabScope.current = scopeKey;
+        settled.current = false;
+        setTab("conflicts");
+        setViewParam("tab", null);
+        setAutoOpened(false);
+      }
       listLearnings({ org: identity.org, namespace: identity.namespace }, "pending", LEARNINGS_READ, { signal })
         .then((r) => {
           if (live()) setProbedLearnings(r.rows || []);
@@ -198,7 +252,7 @@ export function ReviewQueue() {
     <PageContainer>
       <PageHeader
         title="Review queue"
-        tab={QUEUE_TABS[tab]}
+        tab={QUEUE_TABS[shown]}
         description="Resolve conflicting memories, review proposed learnings, and settle duplicates."
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
@@ -207,11 +261,14 @@ export function ReviewQueue() {
           rows or the role reaches them. Until then the lone panel is the page itself, not a
           tab panel without tabs. */}
       <Tabs
-        value={tab}
+        value={shown}
         onValueChange={(t) => {
           settled.current = true;
           setTab(t as QueueTab);
-          if (t === "auto") setAutoOpened(true);
+          // Every pick is written, Conflicts too: a reload keeps it over what the count says.
+          setViewParam("tab", t);
+          // A proposal's key belongs to the Proposals tab.
+          if (t !== "proposals") setViewParam("key", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">

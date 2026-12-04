@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import ch_params
 from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
@@ -25,8 +26,13 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
+def _asked_keys(input: MemoryProposalsInput) -> list[str]:
+    """The distinct keys the caller named, in one order whatever order they came in."""
+    return sorted(set(input.memory_keys))
+
+
 def _pending_filter(input: MemoryProposalsInput) -> tuple[list[str], dict[str, Any]]:
-    """The pending proposals the caller may read, narrowed by prefix and tags."""
+    """The pending proposals the caller may read, narrowed by prefix, tags and keys."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -40,6 +46,9 @@ def _pending_filter(input: MemoryProposalsInput) -> tuple[list[str], dict[str, A
     if input.tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(input.tags)
+    if input.memory_keys:
+        where.append("memory_key IN {keys:Array(String)}")
+        params["keys"] = _asked_keys(input)
     where.extend(scope_where(request_scope(), params))
     return where, params
 
@@ -64,6 +73,10 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     if input.count_only and input.only:
         raise ValidationError("count_only counts every pending proposal; leave `only` empty")
+    # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
+    keys = _asked_keys(input)
+    if len(ch_params.fitting(keys)) < len(keys):
+        raise ValidationError("memory_keys is too long for one read; send fewer keys")
     ch = get_client()
     if input.count_only:
         return MemoryProposalsOutput(
@@ -74,7 +87,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     params["cap"] = settings.memory_proposals_scan_cap
     rows = await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, memory_type,
+        SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
                -- a high value is readable by key only
                if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
                tags, toString(created_at) AS created,
@@ -98,15 +111,18 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         if input.only == "ready" and not ready:
             continue
         used, harm = usage.get(mid, (0, 0))
+        sensitivity = str(r.get("sensitivity") or "")
         out.append(
             MemoryProposal(
                 memory_key=key,
                 memory_id=mid,
-                content_sha256=hash_text(r.get("content_sha256")),
+                # A short secret's hash can be guessed, and this read leaves no audit row.
+                content_sha256="" if sensitivity == "high" else hash_text(r.get("content_sha256")),
                 agent=str(r.get("agent") or ""),
+                actor=str(r.get("actor") or ""),
                 memory_type=str(r.get("memory_type") or ""),
                 value_preview=str(r.get("preview") or ""),
-                sensitivity=str(r.get("sensitivity") or ""),
+                sensitivity=sensitivity,
                 tags=[str(t) for t in (r.get("tags") or [])],
                 created_at=str(r.get("created") or ""),
                 graded_passes=c.passes,
