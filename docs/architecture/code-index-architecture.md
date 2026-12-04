@@ -106,7 +106,7 @@ search hit or directory row, and run that loop inside `repos.derived_once()`:
 - the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory
   for its trunk and each repository that holds a link for its entry;
 - the watch notifier (`watches.notify_once`) and the embed pass
-  (`embed_recovery._embed_rows`), which ask each namespace with work for its entry;
+  (`embed_recovery.run_pass`), which ask each namespace with work for its entry;
 - the ingest pass and a host's mirror round (`mirrors.host_round`), which ask each entry
   whether it is restricted. The round's sweep runs after the block: it reads the
   configuration errors of its own derivation;
