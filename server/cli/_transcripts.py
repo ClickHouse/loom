@@ -162,6 +162,34 @@ def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Follow parentUuid from the last non-sidechain record, dropping rewound branches."""
+    by_uuid: dict[str, dict[str, Any]] = {}
+    tail_uuid = ""
+    for rec in records:
+        if rec.get("isSidechain"):
+            continue
+        uid = rec.get("uuid")
+        if isinstance(uid, str) and uid.strip():
+            uid = uid.strip()
+            by_uuid[uid] = rec
+            tail_uuid = uid
+    if not by_uuid or not tail_uuid:
+        return records
+
+    chain: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cur: str | None = tail_uuid
+    while cur and cur not in seen and cur in by_uuid:
+        seen.add(cur)
+        rec = by_uuid[cur]
+        chain.append(rec)
+        parent = rec.get("parentUuid")
+        cur = parent.strip() if isinstance(parent, str) and parent.strip() else None
+    chain.reverse()
+    return chain
+
+
 def parse_claude_jsonl(path: Path) -> SessionInfo | None:
     """Parse a Claude Code session ``.jsonl`` file without modifying it."""
     records = _read_jsonl_records(path)
@@ -176,6 +204,8 @@ def parse_claude_jsonl(path: Path) -> SessionInfo | None:
             session_id = rec["sessionId"].strip()
         if not project and isinstance(rec.get("cwd"), str):
             project = rec["cwd"].strip()
+
+    for rec in _active_claude_branch(records):
         ts = str(rec.get("timestamp") or "").strip()
 
         if rec.get("isSidechain") or rec.get("isMeta") or rec.get("isCompactSummary"):
@@ -332,7 +362,14 @@ def discover_sessions(
         )
         for project, acc in grouped.items()
     ]
-    summaries.sort(key=lambda s: (s.latest_date, s.session_count, s.project), reverse=True)
+    summaries.sort(
+        key=lambda s: (
+            "" if s.latest_date == "unknown" else s.latest_date,
+            s.session_count,
+            s.project,
+        ),
+        reverse=True,
+    )
     return summaries
 
 
