@@ -1,9 +1,9 @@
 """An MCP call is published under the agent, user and session it names.
 
 The transport publishes a request's identity for its spans, its model calls and its read
-receipt. The validated input's fields come first; a field the input lacks (a document
-op's has none of the three) is the one the call's op ledger row names: what the
-arguments name, and for a token pinned to a user that user, whatever they name. HTTP
+receipt. The validated input's fields come first; a field the input lacks
+(`knowledge.get`'s has none of the three) is the one the call's op ledger row names: what
+the arguments name, and for a token pinned to a user that user, whatever they name. HTTP
 publishes what the body names, so one read is filed under one reader on both transports.
 """
 

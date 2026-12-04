@@ -478,8 +478,8 @@ async def test_a_document_read_names_the_agent_user_and_session_that_read(
 async def test_a_document_read_over_mcp_names_the_agent_user_and_session_that_read(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
-    """The read of the test above through `loom_op`: its receipt and its op ledger row
-    name the agent, user and session the op's arguments name."""
+    """A `knowledge.get` through `loom_op`: its receipt and its op ledger row name the
+    agent, user and session the op's arguments name."""
     from loom import Agent
 
     ns = _ns("who-mcp")
