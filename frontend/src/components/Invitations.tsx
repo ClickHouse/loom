@@ -1,0 +1,82 @@
+import { useEffect, useState } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
+import { cancelInvite, inviteLink, listInvites, type InviteResult, type OpenInvite } from "../api/invites";
+import { absoluteTime, fmtInt } from "../lib/format";
+import { CopyButton } from "./CopyButton";
+import { toastError } from "./Toast";
+
+type Scope = { org: string; namespace: string };
+
+/** What an invitation by email did: the link, and whether the server emailed it. */
+export function InviteSent({ email, result }: { email: string; result: InviteResult }) {
+  const link = inviteLink(result);
+  return (
+    <div role="status" className="space-y-2 rounded-lg border border-border p-3 text-sm">
+      <p>
+        {result.emailed
+          ? `Emailed an invitation to ${email}. You can also send them this link:`
+          : `No account signs in as ${email} yet. Send them this link:`}
+      </p>
+      <div className="flex items-center gap-2">
+        <code className="code-inline min-w-0 flex-1 truncate text-xs">{link}</code>
+        <CopyButton text={link} label="Copy link" />
+      </div>
+      <p className="text-xs text-text-muted">
+        It works once, until {absoluteTime(result.expires_at)}: whoever opens it signed in gets the role, under the
+        account they sign in with.
+      </p>
+    </div>
+  );
+}
+
+/** The namespace's open invitations, each with Cancel; nothing while there are none. `version`
+ *  changes to read them again after an invitation is made. */
+export function OpenInvitations({ scope, version }: { scope: Scope; version: number }) {
+  const [rows, setRows] = useState<OpenInvite[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    listInvites(scope)
+      .then((r) => live && setRows(r.rows))
+      .catch(() => live && setRows([]));
+    return () => {
+      live = false;
+    };
+  }, [scope.org, scope.namespace, version]);
+  if (rows.length === 0) return null;
+
+  const cancel = async (row: OpenInvite) => {
+    setBusy(row.invite_id);
+    try {
+      await cancelInvite(scope, row.invite_id);
+      setRows((all) => all.filter((r) => r.invite_id !== row.invite_id));
+    } catch (e) {
+      toastError("Couldn't cancel the invitation", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section aria-label="Open invitations" className="mb-4">
+      <div className="mb-2 text-xs font-medium text-text-muted">{`Invited (${fmtInt(rows.length)})`}</div>
+      <ul className="space-y-1">
+        {rows.map((r) => (
+          <li key={r.invite_id} className="flex items-center gap-2 text-sm">
+            <span className="min-w-0 flex-1 truncate">{r.email}</span>
+            <span className="text-xs text-text-muted">{`${r.role}, until ${absoluteTime(r.expires_at)}`}</span>
+            <Button
+              type="secondary"
+              htmlType="button"
+              loading={busy === r.invite_id}
+              aria-label={`Cancel the invitation to ${r.email}`}
+              onClick={() => void cancel(r)}
+            >
+              Cancel
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

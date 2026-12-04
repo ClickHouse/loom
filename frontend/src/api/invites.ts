@@ -49,3 +49,10 @@ export function acceptInvite(id: Scope, secret: string): Promise<{ namespace: st
 export function inviteLink(r: Pick<InviteResult, "url" | "link_path">): string {
   return r.url || `${window.location.origin}${r.link_path}`;
 }
+
+/** A person's spelling, which `grants.invite` takes; a service account, a grant principal or
+ *  everyone goes to `grants.create`, as the server's `has_aliases` and `is_reserved_subject` say. */
+export function isPersonSpelling(subject: string): boolean {
+  const last = subject.toLowerCase().split("/").pop() ?? "";
+  return subject !== "*" && last !== "everyone" && !/^(sa|user|group|agent):/.test(last);
+}
