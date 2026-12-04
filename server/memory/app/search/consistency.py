@@ -222,8 +222,8 @@ async def _sequential_pass(
     """The whole search once more under sequential consistency, within the wall budget:
     its answer (None when it failed or ran out of time) and its `scoped()` list as it
     stands (with its held groups and `unkeepable` mark), which reaches the request only
-    if the caller serves it. A failure is noted after the scope, so it is named whether
-    or not the re-read is served."""
+    if the caller serves it. A failure is noted after the scope, so it stays when the
+    caller drops the failed re-read's list."""
     from server.memory.app.search import handle_memory_search
 
     result, failure = None, ""
