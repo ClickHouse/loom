@@ -177,6 +177,9 @@ describe("DefinitionsPanel", () => {
     // Each row shows its own key under the term; a term listed once needs none.
     expect(within(rowWith("definition/arr-sales")).getByText("—")).toBeInTheDocument();
     expect(within(rowOf("Revenue")).queryByText("definition/revenue")).toBeNull();
+    // Each open button is named by term and key: the row list is one tab stop on them.
+    expect(screen.getByRole("button", { name: "ARR (definition/arr-sales)" })).toHaveTextContent(/^ARR$/);
+    expect(screen.getByRole("button", { name: "ARR (definition/arr-finance)" })).toHaveTextContent(/^ARR$/);
     const loser = rowWith("definition/arr-finance");
     await userEvent.click(within(loser).getByRole("button", { name: "Open ARR (definition/arr-sales)" }));
     expect(useStore.getState().inspectedMemoryKey).toBe("definition/arr-sales");

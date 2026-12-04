@@ -313,6 +313,7 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
                                     size="sm"
                                     weight={d.term === null ? "mono" : undefined}
                                     className="min-w-0 max-w-full truncate text-left"
+                                    aria-label={keyed ? nameOf(d.memory_key, d.term, keyed) : undefined}
                                     onClick={() => open(d.memory_key, d.memory_key)}
                                   >
                                     {d.term ?? d.memory_key}
