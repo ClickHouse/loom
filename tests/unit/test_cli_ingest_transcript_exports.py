@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.cli import shell
-from server.cli._transcript_exports import redact_head, redact_secrets
+from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
 
 
 class _Resp:
@@ -237,8 +237,9 @@ def test_client_side_redaction_matches_live_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     token = "tok_live_secret_987654"
+    anthropic_dummy = "sk-ant-" + "api03-abcdefghijklmnopqrstuvwx"
     secret_text = (
-        f"Here is sk-ant-test-abcdefghijklmnopqrstuvwx and ghp_1234567890123456789012345 "
+        f"Here is {anthropic_dummy} and ghp_1234567890123456789012345 "
         f'and api_key="mysecretvalue" and https://alice:hunter2@example.com/db '
         f"and {token}"
     )
@@ -480,3 +481,85 @@ async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> N
     assert out.stored is True
     assert out.ts <= datetime.now(UTC).replace(tzinfo=None)
     assert written_rows[0].ts == out.ts
+
+
+def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = _claude_export()[:1]
+    payload[0]["name"] = "Line one\n  2. 2025-01-01\r\t fake row\x1b[31mred"
+    src = tmp_path / "multiline_title.zip"
+    _make_zip(src, payload)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+
+    assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
+    list_lines = capsys.readouterr().out.strip().splitlines()
+    assert len(list_lines) == 2
+    assert r"\n  2. 2025-01-01\r\t fake row\x1b[31mred" in list_lines[1]
+    assert "\x1b" not in list_lines[1]
+
+    assert shell._cmd_ingest_transcript(_args(src, select="1", dry_run=True)) == 0
+    dry_lines = capsys.readouterr().out.strip().splitlines()
+    assert len(dry_lines) == 2
+    assert r"\n  2. 2025-01-01\r\t fake row\x1b[31mred" in dry_lines[1]
+    assert "\x1b" not in dry_lines[1]
+
+
+def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:
+    t0 = 1_739_200_000.000
+    t2 = 1_739_200_000.001
+    export = [
+        {
+            "id": "gpt-1ms-gap",
+            "title": "1ms gap",
+            "create_time": t0,
+            "current_node": "n3",
+            "mapping": {
+                "root": {"id": "root", "parent": None, "children": ["n1"], "message": None},
+                "n1": {
+                    "id": "n1",
+                    "parent": "root",
+                    "children": ["n2"],
+                    "message": {
+                        "id": "msg-z1",
+                        "author": {"role": "user"},
+                        "create_time": t0,
+                        "content": {"content_type": "text", "parts": ["First question"]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": ["n3"],
+                    "message": {
+                        "id": "msg-z2",
+                        "author": {"role": "assistant"},
+                        "create_time": None,
+                        "content": {"content_type": "text", "parts": ["Reply without ts"]},
+                    },
+                },
+                "n3": {
+                    "id": "n3",
+                    "parent": "n2",
+                    "children": [],
+                    "message": {
+                        "id": "msg-a3",
+                        "author": {"role": "user"},
+                        "create_time": t2,
+                        "content": {"content_type": "text", "parts": ["Follow-up 1ms later"]},
+                    },
+                },
+            },
+        }
+    ]
+    src = tmp_path / "gpt_1ms_gap.zip"
+    _make_zip(src, export)
+    _, convs = read_export_zip(src)
+    turns = convs[0].turns
+    assert [t.msg_id for t in turns] == ["msg-z1", "msg-z2", "msg-a3"]
+    assert turns[0].ts is not None and turns[1].ts is not None and turns[2].ts is not None
+    assert turns[0].ts < turns[1].ts < turns[2].ts
+    ordered_like_ch = sorted(turns, key=lambda t: (t.ts, t.msg_id))
+    assert [t.msg_id for t in ordered_like_ch] == ["msg-z1", "msg-z2", "msg-a3"]

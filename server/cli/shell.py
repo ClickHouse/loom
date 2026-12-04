@@ -261,9 +261,9 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
     import time
 
     from server.cli._transcript_exports import (
-        MAX_EXPORT_CONTENT_CHARS,
         read_export_zip,
         redact_head,
+        sanitize_display_title,
     )
 
     try:
@@ -283,7 +283,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         print(f"would ingest {total_turns} turns across {len(picked)} {fmt} conversation(s)")
         for c in picked:
             tid = args.thread_id or c.conv_id
-            print(f"  {tid} ({len(c.turns)} turns): {c.title}")
+            print(f"  {tid} ({len(c.turns)} turns): {sanitize_display_title(c.title)}")
         return 0
 
     base = args.server_url.rstrip("/")
@@ -297,7 +297,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         thread_id = args.thread_id or c.conv_id
         for turn in c.turns:
             idx = written + skipped
-            content = redact_head(turn.content, MAX_EXPORT_CONTENT_CHARS, token=token)
+            content = redact_head(turn.content, token=token)
             body: dict[str, Any] = {
                 "org": org,
                 "namespace": namespace,

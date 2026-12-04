@@ -138,7 +138,7 @@ async def _conversation_retention_days(org: str, namespace: str) -> int:
     ns_days = await namespace_retention_days(org, namespace)
     if ns_days > 0:
         return ns_days
-    return max(0, int(settings.retention_conversations_days or 0))
+    return max(0, int(settings.retention_conversations_days))
 
 
 async def handle_conversation_append(

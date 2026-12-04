@@ -12,8 +12,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-MAX_EXPORT_CONTENT_CHARS = 8000
-
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
 )
@@ -79,11 +77,13 @@ def redact_secrets(text: str, token: str | None = None) -> str:
     return _URL_CREDENTIALS_RE.sub(r"\1[redacted]@", s)
 
 
-def redact_head(
-    text: str, max_chars: int = MAX_EXPORT_CONTENT_CHARS, token: str | None = None
-) -> str:
+def redact_head(text: str, max_chars: int | None = None, token: str | None = None) -> str:
     """Redact secrets before truncating to `max_chars` so a clipped secret
     cannot slip past its pattern."""
+    if max_chars is None:
+        from server.settings import settings
+
+        max_chars = settings.transcript_export_max_content_chars
     return redact_secrets(text, token=token)[:max_chars]
 
 
@@ -116,31 +116,35 @@ def _fallback_msg_id(conv_id: str, idx: int, role: str, content: str) -> str:
     return digest[:32]
 
 
+def _floor_ms(dt: datetime) -> datetime:
+    """Truncate a datetime to ClickHouse DateTime64(3) millisecond precision."""
+    return dt.replace(microsecond=(dt.microsecond // 1000) * 1000)
+
+
 def _normalize_turn_timestamps(
     turns: list[ExportTurn], conv_ts: datetime | None
 ) -> list[ExportTurn]:
-    """Fill missing turn timestamps deterministically without reordering replies
-    before earlier turns (ClickHouse sorts threads by `ts ASC`)."""
+    """Fill missing turn timestamps deterministically at millisecond precision
+    so ClickHouse `(ts, msg_id)` ordering never swaps branch order on ties."""
     if not turns:
         return turns
-    # Precompute the next known turn timestamp at or after each index.
-    next_known: list[datetime | None] = [None] * len(turns)
-    nxt: datetime | None = None
-    for i in range(len(turns) - 1, -1, -1):
-        if turns[i].ts is not None:
-            nxt = turns[i].ts
-        next_known[i] = nxt
+    first_known_ms = next((_floor_ms(t.ts) for t in turns if t.ts is not None), None)
+    one_ms = timedelta(milliseconds=1)
 
     out: list[ExportTurn] = []
     prev_ts: datetime | None = None
-    for i, turn in enumerate(turns):
-        ts = turn.ts
+    for turn in turns:
+        ts = _floor_ms(turn.ts) if turn.ts is not None else None
         if ts is None:
-            anchor = prev_ts if prev_ts is not None else conv_ts
-            if anchor is not None:
-                stepped = anchor + timedelta(milliseconds=1) if prev_ts is not None else anchor
-                bound = next_known[i]
-                ts = stepped if bound is None or stepped <= bound else anchor
+            if prev_ts is not None:
+                ts = prev_ts + one_ms
+            elif conv_ts is not None:
+                conv_ms = _floor_ms(conv_ts)
+                ts = (
+                    min(conv_ms, first_known_ms - one_ms) if first_known_ms is not None else conv_ms
+                )
+        elif prev_ts is not None and ts <= prev_ts:
+            ts = prev_ts + one_ms
         if ts is not None:
             prev_ts = ts
         out.append(ExportTurn(role=turn.role, content=turn.content, msg_id=turn.msg_id, ts=ts))
@@ -419,10 +423,28 @@ def parse_selection(spec: str, convs: list[ExportConversation]) -> list[ExportCo
     return picked
 
 
+_CONTROL_ESCAPE = {"\n": r"\n", "\r": r"\r", "\t": r"\t", "\u2028": r"\u2028", "\u2029": r"\u2029"}
+
+
+def sanitize_display_title(title: str) -> str:
+    """Keep `title` on a single line and escape terminal control characters."""
+    out: list[str] = []
+    for ch in title:
+        if ch in _CONTROL_ESCAPE:
+            out.append(_CONTROL_ESCAPE[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def format_conversation_table(fmt: str, convs: list[ExportConversation]) -> str:
     """Render a compact numbered table of conversations (title, date, message count)."""
     lines = [f"Detected {fmt} export: {len(convs)} conversation(s)"]
     for i, c in enumerate(convs, 1):
         date_str = c.created_at.strftime("%Y-%m-%d") if c.created_at else "unknown   "
-        lines.append(f"  {i:3d}. {date_str}  {len(c.turns):4d} msg(s)  {c.title}")
+        lines.append(
+            f"  {i:3d}. {date_str}  {len(c.turns):4d} msg(s)  {sanitize_display_title(c.title)}"
+        )
     return "\n".join(lines)
