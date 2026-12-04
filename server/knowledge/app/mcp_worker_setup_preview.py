@@ -100,7 +100,7 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         except WorkerReadRefused as refusal:
             return WorkerPreviewOutput(status=_PROOF_STATUS[refusal.reason])
         except WorkerSetupRejected as refusal:
-            return WorkerPreviewOutput(status=_rejected(str(refusal)))
+            return WorkerPreviewOutput(status=_rejected(refusal.reason))
     preview = plan.preview
     return WorkerPreviewOutput(
         status="ok",

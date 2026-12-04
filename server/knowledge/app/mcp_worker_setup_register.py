@@ -92,7 +92,7 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
         except SetupRefused as refusal:
             return WorkerRegisterOutput(status=refusal.status)
         except WorkerSetupRejected as refusal:
-            return WorkerRegisterOutput(status=_rejected(str(refusal)))
+            return WorkerRegisterOutput(status=_rejected(refusal.reason))
         except WorkerSourceRefused:
             return WorkerRegisterOutput(status="denied")
         except OverloadedError:

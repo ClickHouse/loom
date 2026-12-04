@@ -42,7 +42,12 @@ def proof_seconds(selected: int) -> int:
 
 
 class WorkerSetupRejected(ValueError):
-    """A setup input or current authority does not allow this plan."""
+    """A setup input or current authority does not allow this plan, for `reason`, a
+    fixed refusal code a caller may answer."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True, repr=False)
