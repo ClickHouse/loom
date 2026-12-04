@@ -97,9 +97,9 @@ search hit or directory row, and run that loop inside `repos.derived_once()`:
 - the reads behind `namespace.validate`'s code checks (`code_unlinked.unlinked`,
   `code_renames.planned`), which ask each memory for its repository's trunk;
 - the reads that keep a memory's links only while they are of it as it is now
-  (`annotate_hits` and `hit_memories` on a search, `current_links`), which ask each
-  memory for its repository's trunk, and `annotate_hits`' gate for each link's
-  repository;
+  (`annotate_hits` on a search, `hit_memories` on the code grounding of `memory.ask`,
+  `current_links`), which ask each memory for its repository's trunk, and
+  `annotate_hits`' gate for each link's repository;
 - `namespace.browse`, which asks each code row for its entry;
 - the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
   searched, each lesson namespace and each linked memory for their trunk;

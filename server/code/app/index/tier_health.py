@@ -166,7 +166,7 @@ async def refresh_failing(ch: Any | None = None) -> None:
         return  # which entries are configured is unknown: the snapshot stays as it was
     try:
         store = CodeRepo(ch)
-        # the entries are listed, then each failing tier's is asked whether it is restricted
+        # the entries are listed, then each failing tier's entry is asked whether it is restricted
         with derived_once():
             configured = {(c.org, c.namespace): c for c in configured_repos()}
             failing: list[tuple[str, str, tier_health.TierHealth]] = []
