@@ -198,11 +198,13 @@ def test_dormant_orgs_whose_credentials_are_refused_do_not_hide_an_outage(
     assert ctx.failures == _noted("sync", "failed", "2 of 2")
 
 
+@pytest.mark.parametrize(("dormant_docs", "orgs"), [(False, "2 of 2"), (True, "5 of 5")])
 def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, dormant_docs: bool, orgs: str
 ) -> None:
-    """No leg counts an org whose every turn was refused: the active orgs' changed
-    documents all failing to mine is noted against the active orgs alone."""
+    """An org whose every turn was refused counts only in a leg that ran for it: the
+    active orgs' changed documents all failing to mine is noted against them alone, and
+    the dormant orgs' stored documents still to mine count those orgs too."""
     from server.memory.app import decision_extract
     from server.memory.app.decision_extract import ExtractReport
 
@@ -218,7 +220,7 @@ def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
         return out
 
     async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
-        if tag.startswith("source:d"):
+        if tag.startswith("source:d") and not dormant_docs:
             return []
         return [{"source_uri": f"https://docs.example.com/{tag}/0", "source_revision": "r1"}]
 
@@ -231,7 +233,7 @@ def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
 
     _, ctx = asyncio.run(_supervised())
 
-    assert ctx.failures == _noted("mining", "not_run", "2 of 2")
+    assert ctx.failures == _noted("mining", "not_run", orgs)
 
 
 def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(

@@ -368,7 +368,8 @@ class PassResult:
     mining: SourceTally = field(default_factory=SourceTally)
     retiring: SourceTally = field(default_factory=SourceTally)
     # Orgs with a turn whose credential was refused, a turn left out of the tally: it
-    # tells nothing of the worker, so no leg counts an org whose every turn was refused.
+    # tells nothing of the worker, so an org whose every turn was refused counts only in
+    # a leg that ran for it (mining the documents it stored before, say).
     refused_orgs: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled.
@@ -460,7 +461,8 @@ async def run_sync(
             # holds the others back; a requested source goes first anyway.
             pass_context.set_cursor(_cursor_of(src))
             break
-    # An org whose every turn was refused tells nothing of the worker, so no leg counts it.
+    # An org whose every turn was refused tells nothing of the worker: it counts only in a
+    # leg that ran for it (`SourceTally.note`).
     orgs -= result.refused_orgs - set(result.turns.ran)
     result.retiring.note("retirement", orgs)
     result.turns.note("sync", orgs)
