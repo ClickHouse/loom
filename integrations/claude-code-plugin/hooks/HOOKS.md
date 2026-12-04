@@ -27,6 +27,9 @@ is JSON on stdin.
   An unref'd exit timer at the same bound ends the process if a request
   hangs. Stdin is awaited for at most one second, and a payload over 32 MB is
   dropped unparsed.
+- **It asks the configured server only.** No request follows a redirect: a
+  3xx answer is a failed request, so nothing a hook sends goes on to another
+  host.
 - **A recording script does not hold the session.** The scripts that only
   send data print nothing the host reads. Claude Code's wiring starts them
   through `loom-record`. At a prompt, after a tool call, at Stop and at

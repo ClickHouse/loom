@@ -9,9 +9,14 @@ contract between the two. Running the worker is in its
 ## Source entry points
 
 - `source_worker/loom_source_worker/http_service.py` (`create_app`) serves the two
-  routes on the private socket.
+  read routes on the private socket, and the enrollment route when `enrollment` is on
+  (which requires the enrollment key).
 - `source_worker/loom_source_worker/protocol.py` (`verify_read_grant`) checks a grant
   against the pinned issuer and the worker's own identity.
+- `source_worker/loom_source_worker/enrollment.py` (`EnrollmentService.admitted`)
+  checks an enrollment grant against the pinned issuer before it takes an enrollment
+  slot; `EnrollmentService.statement` checks the connection record and signs the
+  statement with the worker's enrollment key.
 - `source_worker/loom_source_worker/read_service.py` (`ReadService.admitted_read`)
   holds a read slot, checks the connection record and runs the read.
 - `source_worker/loom_source_worker/credential_store.py` (`VaultCredentialStore.get`)
@@ -37,17 +42,24 @@ contract between the two. Running the worker is in its
 - The worker checks the connection record before each upstream request and once after
   a failed read that did not time out, so a revocation during that read answers as
   that refusal.
+- An enrollment statement attests only the binding the grant named, once the current
+  connection record matches it, and is signed with a key that signs nothing else.
 - Loom's own credentials never reach the remote server, and the worker keeps, indexes
   and logs no document content.
 
 ## Trust boundary
 
-The worker contains no Loom server, database client or indexing code. It serves two
+The worker contains no Loom server, database client or indexing code. It serves its
 routes on a private Unix socket behind a TLS proxy that admits only the Loom service:
 `POST /v1/live` returns the document, and `POST /v1/check-access` returns its content
-digest and fetch time without the body. Neither route takes a query string or a body:
-the worker answers either with `400` and `invalid`, and the proxy refuses them first
-with its own non-JSON error page, whose statuses the
+digest and fetch time without the body. Neither read route takes a query string or a
+body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+returns a signed statement that a connection is provisioned; it takes exactly the body
+`{}` as `application/json` and no query string, and with `enrollment` off the worker
+does not serve it. The worker answers a query string, a body on a read route, or a
+transfer encoding with `400` and `invalid`, and on the enrollment route also a body
+other than `{}`, another content type or a content encoding; the proxy refuses most of
+these first with its own non-JSON error page, whose statuses the
 [README](../../source_worker/README.md#responses) lists.
 
 Each request carries one grant: an Ed25519-signed token from a pinned issuer that lives
@@ -58,6 +70,26 @@ identity or the connection record. The grant also carries the namespace, source 
 selection generation, which only the issuer can check: it must check them, the
 selection and the requester's authority before it issues a grant and again before it
 delivers a result. A grant never authorizes a stored write.
+
+## Enrollment
+
+Enrollment links an operator-provisioned connection to a Loom account without the
+credential passing through Loom. The issuer signs an enrollment grant with the same
+pinned key as read grants, for the audience
+`urn:loom:source-worker:<worker_id>:enrollment` and the operation `enroll`, valid at
+most 30 seconds. Its binding names the organization, the requester, the worker, the
+profile digest, a nonce, the connection and its generation. The worker refuses the grant
+unless the profile admits the organization and the connection record, read as for a
+read, has that owner, organization, profile digest and generation and a credential that
+suits the profile.
+
+The worker then signs a statement with its separate Ed25519 enrollment key: issuer
+`urn:loom:source-worker:<worker_id>`, the same audience, the grant's issue and expiry
+times, and the grant's binding unchanged. Using the grant's times keeps the statement
+inside the issuer's challenge window whatever the worker's clock reads. The statement
+carries no token, upstream endpoint or document data. The issuer verifies it with the
+enrollment key's public half, which must differ from its grant key, and consumes the
+nonce once. Enrollment has its own four slots, apart from read slots.
 
 ## Credentials
 

@@ -177,6 +177,7 @@ class _Table:
         self.token_inserts = 0
         self.claimed: set[tuple[str, str]] = set()  # token names a claim holds
         self.shuffle: random.Random | None = None  # the store's rows come in no set order
+        self.worker_owners: list[dict[str, str]] = []  # owners holding worker source history
 
     def token(self, org: str, name: str) -> dict[str, Any] | None:
         rows = [r for r in self.tokens if (r["org"], r["name"]) == (org, name)]
@@ -299,6 +300,8 @@ class _Table:
                 for s in subjects
                 for o in self.reached_in.get(s, ["acme"])
             ]
+        if "SELECT DISTINCT org, owner_subject FROM loom.knowledge_sources" in sql:
+            return self.worker_owners
         return self.listed(sql, params)[params["skip"] : params["skip"] + params["count"]]
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -1371,6 +1374,16 @@ def test_a_provider_creates_finds_and_deactivates_a_person(client: TestClient, w
     assert client.delete(f"/scim/v2/Users/{uid}").status_code == 204
     assert client.get(f"/scim/v2/Users/{uid}").status_code == 404
     assert client.get("/scim/v2/Users").json()["totalResults"] == 0
+
+
+def test_a_delete_held_for_worker_history_answers_409_each_time(
+    client: TestClient, world: _World
+) -> None:
+    world.accounts["lee@example.com"] = ["lee"]
+    world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]
+    uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
+    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 409
+    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 409
 
 
 def test_bad_requests_answer_scim_errors(client: TestClient) -> None:
@@ -3200,6 +3213,27 @@ async def test_requests_at_once_keep_the_invariants() -> None:
         except AssertionError as e:
             raise AssertionError(f"{groups}: {e}") from e
     assert refused_late > 10  # a deactivation landed between a sign-in's two checks
+
+
+async def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
+    from server.auth import account_lifecycle
+    from server.auth import scim as scim_module
+    from server.core.errors import PreconditionFailedError
+
+    revoked: list[list[str]] = []
+
+    async def refuse(*_args, **_kw):
+        raise PreconditionFailedError("an owner has worker source history")
+
+    async def revoke_created_by(subjects, *, revoked_by):
+        revoked.append(list(subjects))
+
+    monkeypatch.setattr(account_lifecycle, "stop_connections", refuse)
+    monkeypatch.setattr(scim_module.service_accounts, "revoke_created_by", revoke_created_by)
+    row = {"subjects": ["person"], "deleted": 1}
+    with pytest.raises(PreconditionFailedError):
+        await scim_module._revoke_tokens(row)
+    assert revoked == [["person"]]
 
 
 async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.MonkeyPatch) -> None:
