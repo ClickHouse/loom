@@ -1769,3 +1769,26 @@ async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
     )
     rows, _ = await mff.listing_rows(request)
     assert "fixed earlier in DB.Reader.loadRows (lines 12-40);" in mff.listing_line(rows[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unchecked", [False, True])
+async def test_a_listing_read_for_an_unchecked_revision_gives_no_positive_guidance(
+    monkeypatch: pytest.MonkeyPatch, unchecked: bool
+) -> None:
+    """A code answer from a non-trunk branch lists rows whose link was checked against trunk:
+    the guidance is held at an unknown code state, not `follow_if_applicable`."""
+
+    async def fresh(_org, rows):
+        return ["fresh"] * len(rows)
+
+    async def unchanged(_org, rows):
+        return ["unchanged"] * len(rows)
+
+    monkeypatch.setattr(mff, "guidance_code_states", fresh)
+    monkeypatch.setattr(mff, "guidance_source_states", unchanged)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([_row("rules/a", json.dumps("Keep 32."))]))
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    rows, _ = await mff.listing_rows(request, unchecked=unchecked)
+    freshness = rows[0]["use_guidance"]["freshness"]
+    assert freshness["code"] == ("unknown" if unchecked else "fresh")

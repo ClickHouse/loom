@@ -273,6 +273,7 @@ async def lessons_for_paths(
     query: str = "",
     matched_symbols: dict[str, set[str]] | None = None,
     source: SourceSpans | None = None,
+    unchecked: bool = False,
 ) -> Lessons:
     """The live memories of `namespaces` (each already checked readable) that name or are
     linked to code in `paths`, in path order, then each file's memory.for_file order (past
@@ -296,7 +297,8 @@ async def lessons_for_paths(
     preserving path and listing order on ties. Uncapped grep and read answers focus
     lessons on the returned source. Search focuses a file when a matched definition has a
     complete lesson. File-wide or uncertain links, decisions, constraints and pins
-    remain eligible."""
+    remain eligible. `unchecked`: the answer is from a branch the links were not checked
+    against, so no lesson carries positive guidance."""
     if not namespaces or not paths:
         return Lessons([])
     started = asyncio.get_running_loop().time()
@@ -316,7 +318,9 @@ async def lessons_for_paths(
         for group in groups
     ]
     windows = source if source is not None and source.windows is not None else None
-    per_read = await _read_paths(reads, timeout_s, include_source_links=windows is not None)
+    per_read = await _read_paths(
+        reads, timeout_s, include_source_links=windows is not None, unchecked=unchecked
+    )
     # every row a row read here replaces, whichever file or read it came from
     superseded = {i for hits, _ in per_read for h in hits for i in h.get("supersedes_ids") or []}
     out: list[dict[str, Any]] = []
@@ -407,16 +411,15 @@ async def _read_paths(
     timeout_s: float | None,
     *,
     include_source_links: bool = False,
+    unchecked: bool = False,
 ) -> list[tuple[list[dict[str, Any]], bool]]:
     """Keep completed file reads when another fails or runs past the shared bound."""
-    tasks = [
-        asyncio.create_task(
-            listing_rows(inp, include_source_links=True)
-            if include_source_links
-            else listing_rows(inp)
-        )
-        for inp in reads
-    ]
+    extra = {
+        k: True
+        for k, on in (("include_source_links", include_source_links), ("unchecked", unchecked))
+        if on
+    }
+    tasks = [asyncio.create_task(listing_rows(inp, **extra)) for inp in reads]
     try:
         done, _ = await asyncio.wait(tasks, timeout=timeout_s)
         return [

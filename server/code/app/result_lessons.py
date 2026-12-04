@@ -152,6 +152,7 @@ async def lessons_for(
                 matched_symbols=matched_symbols if on_trunk else None,
                 source=source,
                 query=query,
+                unchecked=not on_trunk,  # the links were checked against trunk, not this branch
             )
         except Exception as e:  # noqa: BLE001 — lesson enrichment must not fail the code answer
             logger.debug("code lessons skipped: %s", e)

@@ -1078,7 +1078,11 @@ async def guided_file_rows(
 
 
 async def listing_rows(
-    input: MemoryForFileInput, *, whole_only: bool = False, include_source_links: bool = False
+    input: MemoryForFileInput,
+    *,
+    whole_only: bool = False,
+    include_source_links: bool = False,
+    unchecked: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
@@ -1086,7 +1090,8 @@ async def listing_rows(
     is then missing). Values are complete so the reader can apply its own output budget.
     `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
     or `constraint`). `include_source_links` carries private checked link metadata for
-    callers that match the listing to retained source windows."""
+    callers that match the listing to retained source windows. `unchecked` holds every row's
+    guidance at an unknown code state: the caller's revision was not checked against the links."""
     path = repo_relative(input.path)
     rows, skipped = await _merged_rows(
         input,
@@ -1095,7 +1100,11 @@ async def listing_rows(
         full_values=True,
         include_source_links=include_source_links,
     )
-    await guided_file_rows(input.org, rows)
+    await guided_file_rows(
+        input.org,
+        rows,
+        unchecked=frozenset(str(r["memory_id"]) for r in rows) if unchecked else frozenset(),
+    )
     return [
         _with_ids(_hit(r, input), r)
         | {"code_symbols": _located_names(r.get("links", []))}
