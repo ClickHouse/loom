@@ -162,9 +162,9 @@ from the tags the search legs already read with each hit:
   and its `user_id` and `session_id` where they are not `-`, so it reads that row: one key
   holds a row per writer and session, and a client that follows the call fills a missing
   namespace with its own default. A shared row carries no tags, so only `bodies` `unit` or
-  `source` serves one short, and then no call reads the rest: its copy is in `loom.shared`,
-  which no read op reads by key, and `memory.get` of its key reads another row. Its `next`
-  is empty. Each value in a call is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029
+  `source` serves one short. A shared row other than a governed definition (below) then has
+  no call that reads the rest: its copy is in `loom.shared`, which no read op reads by key,
+  and `memory.get` of its key reads another row. Its `next` is empty. Each value in a call is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029
   written as `\uXXXX`, so the text around the call (a block that escapes `<`, a line that
   ends at a line separator) leaves it whole. Every MCP toolset and profile lists `agent`,
   `user_id` and `session_id` on `loom_memory_get`, each with its description, so a model

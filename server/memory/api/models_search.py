@@ -450,7 +450,9 @@ class MemorySearchInput(BaseModel):
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
     # Internal: a pass (the iterative retry, loom_search's decisions pass) whose hits a
-    # parent serves; it writes no trace, exposure or recall credit of its own.
+    # parent serves; it writes no trace, exposure or recall credit of its own, and reads no
+    # `unit` or `source` body, since the parent reads every row it serves. The decisions
+    # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
     # Shared cascade budget (_memory_search.SearchBudget) threaded through the
     # recursive fallback legs (iterative retry) so they share one

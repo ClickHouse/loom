@@ -1001,6 +1001,40 @@ async def test_a_summary_only_the_retry_pass_served_is_counted(search_env, monke
     assert out.retrieval_work["summaries_short"] == 1
 
 
+async def test_a_retry_row_the_parent_has_no_unit_budget_for_keeps_its_clip(
+    search_env, monkeypatch
+) -> None:
+    """The retry pass is merged into its parent, which reads every row it serves. A row only
+    the retry served, which the parent's own row leaves no `unit` budget for, is served by
+    its clip with the call that reads it, and the bodies served stay within the budget. A
+    retry pass that read bodies would hand that row over whole, to be marked short."""
+    import server.memory.app.retrieval as msearch
+    import server.memory.store as repo
+
+    async def vector_search(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        if "better question" in q.query_text:
+            return [_svc_hit("retry-row", sim=0.48, rank=0.5)]
+        return [_svc_hit("own-row", sim=0.52, rank=1.0)]
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [
+            SimpleNamespace(memory_key=k, value=f"{k}: " + "word " * 200, sensitivity="")
+            for k in keys
+        ]
+
+    monkeypatch.setattr(msearch, "vector_search", vector_search)
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    search_env.judge_result = (False, "a better question")
+    out = await _run(search_env, recipe="quality", bodies="unit", body_budget_tokens=300)
+    assert len(search_env.judge_calls) == 1
+    own, retry = out.results
+    assert (own.memory_key, own.body_truncated) == ("own-row", False)
+    assert (retry.memory_key, retry.content_excerpt) == ("retry-row", "fact about retry-row")
+    assert retry.body_truncated and retry.next.startswith('memory.get(namespace="ns"')
+    assert out.tokens_returned <= 300
+    assert sum(len(h.content_excerpt) // 4 for h in out.results) <= 300
+
+
 async def test_a_re_entered_pass_never_re_reads(monkeypatch) -> None:
     import server.memory.app.search as pkg
     from server.memory.app.search.budget import SearchBudget
