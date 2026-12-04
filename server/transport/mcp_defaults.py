@@ -16,11 +16,13 @@ The reply is then shaped as places unless the call asks for source
 for that reply the op runs without a budget and the call's bounds the places
 (`server.transport.mcp_call._validated_input`).
 
-`code.symbol` over MCP leaves out the recent PRs (about a third of a definition's
-tokens): they serve a review, not a where/how lookup, and a model that wants them
-passes `include_history`. The lessons stay: up to three complete memories linked to that
-symbol within `code_result_lessons_tokens` (unlimited by default). `code.search`, `code.callers`,
-`code.callees`, `code.impact`, `code.outline` and a task's `code.context_pack` carry
+`code.symbol` over MCP leaves out each definition's `recent_prs` rows (about a third of
+a definition's tokens): they serve a review, not a where/how lookup, and a model that
+wants them passes `include_history`. The `lead` block still names the definition's
+changing PRs, at most three with their titles and merge dates. The lessons stay: up to
+three complete memories linked to that symbol within `code_result_lessons_tokens`
+(unlimited by default). `code.search`, `code.callers`, `code.callees`, `code.impact`,
+`code.outline` and a task's `code.context_pack` carry
 the memories of their top files (`server.code.app.result_lessons`): as many as fit in
 `code_result_lessons_tokens` (unlimited by default), each whole or left out.
 Coding connections also default to indexed tests with source excerpts at the definition.

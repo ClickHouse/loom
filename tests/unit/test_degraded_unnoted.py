@@ -324,17 +324,34 @@ def test_every_broad_handler_notes_its_fallback_or_says_why_it_need_not() -> Non
     )
 
 
-def _health_notes(tree: ast.AST) -> list[tuple[int, str | None]]:
-    """(line, provider literal or None) of each `degradations.note` that feeds provider
-    health (no `health=False`)."""
-    out: list[tuple[int, str | None]] = []
+@functools.cache
+def _server_trees() -> dict[str, ast.Module]:
+    return {
+        str(p.relative_to(REPO_ROOT)): ast.parse(p.read_text())
+        for p in (REPO_ROOT / "server").rglob("*.py")
+    }
+
+
+def _note_calls(tree: ast.AST) -> list[tuple[ast.Call, bool]]:
+    """Each `degradations.note` call, and whether it feeds provider health (no
+    `health=False`)."""
+    out: list[tuple[ast.Call, bool]] = []
     for n in ast.walk(tree):
         if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)):
             continue
         if n.func.attr != "note" or not _is_degradations(n.func.value):
             continue
         health = next((k.value for k in n.keywords if k.arg == "health"), None)
-        if isinstance(health, ast.Constant) and health.value is False:
+        out.append((n, not (isinstance(health, ast.Constant) and health.value is False)))
+    return out
+
+
+def _health_notes(tree: ast.AST) -> list[tuple[int, str | None]]:
+    """(line, provider literal or None) of each `degradations.note` that feeds provider
+    health."""
+    out: list[tuple[int, str | None]] = []
+    for n, health in _note_calls(tree):
+        if not health:
             continue
         first = n.args[0] if n.args else None
         literal = first.value if isinstance(first, ast.Constant) else None
@@ -342,7 +359,7 @@ def _health_notes(tree: ast.AST) -> list[tuple[int, str | None]]:
     return out
 
 
-def _cleared_by_success(trees: dict[str, ast.AST]) -> set[str]:
+def _cleared_by_success(trees: dict[str, ast.Module]) -> set[str]:
     """The provider names a `record_success("<name>")` call clears."""
     names: set[str] = set()
     for tree in trees.values():
@@ -358,10 +375,7 @@ def test_a_fallback_counted_in_provider_health_names_a_provider_a_success_clears
     later success clears it. A note that feeds that state names a provider that also
     records its successes; a store read or a handler's step uses `partial`, or it would
     read failing for the whole window after one fallback."""
-    trees = {
-        str(p.relative_to(REPO_ROOT)): ast.parse(p.read_text())
-        for p in (REPO_ROOT / "server").rglob("*.py")
-    }
+    trees = _server_trees()
     cleared = _cleared_by_success(trees)
     bad = [
         f"{rel}:{line} {provider!r}"
@@ -370,5 +384,20 @@ def test_a_fallback_counted_in_provider_health_names_a_provider_a_success_clears
         if provider not in cleared
     ]
     assert not bad, "health-counted notes no success clears (use degradations.partial):\n" + (
+        "\n".join(bad)
+    )
+
+
+def test_a_fallback_kept_out_of_provider_health_is_noted_with_partial() -> None:
+    """`partial` is the one spelling of a note provider health does not count (a store
+    read, a handler's step, a provider whose client counted the failure), so a reader and
+    the scan above find every such note by one name."""
+    bad = [
+        f"{rel}:{n.lineno}"
+        for rel, tree in _server_trees().items()
+        for n, health in _note_calls(tree)
+        if not health
+    ]
+    assert not bad, "notes spelled note(..., health=False) (use degradations.partial):\n" + (
         "\n".join(bad)
     )
