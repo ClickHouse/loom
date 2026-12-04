@@ -334,7 +334,9 @@ def is_primary(value: Any) -> bool:
 
 async def delete(uid: str) -> bool:
     """A SCIM DELETE: the user is deactivated and answers 404 from now on.
-    A retry of one whose token step failed finishes it, and still answers 404."""
+    A retry of one whose token step failed finishes it, and still answers 404. While the
+    user owns source worker history, it and every retry answer 409 after the stops and
+    revocations."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):
@@ -421,8 +423,8 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
             respect_cutoff=True,
         )
     finally:
-        # Service accounts are revoked even when the connection stop or the owner's
-        # worker-row erasure fails.
+        # Service accounts are revoked even when the connection stop or an owner's
+        # erasure fails.
         await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
 
 
