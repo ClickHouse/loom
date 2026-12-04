@@ -38,6 +38,7 @@ from server.knowledge.app.mcp_worker_setup_source import (
     servable,
 )
 from server.knowledge.domain.mcp_worker_setup import (
+    SetupRejection,
     WorkerSetupPlan,
     WorkerSetupRejected,
     confirm_worker_setup,
@@ -46,7 +47,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, encod
 from server.knowledge.store import sources as source_store
 
 
-def _rejected(reason: str) -> WorkerRegisterStatus:
+def _rejected(reason: SetupRejection) -> WorkerRegisterStatus:
     if reason in ("team_unavailable", "unsupported_mode", "storage_unqualified"):
         return "unavailable"
     # The preview no longer matches, or its evidence expired or no longer matches the
