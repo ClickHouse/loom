@@ -843,7 +843,8 @@ in.
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
   value instead. An answer the pick model worded `high` or `medium`
-  (**The listwise pick**, below) is not held to the label. The search reads the request as one line, cut at 2,000
+  (**The listwise pick**, below) is not held to the label: where the label
+  is not low it sends its first pick alone. The search reads the request as one line, cut at 2,000
   characters. A request that holds three or more Markdown heading lines (`#`
   to `######`, then text) outside fenced blocks is a filled-in form, and the
   search reads it without those lines and without the `_No response_` lines
@@ -932,8 +933,8 @@ in.
   answer that holds only other places is sent.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
-  confidence 0.5 and sends no pointers but those of an answer the pick worded
-  `high` or `medium`; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
+  confidence 0.5 and sends no pointer but the first pick of an answer the pick
+  worded `high` or `medium`; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there for every answer but one the pick worded `low`. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
@@ -971,9 +972,14 @@ in.
   the picks probably is): at most 3 of those pointers are sent, and none
   when the first is no place to edit. `medium` does not say that much of its
   first pick; both words are held to the one rule by choice. Such an answer
-  is sent at any `retrieval_risk`: the risk bands the scores of the search,
-  which ran before any model read the candidates, and the pick model read
-  them against the request, so its word is the later reading. An answer that
+  is sent at a `medium` or `high` `retrieval_risk` too, as its first pick
+  alone: the risk bands the scores of the search, which ran before any model
+  read the candidates, and the pick model read them against the request, so
+  its word is the later reading. The reply holds the picks first and the rest
+  of the search's ranking after them and does not say how many picks there
+  are: its first unit is the one it proves a pick, and the units after it are
+  sent only where the low-risk label, or a set `LOOM_PROMPT_PACK_MIN_CONF`
+  the answer meets, admits them. An answer that
   abstains is not sent, and with `LOOM_PROMPT_PACK_MIN_CONF` set that
   confidence is a floor under a picked answer as under any other. `low`
   (probably none is): none is sent, the ranking the pick replaced included.
@@ -997,8 +1003,9 @@ in.
   points), the most the server serves, is dropped and not cut. The model reads no fix: the
   sentence is a candidate to check, as the pointers are. It is written from
   the reply's picks and the block can list fewer of them: a pick that fails
-  the place test has no pointer, and a range and the ranges inside it send
-  one. So the sentence can name a definition that has no pointer above it.
+  the place test has no pointer, a range and the ranges inside it send
+  one, and at a medium or high `retrieval_risk` only the first pick is
+  listed. So the sentence can name a definition that has no pointer above it.
   A reply with no
   sentence leaves
   the block as it is: the model could not tell from the code, the call
@@ -1006,7 +1013,7 @@ in.
   it or cut it at the request's deadline, or the server sends none.
   The server makes the call for a `high` reply at a medium or high
   `retrieval_risk` too, as it makes the pick, and the hook prints the
-  sentence under that reply's pointers. With `LOOM_PROMPT_PACK_MIN_CONF`
+  sentence under that reply's pointer. With `LOOM_PROMPT_PACK_MIN_CONF`
   set, a reply under that confidence has waited for both calls and prints
   nothing. A reply that abstains gets no call, and
   the hook prints nothing for it under either gate.

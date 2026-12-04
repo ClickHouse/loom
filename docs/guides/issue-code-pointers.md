@@ -208,7 +208,8 @@ What the plugins do and the SDKs do not:
 - **Ask for the pick.** For a prompt that reads as a bug report a plugin's search
   asks for the listwise pick and sends the answer by the model's word
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
-  It sends an answer the model words `high` or `medium` at any `retrieval_risk`. The
+  At a `medium` or `high` `retrieval_risk` it still sends the first pick of an answer
+  the model words `high` or `medium`. The
   SDK method never asks for it, so every answer of its search is held to
   [the low-risk label](#send-nothing-when-the-index-does-not-stand-behind-its-answer).
 - **Print the cause sentence.** After a pick the model is confident of, the server's

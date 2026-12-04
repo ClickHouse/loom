@@ -565,8 +565,9 @@ them; a named question asks for no pick and keeps the 2.5 s bound, whatever it r
 model says one word for how sure it is. On `high` (it is confident of its first pick)
 or `medium` (one of its picks probably is the place) at most three of its picks are
 sent, and none when the first is no place to edit: one rule for both words, by choice.
-Such an answer is sent whatever risk the index labels it: the label bands the scores
-of the search, which ran before the pick model read the candidates.
+Where the index labels such an answer `medium` or `high` risk, its first pick alone is
+sent: the label bands the scores of the search, which ran before the pick model read the
+candidates, and the reply marks no unit after the first as a pick.
 On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
 that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
 request's deadline or lost, a pick call its inference gateway refused for the caller).
