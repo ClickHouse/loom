@@ -262,7 +262,7 @@ async def _ordinary_knowledge(
         first.output, expanded, agent, int(first.request.base.input.top_k)
     )
     if wider is not None and not served_wider:
-        wider.discard()  # unused or failed: its renders' notes go with it
+        wider.discard()  # unused or failed: its legs' notes go with it, its renders' too
     return section
 
 

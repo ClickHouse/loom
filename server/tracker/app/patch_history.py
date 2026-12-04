@@ -287,14 +287,15 @@ async def line_history(
 ) -> LineHistory:
     """One removed line the tip lacks: never in the branch's first-parent
     history for that path (`never`), or there once and removed since
-    (`removed`, with the commit that changed its count)."""
+    (`removed`, with the commit that changed its count). A refused `git log`
+    raises `MirrorReadError`."""
     if timeout_s is None:
         timeout_s = settings.tracker_patch_line_timeout_s
     rc, sha, _, _ = await _last_count_change(git_dir, branch, path, norm, timeout_s=timeout_s)
     if rc == -1:
         return LineHistory(path, norm, "deadline")
-    if rc != 0:
-        return LineHistory(path, norm, "error:git")
+    if rc != 0:  # `log -S` finding nothing exits 0
+        raise MirrorReadError(f"git log exited {rc} for {path}")
     return LineHistory(path, norm, REMOVED if sha else NEVER, commit=sha[:12])
 
 
@@ -321,7 +322,8 @@ async def line_origin(
 ) -> LineHistory:
     """One added line the tip HAS: the commit that brought it, and whether
     that commit names the fix (`picked`) or not (`added`: the line may be
-    generic, or the pick was squashed into something unnamed)."""
+    generic, or the pick was squashed into something unnamed). A refused
+    `git log` raises `MirrorReadError`."""
     if timeout_s is None:
         timeout_s = settings.tracker_patch_line_timeout_s
     rc, sha, subject, body = await _last_count_change(
@@ -333,22 +335,26 @@ async def line_origin(
     )
     if rc == -1:
         return LineHistory(path, norm, "deadline")
-    if rc != 0 or not sha:
-        return LineHistory(path, norm, "error:git" if rc != 0 else NEVER)
+    if rc != 0:
+        raise MirrorReadError(f"git log exited {rc} for {path}")
+    if not sha:
+        return LineHistory(path, norm, NEVER)
     state = PICKED if names_fix(subject, body, pr_number=pr_number, merge_sha=merge_sha) else ADDED
     return LineHistory(path, norm, state, commit=sha[:12], subject=subject.strip())
 
 
 async def _unreadable_ref(git_dir: str, branch: str, *, timeout_s: float) -> str:
     """Why `branch` has no tip to read ("no_branch_ref", "deadline"), or "" when it
-    does. A path read against a ref the mirror lacks, or a mirror that is not
-    there, fails like any other read, so only a resolved tip may read as
-    `path_absent`."""
+    does. A path read against a ref the mirror lacks fails like any other read,
+    so only a resolved tip may read as `path_absent`. Only the ref's miss (exit
+    1) is `no_branch_ref`; a mirror git cannot read raises `MirrorReadError`."""
     if not branch or not git_dir:
         return "no_branch_ref"
     rc, _ = await _git_rc(
         git_dir, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}", timeout_s=timeout_s
     )
+    if rc not in (0, -1, 1):
+        raise MirrorReadError(f"git rev-parse exited {rc} for {branch}")
     return "" if rc == 0 else "deadline" if rc == -1 else "no_branch_ref"
 
 
@@ -459,7 +465,8 @@ def _unread(error: BaseException) -> str:
 
 
 def _unread_line(path: str, line: str, error: BaseException) -> LineHistory:
-    """A line probe that raised: decided without it, and named in `degraded`."""
+    """A line probe that raised: the branch stays undecided (`error:*`) unless
+    another probe names the pick, and the probe is named in `degraded`."""
     degradations.partial("git_mirror", "patch_history_line_unread", error)
     return LineHistory(path, line, f"error:{type(error).__name__}")
 

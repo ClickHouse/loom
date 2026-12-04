@@ -336,7 +336,7 @@ error's kind only; the full text is in the server log.
   also name one from work the served answer replaced, which costs that answer a cache
   entry and hides nothing. Loom takes back entries of the work it drops here:
   - a document search that lost access to a mirrored document mid-request and answers
-    from its ordinary pass lists only the served render's entries, and the `memory.ask`
+    from its ordinary pass takes back the lost render's entries, and the `memory.ask`
     attempt discarded for the same reason takes back all of its own;
   - a search pass or section the answer leaves out takes back its renders' entries: a
     wider pass it did not need, a repository-docs leg dropped past its deadline, an

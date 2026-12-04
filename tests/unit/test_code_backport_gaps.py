@@ -553,14 +553,50 @@ async def test_branch_history_decides_from_the_tip_then_the_history(mirror) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_ref_or_mirror_that_is_not_there_is_never_path_absent(mirror) -> None:
-    """A branch the mirror has not fetched, or no mirror at all, reads nothing: no
-    verdict, never `not_affected` for paths nobody looked at."""
+async def test_a_ref_or_mirror_that_is_not_there_is_never_path_absent(mirror, tmp_path) -> None:
+    """A branch the mirror has not fetched reads nothing: no verdict, never
+    `not_affected` for paths nobody looked at. A mirror git cannot read (none there,
+    or an empty directory) is a failed read, not a missing ref."""
     git_dir, branch = mirror
     groups = _mirror_groups(["    return x;", "int keep_me(int x)"], ["a b c d"])
-    for gd, br in [(git_dir, "no-such-branch"), ("/nonexistent/mirror.git", branch)]:
-        hp = await ph.branch_history(gd, br, groups)
-        assert (hp.verdict, hp.reason, hp.paths_absent) == ("", "no_branch_ref", 0), (gd, br)
+    hp = await ph.branch_history(git_dir, "no-such-branch", groups)
+    assert (hp.verdict, hp.reason, hp.paths_absent) == ("", "no_branch_ref", 0)
+    (tmp_path / "empty").mkdir()
+    for gd in ("/nonexistent/mirror.git", str(tmp_path / "empty")):
+        with pytest.raises(ph.MirrorReadError):
+            await ph.branch_history(gd, branch, groups)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_line_probe_is_named(mirror, monkeypatch) -> None:
+    """`git log -S` exits 0 when no commit matches; any other exit is git refusing the
+    read, which the leg names and does not decide on."""
+    git_dir, branch = mirror
+    real = ph._git_rc
+
+    async def _log_refused(gd, *args, timeout_s):
+        if args and args[0] == "log":
+            return 128, ""
+        return await real(gd, *args, timeout_s=timeout_s)
+
+    monkeypatch.setattr(ph, "_git_rc", _log_refused)
+    with pytest.raises(ph.MirrorReadError):
+        await ph.line_history(git_dir, branch, "a.cpp", "return x;")
+    with pytest.raises(ph.MirrorReadError):
+        await ph.line_origin(git_dir, branch, "a.cpp", "return x;", pr_number=99, merge_sha="")
+    degradations.begin()
+    removed_leg = _mirror_groups(
+        ["    auto never_a = 1;", "    auto never_b = 2;"],
+        ["    auto also_absent = 3;", "    auto and_this = 4;"],
+    )
+    added_leg = _mirror_groups(
+        ["    auto never_a = 1;"], ["    int picked_line = 7;", "    return x;"]
+    )
+    for groups in (removed_leg, added_leg):
+        hp = await ph.branch_history(git_dir, branch, groups, pr_number=99)
+        assert hp.verdict == "" and hp.reason == "error:MirrorReadError"
+        assert hp.lines and {x.state for x in hp.lines} == {"error:MirrorReadError"}
+    assert degradations.current() == ["git_mirror: patch_history_line_unread (MirrorReadError)"]
 
 
 @pytest.mark.asyncio
@@ -818,6 +854,7 @@ async def test_history_deadline_and_error_leave_the_floor(wired, monkeypatch) ->
 
 
 _CUT_NS, _CUT = "code-clickhouse-26-5", "26.5"
+_BRANCH_HISTORY = ph.branch_history  # the real read, which `wired` replaces
 
 
 async def _slow(*_a: Any, **_k: Any) -> Any:
@@ -875,9 +912,10 @@ def _lag_unknown(monkeypatch, wired) -> None:
     as_of = h.index_as_of
 
     async def read(repo, org, ns):
-        if ns == _CUT_NS:
-            degradations.partial("git_mirror", "lag_unknown", "git rev-list failed")
-        return await as_of(repo, org, ns)
+        if ns != _CUT_NS:
+            return await as_of(repo, org, ns)
+        degradations.partial("git_mirror", "lag_unknown", "git rev-list failed")
+        return {**(await as_of(repo, org, ns)), "lag_commits": -1, "status": "unknown"}
 
     monkeypatch.setattr(h, "index_as_of", read)
 
@@ -887,7 +925,7 @@ def _budget(monkeypatch, name) -> None:
 
 
 # How one branch's read produces each per-branch note, through the real stage where cheap.
-_BRANCH_STAGE_CASES = {
+_BRANCH_CASES = {
     "code_index: symbol_presence_timed_out": lambda mp, w: (
         _budget(mp, "code_backport_presence_budget_ms"),
         _on_cut_branch(mp, w["repo"], "symbol_names_present", _slow),
@@ -914,8 +952,8 @@ _BRANCH_STAGE_CASES = {
 }
 
 
-def test_every_per_branch_stage_note_has_a_worker_case() -> None:
-    assert set(_BRANCH_STAGE_CASES) == h.BRANCH_STAGE_NOTES
+def test_every_per_branch_note_has_a_worker_case() -> None:
+    assert set(_BRANCH_CASES) == h.BRANCH_NOTES
 
 
 async def _worker_pass(monkeypatch) -> tuple[list[Any], Any, Any, list[str]]:
@@ -958,13 +996,11 @@ async def _worker_pass(monkeypatch) -> tuple[list[Any], Any, Any, list[str]]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("note", sorted(_BRANCH_STAGE_CASES))
-async def test_one_branchs_stage_note_still_writes_every_branch_row(
-    wired, monkeypatch, note
-) -> None:
-    """One branch's read makes a per-branch note: that branch's row carries the outcome (or
-    stores nothing of it), so the fix is written whole and the pass notes no failure."""
-    _BRANCH_STAGE_CASES[note](monkeypatch, wired)
+@pytest.mark.parametrize("note", sorted(_BRANCH_CASES))
+async def test_one_branchs_note_still_writes_every_branch_row(wired, monkeypatch, note) -> None:
+    """One branch's read makes a per-branch note: that branch's row claims no more than the
+    read, so the fix is written whole and the pass notes no failure."""
+    _BRANCH_CASES[note](monkeypatch, wired)
     rows, result, ctx, seen = await _worker_pass(monkeypatch)
     assert note in {n.split(" (", 1)[0] for n in seen}
     assert sorted(r["branch"] for r in rows) == ["26.4", "26.5", "26.6"]
@@ -974,7 +1010,7 @@ async def test_one_branchs_stage_note_still_writes_every_branch_row(
 
 @pytest.mark.asyncio
 async def test_a_branch_history_cut_writes_that_branch_at_its_floor(wired, monkeypatch) -> None:
-    _BRANCH_STAGE_CASES["git_mirror: branch_history_timed_out"](monkeypatch, wired)
+    _BRANCH_CASES["git_mirror: branch_history_timed_out"](monkeypatch, wired)
     rows, _, _, _ = await _worker_pass(monkeypatch)
     by = {r["branch"]: r for r in rows}
     assert (by["26.6"]["verdict"], by["26.6"]["epistemic"], by["26.6"]["basis"]) == (
@@ -1006,6 +1042,48 @@ async def test_a_branch_file_presence_read_that_failed_leaves_the_fix_unwritten(
     assert "code_index: file_presence_unread (RuntimeError)" in seen
     assert rows == [] and result.fixes_unavailable == 1
     assert [f[:2] for f in ctx.failures] == [("code_backport_gaps:#115670", "FellBack")]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_ledger_read_that_failed_leaves_the_fix_unwritten(
+    wired, monkeypatch
+) -> None:
+    """Without the ledger's backport PRs a branch could read `gap` where it holds the
+    backport, so the fix keeps last night's rows."""
+    _on_cut_branch(monkeypatch, wired["repo"], "backport_prs_titled", _raises)
+    rows, result, ctx, seen = await _worker_pass(monkeypatch)
+    assert "code_index: backport_ledger_dropped (RuntimeError)" in seen
+    assert rows == [] and result.fixes_unavailable == 1
+    assert [f[:2] for f in ctx.failures] == [("code_backport_gaps:#115670", "FellBack")]
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_git_cannot_read_is_named_and_every_row_written(
+    wired, monkeypatch, tmp_path
+) -> None:
+    """An empty directory as the mirror: `rev-parse` exits 128, not the ref's miss (1),
+    so the branch's history read is named, and the fix is still written whole."""
+
+    async def read(git_dir, branch, groups, **kw):
+        return await _BRANCH_HISTORY(str(tmp_path), branch, groups, **kw)
+
+    _history_on_cut_branch(monkeypatch, read)
+    rows, result, ctx, seen = await _worker_pass(monkeypatch)
+    assert "git_mirror: branch_history_unread (MirrorReadError)" in seen
+    assert sorted(r["branch"] for r in rows) == ["26.4", "26.5", "26.6"]
+    assert result.fixes_unavailable == 0 and ctx.count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_branch_whose_lag_is_unknown_writes_the_rows_it_would_without(
+    wired, monkeypatch
+) -> None:
+    """No row stores a branch's lag, so an unknown one changes no row."""
+    without, _, _, _ = await _worker_pass(monkeypatch)
+    _lag_unknown(monkeypatch, wired)
+    rows, _, _, seen = await _worker_pass(monkeypatch)
+    assert "git_mirror: lag_unknown (git rev-list failed)" in seen
+    assert rows == without  # 26.5's row as well
 
 
 @pytest.mark.asyncio
