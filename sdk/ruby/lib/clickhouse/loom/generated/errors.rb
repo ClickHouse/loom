@@ -675,7 +675,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a SCIM user delete held for source worker history this build cannot erase.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that landed while a `namespace.restore` ran.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end

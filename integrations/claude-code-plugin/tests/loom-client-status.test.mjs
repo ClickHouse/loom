@@ -9,8 +9,9 @@ import { hostEnv } from "./host-env.mjs";
 
 import { execFileSync } from "node:child_process";
 import http from "node:http";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { TEST_QUERY, pointersStatus } from "../lib/pointers-status.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
@@ -203,8 +204,9 @@ test("the source line warns when the MCP header helper sends another token than 
 
 /** The status script of `plugin` run as a process in a scratch home that
  *  holds `config`. `hookEnv`: what the SessionStart hook of the Claude Code
- *  copy saw and saved there. */
-async function statusProcess(plugin, config, env, hookEnv = {}) {
+ *  copy saw and saved there. `checkout`: {root, entry}, the folder it runs
+ *  in and the lookup the hooks cached for it. */
+async function statusProcess(plugin, config, env, hookEnv = {}, checkout = {}) {
   const { spawn } = await import("node:child_process");
   const { saveInstall } = await import("../lib/plugin-options.mjs");
   const script = fileURLToPath(new URL(`../../${plugin}/bin/loom-client-status.mjs`, import.meta.url));
@@ -213,9 +215,12 @@ async function statusProcess(plugin, config, env, hookEnv = {}) {
   fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify(config));
   // The hooks start in the environment the status script runs in.
   saveInstall({ LOOM_BASE_URL: "http://127.0.0.1:9", ...hookEnv }, { tmp: home });
+  const asked = { serverUrl: "http://127.0.0.1:9", token: config.token };
+  if (checkout.entry) writeCache(checkout.root, checkout.entry, home, asked);
   try {
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, [script], {
+        cwd: checkout.root,
         env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_BASE_URL: "http://127.0.0.1:9", ...env }),
       });
       let stdout = "";
@@ -715,6 +720,30 @@ test("as a process the pointers check reads the setting and prompt_context the l
     option: "auto",
     prompt_context: false,
   });
+});
+
+test("as a process the instructions check reads the lookup the hooks cached and the setting the last session saved", async (t) => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-repo-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const ready = { ts: Date.now(), indexed: true, own: true, stage: "ready" };
+  const instructions = async (hookEnv, entry = ready) => {
+    const out = await statusProcess("claude-code-plugin", config, {}, hookEnv, { root, entry });
+    return JSON.parse(out).checks.find((c) => c.name === "instructions");
+  };
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  // The checkout's own repository in a ready index, and no block: as setup leaves it.
+  assert.equal(await instructions(plugin), undefined);
+  // The same index while it is being built: the block is one to write.
+  const building = await instructions(plugin, { ...ready, stage: "embedding", searchable: false });
+  assert.match(building.detail, /CLAUDE\.md has no Loom instruction block.*`\/loom:loom-setup` writes it$/);
+  // A block under `on`, which searches another repository's index too: one setup removes.
+  fs.writeFileSync(path.join(root, "CLAUDE.md"), `${instructionBlock()}\n`);
+  const on = { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
+  const held = await instructions(on, { ...ready, own: false });
+  assert.equal(held.grade, "WARN");
+  assert.match(held.detail, /CLAUDE\.md holds a Loom instruction block.*`\/loom:loom-setup` removes it$/);
 });
 
 for (const [kind, configUrl, secret] of [

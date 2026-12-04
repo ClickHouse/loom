@@ -261,7 +261,7 @@ function ScopedSourcesList({
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
-    // The server refuses every action on a worker source, Retire included.
+    // The server serves only removal for a worker source; the dashboard offers none.
     if (isWorkerSource(s)) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
