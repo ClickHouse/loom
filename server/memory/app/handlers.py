@@ -517,6 +517,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
                 if int(r["n_30d"]) > 0
             ]
         except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+            degradations.partial("memory.get", "served_unread", e)
             log.warning("served lookup failed (non-fatal): %s", e)
 
     from server.memory.app.query import _canonical_keys_for_rows
@@ -827,7 +828,7 @@ class _DeleteDeferred(BackendUnavailableError):
 def _check_deferred(e: Exception) -> _DeleteDeferred:
     """The 503 of a delete that did not finish: its check record, its tombstone, the check
     after it, or a retry's run of an owed check failed. A recorded check stays owed."""
-    degradations.note("memory.delete_version", "check_deferred", e)
+    degradations.partial("memory.delete_version", "check_deferred", e)
     log.warning("memory.delete_version: the delete did not finish: %s", e)
     return _DeleteDeferred(
         "the delete did not finish; a retry finishes it, or the background worker once its "

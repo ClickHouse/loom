@@ -53,7 +53,9 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
   its instruction block names the search only for code the agent's own search misses
   and for a task that names no file or symbol, and the pre-edit read for two or more
-  definitions the agent can name. Any other value, and the header on
+  definitions the agent can name; where the prompt hook brings the index's pointers
+  with the prompt there is no block, and a search answer's pointers ask for a search
+  only when none of them fits. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
   list still loads its tools. A `plugin` connection's `tools/list` follows this
   header, so its `cacheScope` is `private`.
@@ -464,9 +466,11 @@ paging and abstain fields. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. HTTP, the SDKs and the
-`assistant` toolset always get the full result (on `assistant`, a `memory.search` without
-its per-hit score breakdown).
+`explain: true` on the call returns the full shape. A result served from a fallback or
+a partial read keeps `degraded` at the top
+([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
+toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
+score breakdown).
 
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified

@@ -27,7 +27,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
 from server.memory.app.loom_search.answer_first import Lead, answer_first
@@ -38,6 +38,7 @@ from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -243,20 +244,26 @@ async def _ordinary_knowledge(
     agent: str,
 ) -> dict[str, Any]:
     await first.ordinary()
+    served_wider = False
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
+        nonlocal served_wider
         if wider is not None:
             # A wider fallback is additive; served_hits keeps the first on failure.
             await wider.ordinary()
+            served_wider = True
             return wider.output
         request = first.request.wider(k)
         # The saved authorized scopes run without any new mirror discovery.
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
 
-    return await _filtered_knowledge(
+    section = await _filtered_knowledge(
         first.output, expanded, agent, int(first.request.base.input.top_k)
     )
+    if wider is not None and not served_wider:
+        wider.discard()  # unused or failed: its legs' notes go with it, its renders' too
+    return section
 
 
 async def _knowledge_section(
@@ -267,49 +274,64 @@ async def _knowledge_section(
     top_k = int(first.request.base.input.top_k)
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
-        nonlocal wider, widening_error
+        nonlocal wider
+        wider = await repo_docs.run_repo_search(first.request.wider(k), plan)
+        return wider.output
+
+    async def eager(k: int) -> KnowledgeSearchOutput:
+        nonlocal widening_error
         try:
-            wider = await repo_docs.run_repo_search(first.request.wider(k), plan)
-        except Exception as error:
+            return await expanded(k)
+        except Exception as error:  # noqa: BLE001 — the ranking that is served names it
+            # A first ranking whose widening failed is never served: `cached` raises the
+            # error again for the renewed ranking if it still needs the wider result.
             widening_error = error
-            raise
-        return wider.output
+            return first.output
 
-    if not plan.marked:
-        return await _filtered_knowledge(first.output, expanded, agent, top_k)
-    set_query_tag("knowledge.mirror.fanout")
-    await first.current()
-    if not first.fresh():
-        return await _ordinary_knowledge(first, None, agent)
-    initial = await _filtered_knowledge(first.output, expanded, agent, top_k)
-    if wider is None and widening_error is None:
-        if first.fresh():
-            for proof in first.publication_proofs:
+    try:
+        if not plan.marked:
+            return await _filtered_knowledge(first.output, expanded, agent, top_k)
+        set_query_tag("knowledge.mirror.fanout")
+        await first.current()
+        if not first.fresh():
+            return await _ordinary_knowledge(first, None, agent)
+        initial = await _filtered_knowledge(first.output, eager, agent, top_k)
+        if wider is None and widening_error is None:
+            if first.fresh():
+                for proof in first.publication_proofs:
+                    source_publication.retain(proof)
+                return initial
+            return await _ordinary_knowledge(first, None, agent)
+        await first.current()
+        if not first.fresh():
+            return await _ordinary_knowledge(first, wider, agent)
+        used_wider = False
+
+        async def cached(_k: int) -> KnowledgeSearchOutput:
+            nonlocal used_wider
+            used_wider = True
+            if widening_error is not None:
+                raise widening_error
+            assert wider is not None
+            # Renew only when the renewed first pass still needs the wider result.
+            await wider.current()
+            return wider.output
+
+        final = await _filtered_knowledge(first.output, cached, agent, top_k)
+        if not first.fresh() or (used_wider and wider is not None and not wider.fresh()):
+            return await _ordinary_knowledge(first, wider, agent)
+        for result in (first, wider) if used_wider and wider is not None else (first,):
+            for proof in result.publication_proofs:
                 source_publication.retain(proof)
-            return initial
-        return await _ordinary_knowledge(first, None, agent)
-    await first.current()
-    if not first.fresh():
-        return await _ordinary_knowledge(first, wider, agent)
-    used_wider = False
-
-    async def cached(_k: int) -> KnowledgeSearchOutput:
-        nonlocal used_wider
-        used_wider = True
-        if widening_error is not None:
-            raise widening_error
-        assert wider is not None
-        # Renew only when the renewed first pass still needs the wider result.
-        await wider.current()
-        return wider.output
-
-    final = await _filtered_knowledge(first.output, cached, agent, top_k)
-    if not first.fresh() or (used_wider and wider is not None and not wider.fresh()):
-        return await _ordinary_knowledge(first, wider, agent)
-    for result in (first, wider) if used_wider and wider is not None else (first,):
-        for proof in result.publication_proofs:
-            source_publication.retain(proof)
-    return final
+        if wider is not None and not used_wider:
+            wider.discard()  # built for the first ranking, unused by the renewed one
+        return final
+    except BaseException:
+        # the section is an error, which the caller names: nothing of either search is served
+        for search in (first, wider):
+            if search is not None:
+                search.discard()
+        raise
 
 
 async def _published_knowledge(
@@ -435,7 +457,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
-            memory = _clear_governed_hints_and_dump(mem_result)
+            memory = mem_result.model_dump()
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
             }
@@ -444,16 +466,18 @@ async def search_sections(
                 i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m)
             )
             payload["memory"] = drop_flagged_hits(memory)
-        if not isinstance(know_result, Exception):
+        if isinstance(know_result, Exception):
+            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
+        else:
             try:
                 payload["knowledge"] = await _published_knowledge(know_result, plan, agent)
             except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
-                know_result = error
-        if isinstance(know_result, Exception):
-            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
-        payload["profile"] = {
-            "results": [] if isinstance(profile_rows, Exception) else list(profile_rows)
-        }
+                payload["knowledge"] = {"error": _leg_error("knowledge", error), "results": []}
+        payload["profile"] = (
+            {"error": _leg_error("profile", profile_rows), "results": []}
+            if isinstance(profile_rows, Exception)
+            else {"results": list(profile_rows)}
+        )
 
         # Conversations: thread-history search, bundled so "have we discussed X"
         # lands in the same call.
@@ -486,17 +510,6 @@ async def search_sections(
                 label_namespace=label,
             )
         return payload
-
-
-def _clear_governed_hints_and_dump(result: MemorySearchOutput) -> dict[str, Any]:
-    """Empty, on `result`'s own models, the `next` of each governed definition cut to the
-    body budget, then dump `result`. That `next` names memory.search with the same
-    arguments, which this op does not take; a governed definition is a shared row, which
-    then ends with the mark alone."""
-    for h in result.results:
-        if h.governed and h.body_truncated:
-            h.next = ""
-    return result.model_dump()
 
 
 def _served_models(
@@ -541,7 +554,8 @@ def _leg_error(leg: str, e: Exception) -> str:
     """A failed leg's error as the payload shows it: a Loom error leads with
     its code (`EMBED_TIMEOUT: ...`), so an agent can tell what to do. Any other
     error names its kind: its text can carry a statement or a server address,
-    so it goes to the server log."""
+    so it goes to the server log. The leg is noted in `degraded` too."""
+    degradations.partial("loom_search", f"{leg}_leg_dropped", e)
     if not isinstance(e, LoomServerError):
         log.warning("loom_search: the %s leg failed: %s: %s", leg, type(e).__name__, e)
     return caller_text(e)

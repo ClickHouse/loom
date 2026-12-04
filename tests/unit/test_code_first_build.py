@@ -488,10 +488,10 @@ def _readable(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
     """The caller may read these namespaces besides the one it addressed."""
     from server.auth import authz
 
-    async def _in_scope(org, ns, role, *, hides_answer=True):
+    async def _reach(org, ns, role):
         return ns in namespaces
 
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(authz, "row_reach", _reach)
 
 
 def _answer(out: Any) -> dict[str, Any]:

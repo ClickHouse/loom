@@ -62,6 +62,7 @@ from server.knowledge.domain.extract.structural import chunk_artifact
 from server.knowledge.store import blobs
 from server.knowledge.store import inspect as inspect_store
 from server.knowledge.store import tune as store
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -261,6 +262,7 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
                 max_bytes=settings.document_extractor_max_artifact_bytes,
             )
         except Exception as e:  # noqa: BLE001 — one unreadable artifact must not sink the sample
+            degradations.partial("knowledge", "tune_artifacts_unread", e)
             log.warning("namespace.tune: artifact of %s not read: %s", doc.uri, type(e).__name__)
             unread += 1
             continue

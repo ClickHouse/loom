@@ -7,6 +7,10 @@
 {{- if eq .Values.inputs.vaultTokenSecret .Values.inputs.proxyTlsSecret }}
 {{- fail "vaultTokenSecret and proxyTlsSecret must name separate Secrets" }}
 {{- end }}
+{{- $enrollmentKey := .Values.inputs.enrollmentKeySecret }}
+{{- if and $enrollmentKey (eq $enrollmentKey .Values.inputs.proxyTlsSecret) }}
+{{- fail "enrollmentKeySecret and proxyTlsSecret must name separate Secrets" }}
+{{- end }}
 {{- $proxyName := printf "%s-proxy-%s" $name ($proxy | sha256sum | trunc 16) }}
 apiVersion: v1
 kind: ConfigMap
@@ -149,12 +153,29 @@ spec:
               - {key: grant-verifier.pem, path: grant-verifier.pem}
               - {key: vault-ca.pem, path: vault-ca.pem}
         - name: vault-token
+          {{- if $enrollmentKey }}
+          {{- /* One worker-only directory holds the token and the enrollment key. */}}
+          projected:
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: {{ .Values.inputs.vaultTokenSecret | quote }}
+                  optional: false
+                  items:
+                    - {key: vault-token, path: vault-token}
+              - secret:
+                  name: {{ $enrollmentKey | quote }}
+                  optional: false
+                  items:
+                    - {key: enrollment-key.pem, path: enrollment-key.pem}
+          {{- else }}
           secret:
             secretName: {{ .Values.inputs.vaultTokenSecret | quote }}
             optional: false
             defaultMode: 288
             items:
               - {key: vault-token, path: vault-token}
+          {{- end }}
         - name: proxy-config
           configMap:
             name: {{ $proxyName }}

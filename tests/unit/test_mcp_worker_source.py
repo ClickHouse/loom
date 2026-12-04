@@ -2,19 +2,23 @@ import json
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from server.knowledge.domain.mcp_worker_source import (
     WORKER_REGISTRATION,
     WorkerSourceRefused,
     decode_worker_source,
+    encode_worker_source,
+    known_identity,
+    known_uuid,
+    positive_int,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
     WorkerSourceHistory,
 )
-from server.knowledge.store.sources import get_source
+from server.knowledge.store.sources import _raw_columns, get_source
 
 ITEMS = [{"type": "resource", "id": "urn:resource:Résumé"}]
 
@@ -120,3 +124,88 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
             "ns": self.source.namespace,
             "name": self.source.name,
         }
+
+    def _encode(self, **fields) -> KnowledgeSource:
+        config, selected = decode_worker_source(self.source)
+        arguments = {
+            "org": self.source.org,
+            "namespace": self.source.namespace,
+            "name": self.source.name,
+            "source_id": UUID(self.source.source_id),
+            "owner": self.source.owner_subject,
+            "config": config,
+            "selection": selected,
+        }
+        return encode_worker_source(**{**arguments, **fields})
+
+    def test_registration_roundtrip_preserves_identity_without_credential_fields(self) -> None:
+        row = self._encode()
+        self.assertEqual(decode_worker_source(row), decode_worker_source(self.source))
+        self.assertEqual(row.source_id, self.source.source_id)
+        self.assertEqual(row.connection_id, self.source.connection_id)
+        self.assertEqual((row.credential_enc, row.secret_enc), ("", ""))
+        self.assertEqual(row.created_by, row.owner_subject)
+        # The registration lives only in the raw history, as a stored worker row holds it.
+        self.assertEqual((row.config, row.items), ({}, []))
+
+    async def test_an_encoded_registration_decodes_after_a_store_write_and_read(self) -> None:
+        row = self._encode()
+        history = row.worker_history
+        assert history is not None
+        # The writer stores a worker row's history bytes unchanged (only inactive rows).
+        columns = _raw_columns(replace(row, active=False))
+        self.assertEqual(
+            columns,
+            {
+                "kind": history.legacy_kind,
+                "source_kind": history.source_kind,
+                "config_json": history.config_json,
+                "items_json": history.items_json,
+                "options_json": history.options_json,
+            },
+        )
+        client = AsyncMock()
+        client.query_one.return_value = {
+            **columns,
+            "org": row.org,
+            "namespace": row.namespace,
+            "name": row.name,
+            "source_id": row.source_id,
+            "credential_mode": row.credential_mode,
+            "access": row.access,
+            "owner_subject": row.owner_subject,
+            "connection_id": row.connection_id,
+            "active": True,
+            "pending_delete": False,
+        }
+        stored = await get_source(row.org, row.namespace, row.name, ch=client)
+        assert stored is not None
+        self.assertEqual(stored.worker_history, history)
+        self.assertEqual(decode_worker_source(stored), decode_worker_source(row))
+
+    def test_encoding_refuses_an_unowned_or_ambiguous_registration(self) -> None:
+        _, selected = decode_worker_source(self.source)
+        for fields in (
+            {"owner": "-"},
+            {"owner": ""},
+            {"owner": " alice"},
+            {"org": "-"},
+            {"namespace": ""},
+            {"name": ""},
+            {"source_id": UUID(int=0)},
+            {"selection": selected * 2},
+            {"selection": ()},
+        ):
+            with self.subTest(fields=tuple(fields)), self.assertRaises(WorkerSourceRefused):
+                self._encode(**fields)
+
+
+def test_authority_values_are_known_only_when_named_and_nonzero() -> None:
+    assert known_identity("alice")
+    for value in ("", "-", " alice", "alice ", None):
+        assert not known_identity(value)  # type: ignore[arg-type]
+    assert known_uuid(uuid4())
+    assert not known_uuid(UUID(int=0)) and not known_uuid("00000000")  # type: ignore[arg-type]
+    assert positive_int(1)
+    for value in (0, -1, True, 1.0):
+        assert not positive_int(value)  # type: ignore[arg-type]

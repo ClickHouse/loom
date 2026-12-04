@@ -8,8 +8,8 @@ from typing import Annotated
 from uuid import UUID
 
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoute
@@ -43,6 +43,7 @@ class _WorkerFile(BaseModel):
     client_certificate_file: Path
     client_key_file: Path
     grant_key_file: Path
+    enrollment_verifier_file: Path | None = None
     profiles: Annotated[dict[_Org, _Profiles], Field(min_length=1, max_length=256)]
     max_live_requests: Annotated[int, Field(ge=1, le=64)] = 8
 
@@ -69,12 +70,24 @@ def _grant_key(path: Path) -> Ed25519PrivateKey:
     return key
 
 
+def _verifier(path: Path) -> Ed25519PublicKey:
+    key = load_pem_public_key(_read_file(path, _MAX_KEY_BYTES))
+    if not isinstance(key, Ed25519PublicKey):
+        raise ValueError("invalid source worker key type")
+    return key
+
+
 def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_verify_locations(cafile=root / worker.trust_ca_file)
     tls.load_cert_chain(
         root / worker.client_certificate_file, root / worker.client_key_file, password=lambda: b""
+    )
+    enrollment = (
+        _verifier(root / worker.enrollment_verifier_file)
+        if worker.enrollment_verifier_file is not None
+        else None
     )
     return WorkerRoute(
         worker.worker_id,
@@ -88,6 +101,7 @@ def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
             for profile in profiles
         ),
         worker.max_live_requests,
+        enrollment,
     )
 
 

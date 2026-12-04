@@ -328,7 +328,7 @@ async def _mirror_admission(org: str, namespace: str) -> bool:
     try:
         sources = await source_access.has_active_mirrored_sources(org, namespace)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
         with private_work():
             pass
         raise BackendUnavailableError(

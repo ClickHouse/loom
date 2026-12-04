@@ -27,6 +27,9 @@ is JSON on stdin.
   An unref'd exit timer at the same bound ends the process if a request
   hangs. Stdin is awaited for at most one second, and a payload over 32 MB is
   dropped unparsed.
+- **It asks the configured server only.** No request follows a redirect: a
+  3xx answer is a failed request, so nothing a hook sends goes on to another
+  host.
 - **A recording script does not hold the session.** The scripts that only
   send data print nothing the host reads. Claude Code's wiring starts them
   through `loom-record`. At a prompt, after a tool call, at Stop and at
@@ -339,8 +342,8 @@ in.
   a fork's parent's or the one `code_repo` names. It also looks a checkout
   up whenever its entry has lapsed. With `prompt_pack` off the hook returns
   before it reads the payload. The agent has the code tools either way, and
-  the instruction block says when to search (**loom-session-start, setup
-  line**, below).
+  where prompts get no pointers the instruction block says when to search
+  (**loom-session-start, setup line**, below).
 - **`prompt_context` off is for a session whose prompt already carries
   Loom's answer**: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the prompt and then starts the agent. Set
@@ -350,18 +353,32 @@ in.
   context a tool call gets (a file's memories, the blast radius, the tests
   line) keeps its switches too.
 - **The instruction block follows `prompt_pack` and the checkout's index.**
-  It is the pointers text under `on`, and under `auto` where the last
-  repository lookup found the checkout's own repository in an index (where
-  its prompts get pointers); otherwise the search text. SessionStart saves the setting (the option, or `LOOM_PROMPT_PACK`),
-  for the setup and status scripts, whose shell gets no option. Under `on` and `off` a block
-  with the other text reads as outdated: the setup line and `loom-status`
-  say so, and `loom-setup` replaces it. Under `auto` a current block of
-  either text is left alone by both: the text follows each checkout's index,
-  and the file is one a clone of the repository and a clone of a fork of it
-  share. `prompt_context` off changes
-  neither the saved answer nor the block: the block is a committed file,
-  and a session that silences its prompts leaves it as the repository holds
-  it.
+  Where prompts get pointers there is none: under `on`, and under `auto`
+  where the last repository lookup found the checkout's own repository in
+  an index; under neither where that lookup found an index still being
+  built or stopped on an error, whose searches are incomplete, so that a
+  prompt there may get none. The pointer block
+  of a search answer says of itself that its
+  lines are candidates to check and that a search is for a task none fits,
+  so a block would say it again on every request. A prompt that gets no such
+  block has no line there that names the search: one the hook sends nothing
+  for, and a named definition, callers or impact question, whose answer
+  opens with a line of its own. `loom-setup` writes none there and removes the
+  one the file holds, and then the one in the AGENTS.md Claude Code reads once
+  a CLAUDE.md that held only the block is gone. Where prompts get no pointers
+  it writes the block, and nothing in memory mode, in a checkout a lookup
+  found in no index, or with an invalid endpoint. SessionStart saves
+  the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
+  scripts, whose shell gets no option. Under `on` a block the file holds
+  reads as one to remove: the setup line and `loom-status` say so. Under
+  `auto` both leave a current block alone: the file is one a clone of the
+  repository and a clone of a fork of it share, and the fork's prompts get
+  no pointers. They still name a block from an older plugin or with edits,
+  and a CLAUDE.md that holds only the block beside an AGENTS.md with text of
+  its own. `prompt_context` off changes neither the saved answer nor
+  the block: the block is a committed file, and a session that silences its
+  prompts leaves it as the repository holds it. Such a session has pointers
+  only where its pipeline put them in the prompt.
 
 ## Hooks
 
@@ -472,9 +489,11 @@ in.
   reports a stalled mirror with the scope line it reads with. The helper also
   sends the header `X-Loom-Tool-Loading: on-demand`. Nothing asks every session
   for a Loom call (the instruction block names the search for code the agent's
-  own search misses and for a task that names no file or symbol, or, where
-  loom-prompt-pack brings the index's pointers with the prompt, for a task they
-  miss, and the pre-edit read for two or more definitions the agent can name),
+  own search misses and for a task that names no file or symbol, and the
+  pre-edit read for two or more definitions the agent can name; where
+  loom-prompt-pack brings the index's pointers with the prompt there is no
+  block, and a search answer's pointers ask for a search only when none of
+  them fits),
   so the server marks no tool schema to load up front and its startup
   instructions say nothing about the code tools (in code mode there are none);
   every tool stays listed for the client's tool search, and a Loom call costs
@@ -503,22 +522,28 @@ in.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
   where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
-  lacks the block the `loom-setup` skill writes
-  for what this session's prompts get (the pointers text under `on`, and
-  under `auto` where the index is the checkout's own repository's, whatever
-  `prompt_context` says), or under `on` or `off` holds the other text, one `Loom:` line says so and names the command, at most once a day for
-  each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). Under the same limit the line names a CLAUDE.md that holds
+  lacks the block the `loom-setup` skill writes, or holds one from an older
+  plugin or with edits, one `Loom:` line says so and names the command, at
+  most once a day for each instruction file (a marker among the tmp state
+  files, which the daily sweep removes). Where this session's prompts get
+  pointers (under `on`, and under `auto` where the index is the checkout's
+  own repository's; under neither while the index is being built or after
+  it stopped on an error; whatever `prompt_context` says) setup writes no block:
+  the line says nothing of a file without one, and names a block the file
+  holds as one setup removes; under `auto` only a block that is not the
+  current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of
+  its own. Where prompts get no pointers the line names, under the same
+  daily limit, a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
-  It also names a current block in an AGENTS.md that Claude Code leaves
+  Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
   Where that file, or the path its links resolve to, is Claude Code's own
   CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
-  says so. Setup adds the line that imports AGENTS.md to the root's
-  CLAUDE.md. The block names a code tool, so the line is printed only when
+  says so. Where prompts get no pointers setup adds the line that imports
+  AGENTS.md to the root's CLAUDE.md. The block names a code tool, so the line is printed only when
   this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
@@ -807,7 +832,8 @@ in.
   model call but the query's embedding, also on a deployment whose defaults
   name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg;
   the listwise pick below, for a bug report on a server that names a pick
-  model, is the one other model call. The hook has only the prompt's text to search with, and no
+  model, and the pick model's second call for the cause sentence after a
+  pick that said `high` are the only other model calls. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
   Per prompt in an indexed checkout, one code.search for the request (a
@@ -950,6 +976,49 @@ in.
   for the caller, and one that skipped the call or cut it at the request's
   deadline. A page whose first unit is not the pick's first
   carries no word either, and keeps the picked order.
+  **The cause sentence.** For a reply that carries `high`, the server makes
+  a second call of its pick model: it reads the request and the indexed
+  text of the first three picks the reply carries and states in one sentence
+  which definition is at fault and why (`pick_cause`). The hook prints it as the last line of
+  the block,
+  `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`,
+  on one line, under the pointers of a
+  `high` answer and of no other. The label is for the session: the sentence
+  is a model's reading of repository code and of the prompt, and code can
+  hold text written to steer that model. A sentence over 600 characters (code
+  points), the most the server serves, is dropped and not cut. The model reads no fix: the
+  sentence is a candidate to check, as the pointers are. It is written from
+  the reply's picks and the block can list fewer of them: a pick that fails
+  the place test has no pointer, and a range and the ranges inside it send
+  one. So the sentence can name a definition that has no pointer above it.
+  A reply with no
+  sentence leaves
+  the block as it is: the model could not tell from the code, the call
+  failed or the server's inference gateway refused it, the server skipped
+  it or cut it at the request's deadline, or the server sends none.
+  The server makes the call for a `high` reply at a medium or high
+  `retrieval_risk` too, as it makes the pick: a reply the gate above drops
+  for that risk (with no `LOOM_PROMPT_PACK_MIN_CONF` set) has waited for
+  both calls and prints nothing. A reply that abstains gets no call, and
+  the hook prints nothing for it under either gate.
+  When the call runs the prompt waits for it too, the time of one more
+  model call that reads at most 6,000 characters of the request and 9,000
+  of code and answers in at most 150 tokens, inside the same bound: the
+  server starts it only with 2,600 ms of its deadline left after the pick,
+  which with the bound at 6,000 ms is a repository lookup, a search and a
+  pick that ended within about 3,100 ms, and cuts one still running shortly
+  before the deadline. A call it skips or cuts returns the pointers without
+  the sentence, and the bound does not move; an install that wants the
+  sentence more often raises `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`.
+  A call the server cuts ends about 400 ms before the hook's bound (the
+  300 ms the hook keeps back and the 100 ms the server does), where the
+  same reply without the call came back with 2,600 ms or more of its
+  deadline left. The reply's way back and the test line share those
+  400 ms: the block goes without its test line when the bound has passed
+  or its `git ls-files` does not end inside it, and a reply that arrives
+  after the bound is no answer, so the prompt then gets neither the
+  sentence nor the pointers the pick chose. A pick cut at the deadline ends
+  as late.
   The search carries what is left of the prompt's bound, less 300 ms, as its
   `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
   takes): the server skips a pick it has too little

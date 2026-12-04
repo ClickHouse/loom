@@ -59,6 +59,7 @@ _HTTP_FIELDS = {
     "ignored_args": {"type": "array", "items": {"type": "string"}},
     "did_you_mean": {"type": "object", "additionalProperties": {"type": "string"}},
     "mirrored": {"type": "boolean"},
+    "degraded": {"type": "array", "items": {"type": "string"}},
 }
 _IDENTITY_FIELDS = {"org", "namespace", "agent"}
 # These namespaces name the object being managed, not the caller's scope.

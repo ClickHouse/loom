@@ -208,6 +208,9 @@ OpName = Literal[
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_profiles",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -331,6 +334,7 @@ OpName = Literal[
     "observe.record",
     "ops.capabilities",
     "ops.health",
+    "ops.incidents",
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
@@ -592,6 +596,9 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_profiles",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -715,6 +722,7 @@ OP_NAMES: tuple[str, ...] = (
     "observe.record",
     "ops.capabilities",
     "ops.health",
+    "ops.incidents",
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
@@ -2835,6 +2843,42 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_approve": OpSpec(
+        "knowledge.source.worker_approve",
+        "KnowledgeSourceWorkerApproveInput",
+        "KnowledgeSourceWorkerApproveBody",
+        "KnowledgeSourceWorkerApproveOutput",
+        False,
+        "admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_enroll": OpSpec(
+        "knowledge.source.worker_enroll",
+        "KnowledgeSourceWorkerEnrollInput",
+        "KnowledgeSourceWorkerEnrollBody",
+        "KnowledgeSourceWorkerEnrollOutput",
+        False,
+        "viewer",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_profiles": OpSpec(
+        "knowledge.source.worker_profiles",
+        "KnowledgeSourceWorkerProfilesInput",
+        "KnowledgeSourceWorkerProfilesBody",
+        "KnowledgeSourceWorkerProfilesOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
     "knowledge.synthesize": OpSpec(
         "knowledge.synthesize",
         "KnowledgeSynthesizeInput",
@@ -4310,6 +4354,18 @@ OPS: dict[str, OpSpec] = {
         500,
         False,
         False,
+    ),
+    "ops.incidents": OpSpec(
+        "ops.incidents",
+        "OpsIncidentsInput",
+        "OpsIncidentsBody",
+        "OpsIncidentsOutput",
+        True,
+        "viewer",
+        "experimental",
+        250,
+        False,
+        True,
     ),
     "ops.projection_failures.list": OpSpec(
         "ops.projection_failures.list",
@@ -6473,6 +6529,7 @@ class CodeEditContextBody(TypedDict, total=False):
 
 
 class CodeSymbolOutput(TypedDict, total=False):
+    lead: NotRequired[list[dict[str, Any]]]
     definitions: Required[list["CodeUnit"]]
     lessons_left_out: NotRequired[int]
     ambiguous: NotRequired[bool]
@@ -6760,6 +6817,7 @@ class CodeGrepInput(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
+    lead: NotRequired[bool]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -6794,11 +6852,13 @@ class CodeGrepBody(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
+    lead: NotRequired[bool]
 
 
 class CodeGrepOutput(TypedDict, total=False):
     lessons: NotRequired[list[dict[str, Any]]]
     lessons_left_out: NotRequired[int]
+    lead: NotRequired[list[dict[str, Any]]]
     matches: Required[list[dict[str, Any]]]
     related: NotRequired[Optional["RelatedGrepEvidence"]]
     contexts: NotRequired[list[dict[str, Any]]]
@@ -7996,6 +8056,7 @@ class CodeSearchOutput(TypedDict, total=False):
     retrieval_risk: NotRequired[Literal["low", "medium", "high", "abstain"]]
     retrieval_confidence: NotRequired[float]
     pick_confidence: NotRequired[Literal["", "high", "medium", "low"]]
+    pick_cause: NotRequired[str]
     route_agreement: NotRequired[float]
     calibration_explanation: NotRequired[str]
     tokens_returned: NotRequired[int]
@@ -8079,6 +8140,7 @@ class CodeSymbolInput(TypedDict, total=False):
     presence: NotRequired[bool]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
+    lead: NotRequired[bool]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -8108,6 +8170,7 @@ class CodeSymbolBody(TypedDict, total=False):
     presence: NotRequired[bool]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
+    lead: NotRequired[bool]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
@@ -12487,6 +12550,109 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     probe: NotRequired["KnowledgeSourceProbe"]
+
+
+class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
+    "Set or revoke the collection's approval of one provisioned worker profile."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    modes: Required[list["WorkerMode"]]
+    team_access: NotRequired[bool]
+    expected_generation: Required[str]
+
+
+WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
+class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
+    "Set or revoke the collection's approval of one provisioned worker profile."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    modes: Required[list["WorkerMode"]]
+    team_access: NotRequired[bool]
+    expected_generation: Required[str]
+
+
+class KnowledgeSourceWorkerApproveOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "stale", "unavailable"]]
+    approval_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
+    "Link the caller's own operator-provisioned worker account to an approved profile."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    connection_generation: Required[str]
+
+
+class KnowledgeSourceWorkerEnrollBody(TypedDict, total=False):
+    "Link the caller's own operator-provisioned worker account to an approved profile."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    connection_generation: Required[str]
+
+
+class KnowledgeSourceWorkerEnrollOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "timeout", "unavailable"]]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerProfilesInput(TypedDict, total=False):
+    "List provisioned source worker profiles and their current collection approval."
+
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerProfileCursor(TypedDict, total=False):
+    "Position in an organization's ordered profile list."
+
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerProfilesBody(TypedDict, total=False):
+    "List provisioned source worker profiles and their current collection approval."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class KnowledgeSourceWorkerProfilesOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "unavailable"]]
+    profiles: NotRequired[list["WorkerProfileChoice"]]
+    next_page: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerProfileChoice(TypedDict, total=False):
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    provisioned_modes: Required[list["WorkerMode"]]
+    approved_modes: Required[list["WorkerMode"]]
+    provisioned_team_access: Required[bool]
+    approved_team_access: Required[bool]
+    enrollment_configured: Required[bool]
+    approval_active: Required[bool]
+    approval_generation: Required[str]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):
@@ -18536,6 +18702,35 @@ class OpsHealthCheck(TypedDict, total=False):
     detail: NotRequired[str]
     data: NotRequired[dict[str, Any]]
     repair: NotRequired[str]
+
+
+class OpsIncidentsInput(TypedDict, total=False):
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
+
+    org: NotRequired[str]
+
+
+class OpsIncidentsBody(TypedDict, total=False):
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
+
+    org: NotRequired[str]
+
+
+class OpsIncidentsOutput(TypedDict, total=False):
+    "The deployment's current incidents, as the server that answers sees them. A"
+
+    status: Required[Literal["ok", "degraded"]]
+    incidents: NotRequired[list["OpsIncident"]]
+    window_minutes: Required[int]
+    requests: Required[Literal["read", "not_permitted", "unread"]]
+
+
+class OpsIncident(TypedDict, total=False):
+    kind: Required[Literal["readiness", "provider", "worker", "requests"]]
+    subject: Required[str]
+    severity: Required[Literal["warn", "error"]]
+    detail: Required[str]
+    age_s: NotRequired[Optional[float]]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):

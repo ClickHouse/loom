@@ -490,6 +490,26 @@ def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
+    """code.symbol and code.grep lead with three op reads per definition, each run
+    in-process through its own handler and repository (`server.code.app.lead`). A unit
+    fake stands in for one handler's repository, so those reads would reach a ClickHouse
+    listening on this host: the block is empty unless a test is marked `code_lead`."""
+    if request.node.get_closest_marker("code_lead"):
+        yield
+        return
+    from server.code.app import lead
+
+    async def _none(*_a: object, **_k: object) -> Any:
+        return lead.Block([], ran=False)
+
+    original = lead.definition_leads
+    lead.definition_leads = _none  # type: ignore[assignment]
+    yield
+    lead.definition_leads = original
+
+
+@pytest.fixture(autouse=True)
 def _no_doctor_tier_read(request: pytest.FixtureRequest) -> Iterator[None]:
     """`loom doctor` reads the failing code-index tiers from ClickHouse with the server's
     client (`_doctor_tier_failures`): off in unit tests, which would otherwise reach a
@@ -928,6 +948,18 @@ def _cost_accumulator_left_as_found() -> Iterator[None]:
     token = _current.set(None)
     yield
     _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _degradation_notes_left_as_found() -> Iterator[None]:
+    """Start every test with no degradation note list, and put back what was there:
+    a sync test that calls `degradations.begin()` or `note()` binds the main thread's
+    list, and every later test's responses would then carry its notes."""
+    from server.observability.degradations import _notes
+
+    token = _notes.set(None)
+    yield
+    _notes.reset(token)
 
 
 @pytest.fixture(autouse=True)

@@ -11,6 +11,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.domain.search_prompts import _HYDE_PROMPT
+from server.observability import degradations
 from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
@@ -131,6 +132,7 @@ async def _embed_search_query(
                 # Re-append the date suffix so dates survive the overwrite.
                 hyde_query = f"{input.query}\n{hyde_text}{date_suffix}"
         except Exception as e:  # noqa: BLE001 — HyDE is optional; the plain query embed still runs
+            degradations.partial("memory.search", "hyde_dropped", e)
             log.warning("HyDE generation failed (non-fatal): %s", e)
 
     async def embed(text: str) -> list[float]:

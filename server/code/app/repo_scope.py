@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import logging
 
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_reach
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
+    derived_once,
     repo_for_namespace,
     repo_members,
 )
 from server.code.domain.scope import current_code_scope
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger("loom.repo_scope")
@@ -36,15 +38,21 @@ def trunk_namespace_of(org: str, code_namespace: str) -> str:
 
 async def readable_repo_namespace(org: str, code_namespace: str) -> str:
     """`trunk_namespace_of`, passed through the gate for the current
-    principal (VIEWER); "" when unbound, refused, or the check fails (closed)."""
+    principal (VIEWER); "" when unbound, refused, or the check fails (closed). A grant
+    that could not be read is noted: the repository legs it drops may be readable."""
     try:
         ns = trunk_namespace_of(org, code_namespace)  # refuses until the registry is read
         if not ns:
             return ""
-        return ns if await row_in_scope(org, ns, Role.VIEWER, hides_answer=False) else ""
-    except RegistryUnread:
-        return ""  # unread: closed, and no gate failure worth a warning per request
+        verdict = await row_reach(org, ns, Role.VIEWER)
+        if verdict is None:
+            degradations.partial("identity", "repo_gate_unverified")
+        return ns if verdict else ""
+    except RegistryUnread as e:  # unread: closed, and no warning per request
+        degradations.partial("identity", "repo_registry_unread", e)
+        return ""
     except Exception as e:  # noqa: BLE001 — a gate that cannot check refuses
+        degradations.partial("identity", "repo_gate_unchecked", e)
         # One line per scoped request while the grants read is down.
         log.warning("repository namespace gate failed (closed): %s", e)
         return ""
@@ -104,10 +112,11 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     from server.code.domain.index.remote import repo_tag
 
     names: dict[str, tuple[str, str]] = {}
-    for c in configured_repos():
-        if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
-            name = repo_slug(c.repo) or c.repo
-            names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
+    with derived_once():  # each entry is asked for its trunk
+        for c in configured_repos():
+            if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
+                name = repo_slug(c.repo) or c.repo
+                names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
     return names
 
 

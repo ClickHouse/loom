@@ -235,13 +235,21 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
     """Restricted namespaces of `org` the current caller may NOT read — the
     set an org-wide rollup must exclude even for an org admin (collections are
     left out by `collection_clause`). Empty with auth disabled; `["*"]` when it
-    cannot be told."""
-    from server.auth.authz import restricted_allows
+    cannot be told. One whose grant could not be read is hidden and noted
+    (`identity: restricted_unverified`), naming no namespace."""
+    return (await restricted_hidden(org))[0]
+
+
+async def restricted_hidden(org: str) -> tuple[list[str], bool]:
+    """(`restricted_namespaces_hidden_from`'s list, whether a grant among them could not
+    be read), for a caller that answers differently when it could not tell."""
+    from server.auth.authz import restricted_verdict
+    from server.observability import degradations
     from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
-        return []
+        return [], False
     try:
         names = directory().restricted_code_namespaces(org)
         names |= set(await directory().restricted_set(org))
@@ -250,13 +258,18 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
         # trust, so the caller must see nothing of the org's namespaces, and
         # the request that hid it all is the server's (fail_closed).
         note_answered_unverified()
-        return ["*"]
-    # A listing the caller did not scope: a namespace left out does not mark.
-    return [
-        ns
-        for ns in sorted(names)
-        if not await restricted_allows(auth, Role.VIEWER, org, ns, hides_answer=False)
-    ]
+        return ["*"], False
+    # A listing the caller did not scope: a namespace left out does not mark the request
+    # the server's, and one whose grant could not be read is noted.
+    hidden, unverified = [], False
+    for ns in sorted(names):
+        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns)
+        unverified |= verdict is None
+        if not verdict:
+            hidden.append(ns)
+    if unverified:
+        degradations.partial("identity", "restricted_unverified")
+    return hidden, unverified
 
 
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
@@ -325,6 +338,23 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     return OrgScopeFilter(accessible=True, where=where, params=params)
 
 
+def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
+    """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
+    grant for (`every_namespace_scope`): a platform admin, or an org admin of `org`
+    whose claim is `*`.
+
+    An org admin administers its own org; only a platform admin spans orgs. An org
+    admin whose token lists namespaces reads as a member does: the gate admits it to
+    no other namespace by name. A platform admin reads the org whole whatever its
+    claim: its dashboard session lists only the person's own namespaces
+    (`login._identity_from_rows`)."""
+    from server.operations.base import Role
+
+    return auth.has_role(Role.PLATFORM_ADMIN) or (
+        auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org) and "*" in auth.namespaces
+    )
+
+
 async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment scoping an org-wide read to the namespaces the caller
     may see. Platform admins and org admins whose claim is `*` get
@@ -338,19 +368,10 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     exclusion (``ns_hidden``) and the inclusion (``ns_list``) bind different
     param names, so equal lists never read as the same scope.
     """
-    from server.operations.base import Role
-
     auth = current_auth()
     if auth is None or not auth.subject:
         return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
-    # An org admin administers its own org; only a platform admin spans orgs.
-    # An org admin whose token lists namespaces reads as a member does: the
-    # gate admits it to no other namespace by name. A platform admin reads
-    # the org whole whatever its claim: its dashboard session lists only the
-    # person's own namespaces (`login._identity_from_rows`).
-    if auth.has_role(Role.PLATFORM_ADMIN) or (
-        auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org) and "*" in auth.namespaces
-    ):
+    if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)
     ns_list = await rollup_member_namespaces(org)
     if not ns_list:
@@ -370,8 +391,10 @@ __all__ = [
     "every_namespace_scope",
     "named_claims",
     "readable_named_claims",
+    "reads_every_namespace",
     "resolve_my_namespaces",
     "resolve_org_scope",
+    "restricted_hidden",
     "restricted_namespaces_hidden_from",
     "rollup_member_namespaces",
     "set_current_auth",
