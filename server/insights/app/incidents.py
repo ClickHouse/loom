@@ -15,7 +15,7 @@ process (per org), and the failing sources once per `_SOURCES_TTL_S` (per org an
 collection reach), so clients polling during an outage do not add load. Each read is
 cut at a readiness check's bound (`readiness_check_timeout_s`) on both sides, and one
 that does not answer within it is named in the answer's `degraded` as long as that
-failure is cached (`_READ_TTL_S`); the others still answer, so the op answers during a
+failure is cached; the others still answer, so the op answers during a
 ClickHouse outage too. The caller's collection reach, which the sources need, comes
 from the grant cache every call uses and is cut at the same bound.
 """
@@ -50,7 +50,6 @@ MAX_SOURCE_SAMPLE = 5
 # or runs less often than this).
 # not a setting: what "current" means for a worker, documented with the op
 _WORKER_WINDOW_HOURS = 6
-# A failed read is tried again after it.
 # not a setting: polls within it share each ClickHouse read
 _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
@@ -84,7 +83,8 @@ async def _cached[T](
     whether that read answered). Polls that arrive while it reads wait for that read
     rather than start their own. The server stops the read at the bound the client
     waits, so a poll after a slow read's failure never runs beside it. A failed read is
-    cached for `_READ_TTL_S`, and named in `degraded` on every answer that serves it."""
+    cached as long, so a read slower than the bound is not started again sooner, and it
+    is named in `degraded` on every answer that serves it."""
     entry = (name, key)
     lock = _locks.get(entry)
     if lock is None:
@@ -94,7 +94,7 @@ async def _cached[T](
         lock = _locks[entry] = asyncio.Lock()
     async with lock:
         hit = _cache.get(entry)
-        if hit is None or time.monotonic() - hit[0] >= (_READ_TTL_S if hit[2] else ttl):
+        if hit is None or time.monotonic() - hit[0] >= ttl:
             try:
                 bound = settings.readiness_check_timeout_s
                 async with asyncio.timeout(bound):

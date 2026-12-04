@@ -172,7 +172,7 @@ every one of the org's. That holds however many clients poll during an outage, a
 read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A person's reach holds their own
 personal collection, so each person who polls as an org admin has a read of the failing
 sources of their own. A read that failed is named in the response's `degraded` while its
-failure is cached (5 seconds), and the other reads still answer.
+failure is cached, as long as an answer would be, and the other reads still answer.
 The caller's collection reach, which the failing sources need, comes from the grant
 cache every call uses and is cut at the same bound.
 

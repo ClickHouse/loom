@@ -474,12 +474,12 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_a_sources_read_serves_a_minute_and_a_failed_one_is_retried_soon(
+async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
     monkeypatch,
 ) -> None:
     """A source's sync state changes once a pass, and each read parses every one of the
-    org's states: an answer serves a minute, a failed read only until the next poll
-    window."""
+    org's states: a read serves a minute, a failed one too, so a read slower than the
+    bound is not started again every few seconds."""
     from types import SimpleNamespace
 
     now = [1000.0]
@@ -499,7 +499,7 @@ async def test_a_sources_read_serves_a_minute_and_a_failed_one_is_retried_soon(
         now[0] += step
         await _incidents()
 
-    assert reads == [1000.0, 1006.0, 1067.0]
+    assert reads == [1000.0, 1067.0]
 
 
 @pytest.mark.asyncio

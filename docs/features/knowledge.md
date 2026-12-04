@@ -696,9 +696,11 @@ the worker's failure streak only as part of an outage of most orgs:
   bound left for the next pass, has not failed.
 - So what most orgs' sources rely on counts: the store, a provider most of them use, the
   model, or the deployment's secret, when it no longer opens the stored credentials. So
-  does every failure where one org holds every source the pass syncs. One org's failing
-  sources, however many they are, never degrade the worker or `ops.incidents` for the
-  other orgs, and neither does an outage of a provider fewer than half the orgs use.
+  does every failure where one org is the only one the pass serves: it holds every
+  source the pass syncs, or every other org's turns were refused. Otherwise one org's
+  failing sources, however many they are, never degrade the worker or `ops.incidents`
+  for the other orgs, and neither does an outage of a provider fewer than half the orgs
+  use.
 - A source another copy holds counts neither way.
 - A credential the provider refuses (`credential_invalid`) on a namespace's source is
   its org's to rotate, so the turn is left out. An org whose every turn was refused
@@ -714,8 +716,9 @@ the worker's failure streak only as part of an outage of most orgs:
   was: while auth is on, on a deployment with an active mirrored source, no leg's failure
   reaches the streak, and the pass's status row reads `SYNC_FAILED`.
 
-Each failing source, counted or not, shows in its `status` and `extract_error` and in
-its org's `ops.incidents` `sources`.
+Counted or not, a source whose last sync turn failed shows in its `status` and in its
+org's `ops.incidents` `sources`, and a document that failed to mine shows in its
+source's `extract_error`.
 
 ### A recording source
 
