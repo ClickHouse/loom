@@ -151,11 +151,6 @@ export const OP_MIN_ROLE = {
   "memory.health": VIEWER,
   "memory.sweep_expired": ADMIN,
   "conflicts.allowlist_list": VIEWER,
-  // The Review queue's Duplicates tab.
-  "memory.dedup_list": ADMIN,
-  "knowledge.dedup_list": ADMIN,
-  // The Review queue's Definitions tab reads on open.
-  "memory.definitions.list": ADMIN,
   // Proposal acceptance requires an authenticated human administrator.
   "memory.proposals": VIEWER,
   "memory.proposal_decide": ADMIN,
