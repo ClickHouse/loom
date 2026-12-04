@@ -3,8 +3,8 @@
 A source whose turn failed has its failure in its own sync state (`status`, `error`),
 which its namespace's readers see; the pass notes no failure for it. Each leg of the
 pass (the sync turns, the mining, the retirement of removed sources) notes one failure
-only when most of the orgs it ran for had most of their sources fail: an outage of what
-every source relies on, or a deployment with a single org. One org's failures, however
+only when most of the orgs the pass serves had most of their sources fail: an outage of
+what every source relies on, or a deployment with a single org. One org's failures, however
 many of the sources are its own, are no failure of the worker every org shares."""
 
 from __future__ import annotations
@@ -128,6 +128,21 @@ def test_one_orgs_failing_sources_are_not_the_others_failure(
 
     assert result.failed == (3 if other_fails else 2)
     assert ctx.failures == (_noted("sync", "credential_invalid", "2 of 2") if other_fails else [])
+
+
+def test_an_org_the_pass_does_not_sync_does_not_dilute_an_outage(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other org's only source is in an inactive namespace: the pass syncs nothing of
+    it, so every org the pass serves failing is still the worker's failure."""
+    world.sources = [_source("a"), _source("b"), dataclasses.replace(_source("c"), org="other")]
+    world.inactive = {("other", NS)}
+    _turns(monkeypatch, {"a", "b", "c"})
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert result.failed == 2
+    assert ctx.failures == _noted("sync", "credential_invalid")
 
 
 def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(

@@ -66,7 +66,7 @@ def test_document_figures_stay_in_private_turn(
         answers.append(outcome(result))
         if mirrored:
             # The pass's tally of turns is all a mirrored turn adds: no document figure.
-            turns = sync.SourceTally(ran=Counter(acme=1), failed=Counter(acme=0))
+            turns = sync.SourceTally(ran=Counter(acme=1))
             assert result == sync.PassResult(sources=1, private_work=True, turns=turns)
         else:
             assert result.changed == count and result.cut

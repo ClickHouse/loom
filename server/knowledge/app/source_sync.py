@@ -396,15 +396,16 @@ async def run_sync(
         found = [s for s in found if s.name == only]
     # An admin's delete request goes first, before the backlog of changed files and
     # before anything that reads the code registry.
-    orgs = {s.org for s in found}
     await _retire_removed_sources(run, result, org=org, namespace=namespace, only=only)
-    result.retiring.note("retirement", orgs)
     if found:
         # The repository tags come from the registry: refresh it once per pass, and
         # stop the pass (RegistryUnread) while it has never been read.
         await repo_registry.refresh_db_repos()
         require_registry_read()
     usable = await _usable(found)
+    # The orgs the pass serves: each leg's failure note counts against them.
+    orgs = {s.org for s in usable}
+    result.retiring.note("retirement", orgs)
     if full:
         for src in usable:
             await source_ops.request_full_sync(src)

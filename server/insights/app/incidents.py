@@ -176,7 +176,8 @@ async def _reads_org_whole(org: str) -> OrgRead:
     unknown restricted set, a restricted namespace whose grant could not be read, or an
     org whose tenancy a platform administrator's repository read could not check
     (`tenancy.ensure_held`: a cell that cannot tell, or another cell's org), is
-    `unread`, and both reads are named in `degraded` (`_org_unread`)."""
+    `unread`. An unknown restricted set and a refused tenancy check name both reads in
+    `degraded` (`_org_unread`); an unread grant is named there by `restricted_hidden`."""
     from server.auth.context import current_auth, reads_every_namespace, restricted_hidden
     from server.identity.app.request_scope import request_narrowed
 
