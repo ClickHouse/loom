@@ -12,6 +12,7 @@ back to it, so tests inject a fake and production gets the real one.
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from typing import Any, Protocol
 
 from clickhouse_connect.driver.external import ExternalData
@@ -45,6 +46,8 @@ class _CHClient(Protocol):
         table: str,
         rows: list[dict[str, Any]],
         settings: dict[str, Any] | None = ...,
+        *,
+        required_columns: AbstractSet[str] = ...,
     ) -> None: ...
 
 

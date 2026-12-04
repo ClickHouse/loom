@@ -19,6 +19,7 @@ from server.help.domain import index as docs_index
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import MCP_ASSISTANT_OPS, listed_under_all, op_toolsets
 from server.transport import gates
+from tests.unit.markdown_links import site_ids
 
 _PAGE = """# Sharing
 
@@ -407,3 +408,23 @@ def test_a_page_read_names_each_heading_as_the_page_writes_it(shipped_docs) -> N
         ("See [the roles](roles.md)", "see-the-rolesrolesmd"),
         ("Setext", "setext"),
     ]
+
+
+def _level(section: str) -> int:
+    """The level of the heading a section starts with, ATX or setext."""
+    first, _, rest = section.partition("\n")
+    if first.startswith("#"):
+        return len(first) - len(first.lstrip("#"))
+    return 1 if rest.startswith("=") else 2
+
+
+def test_every_shipped_heading_gets_the_anchor_the_docs_site_gives_it() -> None:
+    # A help citation links its section on the docs site by this index's anchor.
+    mismatched = []
+    for path, text in docs.pages(DOCS_DIR):
+        sections = [s for s in docs_index.split_page(path, text) if s.breadcrumb]
+        headings = [(_level(s.text), s.heading) for s in sections]
+        for section, site in zip(sections, site_ids(headings), strict=True):
+            if site is not None and section.anchor != site:
+                mismatched.append(f"{path}: {section.heading} -> {section.anchor}, site {site}")
+    assert mismatched == []

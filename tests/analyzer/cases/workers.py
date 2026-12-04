@@ -24,7 +24,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
-    from server.memory.workers.usage_fold import ACTED_STATEMENT
+    from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
     from server.observability import grep_replay_probe as gp
 
     scoped = c["scoped"]
@@ -69,6 +69,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
+        IDENTITY_STATEMENT,
         gp.LEDGER_SQL,
         gp.RECOUNT_SQL,
     ):
@@ -205,6 +206,29 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ADMIN_ROWS = rows_by_substring(
     {"system.columns": [{"name": "consumer", "n": 1}], "count()": [{"n": 1}]}
 )
+
+
+async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """run.retract_credit's check for a mutation still rewriting the events, its check
+    that a run has a label at all, and its read of the labels still counting: a run's or
+    a window's, every principal's (an admin on a run) or the caller's own."""
+    from server.memory.store import usage_credit
+
+    await usage_credit.mutation_running(ch)
+    await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
+    at = datetime(2026, 1, 1)
+    by_run = c["form"] == "run"
+    await usage_credit.net_credit(
+        ORG,
+        NS,
+        ts_from=at,
+        run_id="r1" if by_run else None,
+        since=None if by_run else at,
+        until=None if by_run else datetime(2026, 1, 2),
+        actors=["user:a"] if c["own"] else None,
+        limit=10,
+        ch=ch,
+    )
 
 
 async def _first_pass(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -512,6 +536,12 @@ def cases() -> list[Case]:
             {"held": (False, True)},
         ),
         Case("workers.first_pass", "server.workers.first_pass", _first_pass, {}),
+        Case(
+            "memory.usage_credit",
+            "server.memory.store.usage_credit",
+            _usage_credit,
+            {"form": ("run", "window"), "own": (False, True)},
+        ),
         Case(
             "workers.resolver_cluster",
             "server.memory.store.conflict_resolver",
