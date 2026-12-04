@@ -97,18 +97,20 @@ MODERN = "__metadata:\n  version: 10\n"
 
 
 @pytest.mark.parametrize(
-    ("lockfile", "projects", "expected"),
+    ("lockfile", "projects", "modern_yarn", "expected"),
     [
-        (MODERN, None, "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml"),
-        ("# yarn lockfile v1\n", None, "yarn=classic ignore_path=1 rc="),
+        (MODERN, None, True, "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml"),
+        ("# yarn lockfile v1\n", None, True, "yarn=classic ignore_path=1 rc="),
+        # A classic lockfile needs no yarn-modern.
+        ("# yarn lockfile v1\n", None, False, "yarn=classic ignore_path=1 rc="),
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
-        (MODERN, "pkgs/a", "yarn=classic ignore_path= rc="),
+        (MODERN, "pkgs/a", True, "yarn=classic ignore_path= rc="),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
-    tmp_path: Path, lockfile: str, projects: str | None, expected: str
+    tmp_path: Path, lockfile: str, projects: str | None, modern_yarn: bool, expected: str
 ) -> None:
-    repo, head, env = _workspace(tmp_path, lockfile)
+    repo, head, env = _workspace(tmp_path, lockfile, modern_yarn=modern_yarn)
     if projects is not None:
         env["SCIP_TS_PROJECTS"] = projects
     result = _run(repo, "--full", head, env)
