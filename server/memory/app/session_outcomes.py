@@ -5,8 +5,10 @@ Two passes, both offline, both default-off, both bounded per pass:
   1. LABEL. Every recent session summary that carries no outcome yet is read
      by a cheap model and labelled positive / negative / unclear with a
      confidence and a one-line reason, into `loom.session_outcomes_by_user`
-     (source="judged"). A client that closes a run with an outcome writes
-     the same row itself (source="client") and wins under FINAL.
+     (source="judged_v2"). A client that closes a run with an outcome writes
+     the same row itself (source="client") and wins under FINAL. Labels the
+     judge wrote before its prompt changed keep source="judged"; they are kept
+     for the record but never seed a reflection (see SEEDING_SOURCES).
 
   2. CONTRAST. Every confidently negative session that has no reflection yet
      is paired with its nearest confidently positive neighbour in the same
@@ -42,6 +44,10 @@ from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
 OUTCOMES = ("unclear", "positive", "negative")
+# Stamped on a label the current judge prompt wrote. A label the earlier prompt
+# wrote (source "judged") may call a required stop a negative, so it never seeds.
+JUDGED_SOURCE = "judged_v2"
+SEEDING_SOURCES = ("client", JUDGED_SOURCE)
 REFLECTION_KEY_PREFIX = "reflection:contrast:"
 
 _JUDGE_SYSTEM = """You read a short digest of one agent session and decide how it ended.
@@ -213,8 +219,8 @@ def build_outcome_row(
 ) -> dict[str, Any]:
     if outcome not in OUTCOMES:
         raise ValueError(f"outcome must be one of {OUTCOMES}, got {outcome!r}")
-    if source not in ("client", "judged"):
-        raise ValueError(f"source must be client|judged, got {source!r}")
+    if source not in ("client", "judged", JUDGED_SOURCE):
+        raise ValueError(f"source must be client|{JUDGED_SOURCE}|judged, got {source!r}")
     ts = (now or datetime.now(UTC)).replace(tzinfo=None, microsecond=0)
     return {
         "org": org,
@@ -322,7 +328,7 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
                 outcome=outcome,
                 confidence=confidence,
                 reason=reason,
-                source="judged",
+                source=JUDGED_SOURCE,
             )
         )
         result.by_outcome[outcome] = result.by_outcome.get(outcome, 0) + 1
@@ -356,6 +362,7 @@ _NEGATIVE_SQL = """
     ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.agent = s.agent
           AND r.user_id = s.user_id AND r.session_id = o.session_id
     WHERE o.outcome = 'negative' AND o.confidence >= {minc:Float32}
+      AND has({seed:Array(String)}, o.source)
       AND o.judged_at > now() - INTERVAL {days:UInt16} DAY
       AND NOT has({off:Array(String)}, o.org)
     ORDER BY o.judged_at DESC
@@ -448,6 +455,7 @@ async def distil_contrasts(
             "plen": len(REFLECTION_KEY_PREFIX),
             "prefix": REFLECTION_KEY_PREFIX,
             "minc": float(cfg.min_confidence),
+            "seed": list(SEEDING_SOURCES),
             "days": int(cfg.lookback_days),
             "lim": int(cfg.max_contrasts_per_pass),
             "off": sorted(await customer.switched_off_orgs()),
