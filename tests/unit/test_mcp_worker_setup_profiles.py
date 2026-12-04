@@ -120,6 +120,23 @@ async def test_a_revocation_during_the_read_answers_denied(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_stops", [False, True])
+async def test_another_subject_on_the_recheck_answers_denied(monkeypatch, runtime_stops):
+    # A changed caller is denied even when the runtime also stopped during the read.
+    monkeypatch.setattr(setup, "current_auth", object)
+    authorize = AsyncMock(side_effect=["alice", "bob"])
+    monkeypatch.setattr(setup, "require_worker_setup_admin", authorize)
+    monkeypatch.setattr(setup.approvals, "page_after", AsyncMock(return_value={}))
+    async with open_worker_routes((_route(),)) as routes:
+        served = iter((routes, None if runtime_stops else routes))
+        monkeypatch.setattr(setup, "current_routes", lambda: next(served))
+        result = await setup.handle_worker_profiles(
+            WorkerProfilesInput(org="org", namespace="docs")
+        )
+    assert result.status == "denied" and result.profiles == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("has_profile", [False, True])
 async def test_the_store_is_read_even_with_nothing_provisioned(monkeypatch, has_profile):
     route = _route()
