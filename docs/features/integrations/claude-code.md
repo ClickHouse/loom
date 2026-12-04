@@ -485,10 +485,11 @@ Not every prompt there gets that line. The answer to a named definition, callers
 impact question opens with a line of its own, which names neither the check nor the
 search. The hook sends nothing, for example, for a self-contained request, a local-only
 change or a memory question, or where the index does not rate its search answer low-risk
-([what a prompt gets](#what-a-prompt-gets) has the rest). On a server with no embedding
-model, or in a code namespace an administrator has not calibrated, that can be every
-search answer: the checkout then has neither search pointers nor the block, and the
-`pointers` line of `/loom:loom-status` prints the risk its test search read. With
+([Claude does not call Loom tools](#claude-does-not-call-loom-tools) has the rest). On a
+server with no embedding model, or in a code namespace an administrator has not
+calibrated, that can be every search answer: the checkout then has neither search
+pointers nor the block, and the `pointers` line of `/loom:loom-status` prints the risk
+its test search read. With
 `prompt_context` off the hook sends nothing for any prompt: the session has pointers
 only where a pipeline put them in the prompt before it started the agent. For a prompt
 without that line no line of the instruction file names the search, and nothing the hook

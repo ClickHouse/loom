@@ -363,8 +363,8 @@ in.
   opens with a line of its own. `loom-setup` writes none there and removes the
   one the file holds, and then the one in the AGENTS.md Claude Code reads once
   a CLAUDE.md that held only the block is gone. Where prompts get no pointers
-  it writes the block, and nothing in memory mode or in a checkout a lookup
-  found in no index. SessionStart saves
+  it writes the block, and nothing in memory mode, in a checkout a lookup
+  found in no index, or with an invalid endpoint. SessionStart saves
   the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
   scripts, whose shell gets no option. Under `on` a block the file holds
   reads as one to remove: the setup line and `loom-status` say so. Under
