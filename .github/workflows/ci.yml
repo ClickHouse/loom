@@ -1426,9 +1426,20 @@ jobs:
 
   mixed-version:
     needs: [validate-ref, clickhouse]
-    name: builds N-1 and N on one ClickHouse
+    name: mixed-version (${{ matrix.scenario }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: previous build
+            base: HEAD~1
+          # v1.3.0 checks the analyst version before probing retired relations.
+          - scenario: published event views
+            base: 47b479dcdae4c089aef2690428fa4c9a8f54554c
+          - scenario: legacy shared copy
+            base: f189681c6b6c85f83737aa7da6a97c7880f9ad90
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
@@ -1459,10 +1470,7 @@ jobs:
       # first parent of its merge commit, the target branch as the merge was made. The
       # target branch's tip can carry a newer migration by the time the run starts.
       - name: Mixed-version gate
-        run: python scripts/gates/mixed_version.py --require --base HEAD~1
-      # v1.3.0 checks the analyst version before probing retired relations.
-      - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c
+        run: python scripts/gates/mixed_version.py --require --base "${{ matrix.base }}"
 
   sdk-rust:
     needs: validate-ref

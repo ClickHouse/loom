@@ -1,6 +1,6 @@
 """Builds N-1 and N side by side on one ClickHouse (a rolling upgrade).
 
-Boots the base build (default: the pinned native-projection build) on an empty
+Boots the base build (default: HEAD~1) on an empty
 ClickHouse, then this checkout, which applies its newer migrations, then the
 base again: the N-1 replica restarting on N's schema. A third process runs
 this checkout with a changed dashboard bundle, as N+1's frontend would be.
@@ -16,8 +16,9 @@ Then it writes from each build and reads from the other, and checks:
 - every asset a build's dashboard page names loads from a replica of the other
   build (needs npm);
 - after the cross-boot each build answers ready;
-- N repairs an actual N-1 promotion stub without changing its lossy saved
-  copy or borrowing the full source's attestation, and repairs N's full copy;
+- N repairs each build's promotion stub without changing its saved copy or
+  borrowing an attestation for different content; the pinned base must save a
+  lossy native projection;
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
@@ -422,7 +423,15 @@ def mint(org: str, ns: str) -> str:
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
-    def __init__(self, old: Server, new: Server, nxt: Server, ch_port: int) -> None:
+    def __init__(
+        self,
+        old: Server,
+        new: Server,
+        nxt: Server,
+        ch_port: int,
+        *,
+        require_lossy_copy: bool = False,
+    ) -> None:
         self.builds = {"N-1": old, "N": new}
         self.new = new
         self.next = nxt
@@ -431,6 +440,7 @@ class Scenario:
         self.ident = {"org": self.org, "namespace": "mixed", "agent": "gate"}
         self.token = mint(self.org, "mixed")
         self.failures: list[str] = []
+        self.require_lossy_copy = require_lossy_copy
 
     def check(self, cond: bool, what: str) -> None:
         print(("  ok    " if cond else "  FAIL  ") + what)
@@ -662,7 +672,6 @@ class Scenario:
                 "clear": None,
                 "nested": {"ok": 2, "empty": {}, "clear": None},
             }
-            copy = {"keep": 1, "nested": {"ok": 2}} if writer == "N-1" else value
             self.new.call(
                 token,
                 "memory.set",
@@ -679,6 +688,14 @@ class Scenario:
             self.check(
                 verified["content_sha256"] == sha256_value(value),
                 f"N attests the full source before {writer}'s promotion",
+            )
+            visible = self.builds[writer].call(
+                token, "memory.get", {**ident, "memory_key": source_key}
+            )
+            copy = (visible.get("memory") or visible)["value"]
+            self.check(
+                copy == value or (writer == "N-1" and copy == {"keep": 1, "nested": {"ok": 2}}),
+                f"{writer} reads the full source or its native projection",
             )
             self.builds[writer].call(
                 token,
@@ -741,8 +758,15 @@ class Scenario:
             )
             self.check(
                 len(saved) == 1 and json.loads(saved[0]["value"]) == copy,
-                f"{writer} promotion saves {'lossy' if kind == 'legacy' else 'full'} JSON",
+                f"{writer} promotion saves its visible source JSON",
             )
+            if writer == "N-1" and self.require_lossy_copy:
+                self.check(
+                    len(saved) == 1
+                    and json.loads(saved[0]["value"]) == json.loads(source["native"])
+                    and copy != value,
+                    "the pinned build saves the lossy native projection",
+                )
             self.check(
                 len(stubs) == 1
                 and stubs[0]["embedding_dim"] == 0
@@ -790,7 +814,7 @@ class Scenario:
                     and vector["content_sha256"] == stub["content_sha256"]
                     and vector["content_excerpt"] == excerpt
                     and int(vector["version"]) == int(stub["version"]) + 1
-                    and vector["verified"] == int(kind == "full"),
+                    and vector["verified"] == int(copy == value),
                     f"N's vector metadata preserves {writer}'s content and exact attestation scope",
                 )
                 expected = report["vectors"][0]
@@ -1248,8 +1272,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "--base",
-        default=LOSSY_PROMOTION_BASE,
-        help="the N-1 revision (default: pinned lossy native-projection build)",
+        default="HEAD~1",
+        help="the N-1 revision (default: HEAD~1)",
     )
     ap.add_argument("--keep", action="store_true", help="keep ClickHouse and the logs")
     ap.add_argument(
@@ -1266,14 +1290,14 @@ def main(argv: list[str] | None = None) -> int:
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
         return _skip("the docker daemon is not reachable", required=args.require)
     base = args.base
-    if (
-        subprocess.run(
-            ["git", "-C", str(ROOT), "cat-file", "-e", f"{base}^{{commit}}"],
-            capture_output=True,
-        ).returncode
-        != 0
-    ):
+    resolved = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{base}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if resolved.returncode != 0:
         return _skip(f"the base revision {base} is unavailable", required=args.require)
+    base = resolved.stdout.strip()
     work = Path(tempfile.mkdtemp(prefix="loom-mixed-"))
     failures: list[str] = []
     servers: list[Server] = []
@@ -1297,7 +1321,9 @@ def main(argv: list[str] | None = None) -> int:
             print("base restarts on head's schema")
             old.restart()
             nxt.start()
-            failures = Scenario(old, new, nxt, ch_port).run_all()
+            failures = Scenario(
+                old, new, nxt, ch_port, require_lossy_copy=base == LOSSY_PROMOTION_BASE
+            ).run_all()
     except Exception:
         for s in servers:
             print(f"--- {s.name} log tail ---\n{s.tail()}")

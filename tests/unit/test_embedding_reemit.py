@@ -824,8 +824,51 @@ class _SiteCH(_RMTCH):
             return [{**_LIVE, "status": "superseded", "invalid_at": None}]
         return await super().query_all(sql, params)
 
+    async def query_one(self, sql, params=None):
+        from server.core.ch import sequential_reads_active
+
+        assert "SELECT max(version) AS version FROM loom.memory_embeddings" in sql
+        assert "scope = 'shared'" in sql and "user_id = '-'" in sql and "session_id = '-'" in sql
+        assert sequential_reads_active() or "select_sequential_consistency = 1" in sql
+        scope = {
+            "org": params["org"],
+            "namespace": params["ns"],
+            "agent": params["agent"],
+            "user_id": "-",
+            "session_id": "-",
+            "scope": "shared",
+            "memory_key": params["memory_key"],
+        }
+        return {
+            "version": max(
+                (r["version"] for r in self.emb if all(r[k] == v for k, v in scope.items())),
+                default=0,
+            )
+        }
+
     async def insert(self, table, rows, settings=None):
         await super().insert(table, rows, settings)
+
+
+@pytest.mark.asyncio
+async def test_the_retirement_fake_reads_all_shared_models_and_retired_versions() -> None:
+    from server.memory.store import shared
+
+    ch = _SiteCH()
+    row = {**_LIVE, "agent": "_shared", "user_id": "-", "session_id": "-", "scope": "shared"}
+    ch.emb = [
+        {**row, "version": 30},
+        {**row, "embedding_model": "other", "version": 80, "tombstoned_at": datetime.now()},
+        {**row, "org": "other", "version": 900},
+        {**row, "namespace": "other", "version": 900},
+        {**row, "memory_key": "other", "version": 900},
+        {**row, "scope": "private", "version": 900},
+        {**row, "agent": "other", "version": 900},
+        {**row, "user_id": "other", "version": 900},
+        {**row, "session_id": "other", "version": 900},
+    ]
+    assert await shared.newest_shared_vector_version("o", "n", "k", ch=ch) == 80
+    assert await shared.newest_shared_vector_version("o", "n", "absent", ch=ch) == 0
 
 
 def _memory_row(**over: Any) -> Any:
