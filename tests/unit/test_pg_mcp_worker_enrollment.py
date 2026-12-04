@@ -281,21 +281,20 @@ async def test_issue_outside_a_transaction_refuses_before_checking_its_lifetime(
         await enrollment.issue_challenge(conn, challenge, _ORIGIN)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("deadlocks", "erased"), [(2, True), (3, False)])
-async def test_owner_erasure_runs_again_after_a_deadlock(
-    monkeypatch: pytest.MonkeyPatch, deadlocks: int, erased: bool
-) -> None:
-    # Through the real pg.transaction, which answers a deadlock in the block as a 503.
+def _through_real_transaction(
+    monkeypatch: pytest.MonkeyPatch, failures: int, error: type[Exception]
+) -> _Erasing:
+    """A connection under the real pg.transaction whose first `failures` lock statements
+    raise `error`, which pg.transaction answers as a 503."""
     conn = _Erasing([{"a"}])
-    left = [deadlocks]
+    left = [failures]
     original = conn.execute
 
     async def execute(sql: str, *args: object) -> None:
         await original(sql, *args)
         if left[0]:
             left[0] -= 1
-            raise asyncpg.exceptions.DeadlockDetectedError("deadlock detected")
+            raise error("refused")
 
     conn.execute = execute  # type: ignore[method-assign]
 
@@ -317,6 +316,17 @@ async def test_owner_erasure_runs_again_after_a_deadlock(
         yield conn
 
     monkeypatch.setattr(enrollment.pg, "connection", connection)
+    return conn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("deadlocks", "erased"), [(2, True), (3, False)])
+async def test_owner_erasure_runs_again_after_a_deadlock(
+    monkeypatch: pytest.MonkeyPatch, deadlocks: int, erased: bool
+) -> None:
+    conn = _through_real_transaction(
+        monkeypatch, deadlocks, asyncpg.exceptions.DeadlockDetectedError
+    )
     if erased:
         assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(
             enrollment.SUBJECT_TABLES
@@ -329,3 +339,17 @@ async def test_owner_erasure_runs_again_after_a_deadlock(
         with pytest.raises(enrollment.pg.PostgresUnavailableError) as raised:
             await enrollment.erase_subject(_ORG, _REQUESTER)
         assert isinstance(raised.value.__cause__, asyncpg.exceptions.DeadlockDetectedError)
+
+
+@pytest.mark.asyncio
+async def test_owner_erasure_raises_any_other_unavailable_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A statement timeout waiting on a document lock is a 503 too, but not a deadlock.
+    conn = _through_real_transaction(monkeypatch, 1, asyncpg.exceptions.QueryCanceledError)
+    with pytest.raises(enrollment.pg.PostgresUnavailableError) as raised:
+        await enrollment.erase_subject(_ORG, _REQUESTER)
+    assert isinstance(raised.value.__cause__, asyncpg.exceptions.QueryCanceledError)
+    kinds = [kind for kind, _, _ in conn.calls]
+    assert kinds.count("begin") == 1 and kinds.count("rollback") == 1
+    assert "fetchval" not in kinds
