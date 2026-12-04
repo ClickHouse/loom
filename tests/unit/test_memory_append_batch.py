@@ -12,7 +12,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from server.core import idempotency, pg_lease
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
+from server.core.pg import PostgresUnavailableError
 from server.memory import store as memory_repo
 from server.memory.api.models_bulk import MemoryAppendBatchInput
 from server.memory.app import blacklist_guard, bulk_rows, bulk_set
@@ -249,7 +250,20 @@ async def test_existing_live_or_deleted_head_refuses_the_entire_append(
 async def test_unverifiable_freshness_never_becomes_a_first_write(authority: _Authority) -> None:
     authority.lookup_error = RuntimeError("head read unavailable")
 
-    with pytest.raises(ValidationError, match="verify fresh keys"):
+    with pytest.raises(BackendUnavailableError, match="could not read its keys' live rows"):
+        await bulk_set.handle_memory_append_batch(_input(("first", "hello")))
+
+    assert authority.commit_attempts == 0
+    assert authority.rows == {}
+
+
+@pytest.mark.asyncio
+async def test_a_coded_store_failure_refuses_the_append_with_its_own_code(
+    authority: _Authority,
+) -> None:
+    authority.lookup_error = PostgresUnavailableError("authority down")
+
+    with pytest.raises(PostgresUnavailableError, match="authority down"):
         await bulk_set.handle_memory_append_batch(_input(("first", "hello")))
 
     assert authority.commit_attempts == 0
