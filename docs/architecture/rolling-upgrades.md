@@ -1138,6 +1138,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_mcp_worker_setup_register.py` checks N's writer, and the mixed-version
     gate does not check this rule.
 
+75. **Worker copies** (`knowledge_source_worker_copies_enabled`, no migration): with the
+    setting on, N registers owner-only `snapshot` and `selected_refresh` worker sources,
+    syncs their copies into the collection's mirror, serves those copies to the owner and
+    queues their retirement on `knowledge.source.remove`, namespace retirement and owner
+    erasure. N-1 registers no such source, its sync worker and mirror reads skip every
+    worker row, its `knowledge.source.live` refuses a non-live registration, and its
+    removal paths and retirement worker queue and delete no worker copy. So the operator
+    turns the setting on only once every replica runs N; it is off by default, and with it
+    off N behaves as N-1 for these rows, so the rollout itself writes no copy. A rollback
+    to N-1 leaves the copies in the mirror, unserved, and an owner erased or a source
+    removed under N-1 queues none of them: before rolling back, remove every snapshot and
+    selected-refresh worker source with N and let the `knowledge_source_retire` worker
+    drain. No gate holds the rollout. `tests/unit/test_worker_source_copies.py` checks N's
+    side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

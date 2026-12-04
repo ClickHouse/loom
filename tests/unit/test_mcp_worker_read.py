@@ -486,6 +486,46 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                 await asyncio.gather(*again, return_exceptions=True)
 
+    async def test_a_copy_reads_live_content_in_its_own_share(self) -> None:
+        reading = await self._channel().copy(self.scope, require_current=self._authorized)
+        self.assertEqual(reading.document.text, "alpha")
+        transport, arrived, paths = self._blocking()
+        channel = self._channel(transport, max_inflight=1)
+
+        def copy():
+            return channel.copy(self.scope, require_current=self._authorized)
+
+        held = [asyncio.create_task(copy()) for _ in range(2)]
+        await self._until(arrived, paths, 2)
+        try:
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await copy()
+            # Copies never take a live read's slot.
+            live = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
+            await self._until(arrived, paths, 3)
+            live.cancel()
+            await asyncio.gather(live, return_exceptions=True)
+        finally:
+            for task in held:
+                task.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+        self.assertEqual(paths, ["/v1/live"] * 3)
+
+    async def test_a_copy_checks_its_scope_before_it_sends(self) -> None:
+        sent: list[str] = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            sent.append(request.url.path)
+            return httpx.Response(500)
+
+        async def changed() -> WorkerReadScope:
+            return replace(self.scope, approval_generation=5)
+
+        channel = self._channel(httpx.MockTransport(answer))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.copy(self.scope, require_current=changed)
+        self.assertEqual(sent, [])
+
     async def test_a_failed_check_frees_its_slot(self) -> None:
         for status, reason in ((503, "unavailable"), (403, "denied")):
             with self.subTest(reason=reason):

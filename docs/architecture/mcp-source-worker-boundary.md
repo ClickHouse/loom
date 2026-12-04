@@ -13,17 +13,18 @@ receives the result controls what it retains.
 
 The source worker owns upstream credentials, outbound MCP requests and account
 consent. Loom owns source configuration, access policy and the erasure of what it
-stores; this build keeps no worker copies and schedules no worker refresh. Loom
-stores opaque worker and connection identifiers, their generations and the approved
+stores, an owner-only source's private copy included ([Stored copies and
+refresh](#stored-copies-and-refresh)). Loom stores opaque worker and connection identifiers, their generations and the approved
 profile digest. The worker resolves the connection within its own credential
 authority. Neither side uses the other side's credential at the upstream endpoint.
 
 This build serves the live read, the collection approval operations described in
 [Collection approvals](#collection-approvals), the account link described in
-[Account enrollment](#account-enrollment) and the registration of an owner-only live
-source described in [Source registration](#source-registration). No operation links a
-team reader or registers a snapshot or selected-refresh source; the checks those need
-ship uncalled, and this page describes what they require. A write to an approval,
+[Account enrollment](#account-enrollment), the registration of an owner-only source
+described in [Source registration](#source-registration) and, while
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on, the private copy of an owner-only
+snapshot or selected-refresh source. No operation links a team reader; the checks that
+needs ship uncalled, and this page describes what they require. A write to an approval,
 account or team link row locks that row, which the frame fence locks shared, so a
 revocation that commits before a frame's handoff withholds that frame.
 
@@ -311,9 +312,11 @@ audit row records the caller. Its owner or the namespace's administrator removes
 `knowledge.source.remove`, namespace retirement writes it inactive, and its owner's
 erasure deletes it ([document sources](document-sources.md#erasure-and-audit)).
 
-Only `live` is registered, with the `owner_only` reader policy: a snapshot or a selected
-refresh needs a stored copy and its refresh, and team access a linked team reader,
-neither of which ships, so each answers `unavailable`. Both operations answer one
+Every registration has the `owner_only` reader policy: team access needs a linked team
+reader, which no operation makes, so it answers `unavailable`. A `snapshot` or
+`selected_refresh` registration, the latter with its `interval_seconds` (300 to 86400),
+answers `unavailable` too unless `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on,
+since only then does the sync keep its copy. Both operations answer one
 `status`. The caller check of [Collection approvals](#collection-approvals) at the
 writer role runs first; `denied` covers its refusal, an account the caller has not
 linked there, an erasure that may still reach the collection and a proof the worker
@@ -368,5 +371,44 @@ follows that ownership:
 
 ## Stored copies and refresh
 
-Worker copies, refresh and retirement are not built: no store this page lists accepts a
-worker copy.
+While `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on, the sync worker keeps a
+private copy of each active, unpaused, owner-only `snapshot` or `selected_refresh`
+source in its collection's mirror (`source_sync_worker`), inside the same private scope
+as a connected source's turn. A copy is a document at the resource's address
+(`mcp_identity.resource_uri`), written by the sync actor with the source's `source-id`
+tag and a permission list naming the owner alone; its metadata carries the worker's
+`content_sha256` and revision.
+
+A turn reads the owner's standing first: an active directory account, no revocation
+since the registration, and a writer grant in the collection. It then needs the
+collection's current approval of the registration's mode and the owner's worker account
+at the registered generation. Each worker request resolves that authority again as a
+live read does (`CurrentRead` with the `stored` purpose), with the owner as requester,
+before the request and after the reply. A resource with no copy, or a selected-refresh
+one whose interval has passed, is read through the worker's live path in a share of two
+requests per worker that live reads never wait on; a reply with the stored digest writes
+nothing. Every other copy whose access was last confirmed more than half of
+`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
+returns the digest only. The oldest confirmation goes first. Copies count against the
+pass's mirror document bound; checks count against its time alone.
+
+A worker `denied` retires that resource's copy. `reconnect`, `overloaded` and
+`unavailable` end the turn and keep every copy; `timeout` and `unsupported` keep that
+resource's copy and let the turn go on. The mirror read gate needs a listing no older
+than `knowledge_source_acl_stale_seconds`, and the turn records the listing at the
+oldest confirmation among the stored copies, so a copy whose access was not confirmed in
+that window stops every copy of the source being served. Nothing confirms a copy while
+the owner's standing, the approval or the worker account fails, so they fail closed
+together.
+
+The mirror read gate admits a worker source's copies to its owner alone: the latest row
+of the name must be the same registration the request first read, still copied, the
+reader's own sign-in subject must be its owner with the viewer role, and the approval and
+the owner's worker account must be current. Any other reader, a changed registration or
+a failed check admits no copy.
+
+`knowledge.source.remove`, namespace retirement and owner erasure queue the source's
+copies for the `knowledge_source_retire` worker before its row goes inactive or is
+deleted; that worker deletes them as it deletes a mirrored folder source's copies, and an
+active row of the same source ID stops it. A namespace erasure purges the mirror with
+every copy in it.

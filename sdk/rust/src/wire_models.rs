@@ -28679,6 +28679,12 @@ pub struct WorkerPreviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub interval_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub team_access: Option<bool>,
@@ -28701,6 +28707,7 @@ impl WorkerPreviewInput {
             profile_digest: profile_digest.into(),
             connection_id: connection_id.into(),
             mode,
+            interval_seconds: None,
             team_access: None,
             selection,
         }
@@ -28711,6 +28718,14 @@ impl WorkerPreviewInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn interval_seconds(mut self, interval_seconds: impl Into<Integer>) -> Self {
+        self.interval_seconds = Some(Some(interval_seconds.into()));
+        self
+    }
+    pub fn interval_seconds_null(mut self) -> Self {
+        self.interval_seconds = Some(None);
         self
     }
     pub fn team_access(mut self, team_access: bool) -> Self {
@@ -28943,6 +28958,12 @@ pub struct WorkerRegisterInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub interval_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub team_access: Option<bool>,
@@ -28960,6 +28981,7 @@ impl WorkerRegisterInput {
             profile_digest: required.profile_digest,
             connection_id: required.connection_id,
             mode: required.mode,
+            interval_seconds: None,
             team_access: None,
             selection: required.selection,
             fingerprint: required.fingerprint,
@@ -28972,6 +28994,14 @@ impl WorkerRegisterInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn interval_seconds(mut self, interval_seconds: impl Into<Integer>) -> Self {
+        self.interval_seconds = Some(Some(interval_seconds.into()));
+        self
+    }
+    pub fn interval_seconds_null(mut self) -> Self {
+        self.interval_seconds = Some(None);
         self
     }
     pub fn team_access(mut self, team_access: bool) -> Self {

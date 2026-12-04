@@ -40,6 +40,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -446,6 +447,34 @@ async def worker_owner_namespaces(
     if len(rows) > maximum:
         raise RuntimeError("worker_source_owner_bound")
     return [str(row["namespace"]) for row in rows]
+
+
+async def worker_owner_sources(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Each distinct registration, by name and id, among the namespace's raw worker rows
+    `worker_owner_rows(before)` matches: what retirement needs to find its copies."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT name, toString(source_id) AS source_id "
+            f"FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)} "
+            "ORDER BY name, source_id",
+            params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        )
+    return [
+        KnowledgeSource(
+            org=org,
+            namespace=namespace,
+            name=str(row["name"]),
+            kind="mcp",
+            source_id=str(row["source_id"]),
+            access=MIRRORED_ACCESS,
+            credential_mode="worker",
+            owner_subject=subject,
+            active=False,
+        )
+        for row in rows
+    ]
 
 
 async def erase_worker_owner(

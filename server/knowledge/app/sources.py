@@ -1167,12 +1167,8 @@ async def handle_knowledge_source_remove(
         # turn running meanwhile may still write one, and the worker clears the
         # request once none is left.
         pending_delete = input.delete_documents
-        if worker:
-            # This build writes no worker copy, and native retirement cannot find one
-            # a later build wrote, so nothing is queued; a request already on the row
-            # stays for that build, as namespace retirement keeps it.
-            pending_delete = src.pending_delete
-        elif src.access == domain.MIRRORED_ACCESS:
+        if src.access == domain.MIRRORED_ACCESS:
+            # A mirrored source's copies, an owner's worker copies among them, always go.
             pending_delete = await _queue_retirement(src)
         retired = _retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
@@ -1285,17 +1281,15 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     """Retire every active source of a namespace that is going away (its repository
     removed, the namespace deleted or erased): an inactive row with the credential
     cleared, so nothing reads or opens it again. A worker source goes inactive with its
-    config and items unchanged, its credentials cleared (and a crawl row's selected
-    addresses, approval and registrant), and nothing queued, since this build has no
-    worker cleanup. The caller holds `sources_lease`. The names retired."""
+    config and items unchanged and its credentials cleared (and a crawl row's selected
+    addresses, approval and registrant); a mirrored one, worker sources included, has its
+    copies queued for retirement. The caller holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
 
     for src in found:
-        # A worker row queues no mirror cleanup; its push setup, which holds no worker
-        # payload, is retired like any other.
-        mirrored = src.access == domain.MIRRORED_ACCESS and not domain.is_worker_source(src)
+        mirrored = src.access == domain.MIRRORED_ACCESS
         pending = await _queue_retirement(src) if mirrored else False
         await retire(src)
         await store.insert_source(_retired(src, pending or src.pending_delete))

@@ -170,7 +170,7 @@ class WorkerEnrollOutput(BaseModel):
 
 
 class WorkerSourceSetup(BaseModel):
-    """A live worker source to set up on the caller's own linked worker account."""
+    """A worker source to set up on the caller's own linked worker account."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -186,8 +186,15 @@ class WorkerSourceSetup(BaseModel):
     )
     # `WorkerMode`'s values spelled out, so the reference and the generated SDKs list them.
     mode: Literal["live", "snapshot", "selected_refresh"] = Field(
-        description="`live` reads a resource when asked and keeps no copy; `snapshot` and"
-        " `selected_refresh` answer `unavailable`."
+        description="`live` reads a resource when asked and keeps no copy; `snapshot` keeps"
+        " one copy of each resource for the owner alone, and `selected_refresh` replaces it"
+        " every `interval_seconds`. Both answer `unavailable` while the deployment keeps no"
+        " worker copies."
+    )
+    interval_seconds: Annotated[int, Field(ge=300, le=86_400, strict=True)] | None = Field(
+        default=None,
+        description="Seconds between a `selected_refresh` source's copies, 300 to 86400;"
+        " required for that mode and refused for the others.",
     )
     team_access: bool = Field(
         default=False,
@@ -204,11 +211,13 @@ class WorkerSourceSetup(BaseModel):
     def _check_selection(self) -> Self:
         # Raises WorkerSetupRejected, a ValueError, which the model answers as invalid input.
         checked_worker_selection(tuple(self.selection), self.mode)
+        if (self.interval_seconds is None) == (self.mode == "selected_refresh"):
+            raise ValueError("interval_seconds is required for selected_refresh alone")
         return self
 
 
 class WorkerPreviewInput(WorkerSourceSetup):
-    """Preview a live worker source on the caller's linked account; nothing is written."""
+    """Preview a worker source on the caller's linked account; nothing is written."""
 
 
 WorkerPreviewStatus = Literal["ok", "denied", "name_taken", "overloaded", "timeout", "unavailable"]
@@ -243,7 +252,7 @@ class WorkerPreviewOutput(BaseModel):
 
 
 class WorkerRegisterInput(WorkerSourceSetup):
-    """Register the live worker source a preview showed, with its fingerprint and evidence."""
+    """Register the worker source a preview showed, with its fingerprint and evidence."""
 
     fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] = Field(
         description="The preview's `fingerprint`."

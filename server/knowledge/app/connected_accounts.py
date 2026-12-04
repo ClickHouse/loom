@@ -637,12 +637,17 @@ async def _erase_worker_owners(
 
 async def _erase_worker_sources(org: str, owner: str, before: int | None) -> None:
     """Delete the owner's worker source rows, active or not, in every namespace, each
-    under its namespace's source lease, then verify none is left anywhere."""
+    under its namespace's source lease after their copies are queued for retirement, then
+    verify none is left anywhere."""
     from server.erasure.app.connected_accounts import require_worker_sources_erased
     from server.knowledge.app import sources as source_ops
 
     for namespace in await source_store.worker_owner_namespaces(org, owner, before=before):
         async with source_ops.sources_lease(org, namespace):
+            for source in await source_store.worker_owner_sources(
+                org, namespace, owner, before=before
+            ):
+                await source_ops._queue_retirement(source)
             await source_store.erase_worker_owner(org, namespace, owner, before=before)
     await require_worker_sources_erased(org, owner, before=before)
 

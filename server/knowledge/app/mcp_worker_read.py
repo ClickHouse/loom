@@ -33,8 +33,11 @@ _ENROLLMENT_CAPACITY = 2
 # selection proof reserves its share for its whole run, and stored-copy checks have theirs.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
 _STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
+# The sync reads a stored copy's content one resource at a time per source; its own share
+# keeps those reads from taking a live read's slot.
+_COPY_SLOTS = 2  # not a setting: copies in flight per worker across a process's sync turns
 # The request slots each share holds on one channel.
-type _Share = Literal["live", "proof", "stored", "enroll"]
+type _Share = Literal["live", "proof", "stored", "copy", "enroll"]
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
 _MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
@@ -239,6 +242,7 @@ class WorkerReadChannel:
             "live": max_inflight,
             "proof": _PROOF_SLOTS,
             "stored": _STORED_CHECK_SLOTS,
+            "copy": _COPY_SLOTS,
             "enroll": _ENROLLMENT_CAPACITY,
         }
         self._busy: dict[_Share, int] = dict.fromkeys(self._slots, 0)
@@ -251,7 +255,11 @@ class WorkerReadChannel:
             verify=tls or True,
             limits=httpx.Limits(
                 max_connections=(
-                    max_inflight + _PROOF_SLOTS + _STORED_CHECK_SLOTS + _ENROLLMENT_CAPACITY
+                    max_inflight
+                    + _PROOF_SLOTS
+                    + _STORED_CHECK_SLOTS
+                    + _COPY_SLOTS
+                    + _ENROLLMENT_CAPACITY
                 ),
                 max_keepalive_connections=max_inflight,
             ),
@@ -322,6 +330,20 @@ class WorkerReadChannel:
             "live",
             require_current,
             lambda payload, issued: _validate_reading(payload, scope, issued),
+        )
+
+    async def copy(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerReading:
+        """Read `scope`'s resource for its stored copy, in the copy share. `require_current`
+        checks `scope` before the request and after the reply."""
+        return await self._exchange(
+            scope,
+            "live",
+            "copy",
+            require_current,
+            lambda payload, issued: _validate_reading(payload, scope, issued),
+            check_first=True,
         )
 
     async def check_access(

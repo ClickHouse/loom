@@ -87,6 +87,7 @@ class ReadPlan:
     )
 
     _crawl_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
+    _worker_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
 
     @property
     def discovery_sources(self) -> dict[tuple[str, str], str]:
@@ -144,12 +145,15 @@ class ReadPlan:
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request."""
         initial = self.discovery_sources
-        sources = await store.active_sources(self.org, sorted(set(initial.values())))
+        sources = await store.active_sources(
+            self.org, sorted(set(initial.values())), workers=_worker_copies()
+        )
         snapshot = ReadPlan(self.org)
         snapshot._auth = self._auth
         snapshot._scope_frozen = True
         snapshot._connected_pins = self._connected_pins
         snapshot._crawl_pins = self._crawl_pins
+        snapshot._worker_pins = self._worker_pins
         await _prepare(snapshot, sources, self._reader_subject)
         self.sources = {
             key: original
@@ -262,9 +266,14 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
     )
 
 
+def _worker_copies() -> bool:
+    """Whether worker rows join the mirror's registrations: only while copies are on."""
+    return settings.knowledge_source_worker_copies_enabled
+
+
 async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
     """Read public registration presence after the caller authorizes the namespace."""
-    return bool(await store.active_sources(org, [namespace]))
+    return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
 
 
 async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
@@ -284,7 +293,7 @@ async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
         with sequential_reads():
             for namespace in sorted(set(namespaces)):
                 await check_authorized(auth, Role.VIEWER, org, namespace)
-            sources = await store.active_sources(org, namespaces)
+            sources = await store.active_sources(org, namespaces, workers=_worker_copies())
             if not sources:
                 return plan
             if not request_work.mark_mirrored():
@@ -322,7 +331,15 @@ async def _eligible_sources(
         key = row["namespace"], row["source_id"]
         mode = row.get("credential_mode", "shared")
         if mode == "shared":
-            if key not in plan._connected_pins and key not in plan._crawl_pins:
+            if (
+                key not in plan._connected_pins
+                and key not in plan._crawl_pins
+                and key not in plan._worker_pins
+            ):
+                eligible.append(row)
+            continue
+        if mode == "worker":
+            if await _worker_copy_eligible(plan, row):
                 eligible.append(row)
             continue
         if mode == "crawl":
@@ -376,6 +393,47 @@ async def _eligible_sources(
         except Exception:  # noqa: BLE001 — one unverifiable connection admits no private leg
             continue
     return eligible, crawl_generations
+
+
+async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
+    """A worker row's copies are read only by their owner, while the registration this
+    request first read stays the latest, keeps copies, and its approval and the owner's
+    worker account are current."""
+    from server.knowledge.app import connected_accounts, source_sync_worker
+    from server.knowledge.app.mcp_worker_runtime import current_directory
+    from server.knowledge.domain.mcp_worker_source import worker_copied
+    from server.knowledge.store import sources as source_store
+
+    key = row["namespace"], row["source_id"]
+    if plan._scope_frozen and key not in plan._worker_pins:
+        return False
+    try:
+        auth, directory = plan._auth, current_directory()
+        if auth is None or current_auth() is not auth or directory is None:
+            return False
+        source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
+        if source is None or source.source_id != row["source_id"] or not worker_copied(source):
+            return False
+        pinned = plan._worker_pins.get(key)
+        if pinned is not None and (
+            source.connection_id != pinned.connection_id
+            or source.owner_subject != pinned.owner_subject
+            or source.worker_history != pinned.worker_history
+        ):
+            return False
+        await check_authorized(auth, Role.VIEWER, plan.org, row["namespace"])
+        owner_org, subject = await connected_accounts.own_subject(auth)
+        if (owner_org, subject) != (source.org, source.owner_subject):
+            return False
+        if not await source_sync_worker.account_current(source, directory):
+            return False
+        if current_auth() is not auth:
+            return False
+        if not plan._scope_frozen:
+            plan._worker_pins[key] = copy.deepcopy(source)
+        return True
+    except Exception:  # noqa: BLE001 — unverifiable worker authority admits no mirror leg
+        return False
 
 
 async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) -> None:

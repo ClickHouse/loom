@@ -43,15 +43,19 @@ class ReadHead(NamedTuple):
 
 
 async def active_sources(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+    org: str, namespaces: list[str], *, workers: bool = False, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
+    """The active mirrored registrations; with `workers`, worker rows too, which the caller
+    decodes before it trusts one."""
     if not namespaces:
         return []
+    native = f"NOT {WORKER_HISTORY}"
+    rows = f"({native} OR credential_mode = 'worker')" if workers else native
     return await (ch or _default_client()).query_all(
         "SELECT namespace, name, credential_mode, toString(source_id) AS source_id "
         "FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
-        f"AND active AND access = 'mirrored' AND NOT {WORKER_HISTORY} ORDER BY namespace, name",
+        f"AND active AND access = 'mirrored' AND {rows} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},
     )
 
