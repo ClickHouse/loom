@@ -113,8 +113,8 @@ mode or team access, and a collection that an unfinished namespace erasure may r
 the answer does not show whether another collection or approval exists. Both run the
 administrator check in [Worker provisioning](#worker-provisioning) first, and the list
 runs it again after its read. Only then does `unavailable` say that the deployment has
-no routes file or no Postgres authority; the list never reports a missing approval as
-generation `0`. Both refuse tokens restricted to one user or session. An approval is
+no routes file or no Postgres authority, and then the list reads no approvals, so it
+never makes up a generation `0`. Both refuse tokens restricted to one user or session. An approval is
 written in the namespace's scope transaction, which a namespace erasure's delete waits
 for, once Postgres's erasure ledger shows no unfinished erasure that may reach the
 namespace.

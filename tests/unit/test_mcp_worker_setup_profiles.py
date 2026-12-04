@@ -23,13 +23,13 @@ async def test_profile_page_is_org_scoped_and_bounded():
         ),
     )
     async with open_worker_routes((route,)) as routes:
-        entries, next_page = routes.provisioned_page("org", after=None, limit=1)
+        entries, more = routes.provisioned_page("org", after=None, limit=1)
         assert entries == ((route.worker_id, base.profiles[0], False),)
-        assert next_page == (route.worker_id, _PROFILE)
-        entries, next_page = routes.provisioned_page("org", after=next_page, limit=1)
+        assert more is True
+        entries, more = routes.provisioned_page("org", after=(route.worker_id, _PROFILE), limit=1)
         assert entries[0][1].digest == extra
-        assert not next_page
-        assert routes.provisioned_page("unknown", after=None, limit=1) == ((), None)
+        assert more is False
+        assert routes.provisioned_page("unknown", after=None, limit=1) == ((), False)
         with pytest.raises(ValueError, match="page size"):
             routes.provisioned_page("org", after=None, limit=51)
 
@@ -126,7 +126,7 @@ async def test_the_store_is_read_even_with_nothing_provisioned(monkeypatch, has_
     key = (route.worker_id, _PROFILE)
     entries = ((route.worker_id, route.profiles[0], True),) if has_profile else ()
     directory = Mock()
-    directory.provisioned_page.return_value = (entries, key if has_profile else None)
+    directory.provisioned_page.return_value = (entries, has_profile)
     monkeypatch.setattr(setup, "current_routes", lambda: directory)
     authorize = _admin(monkeypatch)
     fetch = AsyncMock(return_value=[])
@@ -149,11 +149,10 @@ async def test_the_store_is_read_even_with_nothing_provisioned(monkeypatch, has_
 
 
 @pytest.mark.asyncio
-async def test_a_routes_reload_during_the_read_answers_denied(monkeypatch):
-    first, reloaded = _route(), _route()
+async def test_the_runtime_stopping_during_the_read_answers_denied(monkeypatch):
     _admin(monkeypatch)
-    async with open_worker_routes((first,)) as before, open_worker_routes((reloaded,)) as after:
-        served = iter((before, after))
+    async with open_worker_routes((_route(),)) as before:
+        served = iter((before, None))
         monkeypatch.setattr(setup, "current_routes", lambda: next(served))
         monkeypatch.setattr(setup.approvals, "page_after", AsyncMock(return_value={}))
         result = await setup.handle_worker_profiles(

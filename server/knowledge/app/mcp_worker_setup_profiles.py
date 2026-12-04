@@ -40,8 +40,8 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             if routes is None:
                 return WorkerProfilesOutput(status="unavailable")
             read = await _read(input, routes)
-            # The approvals read may outlast a revocation or a routes reload: answer only
-            # what the caller could still read when it ended.
+            # The approvals read may outlast a revocation or the source worker runtime
+            # stopping: answer only what the caller could still read when it ended.
             if (
                 await require_worker_setup_admin(auth, input.org, input.namespace) != subject
                 or current_routes() is not routes
@@ -63,7 +63,7 @@ async def _read(
     stored = await approvals.page_after(
         input.org, input.namespace, after=after, provisioned=tuple(provisioned), limit=input.limit
     )
-    return provisioned, stored, more is not None
+    return provisioned, stored, more
 
 
 def _page(

@@ -109,9 +109,9 @@ class WorkerRoutes:
 
     def provisioned_page(
         self, org: str, *, after: ProfileKey | None, limit: int
-    ) -> tuple[tuple[tuple[UUID, WorkerProfile, bool], ...], ProfileKey | None]:
+    ) -> tuple[tuple[tuple[UUID, WorkerProfile, bool], ...], bool]:
         """One page of the org's provisioned profiles after `after`, each with whether its
-        worker enrolls accounts, and the cursor of the next page. Never a route or a key."""
+        worker enrolls accounts, and whether more follow. Never a route or a key."""
         if type(limit) is not int or not 1 <= limit <= MAX_WORKER_PROFILE_PAGE:
             raise ValueError("invalid source worker profile page size")
         ordered = self._ordered.get(org, ())
@@ -121,8 +121,7 @@ class WorkerRoutes:
             (worker, self._profiles[(worker, org, digest)], worker in self._enrollment)
             for worker, digest in keys
         )
-        cursor = keys[-1] if keys and start + limit < len(ordered) else None
-        return items, cursor
+        return items, start + limit < len(ordered)
 
     def enrollment_route(
         self, worker_id: UUID, org: str, namespace: str, profile_digest: str, generation: int
