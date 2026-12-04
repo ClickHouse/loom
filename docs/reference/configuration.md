@@ -777,7 +777,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_CITATIONS_GIT_CALL_TIMEOUT_S` | `float` | `3.0` | live | Seconds one git call of code.verify_citations may run, within its request budget. |
 | `LOOM_CODE_CONVENTIONS_DIFF_TIMEOUT_S` | `float` | `25.0` | live | Seconds the git diff behind code.conventions may run. |
 | `LOOM_CODE_EGRESS_CONNECT_TIMEOUT_S` | `float` | `15.0` | live | Seconds a repository job's egress tunnel waits to connect to its upstream host. |
-| `LOOM_CODE_ENRICH_TIMEOUT_S` | `float` | `0.5` | live | Seconds one enrichment of a code result may take before it is left empty. |
+| `LOOM_CODE_ENRICH_TIMEOUT_S` | `float` | `0.5` | live | Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block. |
 | `LOOM_CODE_ENRICH_EXAMPLE_CANDIDATE_LIMIT` | `int` | `50` |  | Incoming call sites read before ranking usage examples. The coverage lookup accepts up to 50 paths. |
 | `LOOM_CODE_ENRICH_INDIRECT_TEST_CALLER_LIMIT` | `int` | `30` |  | Indirect test callers ranked as backups. The edge query reads up to twice this many call sites, within its 60-site work limit. |
 | `LOOM_CODE_ENTRY_LOCK_WAIT_S` | `float` | `14400.0` | live | A full pass waits this long for a delta on its entry (past any delta's harness timeout). |
@@ -1720,6 +1720,9 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OPS_PROCEDURE_PLANE_MIN_PACKS` | `int` | `50` |  | Context packs in the `procedure_plane` check's window before "no pack showed a procedure" can warn. |
 | `LOOM_OPS_PROCEDURE_PLANE_RETENTION_WARN` | `float` | `0.5` |  | Success retention (fraction) below which the `procedure_plane` check warns. |
 | `LOOM_OPS_PROCEDURE_PLANE_MIN_PAIRS` | `int` | `20` |  | Pairs the `procedure_plane` check measures success retention over before its warning can fire. |
+| `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` | `int` | `15` |  | Minutes of history ops.incidents reads: a provider failure seen within them, and the caller's org's request failures over them. |
+| `LOOM_OPS_INCIDENTS_ERROR_SHARE` | `float` | `0.1` |  | Share (0-1) of one SLO class's requests in the window, other than ops.incidents' own, failing on the server, at which ops.incidents lists a `requests` incident. |
+| `LOOM_OPS_INCIDENTS_MIN_REQUESTS` | `int` | `20` |  | Requests of one SLO class in the window, other than ops.incidents' own, before ops.incidents judges its share. |
 | `LOOM_AUDIT_VERIFIER_ENABLED` | `bool` | `True` |  | Periodic re-hash of audit rows; a mismatch writes `audit.tamper_detected`. Per-row detection, not a hash chain (see server/observability/audit.py). |
 | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between audit verifier passes (row re-hash and checkpoint sealing). |
 | `LOOM_AUDIT_CHECKPOINT_WINDOW_SECONDS` | `int` | `3600` |  | Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a deletion, which per-row hashes cannot see. |

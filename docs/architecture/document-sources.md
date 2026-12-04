@@ -944,10 +944,10 @@ inputs alone expose no mirrored document.
 A request keeps a monotonic mirror mark in its existing work bag, shared with child
 legs. An unbound direct helper serves no mirrored content. Active registrations, mirror
 bindings and listing starts are read in sequence before candidate permissions. A failed
-unconditional read marks `mirror_unread`; a failed candidate read invalidates the whole
-mirror plan without that marker. Checked adapters cover search, get, outline, download
-and listing. Other readers, marked-request sinks and session protections remain
-prerequisites to enabling mirrored sources.
+unconditional read names `knowledge: mirror_unread` in the answer's `degraded`; a failed
+candidate read invalidates the whole mirror plan without that marker. Checked adapters
+cover search, get, outline, download and listing. Other readers, marked-request sinks
+and session protections remain prerequisites to enabling mirrored sources.
 
 `documents.access_keys` and its bloom index select coarse candidates under the
 ClickHouse authority. Owner and group buckets retain candidates needing identity
@@ -1006,22 +1006,25 @@ to someone else), a grant to one view of the file only (`view`), and a permissio
 or role the sync does not know admit nobody. A missing registry or listing row admits
 nobody. A leg whose per-request reads (the statements it issues whatever matched, the
 reader's canonical subject and verified emails among them) fail shows no mirrored
-document and marks the answer `degraded: mirror_unread`; a read it issues only for
-candidates (the lists, the members rows, the heads) that fails drops every mirrored
-result without the marker, so the marker says nothing about what matched. Each leg reads
-the registry row and the listing row first and then the members rows and the lists,
-under `sequential_reads()`, so a lagging replica cannot pair a fresh listing row with an
-older list. It computes the addresses the reader may see before its `LIMIT`, so a page
-is never cut short by the check, and caches no admitted set. No score depends on a
-document the reader may not see: a mirror's chunks add nothing to any corpus statistic
-(the lexical leg's document counts, lengths and term frequencies), and a mirror leg
-scores its lexical hits with fixed corpus constants, which depend on no document, so a
-namespace fed only by mirrored sources still ranks by both legs. Under the Postgres
-authority each leg judges the addresses it is about to answer by their heads, so a
-narrowing or a retirement committed and not yet published already applies, and a missing
-head drops the address; a leg that cannot read the heads shows no mirrored document. The
-implementing pull request measures the leg on a mirror of a million documents under both
-storage authorities and puts the figures here.
+document and lists `knowledge: mirror_unread` in the answer's `degraded`; a read it
+issues only for candidates (the lists, the members rows, the heads) that fails drops
+every mirrored result without the marker, so the marker says nothing about what matched.
+For the same reason a repository-docs search, its renewal or a listing that passes
+`knowledge_repo_docs_timeout_s` under a plan that reads mirrors is dropped without
+`knowledge: repo_docs_dropped` or `repo_docs_unlisted`: its candidate checks run inside
+that bound. Each leg reads the registry row and the listing row first and then the
+members rows and the lists, under `sequential_reads()`, so a lagging replica cannot pair
+a fresh listing row with an older list. It computes the addresses the reader may see
+before its `LIMIT`, so a page is never cut short by the check, and caches no admitted
+set. No score depends on a document the reader may not see: a mirror's chunks add
+nothing to any corpus statistic (the lexical leg's document counts, lengths and term
+frequencies), and a mirror leg scores its lexical hits with fixed corpus constants,
+which depend on no document, so a namespace fed only by mirrored sources still ranks by
+both legs. Under the Postgres authority each leg judges the addresses it is about to
+answer by their heads, so a narrowing or a retirement committed and not yet published
+already applies, and a missing head drops the address; a leg that cannot read the heads
+shows no mirrored document. The implementing pull request measures the leg on a mirror
+of a million documents under both storage authorities and puts the figures here.
 
 ### Every complete listing reads the lists again
 
@@ -1116,9 +1119,11 @@ against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised 
 | A stolen connected credential changes the store                                   | Only read scopes are accepted; the credential is sealed and never returned.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | the connect callback; `server/core/secrets_at_rest.py`                                 |
 
 Out of scope: response timing, and when a pass reaches the namespace sources, which the
-mirrored sources' turns before them delay; a resource limit (memory, rows read) that a
-mirror's size can trip on a per-request statement, which like timing depends on how much
-the mirror holds; how fast the shared pass gets to a connected owner's own source, which
+mirrored sources' turns before them delay; under a plan that reads mirrors, whether
+`degraded` lists the repository-docs leg's own render notes, which follows whether the
+leg answered within its bound and so, like timing, can depend on documents the caller may
+not see; a resource limit (memory, rows read) that a mirror's size can trip on a
+per-request statement, which like timing depends on how much the mirror holds; how fast the shared pass gets to a connected owner's own source, which
 its fresh or stale code and per-item status reflect; that a namespace erasure is still
 retrying, which a namespace admin sees whatever its cause; a worker an orchestrating
 agent starts outside a flagged session's process tree; a person who hands their own
@@ -1606,9 +1611,9 @@ Each implementing pull request lists its own; these pin the model:
     - A namespace whose documents are all mirrored ranking by both legs.
   - The check fails closed:
     - A leg that cannot read the listing row or the owning source's registry row showing
-      no mirrored document, marked `degraded: mirror_unread`, and one that cannot read
-      the lists, the members rows or the heads dropping mirrored results without the
-      marker.
+      no mirrored document, its `degraded` naming `knowledge: mirror_unread`, and one
+      that cannot read the lists, the members rows or the heads dropping mirrored
+      results without the marker.
     - The same `degraded` marker for a query that matches a hidden document and one that
       matches nothing while a mirror read fails.
     - A failed list, members or heads read with one hidden candidate answering exactly

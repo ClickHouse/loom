@@ -31,6 +31,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import webhooks
+from server.observability import degradations
 from server.operations.read_projection import project_rows
 from server.settings import settings
 
@@ -364,6 +365,7 @@ async def handle_conflicts_resolve(
             conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
         )
     except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
+        degradations.partial("conflicts.resolve", "total_unread", e)
         log.warning("conflicts.resolve: conflicted count failed for %s: %s", input.memory_id, e)
     return ConflictsResolveOutput(
         resolved=True,

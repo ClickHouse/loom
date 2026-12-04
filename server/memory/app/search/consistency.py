@@ -13,10 +13,11 @@ from typing import Any
 
 from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now
-from server.core.errors import VectorInputTooLargeError
+from server.core.errors import VectorInputTooLargeError, caller_text
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.recent_writes import written_recently
 from server.memory.app.search.context import SearchContext
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -50,6 +51,7 @@ async def _written_elsewhere(
     try:
         return await namespace_write_marks.written_within(org, namespace, window_s)
     except Exception as e:  # noqa: BLE001 — the after-the-fact re-reads still apply
+        degradations.partial("memory.search", "read_your_writes_unchecked", e)
         log.warning("memory.search: write-mark read failed: %s", e)
         return False
 
@@ -152,7 +154,6 @@ async def _consistency_reread(
     # the same question minutes later answers correctly). Run the whole search once more with
     # `select_sequential_consistency = 1` on every statement; adopt the retry when it found
     # anything. Costs one extra pass only on the path that was about to abstain anyway.
-    from server.memory.app.search import handle_memory_search
     from server.memory.store import read_your_writes_enabled
 
     _rw_window_s = float(_settings.ch_read_your_writes_window_s)
@@ -175,23 +176,15 @@ async def _consistency_reread(
             "consistency (read-your-writes, cross-process)",
             _newest_hit_age_s(final_hits),
         )
-        reread = None
-        try:
-            with sequential_reads():
-                reread = await asyncio.wait_for(
-                    handle_memory_search(reread_input), timeout=search_budget.remaining_wall_s()
-                )
-        except TimeoutError:
-            log.warning("memory.search: fresh-hit sequential re-read exceeded the wall budget")
-        except VectorInputTooLargeError:
-            raise
-        except Exception as e:  # noqa: BLE001 — an optional re-read; the first pass stands
-            log.warning("memory.search: fresh-hit sequential re-read failed: %s", e)
+        reread, reread_noted = await _sequential_pass(
+            reread_input, search_budget, "fresh-hit sequential re-read"
+        )
         if reread is not None and reread.results:
             reread.retrieval_work = {
                 **dict(reread.retrieval_work or {}),
                 "read_your_writes_fresh_hit": True,
             }
+            _serve_notes_of(reread_noted)
             return reread
 
     if _sequential_retry_wanted(
@@ -205,19 +198,9 @@ async def _consistency_reread(
             "sequential consistency (read-your-writes)",
             len(ctx.namespaces),
         )
-        retry_result = None
-        try:
-            with sequential_reads():
-                retry_result = await asyncio.wait_for(
-                    handle_memory_search(reread_input),
-                    timeout=search_budget.remaining_wall_s(),
-                )
-        except TimeoutError:
-            log.warning("memory.search: sequential-consistency retry exceeded the wall budget")
-        except VectorInputTooLargeError:
-            raise
-        except Exception as e:  # noqa: BLE001 — an optional retry; the first pass stands
-            log.warning("memory.search: sequential-consistency retry failed: %s", e)
+        retry_result, retry_noted = await _sequential_pass(
+            reread_input, search_budget, "sequential-consistency retry"
+        )
         if retry_result is not None and retry_result.results:
             log.info(
                 "memory.search: sequential-consistency retry found %d hit(s) the first "
@@ -228,5 +211,45 @@ async def _consistency_reread(
                 **dict(retry_result.retrieval_work or {}),
                 "read_your_writes_retry": True,
             }
+            _serve_notes_of(retry_noted)
             return retry_result
     return None
+
+
+async def _sequential_pass(
+    reread_input: MemorySearchInput, search_budget: Any, what: str
+) -> tuple[MemorySearchOutput | None, list[degradations.Entry]]:
+    """The whole search once more under sequential consistency, within the wall budget:
+    its answer (None when it failed or ran out of time) and its `scoped()` list as it
+    stands (with its held groups and `unkeepable` mark), which reaches the request only
+    if the caller serves it. A failure is noted after the scope, so it stays when the
+    caller drops the failed re-read's list."""
+    from server.memory.app.search import handle_memory_search
+
+    result, failure = None, ""
+    with degradations.scoped() as noted:
+        try:
+            with sequential_reads():
+                result = await asyncio.wait_for(
+                    handle_memory_search(reread_input),
+                    timeout=search_budget.remaining_wall_s(),
+                )
+        except TimeoutError as e:  # `memory_search_fallback_max_wall_ms`, a fixed bound
+            log.warning("memory.search: %s exceeded the wall budget", what)
+            failure = caller_text(e)
+        except VectorInputTooLargeError:
+            raise
+        except Exception as e:  # noqa: BLE001 — an optional re-read; the first pass stands
+            log.warning("memory.search: %s failed: %s", what, e)
+            failure = caller_text(e)
+    if failure:
+        degradations.partial("memory.search", "read_your_writes_unchecked", failure)
+    return result, noted
+
+
+def _serve_notes_of(noted: list[degradations.Entry]) -> None:
+    """The pass serves its re-read's answer, so it names the re-read's notes in place of
+    its own. `handle_memory_search` runs each pass in a `degradations.unit()`: this
+    rebinds only that unit's list, and the caller's notes stand."""
+    degradations.begin()
+    degradations.restore(noted)

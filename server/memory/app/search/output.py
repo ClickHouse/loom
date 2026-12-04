@@ -65,7 +65,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     embedder_name = ""
     try:
         embedder_name = str(getattr(get_embedder(), "model_name", "") or "")
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — only the model label goes blank
         pass
     empty = MemorySearchOutput(
         results=[],
@@ -91,6 +91,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         )
     if payload is None:
         return empty
+    _degradations.restore(payload.get("degraded"))  # what the ranking's fallbacks left
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     hits, nxt, stale_dropped = await _parked_slice(input, payload, offset, readable)
     # Hits from a namespace the caller lost are neither served nor counted; the
@@ -267,6 +268,7 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     try:
         mine = (await resolve_fanout(org)).namespaces
     except Exception as e:  # noqa: BLE001 — unresolved, the page narrows to the addressed namespace
+        _degradations.partial("memory.search", "page_narrowed", e)
         log.warning("parked page: fan-out unresolved for %s/%s: %s", org, namespace, e)
         return authorized
     return (named & set(mine)) | authorized
@@ -484,6 +486,7 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 replay=input.as_of is not None,
+                degraded=ctx.pool_degraded,
             )
             _blob_key = await _pages.store_page(
                 get_client(),
@@ -499,6 +502,7 @@ async def _finish_search_output(
             _output.next_page = _pages.make_handle(_blob_key, 0)
             ctx.actual_work["page_tail_rows"] = len(ctx.page_tail)
         except Exception as e:  # noqa: BLE001 — a page handle is a courtesy, never a failure
+            _degradations.partial("memory.search", "next_page_dropped", e)
             log.warning("memory.search page handle not stored (fail-open): %s", e)
     try:
         from server.memory.app.pending_disclosure import pending_extraction as _pending
@@ -509,7 +513,8 @@ async def _finish_search_output(
             agent=getattr(input, "agent", "*"),
             user_id=getattr(input, "user_id", None),
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — a disclosure count: 0, named in degraded
+        _degradations.partial("memory", "pending_count_unread", exc)
         _output.pending_extraction = 0
     _schedule_trace_log(
         input, _output, embedder, search_budget.elapsed_ms(), query_vec=ctx.query_vec
@@ -602,6 +607,7 @@ async def _attach_scratchpad(input: Any, output: Any) -> None:
             max_chars=int(_s.memory_scratchpad_max_chars),
         )
     except Exception as e:  # noqa: BLE001 — a missing note must not fail a search
+        _degradations.partial("memory.search", "scratchpad_unread", e)
         log.debug("scratchpad load skipped: %s", e)
         return
     if blocks is None:

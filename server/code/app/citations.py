@@ -50,6 +50,7 @@ from server.code.app.spans import code_span, set_code_span_attributes, span_attr
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,7 @@ async def _read_names(
         try:
             idx.error_codes = await error_code_names(repo, org, ns)
         except Exception as e:  # noqa: BLE001 — the table is optional; its names stay unresolved
+            degradations.partial("code_index", "error_codes_unread", e)
             logger.info("verify_citations: ErrorCodes table unread: %s", e)
     sem = asyncio.Semaphore(NAME_CONCURRENCY)
 
@@ -193,6 +195,7 @@ async def _read_names(
             try:
                 return await repo.symbols_by_name(org, ns, name, limit=20)
             except Exception as e:  # noqa: BLE001 — one name's failure is one unresolved
+                degradations.partial("code_index", "name_unresolved", e)
                 logger.info("verify_citations: name lookup failed for %s: %s", name, e)
                 return []
 
@@ -646,6 +649,7 @@ async def _merge_sha_of(
         try:
             facts = await repo.pr_merge_facts(org, ns_i, pr_number=pr_number)
         except Exception as e:  # noqa: BLE001 — a ledger read failure is a miss
+            degradations.partial("code_index", "merge_ledger_unread", e)
             logger.info("verify_citations: pr_merge_facts failed for %s: %s", ns_i, e)
             facts = None
         sha = sha_text(facts.get("merge_sha")) if facts else ""
