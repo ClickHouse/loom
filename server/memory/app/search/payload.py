@@ -483,8 +483,8 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
     the memory.get that reads it, and a shared row cut here names `LARGER_BUDGET_NEXT` when
     the same fill at `SEARCH_BODY_BUDGET_MAX` serves it whole: places it, and its copy does
     not read as high. Its `next` is "" otherwise, and on an input marked `_no_larger_budget`
-    (search.query, which takes no budget), where no copy is scanned for it. Returns
-    (returned, elided, tokens)."""
+    (search.query, which takes no `body_budget_tokens`), where no copy is scanned for it.
+    Returns (returned, elided, tokens)."""
     returned = elided = tokens = 0
     served = _fills(bodied, budget)
     pending: list[tuple[Any, str]] = []  # shared rows the budget cut, with their copy

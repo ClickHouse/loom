@@ -691,7 +691,8 @@ class _MemorySearchHit(BaseModel):
     # `short_summaries`, a summary served by its head. `next` is the one call that reads
     # the rest: for a shared row over the body budget the `memory.search` hint, and empty
     # for a shared row whose copy no read returned, that the same search at the largest
-    # budget does not serve whole, or that search.query, which takes no budget, cut.
+    # budget does not serve whole, or that search.query, which takes no
+    # `body_budget_tokens`, cut.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
@@ -762,9 +763,10 @@ class MemorySearchOutput(BaseModel):
     reader_instructions: str = ""
     # Whole values served under bodies "unit" and "source" (its unit step).
     bodies_returned: int = 0
-    # Hits the body read marked body_truncated: past `body_budget_tokens`, or with no
-    # body read (a shared copy that reads as high included) and a clip as long as the
-    # write-time clip.
+    # Hits the unit step of bodies "unit" and "source" marked body_truncated: past
+    # `body_budget_tokens`, or with no body read (a shared copy that reads as high
+    # included) and a clip as long as the write-time clip. Under "source" a hit counted
+    # here can still be served a passage whole.
     bodies_elided: int = 0
     # Estimated tokens (chars / 4) the whole values served under bodies "unit" and
     # "source" (its unit step) added.

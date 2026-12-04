@@ -33,8 +33,8 @@ def rest_call(hit: Any) -> str:
     """The call that reads the rest of a row served short (the call in `next`), else "": a
     shared row served short has none, except one the body budget left out under
     memory.search that the same search at the largest `body_budget_tokens` serves whole,
-    whose `next` is `LARGER_BUDGET_NEXT` (search.query, which takes no budget, names none).
-    For a hit model or its dumped dict."""
+    whose `next` is `LARGER_BUDGET_NEXT` (search.query, which takes no `body_budget_tokens`,
+    names none). For a hit model or its dumped dict."""
     if not served_short(hit):
         return ""
     call = hit.get("next") if isinstance(hit, dict) else getattr(hit, "next", None)
