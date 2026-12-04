@@ -32,7 +32,9 @@ ANOTHER_FORM = "Which accounts are active?"
 
 
 def token(org: str, subject: str, namespaces: list[str], role: str, **claims: Any) -> str:
-    """A flat token; a service account's unless `human` is given."""
+    """A flat token; a service account's unless `human` is given. The `mint_test_token`
+    fixture mints service accounts only and lives for one test: the reviewer is a
+    person, a scoped token carries `ns_roles`, and the module's tests share two runs."""
     human = bool(claims.pop("human", False))
     return mint_token(
         subject=subject,
