@@ -49,9 +49,9 @@ The block is best effort, and its share of the request's resources is bounded:
 A leg that did not answer reads `{"unread": why}` in the entry and is named in the
 `lead_unread` trace argument and span attribute. The response's `degraded` names it too
 (`code.symbol: lead_tested_unread (busy)`) only when a failure or a fixed server-side
-bound left it unread: a cut by the call's own budget or a rule's deny is that limit
-working, not a fallback. The note is `degradations.partial`, since it is the handler's
-own step, which provider health does not count.
+bound left it unread; every other kind is a limit working, not a fallback. The note is
+`degradations.partial`, since it is the handler's own step, which provider health does
+not count.
 The block is small by construction: per leg a few counts and at most `LEAD_ROWS` rows,
 each with a path.
 """
