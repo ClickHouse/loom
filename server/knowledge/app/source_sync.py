@@ -190,6 +190,11 @@ class SourceGone(Exception):
     """The source was removed or replaced during its turn: the turn stops."""
 
 
+class SourcesFailed(RuntimeError):
+    """Most of the sources whose turn ran in a pass failed: the pass's one failure note.
+    A single source's failure is its own, in its sync state, never the worker's."""
+
+
 # Why a turn stopped short: they lead its error text, and the dashboard reads a note that
 # starts with one as "Incomplete" (frontend/src/lib/knowledgeSources.ts, CUT_SHORT).
 class TurnMark(StrEnum):
@@ -301,6 +306,11 @@ class PassResult:
     # Sources whose turn ended with a status other than ok or failed outright, plus one
     # for each document's failed extraction try.
     failed: int = 0
+    # Sources whose turn ran to an end, mirrored ones included, and those of them that
+    # failed: the pass notes a failure when most failed (`_note_failed_turns`). Not in the
+    # pass summary (`workers.source_sync.outcome`).
+    turns: int = 0
+    failed_turns: int = 0
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled.
     cut: bool = False
@@ -389,10 +399,22 @@ async def run_sync(
             # holds the others back; a requested source goes first anyway.
             pass_context.set_cursor(_cursor_of(src))
             break
+    _note_failed_turns(result)
     await _extract_pending(order, run, result)
     if not order and not mirrored and not result.retired:
         pass_context.mark_idle()
     return result
+
+
+def _note_failed_turns(result: PassResult) -> None:
+    """One failure for the pass when most of the sources whose turn ran failed: an outage
+    of what every source relies on, or a deployment's only source. A minority's failures
+    are their own, in their sync states (`knowledge.source.list`, `ops.incidents`'
+    `sources`): one org's refused credential is no failure of the worker every org shares."""
+    if result.failed_turns * 2 > result.turns:
+        pass_context.note_failure(
+            SourcesFailed(f"{result.failed_turns} of {result.turns} sources failed"), WORKER
+        )
 
 
 async def _sync_mirrored(
@@ -496,16 +518,19 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
         return None
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
+        result.turns += 1
+        result.failed_turns += 1
         if mirror_synced(src):
             _mirror_failure(src, result)
             return None
         result.errors.append(f"{_cursor_of(src)}: {type(e).__name__}")
         result.failed += 1
         log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
-        pass_context.note_failure(e, _cursor_of(src))
         return None
+    result.turns += 1
     if mirror_synced(src):
         if turn.status != "ok":
+            result.failed_turns += 1
             _mirror_failure(src, result)
         return turn
     result.synced += 1
@@ -520,15 +545,14 @@ async def _sync_turn(
         and src.config.get("provider") == "meet"
     ):
         result.failed += 1
+        result.failed_turns += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
-        pass_context.note_failure(RuntimeError(turn.error or turn.status), _cursor_of(src))
     return turn
 
 
 def _mirror_failure(src: KnowledgeSource, result: PassResult) -> None:
     """Report the same code for every cause without exporting turn details."""
     result.errors.append(f"{_cursor_of(src)}: SYNC_FAILED")
-    pass_context.note_failure(RuntimeError("SYNC_FAILED"), _cursor_of(src))
 
 
 def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:

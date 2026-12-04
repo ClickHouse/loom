@@ -175,6 +175,18 @@ covers the org's calls only when they were: `read`; `not_permitted` when the cal
 no single org or the caller does not read the org whole; `unread` when the counts, the
 restricted set or a restricted namespace's grant could not be read.
 
+`sources` lists the org's own [document sources](../features/knowledge.md#syncing-a-source)
+whose last sync turn failed: `failing`, how many, and `sample`, at most 5 of them
+(`{namespace, name, status}`), the latest failure first, with `status` `failed`,
+`rate_limited` or `credential_invalid`. It counts only the sources every reader of their
+namespace sees, never a mirrored or a person's connected one, whose state is its mirror's.
+It is read under the same rule as the request counts, and `sources.read` answers in the
+same words. A failing document source is never an incident and never makes `status`
+`degraded`: a revoked credential is its org's to rotate, and `status` stays Loom's own
+health. The `knowledge_source_sync` worker becomes a `worker` incident only after 3
+passes in a row in which most of the sources failed or a leg every source relies on (the
+store, the model) failed.
+
 ### Smoke test
 
 After a deploy, write and read one memory end to end:

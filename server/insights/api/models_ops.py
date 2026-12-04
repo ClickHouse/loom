@@ -168,10 +168,11 @@ class OpsIncidentsInput(BaseModel):
     """Whether Loom is degraded now, from its checks, providers, workers and calls.
 
     It lists failing readiness checks, providers and workers, and the share of the org's
-    calls that failed on the server, which only a caller that reads the org whole (an
-    org admin over `*`, a platform admin) reads; `requests` says whether they were read.
-    Identity is optional: the org is the token's (role check only; no namespace is
-    addressed)."""
+    calls that failed on the server; beside them, the org's document sources whose last
+    sync failed. Only a caller that reads the org whole (an org admin over `*`, a platform
+    admin) reads the calls and the sources; `requests` and `sources.read` say whether
+    they were read. Identity is optional: the org is the token's (role check only; no
+    namespace is addressed)."""
 
     org: str = ""
 
@@ -196,7 +197,33 @@ class OpsIncident(BaseModel):
     age_s: float | None = None
 
 
-RequestsRead = Literal["read", "not_permitted", "unread"]
+OrgRead = Literal["read", "not_permitted", "unread"]
+
+
+class OpsFailingSource(BaseModel):
+    # The namespace the source's documents live in.
+    namespace: str
+    # The source's name, as `knowledge.source.list` lists it.
+    name: str
+    # How its last sync turn ended: `failed`, `rate_limited` or `credential_invalid`.
+    status: str
+
+
+class OpsIncidentSources(BaseModel):
+    """The org's own document sources whose last sync turn failed.
+
+    Those every reader of their namespace sees, never a mirrored one. A source's failure
+    is its own (its `sync.status` in `knowledge.source.list`), so it never makes `status`
+    `degraded`: a revoked credential is its org's to fix, not a Loom outage."""
+
+    # Sources whose last turn failed; 0 unless `read` is `read`.
+    failing: int = 0
+    # At most 5 of them, the latest failure first.
+    sample: list[OpsFailingSource] = Field(default_factory=list)
+    # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
+    # names no single org or the caller does not read the org whole; `unread` when they,
+    # the restricted set or a restricted namespace's grant could not be read.
+    read: OrgRead = "unread"
 
 
 class OpsIncidentsOutput(BaseModel):
@@ -204,7 +231,7 @@ class OpsIncidentsOutput(BaseModel):
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
     answer. Nothing here names another org."""
 
-    # `degraded` when an incident is listed, else `ok`.
+    # `degraded` when an incident is listed, else `ok`; failing `sources` never count.
     status: Literal["ok", "degraded"]
     # Errors first, at most 20.
     incidents: list[OpsIncident] = Field(default_factory=list)
@@ -215,4 +242,7 @@ class OpsIncidentsOutput(BaseModel):
     # org whole (a member, a narrowed, pinned or delegated token, a restricted namespace
     # hidden from it); `unread` when the counts, the restricted set or a restricted
     # namespace's grant could not be read.
-    requests: RequestsRead
+    requests: OrgRead
+    # The org's document sources whose last sync failed, for its admin to fix; a server
+    # of an earlier build leaves it out.
+    sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)

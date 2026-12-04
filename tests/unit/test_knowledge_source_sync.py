@@ -3437,7 +3437,8 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     run = source_sync.Pass(source_sync._budget(), left=5)
     turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
     assert turn is not None and turn.status == status and not turn.complete
-    assert result.failed == len(result.errors) == len(failures) == expected_failures
+    assert result.failed == len(result.errors) == result.failed_turns == expected_failures
+    assert result.turns == 1 and failures == []  # the pass notes its tally, not the turn
     assert (result.changed, result.removed, result.unconverted, result.skipped) == (0, 0, 0, 0)
     assert world.states[src.name]["state_value"] == "old-stamp"
     detail = _detail(world, src.name)

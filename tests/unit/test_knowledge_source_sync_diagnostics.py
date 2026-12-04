@@ -64,7 +64,8 @@ def test_document_figures_stay_in_private_turn(
         assert boundary["states"][-1] is turn
         answers.append(outcome(result))
         if mirrored:
-            assert result == sync.PassResult(sources=1, private_work=True)
+            # The pass's tally of turns is all a mirrored turn adds: no document figure.
+            assert result == sync.PassResult(sources=1, private_work=True, turns=1)
         else:
             assert result.changed == count and result.cut
     assert (answers[0] == answers[1]) is mirrored
@@ -101,7 +102,9 @@ def test_mirrored_failures_have_one_boundary_code(
         assert "private-file" not in caplog.text
         assert result.errors == ["acme/code-acme-app/decks: SYNC_FAILED"]
         assert result.failed == 0
-        assert boundary["failures"] == [("RuntimeError", "SYNC_FAILED")]
+        # Counted toward the pass's tally, never noted on its own.
+        assert (result.turns, result.failed_turns) == (1, 1)
+        assert boundary["failures"] == []
         answers.append((dataclasses.asdict(result), caplog.messages[:]))
     assert answers[0] == answers[1]
 
@@ -118,7 +121,9 @@ def test_namespace_failure_keeps_its_existing_diagnostics(
     assert result.synced == result.failed == 1
     assert result.errors == ["acme/code-acme-app/decks: failed ValueError"]
     assert "namespace diagnostic" in caplog.text
-    assert boundary["failures"] == [("RuntimeError", "ValueError")]
+    # The source's failure is its own; the pass notes the tally once (run_sync).
+    assert (result.turns, result.failed_turns) == (1, 1)
+    assert boundary["failures"] == []
 
 
 @pytest.mark.parametrize("mirrored", [False, True])

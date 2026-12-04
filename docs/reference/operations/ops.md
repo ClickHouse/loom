@@ -55,10 +55,11 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'degraded']` | `degraded` when an incident is listed, else `ok`. |
+| `status` | `Literal['ok', 'degraded']` | `degraded` when an incident is listed, else `ok`; failing `sources` never count. |
 | `incidents` | `list[OpsIncident]` | Errors first, at most 20. |
 | `window_minutes` | `int` | Minutes of history a `provider` or `requests` incident reads. |
 | `requests` | `Literal['read', 'not_permitted', 'unread']` | Whether the org's call counts were read, so `ok` covers its calls only with `read`: `not_permitted` when the call names no single org or the caller does not read the org whole (a member, a narrowed, pinned or delegated token, a restricted… |
+| `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed, for its admin to fix; a server of an earlier build leaves it out. |
 
 ## `ops.projection_failures.list`
 

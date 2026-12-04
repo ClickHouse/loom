@@ -523,6 +523,14 @@ async def handle_knowledge_source_list(
     )
 
 
+async def failing_sources(org: str, *, sample: int) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources that every reader of their namespace sees ended their
+    last sync turn failing, and `sample` of them ({namespace, name, status}), the latest
+    failure first. A mirrored source's state is its mirror's, so none is counted. The
+    caller decides who may read them: they span every namespace of the org."""
+    return await store.failing_sources(org, sample=sample)
+
+
 async def handle_knowledge_source_inspect(
     input: KnowledgeSourceInspectInput,
 ) -> KnowledgeSourceInspectOutput:
@@ -1432,6 +1440,7 @@ def source_rotate_audit_subject(input: KnowledgeSourceRotateInput, response: Any
 __all__ = [
     "credential_of",
     "deactivate_namespace_sources",
+    "failing_sources",
     "retire_sources_of",
     "request_full_sync",
     "sources_lease",

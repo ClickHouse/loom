@@ -676,6 +676,16 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                |
 
+A failed turn belongs to its source: its `status` and `error` here, and for an org admin
+the org's failing sources in [`ops.incidents`](../operations/monitoring.md#opsincidents)'
+`sources`. The worker's pass counts as failed toward its failure streak only when most of
+the sources whose turn ran in it failed (`knowledge_source_sync: 7 of 9 sources failed`),
+mirrored ones included: an outage of what every source relies on, or a deployment's only
+source. One org's refused credential therefore never makes the worker, or `ops.incidents`,
+degraded for the other orgs. A turn another copy holds counts neither way. A failure in
+the mining leg (a store read or write, a model call) or in retiring a removed source's
+documents still counts the pass as failed.
+
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom

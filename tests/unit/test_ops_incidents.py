@@ -61,8 +61,13 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     provider_health.reset()
 
 
-def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=()) -> RecordingCH:
-    ch = RecordingCH().on("loom.worker_status", list(workers)).on("sli_minute", list(sli))
+def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=()) -> RecordingCH:
+    ch = (
+        RecordingCH()
+        .on("loom.worker_status", list(workers))
+        .on("sli_minute", list(sli))
+        .on("loom.code_index_state", list(sources))
+    )
     return ch.install(monkeypatch)
 
 
@@ -212,16 +217,19 @@ async def test_an_unread_source_is_named_in_degraded_and_the_others_answer(monke
         raise server_error("Connection refused", code=210)
 
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
-    RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down).install(monkeypatch)
+    down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
+    down.on("loom.code_index_state", _down).install(monkeypatch)
 
     out = await _incidents()
 
     assert [(i.kind, i.subject) for i in out.incidents] == [("readiness", "migrations")]
     assert out.requests == "unread"  # `ok` would not have covered the org's calls
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     notes = degradations.current()
     assert [n.split(" (")[0] for n in notes] == [
         "ops.incidents: workers_unread",
         "ops.incidents: requests_unread",
+        "ops.incidents: sources_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
@@ -234,7 +242,8 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
     def _down(sql, params):
         raise server_error("Connection refused", code=210)
 
-    ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", []).install(monkeypatch)
+    ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", [])
+    ch.on("loom.code_index_state", []).install(monkeypatch)
 
     await _incidents()
     degradations.begin()  # the next poll is another request
@@ -251,17 +260,19 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
     """A stalled store: concurrent polls share the one read in flight per source, so they
     do not multiply the reads while ClickHouse is slow."""
     from server.insights.store import ops as ops_store
+    from server.knowledge.store import sources as sources_store
     from server.workers import status_store
 
     calls: list[str] = []
 
-    async def _slow(source: str) -> list[dict[str, Any]]:
+    async def _slow(source: str) -> Any:
         calls.append(source)
         await asyncio.sleep(0.05)
-        return []
+        return (0, []) if source == "sources" else []
 
     monkeypatch.setattr(status_store, "failing_streaks", lambda *a, **k: _slow("workers"))
     monkeypatch.setattr(ops_store, "request_errors_by_class", lambda *a, **k: _slow("requests"))
+    monkeypatch.setattr(sources_store, "failing_sources", lambda *a, **k: _slow("sources"))
     set_current_auth(ORG_WIDE)
     try:
         polls = [handle_ops_incidents(OpsIncidentsInput(org="acme")) for _ in range(8)]
@@ -269,7 +280,7 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
     finally:
         set_current_auth(None)
 
-    assert sorted(calls) == ["requests", "workers"]
+    assert sorted(calls) == ["requests", "sources", "workers"]
     assert [o.status for o in outs] == ["ok"] * 8
 
 
@@ -324,11 +335,13 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
         await _incidents(auth=None),
     ]
 
-    assert ch.statements("sli_minute") == []
+    assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
     assert [(o.incidents, o.requests) for o in outs] == [([], "not_permitted")] * len(outs)
+    assert [o.sources.read for o in outs] == ["not_permitted"] * len(outs)
     assert degradations.current() == []
     whole = await _incidents()
     assert [i.subject for i in whole.incidents] == ["code"] and whole.requests == "read"
+    assert whole.sources.read == "read"
 
 
 @pytest.mark.asyncio
@@ -367,7 +380,86 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
         assert (out.incidents, out.requests) == ([], "unread")
         assert degradations.current() == [f"ops.incidents: requests_unread ({kind})"]
     hidden.side_effect = None
-    assert ch.statements("sli_minute") == []
+    assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
+
+
+# What the sources statement answers: the sample, each row with the total.
+_FAILING = [
+    {"namespace": "team", "source_name": "decks", "status": "credential_invalid", "failing": 7},
+    {"namespace": "ops", "source_name": "runbooks", "status": "rate_limited", "failing": 7},
+]
+
+
+@pytest.mark.asyncio
+async def test_the_callers_org_failing_sources_are_listed_and_never_degrade_status(
+    monkeypatch,
+) -> None:
+    """A tenant's revoked credential is the tenant's to fix: `sources` names the org's
+    failing sources and `status` stays Loom's own health."""
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents) == ("ok", [])
+    assert out.sources.read == "read" and out.sources.failing == 7
+    assert [(s.namespace, s.name, s.status) for s in out.sources.sample] == [
+        ("team", "decks", "credential_invalid"),
+        ("ops", "runbooks", "rate_limited"),
+    ]
+    (read,) = ch.statements("loom.code_index_state")
+    assert read.params["org"] == "acme"  # the caller's org, never another
+    assert read.params["limit"] == incidents.MAX_SOURCE_SAMPLE == 5
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_no_failing_source_reads_zero(monkeypatch) -> None:
+    _ch(monkeypatch)
+
+    out = await _incidents()
+
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("read", 0, [])
+
+
+@pytest.mark.asyncio
+async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    await _incidents()
+    await _incidents()
+    other = await _incidents(org="other", auth=_token(org="other", roles=(Role.ORG_ADMIN,)))
+
+    assert [s.params["org"] for s in ch.statements("loom.code_index_state")] == ["acme", "other"]
+    assert other.sources.failing == 7  # the route answers every org alike here
+
+
+@pytest.mark.asyncio
+async def test_a_member_reads_no_sources(monkeypatch) -> None:
+    """A member's `*` token could hold no grant on a restricted namespace whose source
+    fails: only a caller that reads the org whole reads them, as for `requests`."""
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    out = await _incidents(auth=_token())
+
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("not_permitted", 0, [])
+    assert ch.statements("loom.code_index_state") == []
+
+
+@pytest.mark.asyncio
+async def test_an_unread_sources_read_answers_unread_and_is_named_in_degraded(
+    monkeypatch,
+) -> None:
+    def _down(sql, params):
+        raise server_error("Connection refused", code=210)
+
+    ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
+    ch.on("loom.code_index_state", _down).install(monkeypatch)
+
+    out = await _incidents()
+
+    assert (out.status, out.requests) == ("ok", "read")
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
 
 
 def test_any_viewer_polls_it_and_it_reads_no_namespace() -> None:
