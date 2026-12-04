@@ -369,6 +369,10 @@ async def lessons_for_paths(
         seen.add(key)
         out.append(lesson)
         spent += cost
+    for lesson in out if unchecked else ():
+        # the links were checked against trunk: no code state of theirs describes this branch
+        if lesson["code_state"] not in code_change.DEMOTED:
+            lesson["code_state"] = "unknown"
     return Lessons(out, len(left - seen))
 
 

@@ -1170,6 +1170,11 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
     async def namespaces(*_args: Any) -> list[str]:
         return ["code-repo"]
 
+    async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
+        link = {"state": "fresh", "complete": 1, "qualified_name": "a::run", "namespace": "code-repo"}
+        return {"code-repo/rule": [link]} if "code-repo" in nss else {}
+
+    monkeypatch.setattr(for_file, "_linked", linked)
     monkeypatch.setattr(for_file, "get_client", _Files)
     monkeypatch.setattr(for_file, "guidance_code_states", fresh)
     monkeypatch.setattr(for_file, "guidance_source_states", unchanged)
@@ -1184,6 +1189,7 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
     guidance = found.rows[0]["use_guidance"]
     assert guidance["next_step"] == ("follow_if_applicable" if followed else "validate_lead")
     assert guidance["freshness"]["code"] == ("fresh" if followed else "unknown")
+    assert found.rows[0]["code_state"] == ("fresh" if followed else "unknown")
 
 
 @pytest.mark.asyncio
