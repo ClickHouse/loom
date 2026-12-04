@@ -1150,6 +1150,33 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
+76. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+    N's worker sets the commit's slice cursor before its first row and clears it after
+    `git_head` moves. N-1 sets none for a commit of one round, and clears the cursor
+    before `git_head` moves, so a missing cursor does not show that N-1 has finished. A
+    code-only release keeps the workers on N-1 until it stops (rule 6). N's reader
+    therefore fences on what the read itself captured, not on the writers' clocks, and the
+    fence has two halves because a write can land on either side of the read. The rows it
+    founded the answer on — the tree-sitter `code_symbols` rows and the `code_chunks` rows
+    under the served embedding model — are digested when they are read and read again after
+    them, which catches a write that lands while the read runs. Each of those rows names the
+    commit it was written at, and every one of those commits must be the head or in its
+    history: one `rev-list --count` against the head catches a write that had already landed
+    before the read began, which is the N-1 shape, since N-1 flushes a round's chunk rows
+    before its symbol and file rows. A commit the mirror does not hold is unverifiable and
+    counted as neither. The files are compared one way with the blobs the head's tree holds
+    at exactly the manifest's paths — a row whose path the tree does not hold, or whose blob
+    differs, is another commit's file, and a tree path with no live row is one the index
+    declines to hold (the denylist, a binary, a path outside the configured prefixes, a
+    submodule), so a settled partial index does not read as a publish. The version count
+    over the three tables stays as the cheap first exclusion; it is not the fence, because a
+    previous build whose clock trails the head's is invisible to it. Without the mirror, the
+    two git legs are left out and the digest and head checks stand.
+    `tests/unit/test_code_branch_diff.py` replays N-1's write order on both sides of the
+    read; `tests/integration/test_code_branch_diff.py` runs its slower-clock apply against a
+    real head and reads the capture off the store. The mixed-version gate does not check
+    this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
