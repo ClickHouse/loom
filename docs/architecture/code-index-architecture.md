@@ -101,6 +101,8 @@ search hit or directory row, and run that loop inside `repos.derived_once()`:
   memory for its repository's trunk, and `annotate_hits`' gate for each link's
   repository;
 - `namespace.browse`, which asks each code row for its entry;
+- the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
+  searched, each lesson namespace and each linked memory for their trunk;
 - the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory
   for its trunk and each repository that holds a link for its entry;
 - the watch notifier (`watches.notify_once`) and the embed pass
