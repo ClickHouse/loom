@@ -227,10 +227,15 @@ export function TokensSection({
               <>
                 {" "}
                 To give a person access, don't hand them a token:{" "}
-                <Link component="button" type="button" size="sm" onClick={() => setView("browse")}>
-                  invite them to a namespace
-                </Link>
-                , and they sign in as themselves.
+                {/* md is the sentence's 14 px; Click UI's link is inline-flex, so the comma
+                    goes in with it or the line may break before it. */}
+                <span className="whitespace-nowrap">
+                  <Link component="button" type="button" size="md" onClick={() => setView("browse")}>
+                    invite them to a namespace
+                  </Link>
+                  ,
+                </span>{" "}
+                and they sign in as themselves.
               </>
             )}
           </p>

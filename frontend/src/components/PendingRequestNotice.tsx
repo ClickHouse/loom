@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert } from "./ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
 import { cancelNamespaceRequest, type MyNamespaceEntry } from "../api";
-import { useStore } from "../lib/state";
+import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
@@ -10,8 +10,15 @@ import { relativeTime } from "../lib/format";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
  *  so the "I can't write" 403 isn't mysterious, with Withdraw and Dismiss. */
-export function PendingRequestNotice({ entry, onWithdrawn }: { entry: MyNamespaceEntry; onWithdrawn: () => void }) {
-  const identity = useStore((s) => s.identity);
+export function PendingRequestNotice({
+  org,
+  entry,
+  onWithdrawn,
+}: {
+  org: string;
+  entry: MyNamespaceEntry;
+  onWithdrawn: () => void;
+}) {
   const [dismissed, setDismissed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
@@ -22,7 +29,6 @@ export function PendingRequestNotice({ entry, onWithdrawn }: { entry: MyNamespac
   const since = entry.pending_since || entry.joined_at;
 
   const onCancel = async () => {
-    if (!identity) return;
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
@@ -33,8 +39,10 @@ export function PendingRequestNotice({ entry, onWithdrawn }: { entry: MyNamespac
       return;
     setCancelling(true);
     try {
-      await cancelNamespaceRequest(identity.org, entry.namespace);
+      await cancelNamespaceRequest(org, entry.namespace);
       toast(`Withdrew ${requested} request on ${entry.namespace}`, "ok");
+      // The shared list_mine read still holds the request: a switch back would show it again.
+      invalidateShared("mine:");
       onWithdrawn();
     } catch (e) {
       toastError("Cancel failed", e);

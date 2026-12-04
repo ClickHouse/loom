@@ -4,10 +4,11 @@ import { sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
 // The notice's code loads only once the namespace in use has a request waiting, and is
-// best-effort: no notice when its chunk cannot load.
+// best-effort: no notice when its chunk cannot load, or when the stale-chunk reload
+// (lib/staleChunk.ts) takes the failure and the import resolves to nothing.
 const PendingRequestNotice = lazy(() =>
   import("./PendingRequestNotice").then(
-    (m) => ({ default: m.PendingRequestNotice }),
+    (m) => ({ default: m?.PendingRequestNotice ?? (() => null) }),
     () => ({ default: () => null }),
   ),
 );
@@ -37,11 +38,11 @@ export function PendingRequestBanner() {
     // A memory write cannot change membership — no memoriesVersion here.
   }, [identity?.org, identity?.namespace]);
 
-  if (!entry) return null;
+  if (!entry || !identity) return null;
   return (
     <Suspense fallback={null}>
       {/* Keyed by namespace: a Dismiss holds until the namespace changes. */}
-      <PendingRequestNotice key={entry.namespace} entry={entry} onWithdrawn={() => setEntry(null)} />
+      <PendingRequestNotice key={entry.namespace} org={identity.org} entry={entry} onWithdrawn={() => setEntry(null)} />
     </Suspense>
   );
 }
