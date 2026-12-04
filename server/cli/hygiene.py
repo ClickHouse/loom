@@ -646,7 +646,10 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             print(f"  {where}: directory unreadable ({error_summary(e)})")
             rc = 1
             continue
-        with erasure_mutations.purge_scope(purge):
+        with (
+            erasure_mutations.purge_scope(purge),
+            erasure_mutations.recorded_scope(row["requested_at"]),
+        ):
             async with erased_scope(str(row["org"]), scope_type, scope_value, ch=ch) as scope:
                 census, unread = await erasure_census.evidence_census(
                     str(row["org"]), scope_type, scope, ch=ch, spellings=spellings
