@@ -115,7 +115,7 @@ describe("Recent search why-line", () => {
     await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
     const [, query, opts] = must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call");
     expect(query).toBe("milk");
-    expect(opts).toMatchObject({ top_k: 50, explain: true, legs: ["memory"], bodies: "none" });
+    expect(opts).toMatchObject({ top_k: 50, explain: true, legs: ["memory"], bodies: "excerpt" });
 
     // The hit that did not match carries no button and no score; the ranked one shows its
     // scores inside its open button, so they open the row and are read with it.
@@ -568,6 +568,26 @@ describe("Recent search with one key written by two sessions", () => {
     expect(getMemory).not.toHaveBeenCalled();
     expect(screen.queryByText("note of session one")).toBeNull();
   });
+  it("shows a ranked chunk's excerpt, which the server serves only when the search asks for one", async () => {
+    // The real server clears `content_excerpt` on every hit under bodies "none".
+    vi.mocked(searchMemory).mockImplementation((async (_id: unknown, _q: string, opts?: { bodies?: string }) => ({
+      results: [
+        ranked("one", {
+          memory_key: "chunk:abc",
+          source: "chunk",
+          agent: undefined,
+          user_id: undefined,
+          session_id: undefined,
+          content_excerpt: opts?.bodies === "none" ? "" : "the deploy runs at noon",
+        }),
+      ],
+      embedding_model: "fake",
+    })) as never);
+    await search();
+
+    expect(await screen.findByText("the deploy runs at noon")).toBeInTheDocument();
+  });
+
 });
 
 describe("Recent search under a tag filter", () => {

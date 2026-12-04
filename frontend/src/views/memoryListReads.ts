@@ -251,7 +251,8 @@ export function useMemorySearch(
             top_k: 50,
             explain: true,
             legs: ["memory"],
-            bodies: "none",
+            // The excerpt is a chunk card's only text; `none` clears it on every hit.
+            bodies: "excerpt",
             signal: rac.signal,
           });
           // Awaited below; a rejection before then is not unhandled, and is not kept for the
