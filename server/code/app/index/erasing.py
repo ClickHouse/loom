@@ -6,13 +6,12 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from server.core import leases
 from server.core.errors import OverloadedError
 
-_At = Callable[[], Awaitable[datetime]]
 log = logging.getLogger(__name__)
 # Their passes hold the entry lock, which names the namespace they are on.
 _ENTRY_LOCKED = frozenset({"code_scip_full", "code_scip_delta"})
@@ -70,7 +69,7 @@ async def _pass_begun_before(recorded: datetime) -> str:
     return ""
 
 
-async def _holder(org: str, namespaces: Sequence[str], recorded: _At) -> str:
+async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> str:
     """What may still write an indexed one of `namespaces`, '' when nothing is known to."""
     from server.code.app.index.entry_lock import entry_lease_name
     from server.code.app.ingest import refresh_lease_name
@@ -86,13 +85,13 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: _At) -> str:
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
             return f"a code.refresh pass is indexing {ns!r}"
-    if rows and (worker := await _pass_begun_before(await recorded())):
+    if rows and (worker := await _pass_begun_before(recorded)):
         return f"a {worker} pass that began before the erasure may still be writing"
     return ""
 
 
-async def refuse_while_in_use(org: str, namespaces: Sequence[str], recorded: _At) -> None:
-    """OVERLOADED while work begun before the erasure was `recorded()` may still write."""
+async def refuse_while_in_use(org: str, namespaces: Sequence[str], recorded: datetime) -> None:
+    """OVERLOADED while work begun before the erasure was `recorded` may still write."""
     if held := await _holder(org, namespaces, recorded):
         raise OverloadedError(
             f"{held}; the code index is purged once that ends: the recovery worker retries "

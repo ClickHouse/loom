@@ -207,7 +207,8 @@ def test_a_replay_runs_each_step_over_the_mirrors_too(
         marked.append(True)
 
     monkeypatch.setattr(replay, "_promote_mark", promote)
-    asyncio.run(replay._run_steps(body, "e1", [("memory.tombstone", step)], {}))
+    row: Any = {"requested_at": datetime(2026, 3, 4, 5, 6, 7)}
+    asyncio.run(replay._run_steps(body, "e1", [("memory.tombstone", step)], row))
     assert marked == [True]
     assert seen == [(["team", MIRROR], True)]
 

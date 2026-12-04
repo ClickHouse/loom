@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.core.ch_names import split_table
-from server.core.datetimes import to_naive_utc_second
+from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.predicates import NS_EQ, NS_IN
 from server.erasure.store.rows import MutationRow
@@ -96,28 +96,33 @@ def step_scope(step: str) -> Iterator[None]:
         _STEP.reset(token)
 
 
-# When the erasure being counted was recorded. A user keeps making calls after asking to
-# be erased, and a table that takes a row on each of them (`loom.read_receipts`) is counted
-# up to this time: later rows are new activity, not what the erasure was asked to delete.
-_RECORDED_AT: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
-    "loom_erasure_recorded_at", default=None
+# When the erasure being run or counted was recorded. Work that began before it may still
+# write what the erasure deletes, and work after it is not the erasure's to delete: a user
+# keeps making calls after asking to be erased, so a table that takes a row on each of
+# them (`loom.read_receipts`) is counted up to this time.
+_RECORDED: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "loom_erasure_recorded", default=None
 )
 
 
 @contextlib.contextmanager
 def recorded_scope(at: datetime) -> Iterator[None]:
-    """Inside the block, `recorded_at()` is `at`: when the erasure was recorded."""
-    token = _RECORDED_AT.set(to_naive_utc_second(at))
+    """Inside the block, `recorded()` is `at`: when the erasure was recorded."""
+    token = _RECORDED.set(as_aware_utc(at))
     try:
         yield
     finally:
-        _RECORDED_AT.reset(token)
+        _RECORDED.reset(token)
+
+
+def recorded() -> datetime:
+    """When the erasure being run or counted was recorded (now outside one)."""
+    return _RECORDED.get() or _now_naive().replace(tzinfo=UTC)
 
 
 def recorded_at() -> datetime:
-    """When the erasure being counted was recorded, naive UTC to the second (now
-    outside one)."""
-    return _RECORDED_AT.get() or _now_naive().replace(microsecond=0)
+    """`recorded()` as naive UTC to the second, as a `DateTime` column compares."""
+    return to_naive_utc_second(recorded())
 
 
 def mutation_tag(

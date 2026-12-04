@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -228,8 +229,18 @@ def test_lean_drops_the_per_hit_bookkeeping() -> None:
 
 
 def test_conversations_section_carries_one_list() -> None:
-    src = inspect.getsource(loom_search_fanout.search_sections)
-    assert 'conv_dump.pop("hits", None)' in src
+    """The thread hits ride under `results` alone, whichever name the search's dump gives
+    them, and a failed leg answers its error with no hits."""
+    hit = {"conversation_id": "c", "content": "x"}
+    for name in ("results", "hits"):
+        dump = {name: [hit], "total": 1}
+        search = SimpleNamespace(model_dump=lambda dump=dump: dict(dump))
+        assert loom_search_fanout._conversations_section(search) == {
+            "results": [hit],
+            "total": 1,
+        }
+    failed = loom_search_fanout._conversations_section(RuntimeError("down"))
+    assert failed["results"] == [] and failed["error"]
 
 
 def test_a_fail_closed_kind_read_refuses_without_a_connection(

@@ -27,8 +27,8 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
-`loom.memory_exposures`, `loom.read_receipts`, `loom.code_search_trace` and
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
+days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
 `loom.code_search_outcome` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,

@@ -344,6 +344,18 @@ async def _published_knowledge(
         return section
 
 
+def _conversations_section(conv_result: Any) -> dict[str, Any]:
+    """The thread-history section, bundled so "have we discussed X" lands in the same
+    call: the search's dump with its hits under `results` alone, or the leg's error."""
+    if isinstance(conv_result, Exception):
+        return {"error": _leg_error("conversations", conv_result), "results": []}
+    conv_dump = conv_result.model_dump()
+    conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
+    # One list, not the same hits twice under `hits` and `results`.
+    conv_dump.pop("hits", None)
+    return {**conv_dump, "results": conv_hits}
+
+
 async def search_sections(
     *,
     org: str,
@@ -479,20 +491,7 @@ async def search_sections(
             else {"results": list(profile_rows)}
         )
 
-        # Conversations: thread-history search, bundled so "have we discussed X"
-        # lands in the same call.
-        conv_hits: list[dict[str, Any]] = []
-        if isinstance(conv_result, Exception):
-            payload["conversations"] = {
-                "error": _leg_error("conversations", conv_result),
-                "results": [],
-            }
-        else:
-            conv_dump = conv_result.model_dump()
-            conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
-            # One list, not the same hits twice under `hits` and `results`.
-            conv_dump.pop("hits", None)
-            payload["conversations"] = {**conv_dump, "results": conv_hits}
+        payload["conversations"] = _conversations_section(conv_result)
 
         lead = answer_first(payload, namespace, explain=explain, moved=moved)
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
