@@ -701,12 +701,18 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
     and rejects turns older than namespace retention with no message or embedding row."""
     from datetime import UTC, timedelta
 
+    ns_info = await agent.call("namespace.get", {})
     await _admin_post(
         mint_test_token,
         agent,
         control_plane_url,
         "namespace.register",
-        {"org": agent.org, "namespace": agent.namespace, "retention_days": 30},
+        {
+            "org": agent.org,
+            "namespace": agent.namespace,
+            "owner_email": ns_info["owner_email"],
+            "retention_days": 30,
+        },
     )
 
     tid = f"imp-{uuid.uuid4().hex[:8]}"
@@ -726,7 +732,7 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
     assert imported["stored"] is True
     assert imported["reason"] == ""
 
-    thread = await agent.call("conversation.get", {"thread_id": tid})
+    thread = await agent.call("conversation.get", {"thread_id": tid, "include_messages": True})
     assert len(thread["messages"]) == 1
     msg = thread["messages"][0]
     assert msg["msg_id"] == "imp-1"
