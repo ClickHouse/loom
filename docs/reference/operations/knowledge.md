@@ -78,6 +78,25 @@ Soft-delete multiple documents by source_uri, in one commit.
 | `deleted` | `list[_KnowledgeBulkDeleteResult]` | One result per input URI, in input order, with its tombstoned chunk count (0 if none). |
 | `total_chunks_tombstoned` | `int` | Sum of each source's count, a source named twice counted once (`deleted` repeats it). |
 
+## `knowledge.citations.check`
+
+Check, without a model, whether each quote is in the document revision it cites.
+
+`POST /v1/knowledge.citations.check` · MCP `loom_knowledge_citations_check` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
+| `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order. |
+| `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
+| `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when nothing was `unchecked`. |
+| `note` | `str` | What the verdicts mean and do not mean; fixed text. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.

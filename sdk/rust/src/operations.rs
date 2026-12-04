@@ -2333,6 +2333,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeGapsDraftOutput>, crate::CallFailure> {
         self.call("knowledge.gaps.draft", &request, options).await
     }
+    /// Call `knowledge.citations.check`.
+    pub async fn knowledge_citations_check(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+    ) -> Result<crate::KnowledgeCitationsCheckOutput, crate::Error> {
+        self.knowledge_citations_check_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.citations.check` with per-request options and metadata.
+    pub async fn knowledge_citations_check_with_options(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCitationsCheckOutput>, crate::CallFailure> {
+        self.call("knowledge.citations.check", &request, options)
+            .await
+    }
     /// Call `knowledge.query_history.add`.
     pub async fn knowledge_query_history_add(
         &self,

@@ -6582,6 +6582,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.add": 50,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
+    # Two reads a namespace and the canonical form of up to 2 MiB of text. Priced at its
+    # bounds with bench/knowledge_citations_cost.py on a machine under load: 50 documents
+    # with a granule each ran at p50 389 ms and p99 1372 ms, the worst of its scenarios.
+    "knowledge.citations.check": 1500,
     # The live document and the catalog rows, and with sample_rows the first rows of the
     # first 20 datasets: three reads, the last about 20 ms (a key range a dataset).
     "knowledge.dataset_get": 80,

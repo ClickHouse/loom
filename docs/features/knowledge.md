@@ -98,6 +98,7 @@ the operations reference.
 | `knowledge.list`            | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix. |
 | `knowledge.outline`         | viewer | A document's table of contents, and optionally one section's assembled text.           |
 | `knowledge.synthesize`      | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.        |
+| `knowledge.citations.check` | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).  |
 | `knowledge.update_metadata` | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.    |
 | `knowledge.delete`          | writer | Supersede a document and its chunks.                                                   |
 | `knowledge.bulk_delete`     | writer | The same for up to 500 `source_uris`.                                                  |
@@ -951,6 +952,154 @@ opts out), and routes a summary-shaped question to `knowledge.synthesize` when t
 knowledge search concentrates on a few documents. See
 [search and ask](./memory/search-and-ask.md).
 
+## Checking a quote
+
+`knowledge.citations.check` takes up to 50 citations, each a reference to a document and
+the words quoted from it, and answers for each one whether those words are in the
+revision it cites. It calls no model and no embedder, stores nothing and returns no
+document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
+over MCP through `loom_op`. Citations of code go to `code.verify_citations`.
+
+A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
+`version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
+and to a second check that needs no quote (Python SDK, stock stack):
+
+```python
+from loom import Agent
+
+async with Agent("dev", "local", "docs-bot", base_url="http://localhost:7777") as agent:
+    found = await agent.client.knowledge.search({"query": "what does the retention sweep keep"})
+    hit = found["results"][0]
+    ref = {"namespace": hit["namespace"], "key": hit["source_uri"], "version": hit["revision"]}
+    out = await agent.client.knowledge.citations_check(
+        {"citations": [{"ref": ref, "quote": "keeps every pinned row"}]}
+    )
+    answer = out["citations"][0]
+    # {"verdict": "found", "reason": "", "recheck": "29:22:6707…", "text_sha256": "c052…"}
+
+    # Later: the token and the text hash stand in for the quote and the revision.
+    kept = {"namespace": ref["namespace"], "key": ref["key"], "sha256": answer["text_sha256"]}
+    again = await agent.client.knowledge.citations_check(
+        {"citations": [{"ref": kept, "recheck": answer["recheck"]}]}
+    )
+```
+
+The same check from a terminal:
+
+```bash
+loom call knowledge.citations.check --namespace local \
+  citations:='[{"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": "keeps every pinned row"}]'
+```
+
+Each citation is answered at its own position:
+
+| `verdict`               | Meaning                                                                            |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| `found`                 | The words are in the cited text. The answer carries `recheck` and `text_sha256`.   |
+| `not_in_cited_revision` | The cited text was compared and does not hold the words.                           |
+| `unchecked`             | No comparison was made; `reason` says why ([below](#why-a-citation-is-unchecked)). |
+
+`verdict_counts` holds the three verdicts as keys, a verdict that no citation got at 0,
+and sums to the number of citations. `reason_counts` counts each reason that occurred.
+`note` repeats in words what the verdicts do and do not mean.
+
+**The match is exact.** Both the quote and the document go through one canonical form
+(Unicode NFKC, runs of whitespace collapsed to one space), and the quote must then be a
+substring of the document. Line breaks, indentation and compatibility forms such as a
+ligature do not matter. Everything else does: a quote whose case, quote marks or dashes
+were changed, whose Markdown markup was dropped, or whose middle was replaced by an
+ellipsis reads `not_in_cited_revision`. Copy the quote from the hit's `content`. The
+comparison is made on the whole document, so a quote that crosses two chunks is found. A
+quote must be at least 12 characters after normalisation and at most 2,000.
+
+**`found` is not support.** It says the words are in the document. A runbook that reads
+"Never run the sweep while a backup is in progress" answers `found` for the quote "run
+the sweep while a backup is in progress", whatever claim the quote was attached to.
+Whether a passage supports a claim is for the reader of both to judge; the verdict tells
+them which cited sources still hold the quoted words.
+
+**What a reference names.** With `sha256` set, the reference names the text with that
+hash, and the revision number is not consulted. Without it, the reference names the
+revision in `version`. A reference with neither is not checked: a revision is never
+filled in from the live document. Only the live document is read, so a revision that is
+no longer live is not compared.
+
+| Since the reference was taken                                                   | Revision only                                | With `text_sha256` |
+| ------------------------------------------------------------------------------- | -------------------------------------------- | ------------------ |
+| The text was edited                                                             | `superseded`                                 | `superseded`       |
+| `loom rechunk`, `update_metadata` with `reindex=true`, the same text sent again | `superseded`                                 | compared           |
+| Title, description or tags edited                                               | compared; `superseded` if the edit reindexed | compared           |
+| Deleted                                                                         | `missing`                                    | `missing`          |
+| Deleted, then restored                                                          | compared                                     | compared           |
+| Deleted, then added again with the same text                                    | `superseded`                                 | compared           |
+
+A rechunk and a reindex give every document they touch a new revision without changing
+its text, so they supersede every reference that carries a revision only. Keep
+`text_sha256` of a `found` answer and send it as `ref.sha256`: such a reference still
+reads `found` afterwards. `text_sha256` covers the document's text alone, in its
+canonical form; it is not the `content_sha256` the document row stores, which covers the
+title too. `recheck` is a value to send back, not a place in any text an op serves: to
+show a reviewer the passage, use the hit's `content` and, for an ingested file, its
+`locator`.
+
+### Why a citation is unchecked
+
+| `reason`                | What Loom knows                                                                                                                                                    | Next step                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `superseded`            | The live text is not known to be the cited text. With a hash, the text changed. With a revision only, the revision moved, which a rechunk or a reindex also does.  | Read the document again and cite the live revision. To survive a rechunk, keep `text_sha256` of a `found` answer.                                           |
+| `missing`               | Nothing this caller can read is live under the key: never written, deleted, erased, or a passage of a [connected source](#document-sources), which is not checked. | Check the key and the namespace. A passage of a connected source stays unchecked.                                                                           |
+| `unreadable`            | The caller has no viewer access to the namespace the reference names.                                                                                              | Ask for access, or have a reader with access run the check.                                                                                                 |
+| `revision_not_recorded` | The reference carries revision 0 and no hash.                                                                                                                      | Take the reference from a hit that carries a revision. A live document whose own revision is 0 gets a number when it is written again (`knowledge.upsert`). |
+| `quote_too_short`       | The quote is under 12 characters after normalisation; a match would say nothing.                                                                                   | Quote a longer passage.                                                                                                                                     |
+| `too_large`             | The document's stored text is over 512 KiB, and the check does not read it.                                                                                        | None in this op. Show the citation as unchecked.                                                                                                            |
+| `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys.                                                                | Send this citation again in another call.                                                                                                                   |
+| `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                          | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
+
+A request is refused whole only for its own shape or its own namespace: a citation that
+carries both `quote` and `recheck`, or neither, is a 422, and a request namespace the
+caller cannot read is a 403. A reference may name another namespace than the request's
+(`ref.namespace`; `@me` is the caller's personal namespace). Each namespace a request
+names is checked as a viewer read by the caller, and a citation into one the caller
+cannot read answers `unreadable` with no token and no text hash, whether the document
+exists or not. A check that reads a
+[restricted](../architecture/security.md#restricted-namespaces) namespace leaves one
+`namespace.restricted_access` audit row for it.
+
+### Running the check
+
+There is nothing to turn on and no setting. The op is
+[experimental](../reference/status.md): no MCP toolset lists it, and `loom_op` calls it
+by name. One call reads at most 2 MiB of document text, from at most 4 namespaces, and
+skips any document whose stored text is over 512 KiB; a citation past a bound answers
+`unchecked` with `too_large` or `over_budget`. A call draws from the `knowledge.read`
+rate-limit bucket.
+
+Those bounds are on the text Loom compares. ClickHouse reads a cited document together
+with rows of its granule, up to 64 documents or 10 MiB, as it does for `knowledge.get`.
+A call that cites 50 documents scattered over a large namespace therefore reads many
+times the text it compares; a call that cites one document, or neighbours, does not.
+
+Each call's row in `loom.agent_events` carries `out_verdict_counts` and
+`out_reason_counts` in `args`, as `name=count` pairs, and a digest of the citations in
+place of the quotes. No quote and no document text is stored. The share of
+`not_in_cited_revision` and of each `unchecked` reason shows whether the check is useful
+or noisy in a deployment:
+
+```sql
+SELECT verdict, sum(toUInt64(n)) AS citations
+FROM loom.agent_events
+ARRAY JOIN
+    mapKeys(extractKeyValuePairs(args['out_verdict_counts'], '=', ',')) AS verdict,
+    mapValues(extractKeyValuePairs(args['out_verdict_counts'], '=', ',')) AS n
+WHERE operation = 'knowledge.citations.check' AND ts > now() - INTERVAL 7 DAY
+GROUP BY verdict
+ORDER BY citations DESC
+```
+
+After `loom rechunk` or a reindex, a citation that was checked before and kept with its
+text hash still reads `found`. One kept with a revision only reads `superseded`; check
+it again from the live document.
+
 ## Inspecting a namespace's documents
 
 `knowledge.inspect` (viewer) reports what a namespace's documents are, which of their
@@ -1776,6 +1925,10 @@ How misses are recorded and grouped, their erasure and their rolling-upgrade not
   `stale_dropped`. A document written before its namespace had heads serves every
   version ClickHouse holds, one hit per chunk
   ([knowledge search](../architecture/storage-authority.md#knowledge-search)).
+- **The citation check reads the live document only.** A quote of a revision that is no
+  longer live, of a document over 512 KiB or of a connected source's passage answers
+  `unchecked`, and `found` does not say the passage supports a claim
+  ([checking a quote](#checking-a-quote)).
 - **Knowledge is not belief-revised.** Two documents can contradict each other; Loom
   flags identical content, not conflicting content. Claims that must be judged against
   each other belong in memory.

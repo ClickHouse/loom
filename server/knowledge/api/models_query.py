@@ -34,7 +34,7 @@ Scalar = (
 _ESCAPED = ("\\", "'", "`", "\t", "\n")
 
 
-def _sent_bytes(v: Any) -> int:
+def sent_bytes(v: Any) -> int:
     """`v`'s bytes in a text list parameter: its UTF-8, a backslash before each
     character the client escapes, its two quotes and the `, ` after it."""
     text = str(v)
@@ -109,7 +109,7 @@ class QueryFilter(BaseModel):
             raise ValueError(f"{self.op} takes no value; its list is values")
         if self.values and not lists:
             raise ValueError(f"{self.op} takes one value, not values")
-        if sum(_sent_bytes(v) for v in self.values) > MAX_LIST_BYTES:
+        if sum(sent_bytes(v) for v in self.values) > MAX_LIST_BYTES:
             raise ValueError(f"in and not_in values may be {MAX_LIST_BYTES} bytes in all")
         return self
 
