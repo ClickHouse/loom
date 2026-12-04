@@ -210,7 +210,10 @@ OpName = Literal[
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
+    "knowledge.source.worker_register",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -598,7 +601,10 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
+    "knowledge.source.worker_register",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -2867,6 +2873,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_enroll": OpSpec(
+        "knowledge.source.worker_enroll",
+        "KnowledgeSourceWorkerEnrollInput",
+        "KnowledgeSourceWorkerEnrollBody",
+        "KnowledgeSourceWorkerEnrollOutput",
+        False,
+        "viewer",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_preview": OpSpec(
+        "knowledge.source.worker_preview",
+        "KnowledgeSourceWorkerPreviewInput",
+        "KnowledgeSourceWorkerPreviewBody",
+        "KnowledgeSourceWorkerPreviewOutput",
+        False,
+        "writer",
+        "experimental",
+        60000,
+        False,
+        False,
+    ),
     "knowledge.source.worker_profiles": OpSpec(
         "knowledge.source.worker_profiles",
         "KnowledgeSourceWorkerProfilesInput",
@@ -2877,6 +2907,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         400,
         False,
+        False,
+    ),
+    "knowledge.source.worker_register": OpSpec(
+        "knowledge.source.worker_register",
+        "KnowledgeSourceWorkerRegisterInput",
+        "KnowledgeSourceWorkerRegisterBody",
+        "KnowledgeSourceWorkerRegisterOutput",
+        False,
+        "writer",
+        "experimental",
+        1000,
+        True,
         False,
     ),
     "knowledge.synthesize": OpSpec(
@@ -6620,6 +6662,7 @@ class CodeEditContextBody(TypedDict, total=False):
 
 
 class CodeSymbolOutput(TypedDict, total=False):
+    lead: NotRequired[list[dict[str, Any]]]
     definitions: Required[list["CodeUnit"]]
     lessons_left_out: NotRequired[int]
     ambiguous: NotRequired[bool]
@@ -6907,6 +6950,7 @@ class CodeGrepInput(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
+    lead: NotRequired[bool]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -6941,11 +6985,13 @@ class CodeGrepBody(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
+    lead: NotRequired[bool]
 
 
 class CodeGrepOutput(TypedDict, total=False):
     lessons: NotRequired[list[dict[str, Any]]]
     lessons_left_out: NotRequired[int]
+    lead: NotRequired[list[dict[str, Any]]]
     matches: Required[list[dict[str, Any]]]
     related: NotRequired[Optional["RelatedGrepEvidence"]]
     contexts: NotRequired[list[dict[str, Any]]]
@@ -8143,6 +8189,7 @@ class CodeSearchOutput(TypedDict, total=False):
     retrieval_risk: NotRequired[Literal["low", "medium", "high", "abstain"]]
     retrieval_confidence: NotRequired[float]
     pick_confidence: NotRequired[Literal["", "high", "medium", "low"]]
+    pick_cause: NotRequired[str]
     route_agreement: NotRequired[float]
     calibration_explanation: NotRequired[str]
     tokens_returned: NotRequired[int]
@@ -8226,6 +8273,7 @@ class CodeSymbolInput(TypedDict, total=False):
     presence: NotRequired[bool]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
+    lead: NotRequired[bool]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -8255,6 +8303,7 @@ class CodeSymbolBody(TypedDict, total=False):
     presence: NotRequired[bool]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
+    lead: NotRequired[bool]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
@@ -12668,6 +12717,81 @@ class KnowledgeSourceWorkerApproveOutput(TypedDict, total=False):
     approval_generation: NotRequired[Optional[str]]
 
 
+class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
+    "Link the caller's own operator-provisioned worker account to an approved profile."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    connection_generation: Required[str]
+
+
+class KnowledgeSourceWorkerEnrollBody(TypedDict, total=False):
+    "Link the caller's own operator-provisioned worker account to an approved profile."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    connection_generation: Required[str]
+
+
+class KnowledgeSourceWorkerEnrollOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "timeout", "unavailable"]]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
+    "Preview a live worker source on the caller's linked account; nothing is written."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    team_access: NotRequired[bool]
+    selection: Required[list["ResourceIdentity"]]
+
+
+class ResourceIdentity(TypedDict, total=False):
+    type: Required[Literal["resource"]]
+    id: Required[str]
+
+
+class KnowledgeSourceWorkerPreviewBody(TypedDict, total=False):
+    "Preview a live worker source on the caller's linked account; nothing is written."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    team_access: NotRequired[bool]
+    selection: Required[list["ResourceIdentity"]]
+
+
+class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "name_taken", "overloaded", "timeout", "unavailable"]]
+    reader_policy: NotRequired[Optional["ReaderPolicy"]]
+    stores_copy: NotRequired[Optional[bool]]
+    disclosure: NotRequired[Optional[str]]
+    selected: NotRequired[Optional[int]]
+    fingerprint: NotRequired[Optional[str]]
+    evidence: NotRequired[Optional[str]]
+    expires_at: NotRequired[Optional[int]]
+
+
+ReaderPolicy = Literal["owner_only", "current_team_access"]
+
+
 class KnowledgeSourceWorkerProfilesInput(TypedDict, total=False):
     "List provisioned source worker profiles and their current collection approval."
 
@@ -12709,6 +12833,44 @@ class WorkerProfileChoice(TypedDict, total=False):
     enrollment_configured: Required[bool]
     approval_active: Required[bool]
     approval_generation: Required[str]
+
+
+class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
+    "Register the live worker source a preview showed, with its fingerprint and evidence."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    team_access: NotRequired[bool]
+    selection: Required[list["ResourceIdentity"]]
+    fingerprint: Required[str]
+    evidence: Required[str]
+
+
+class KnowledgeSourceWorkerRegisterBody(TypedDict, total=False):
+    "Register the live worker source a preview showed, with its fingerprint and evidence."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    team_access: NotRequired[bool]
+    selection: Required[list["ResourceIdentity"]]
+    fingerprint: Required[str]
+    evidence: Required[str]
+
+
+class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
+    source_id: NotRequired[Optional[str]]
+    name: NotRequired[Optional[str]]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):

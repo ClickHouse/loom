@@ -15,6 +15,7 @@ from server.auth.authz import row_reach
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
+    derived_once,
     repo_for_namespace,
     repo_members,
 )
@@ -111,10 +112,11 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     from server.code.domain.index.remote import repo_tag
 
     names: dict[str, tuple[str, str]] = {}
-    for c in configured_repos():
-        if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
-            name = repo_slug(c.repo) or c.repo
-            names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
+    with derived_once():  # each entry is asked for its trunk
+        for c in configured_repos():
+            if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
+                name = repo_slug(c.repo) or c.repo
+                names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
     return names
 
 

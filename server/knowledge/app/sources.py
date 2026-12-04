@@ -16,11 +16,11 @@ Nothing here fetches documents: the sync worker does, outside the request path
 next in the source's sync state; `remove(delete_documents=true)` records it on the
 inactive registry row it writes.
 
-Every write of a namespace's sources, registry rows and sync state alike (add,
-update, rotate, remove, sync_now, and the retirement when the namespace goes:
-code.repo.remove, namespace.delete, collection.delete and the erasure step
-`knowledge_sources.retire`), runs under `sources_lease`, which serializes them; the
-probes run outside it.
+Every write of a namespace's sources, registry rows and sync state alike (add, a
+worker source's registration, update, rotate, remove, sync_now, and the retirement
+when the namespace goes: code.repo.remove, namespace.delete, collection.delete and
+the erasure step `knowledge_sources.retire`), runs under `sources_lease`, which
+serializes them; the probes run outside it.
 
 Which documents are a source's: see `SYNC_WORKER_ACTOR`.
 """
@@ -396,7 +396,7 @@ def _wire_kind(src: KnowledgeSource) -> str:
 def _require_native(src: KnowledgeSource) -> None:
     if domain.is_worker_source(src):
         raise ValidationError(
-            f"source {src.name!r} is a worker source, which this build does not manage; "
+            f"source {src.name!r} is a worker source, which this operation does not manage; "
             "retrying does not change that",
             code="SOURCE_WORKER_OWNED",
         )
@@ -1142,9 +1142,10 @@ async def handle_knowledge_source_remove(
                     f"no document source {domain.shown(name)} in {input.namespace!r}",
                     code="SOURCE_NOT_FOUND",
                 )
-            # Refused before authorization, as check, update, rotate and sync_now do.
-            _require_native(src)
-            if src.credential_mode == "connected":
+            worker = domain.is_worker_source(src)
+            # The owner or a namespace administrator removes a worker source, as a
+            # connected one.
+            if worker or src.credential_mode == "connected":
                 from server.knowledge.app.connected_sources import require_operator
 
                 await require_operator(src)
@@ -1157,7 +1158,7 @@ async def handle_knowledge_source_remove(
                     "a namespace administrator is required for a shared source"
                 )
             pending = 0
-            if input.delete_documents and src.access != domain.MIRRORED_ACCESS:
+            if input.delete_documents and src.access != domain.MIRRORED_ACCESS and not worker:
                 pending = await store.count_documents(
                     src.org, src.namespace, domain.source_tag(src.name)
                 )
@@ -1166,7 +1167,12 @@ async def handle_knowledge_source_remove(
         # turn running meanwhile may still write one, and the worker clears the
         # request once none is left.
         pending_delete = input.delete_documents
-        if src.access == domain.MIRRORED_ACCESS:
+        if worker:
+            # This build writes no worker copy, and native retirement cannot find one
+            # a later build wrote, so nothing is queued; a request already on the row
+            # stays for that build, as namespace retirement keeps it.
+            pending_delete = src.pending_delete
+        elif src.access == domain.MIRRORED_ACCESS:
             pending_delete = await _queue_retirement(src)
         retired = _retired(src, pending_delete)
         from server.knowledge.app.source_push import retire

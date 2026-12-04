@@ -1,8 +1,9 @@
-"""Apply an administrator's approval within the deployment's worker provision."""
+"""Check a source worker setup caller, an administrator, a collection writer or a
+collection member, and apply an administrator's approval within the deployment's worker
+provision."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -31,12 +32,12 @@ if TYPE_CHECKING:
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
 
-class WorkerApprovalRefused(ValueError):
+class WorkerSetupRefused(ValueError):
     def __init__(self) -> None:
-        super().__init__("source worker approval unavailable")
+        super().__init__("source worker setup unavailable")
 
 
-class WorkerApprovalStale(WorkerApprovalRefused):
+class WorkerApprovalStale(WorkerSetupRefused):
     """The approval changed after the administrator read its generation: read it again."""
 
 
@@ -50,10 +51,6 @@ class ApprovalChange:
     expected_generation: int
     modes: int
     team_access: bool
-
-
-# The erasure fence runs in the same authority transaction as the approval write.
-type CheckErasure = Callable[[str, str, str, Connection], Awaitable[bool]]
 
 
 def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
@@ -72,63 +69,92 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
 
 
 async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
-    """The sign-in subject of a collection administrator in a protected session under
-    their own sign-in; anyone else is refused the same way, whatever the collection holds."""
+    """The sign-in subject of a collection administrator whose token writes there."""
+    return await _require_caller(auth, org, namespace, Role.ADMIN)
+
+
+async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of anyone who may read the collection, as a live read's reader
+    may, and whose token writes there: an account they link serves only their own live
+    reads there."""
+    return await _require_caller(auth, org, namespace, Role.VIEWER)
+
+
+async def require_worker_writer(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of a collection writer, the role `knowledge.source.add` needs
+    for a source on the caller's own account, who registers a worker source there."""
+    return await _require_caller(auth, org, namespace, Role.WRITER)
+
+
+async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) -> str:
+    """The caller's subject when they hold `role` in the collection, in a protected session
+    under their own sign-in; anyone else is refused the same way, whatever the collection
+    holds."""
+    # Setup writes in the collection (an approval, an account link), and the profile list
+    # serves the approval, so a token whose write scope leaves it out is refused
+    # (`can_write` falls back to the read scope when the token names none).
     if (
         auth.org != org
+        or not auth.can_write(org, namespace)
         or auth.impersonated_by
         or is_answer_token(auth)
-        or not auth.can_write(org, namespace)
         or not settings.auth_actually_required()
         or not settings.knowledge_mirrored_sources_enabled
         or not protected_for(auth)
     ):
-        raise WorkerApprovalRefused()
+        raise WorkerSetupRefused()
     try:
         await session_admission.require(auth)
-        if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-            raise WorkerApprovalRefused()
+        if not await authz.row_in_scope(org, namespace, role):
+            raise WorkerSetupRefused()
         owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):
-        raise WorkerApprovalRefused() from None
+        raise WorkerSetupRefused() from None
     except ValidationError as error:
         # An expired sign-in or a lost standing; any other refusal is not the caller's.
         if error.to_detail()["code"] != "CONNECTION_UNAVAILABLE":
             raise
-        raise WorkerApprovalRefused() from None
+        raise WorkerSetupRefused() from None
     if owner_org != org:
-        raise WorkerApprovalRefused()
+        raise WorkerSetupRefused()
     return subject
 
 
+def write_origin(auth: AuthInfo) -> WriteOrigin:
+    """The calling agent, session, actor and source class a worker setup row records."""
+    return WriteOrigin(
+        auth.agent_principal.removeprefix("agent:") or "-",
+        auth.session_id or "-",
+        writer_actor(),
+        source_class_for(default="asserted"),
+    )
+
+
 async def apply_worker_approval(
-    change: ApprovalChange, *, routes: WorkerRoutes | None, not_erasing: CheckErasure
+    change: ApprovalChange, *, routes: WorkerRoutes | None
 ) -> approvals.WorkerApproval:
     """Refuses the caller first, so only an administrator learns that the deployment
     provisions no workers (`WorkerSetupUnavailable`, for `routes` None)."""
     with private_work():
         auth = current_auth()
         if auth is None:
-            raise WorkerApprovalRefused()
+            raise WorkerSetupRefused()
         # The admin checks read stores the scope lock does not fence, and some borrow a
         # pooled connection, so they run once before it. The erasure fence, which the
         # lock does fence, runs on the transaction's own connection.
-        subject = await require_worker_setup_admin(auth, change.key.org, change.key.namespace)
+        await require_worker_setup_admin(auth, change.key.org, change.key.namespace)
         if routes is None:
             raise WorkerSetupUnavailable()
         # The routes file is in memory, so an unprovisioned change never takes the lock.
         if not _can_approve(change, routes):
-            raise WorkerApprovalRefused()
+            raise WorkerSetupRefused()
         async with approvals.scope_transaction(change.key) as conn:
-            if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
-                raise WorkerApprovalRefused()
+            # Namespace erasure deletes a collection's approvals; an owner's or a user's
+            # erasure holds none of them, so the approving subject does not narrow this.
+            if await namespace_erasing(conn, change.key.org, change.key.namespace):
+                raise WorkerSetupRefused()
             # The approving admin is the row's writer; the approval is the collection's.
-            origin = WriteOrigin(
-                auth.agent_principal.removeprefix("agent:") or "-",
-                auth.session_id or "-",
-                writer_actor(),
-                source_class_for(default="asserted"),
-            )
+            origin = write_origin(auth)
             saved = await approvals.replace_on(
                 conn,
                 change.key,
@@ -140,3 +166,12 @@ async def apply_worker_approval(
             if saved is None:
                 raise WorkerApprovalStale()
             return saved
+
+
+async def namespace_erasing(conn: Connection, org: str, namespace: str) -> bool:
+    """Whether an unfinished erasure may reach the collection, read on `conn`, the setup
+    write's own transaction."""
+    # Imported here: the erasure saga imports the knowledge plane.
+    from server.erasure.app import ledger_reads
+
+    return await ledger_reads.namespace_erasure_open_on(conn, org, namespace)

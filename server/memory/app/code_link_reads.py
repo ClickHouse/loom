@@ -14,7 +14,7 @@ from typing import Any, cast
 
 from server.code.app import memory_links as code
 from server.code.domain.index.remote import repo_tag
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.index.repos import configured_repos, derived_once
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
@@ -80,7 +80,8 @@ async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     for a in links:
         by_mid[a["memory_id"]].append(a)
     heads = await store.heads_by_identity(org, [store.linked_memory(a) for a in links])
-    return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
+    with derived_once():  # each memory is asked for its trunk
+        return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
 
 
 # the states of a link whose code is not what its memory was written against
@@ -100,9 +101,10 @@ async def stale_links(
     (those under `keys` when given) as they are now, one per memory, newest check first;
     each with its memory_key, memory_id, code_namespace, path, qualified_name, state,
     changed_since, checked_at and `total`, the number of memories they are of."""
-    trunk = code.trunk_namespace(org, namespace)
-    tagged = [] if trunk else _tag_namespaces(org)
-    seen = await readable_namespaces(org, {trunk, *(cns for _, cns in tagged)} - {""})
+    with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
+        trunk = code.trunk_namespace(org, namespace)
+        tagged = [] if trunk else _tag_namespaces(org)
+        seen = await readable_namespaces(org, {trunk, *(cns for _, cns in tagged)} - {""})
     if not seen:
         return []
     return await store.stale_of_served(
@@ -277,9 +279,11 @@ async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | Non
     """Each search hit's stored memory head, with its live links as `links`: the memory
     the hit was read from; None when that is not known, or when it holds no links (no
     memory head is read for those)."""
-    idents, links = await _hit_links(input, hits)
-    heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
-    return _heads_of(input.org, idents, links, heads)
+    # whether a repository is indexed, then each hit's memory is asked for its trunk
+    with derived_once():
+        idents, links = await _hit_links(input, hits)
+        heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
+        return _heads_of(input.org, idents, links, heads)
 
 
 async def _annotation_reads(
@@ -320,7 +324,9 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     and drop, in place, the hits about code that is gone (`code_change.hidden`). When
     the links cannot be read a hit gets the `unlinked` label alone, which needs no link."""
     try:
-        memories, seen, policies = await _annotation_reads(input, hits)
+        # each hit's memory is asked for its trunk, and the gate for each link's repository
+        with derived_once():
+            memories, seen, policies = await _annotation_reads(input, hits)
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
         degradations.partial("memory.search", "code_links_unread", e)
         log.debug("code links unavailable: %s", e)

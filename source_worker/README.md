@@ -75,7 +75,11 @@ verifier. Give Loom only its public half, as the worker's enrollment verifier.
 the profile's `max_content_bytes`, and each text string in a reply by
 `data_policy.max_string_bytes` (at most 1,000,000); a larger one, or an empty
 document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives
-only as a `resources/read` reply split into several parts.
+only as a `resources/read` reply split into several parts. Loom's selection
+proof for setting up a worker source runs two access checks at once, so a worker
+that serves setup needs `concurrent` and `concurrent_per_org` of at least 2, and
+more to leave room for the org's live reads; below that, every proof of two or
+more resources answers `overloaded`.
 
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where
