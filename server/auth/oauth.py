@@ -756,7 +756,8 @@ async def _finish_oidc_login(request: Request) -> Response:
         _exchanging.discard(state)
     # Set here, from the verified ID token, whatever the sealed round trip carried: an account
     # link finishes from the stored sign-in, without the token.
-    pending["in_platform_admin_group"] = oidc.in_platform_admin_group(id_claims)
+    matched = oidc.in_platform_admin_group(id_claims)
+    pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -846,7 +847,10 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
-    if pending.get("in_platform_admin_group") and settings.oidc_platform_admin_group:
+    # The group the callback matched, while it is still the one named: a link page can be
+    # finished after the operator changed or cleared the setting.
+    matched = pending.get("matched_admin_group")
+    if matched and matched == settings.oidc_platform_admin_group:
         identity = (identity[0], identity[1], identity[2], ["platform_admin"])
     if verified_claims is not None:
         try:
@@ -1188,7 +1192,7 @@ async def _decide_connect(f: dict[str, str]) -> Response:
         subject={
             "client_id": pending["client_id"],
             "redirect_uri": pending["redirect_uri"],
-            "roles": roles,
+            **({"roles": roles} if approved else {}),  # what the approval minted
         },
     )
     if answer is not None:

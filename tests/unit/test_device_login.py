@@ -328,6 +328,7 @@ def test_denied_grant_ends_with_access_denied(_world) -> None:
     _approve(c, grant["user_code"], page, decision="deny")
     assert _error(_poll(c, grant["device_code"])) == "access_denied"
     assert [n for n, _ in _world["events"]] == ["auth.device_denied"]
+    assert "roles" not in _world["events"][0][1]["subject"]  # nothing was minted
 
 
 def test_a_replayed_device_code_ends_the_session(_world, monkeypatch) -> None:
@@ -741,10 +742,10 @@ def test_declining_another_orgs_account_with_jit_off_is_denied_and_ends_the_gran
     assert denied and "ask your" not in str(denied[-1])  # the bare reason, not the page's advice
 
 
-@pytest.mark.parametrize("cleared", [False, True])
+@pytest.mark.parametrize("named_later", ["loom-admins", "", "other-admins"])
 @pytest.mark.parametrize("decision", ["link", "not_mine"])
 def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
-    sso, bobs_password_account, _world, monkeypatch, decision: str, cleared: bool
+    sso, bobs_password_account, _world, monkeypatch, decision: str, named_later: str
 ) -> None:
     # The link page finishes from the stored sign-in, after the ID token is gone.
     from server.settings import settings
@@ -759,8 +760,8 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     c = _client()
     grant = _start(c)
     page = _sso_round_trip(c, grant["user_code"])
-    if cleared:  # the operator cleared the setting while the link page was open
-        monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
+    # The operator keeps, clears or changes the setting while the link page is open.
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", named_later)
     if decision == "link":
         r = _link(c, page.text, "bobpw")
     else:
@@ -769,7 +770,7 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     _approve(c, grant["user_code"], r.text)
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
-    want = ["writer"] if cleared else ["platform_admin"]
+    want = ["platform_admin"] if named_later == "loom-admins" else ["writer"]
     assert claims["roles"] == want
     approved = [kw for name, kw in _world["events"] if name == "auth.device_approved"]
     assert approved[-1]["subject"]["roles"] == want  # the log names the admin
