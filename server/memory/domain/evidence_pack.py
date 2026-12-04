@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
 from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.use_guidance import UseGuidance
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class EvidenceItem:
     # there (`code_change.label`); "" for one that names none. The line shows it as
     # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
+    use_guidance: UseGuidance | None = None
     # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
     # "" with no link.
     code_rev: str = ""
@@ -60,6 +62,7 @@ class PackedEvidence:
     source_count: int
     truncated: bool
     groups: list[str] = field(default_factory=list)
+    use_guidance: dict[str, UseGuidance] = field(default_factory=dict)
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -156,6 +159,7 @@ def pack_evidence(
     lines: list[str] = []
     citations: list[str] = []
     groups: list[str] = []
+    use_guidance: dict[str, UseGuidance] = {}
     truncated = False
     served: list[str] = []
     changed = False  # a line served is of a memory of code before its session's change
@@ -171,6 +175,8 @@ def pack_evidence(
         served.append(_state(item))
         changed = changed or bool(item.changed_in)
         citations.append(item.citation)
+        if item.use_guidance is not None:
+            use_guidance[item.citation] = item.use_guidance
         if group not in groups:
             groups.append(group)
     lines[:0] = _opening(served, changed)
@@ -182,4 +188,5 @@ def pack_evidence(
         source_count=len(citations),
         truncated=truncated or trim_truncated,
         groups=groups,
+        use_guidance=use_guidance,
     )

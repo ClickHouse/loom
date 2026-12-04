@@ -13,7 +13,12 @@ const ENTITY = "rate limiting";
 /** memory.get, memory.related and facts.related for a memory that names two entities. */
 async function entityApi(page: Page) {
   await page.route("**/v1/memory.get", async (route) => {
-    const body = route.request().postDataJSON() as { memory_key: string };
+    const body = route.request().postDataJSON() as {
+      memory_key: string;
+      agent?: string;
+      user_id?: string;
+      session_id?: string;
+    };
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -29,7 +34,10 @@ async function entityApi(page: Page) {
         created_at: "2026-09-19T00:00:00Z",
         updated_at: "2026-09-19T00:00:00Z",
         status: "active",
-        agent: "alert-bot",
+        // the selected writer, so the inspector finds the row it asked for
+        agent: body.agent ?? "alert-bot",
+        user_id: body.user_id ?? "-",
+        session_id: body.session_id ?? "-",
         entities: [ENTITY, "redis"],
         recall_count: 0,
         last_recalled_at: null,

@@ -1250,6 +1250,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        # The memory is readable without guidance about its supporting source.
+        ("server/memory/app/use_guidance.py", "_readable_documents", never),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),

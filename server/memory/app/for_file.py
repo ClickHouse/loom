@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
+from server.core import pg
 from server.core.ch import get_client, statement_timeout
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
@@ -21,21 +23,23 @@ from server.memory.api.models_for_file import (
     _MemoryForFileHit,
     _MemoryForFilePrintedRow,
 )
-from server.memory.app.code_link_reads import relocated
+from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
     FAILURE_TAG,
     SCHEMA_NAME,
-    SOURCE_CHANGED_TAG,
     is_decision,
     is_whole_row,
 )
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
 from server.memory.domain.trust import row_verification
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.store import reads as memory_reads
+from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -91,9 +95,11 @@ def _select(scope: str, columns: str = "") -> str:
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
+    {PROCEDURE_GUIDANCE_FIELDS},
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
-    memory_id, conflict_with, source_resource_id,
+    memory_id, user_id, session_id, version, files, conflict_with,
+    source_resource_id, source_trace, source_class, requires_review,
     verified_by, verified_sha256, content_sha256,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
@@ -299,8 +305,8 @@ def _shown_state(hit: dict[str, Any]) -> str:
 
 
 def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
-    """`(pinned)` for a pinned row, `(source changed)` for a decision tagged
-    `source-changed`, `(outcome: failed)` for a decision whose recorded outcome failed,
+    """`(pinned)` for a pinned row, `(source changed)` for a decision with a readable
+    changed source, `(outcome: failed)` for a decision whose recorded outcome failed,
     and, for a row whose code state is not `fresh`, that state with the commit its link
     was anchored at and the day the row was first written (`first_written` of
     `code_change.lead`; a pin, a lock or a write of the text moves `updated_at`, never
@@ -309,7 +315,8 @@ def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
     An extracted decision nobody pinned is the normal case and carries no pin mark."""
     tags = hit.get("tags") or []
     out = " (pinned)" if hit.get("pinned") else ""
-    if decision and SOURCE_CHANGED_TAG in tags:
+    freshness = (hit.get("use_guidance") or {}).get("freshness", {})
+    if decision and freshness.get("source") == "changed":
         out += " (source changed)"
     if decision and FAILURE_TAG in tags:
         out += " (outcome: failed)"
@@ -776,13 +783,13 @@ async def _linked(
         trunks = [t for ns in input.extra_namespaces if (t := trunk_namespace(input.org, ns))]
         scope_tag = [t for t in input.tags if t.startswith("repo:")][:1]
         trunks = trunks or [t for t in [namespace_for_tags(input.org, scope_tag)] if t]
-        if not trunks:
+        seen = await readable_namespaces(input.org, set(trunks)) if trunks else set()
+        if not seen:
             return {}
         links = await code_links.for_paths(
-            input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
+            input.org, sorted(seen), [path], namespaces=nss, states=list(code_change.STATE_RANK)
         )
         links = await current_links(input.org, links)
-        seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
     except Exception as e:  # noqa: BLE001 — the links are additive; the files match stands
         degradations.partial("memory.for_file", "code_links_dropped", e)
         log.debug("memory.for_file: code links skipped: %s", e)
@@ -852,7 +859,7 @@ async def _merged_rows(
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            return _supersede_order(own), skipped
+            return _supersede_order(await current_file_rows(input.org, own)), skipped
         got = await asyncio.gather(
             *(
                 _rows_for(
@@ -885,7 +892,8 @@ async def _merged_rows(
         if k not in seen:
             seen.add(k)
             merged.append(r)
-    return _supersede_order(merged[: int(input.top_k)]), skipped
+    current = await current_file_rows(input.org, merged[: int(input.top_k)])
+    return _supersede_order(current), skipped
 
 
 async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]] | None:
@@ -983,7 +991,8 @@ async def _read_own(
                 "links": held,
             }
         )
-    return _supersede_order(sorted(rows, key=_order_key))
+    # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
+    return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -1007,12 +1016,78 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
+        use_guidance=r["use_guidance"],
         code_moved=relocated(r.get("links", [])),
     )
 
 
+async def current_file_rows(org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Postgres owns visibility and metadata when enabled."""
+    if not rows or not pg.enabled():
+        return rows
+    keys = [
+        (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+        for r in rows
+    ]
+    heads = await memory_reads.guidance_heads(keys)
+    now = naive_utc_now()
+    kept = []
+    for row, key in zip(rows, keys, strict=True):
+        head = heads.get(key)
+        if (
+            head
+            and int(head.get("version") or 0) == int(row["version"])
+            and str(head.get("memory_id")) == str(row["memory_id"])
+            and hash_text(head.get("content_sha256")) == hash_text(row.get("content_sha256"))
+            and head.get("status") in ("active", "conflicted")
+            and head.get("sensitivity") != "high"
+            and head.get("tombstoned_at") is None
+            and head.get("redacted_at") is None
+            and all(
+                head.get(column) is None
+                or ((end := parse_iso_dt(head[column])) is not None and end > now)
+                for column in ("expires_at", "valid_to")
+            )
+        ):
+            kept.append(row | head | {"status_text": head["status"]})
+    return kept
+
+
+async def guided_file_rows(
+    org: str,
+    rows: list[dict[str, Any]],
+    *,
+    local_code_changes: set[str] | None = None,
+    unchecked: frozenset[str] = frozenset(),
+) -> None:
+    """Project guidance from visible memory revisions, independently of their path links.
+    A row in `unchecked` was served from trunk's state, so no code state vouches for it."""
+    code_states, source_states = await asyncio.gather(
+        guidance_code_states(org, rows), guidance_source_states(org, rows)
+    )
+    for row, state, source_state in zip(rows, code_states, source_states, strict=True):
+        if (
+            local_code_changes
+            and str(row["memory_id"]) in local_code_changes
+            and state not in code_change.DEMOTED
+        ):
+            state = "changed"
+        if unchecked and str(row["memory_id"]) in unchecked and state not in code_change.DEMOTED:
+            state = "unknown"
+        row["use_guidance"] = guidance_for_row(
+            row,
+            code_state=state,
+            source_state=source_state,
+            procedure_status=procedure_status_for_row(row),
+        )
+
+
 async def listing_rows(
-    input: MemoryForFileInput, *, whole_only: bool = False, include_source_links: bool = False
+    input: MemoryForFileInput,
+    *,
+    whole_only: bool = False,
+    include_source_links: bool = False,
+    unchecked: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
@@ -1020,7 +1095,8 @@ async def listing_rows(
     is then missing). Values are complete so the reader can apply its own output budget.
     `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
     or `constraint`). `include_source_links` carries private checked link metadata for
-    callers that match the listing to retained source windows."""
+    callers that match the listing to retained source windows. `unchecked` holds every row's
+    guidance at an unknown code state: the caller's revision was not checked against the links."""
     path = repo_relative(input.path)
     rows, skipped = await _merged_rows(
         input,
@@ -1028,6 +1104,11 @@ async def listing_rows(
         whole_only=whole_only,
         full_values=True,
         include_source_links=include_source_links,
+    )
+    await guided_file_rows(
+        input.org,
+        rows,
+        unchecked=frozenset(str(r["memory_id"]) for r in rows) if unchecked else frozenset(),
     )
     return [
         _with_ids(_hit(r, input), r)
@@ -1084,6 +1165,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     if others is not None:
         note_budget_shape("own_namespaces")
         rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
+    await guided_file_rows(input.org, rows)
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []

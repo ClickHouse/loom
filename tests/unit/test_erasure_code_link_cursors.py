@@ -24,6 +24,8 @@ def test_a_cursor_naming_an_erased_memory_loses_the_identity() -> None:
     assert json.loads(backfill or "") == {"after": ["o", "ns", "", "", "", ""]}
     sweep = steps._scrubbed("sweep", json.dumps(_SWEEP), "o", set(), "alice")
     assert json.loads(sweep or "")["after"][-1] == steps._NO_MEMORY
+    seen = steps._scrubbed("seen/o/code", json.dumps(_SWEEP), "o", set(), "alice")
+    assert json.loads(seen or "")["after"][-1] == steps._NO_MEMORY
     # another org, user or namespace: left as it was
     assert steps._scrubbed("queue", json.dumps(_QUEUE), "o", set(), "bob") is None
     assert steps._scrubbed("backfill", json.dumps(_BACKFILL), "p", {"ns"}, "") is None
@@ -75,3 +77,4 @@ async def test_the_scrub_deletes_older_versions_when_the_current_one_names_someo
     assert (params["key"], params["v"]) == ("queue", 9)
     read, params = ch.sql[0]
     assert params["keys"] == ["queue", "backfill", "sweep"]
+    assert "startsWith(state_key, 'seen/')" in read

@@ -185,6 +185,37 @@ describe("an entity on a memory opens in place", () => {
     expect(screen.getByRole("button", { name: "Opener" })).not.toHaveFocus();
   });
 
+  it("returns focus to the opener's row when the list replaces its buttons", async () => {
+    const page = (drawer: boolean, generation: number) => (
+      <>
+        <main key={generation}>
+          <div data-focus-key='memory:["ns","bot","user","s1","api/rate-limit"]'>
+            <button type="button" data-row-open="">
+              First writer
+            </button>
+          </div>
+          <div data-focus-key='memory:["ns","bot","user","s2","api/rate-limit"]'>
+            <button type="button" data-row-open="">
+              Second writer
+            </button>
+          </div>
+        </main>
+        {drawer && (
+          <MemoryInspector identity={identity} memoryKey="api/rate-limit" onClose={() => {}} onChanged={() => {}} />
+        )}
+      </>
+    );
+    const { rerender } = render(page(false, 1));
+    const opener = screen.getByRole("button", { name: "Second writer" });
+    opener.focus();
+    rerender(page(true, 1));
+    await screen.findByText("the public API allows 100 requests a minute");
+    rerender(page(true, 2));
+    expect(opener.isConnected).toBe(false);
+    rerender(page(false, 2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Second writer" })).toHaveFocus());
+  });
+
   it("shows a tag by its name, with no '#' glyph", async () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DETAIL, tags: ["ops"] });
     await open();
@@ -381,6 +412,38 @@ describe("the drawer's provenance and source conversation", () => {
     await userEvent.click(link);
     expect(useStore.getState().view).toBe("sessions");
     expect(location.pathname + location.search).toBe("/conversations?namespace=ns&thread=t-42");
+  });
+});
+
+describe("a source conversation of a memory from another namespace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    sessionStorage.clear();
+    vi.mocked(getMemory).mockResolvedValue(DETAIL);
+    history.replaceState(null, "", "/memories?namespace=ns");
+    useStore.setState({ authed: true, whoami: writer, myNamespaces: mine, identity, view: "memories" });
+  });
+  afterEach(() => cleanup());
+
+  it("links and navigates under the drawer's namespace, not the page's", async () => {
+    render(
+      <MemoryInspector
+        identity={{ ...identity, namespace: "other" }}
+        memoryKey="api/rate-limit"
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText("the public API allows 100 requests a minute");
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "View source conversation" }));
+    const replay = await screen.findByRole("dialog", { name: "Rate limits chat" });
+    const link = within(replay).getByRole("link", { name: "Open in Conversations" });
+    expect(link).toHaveAttribute("href", "/conversations?namespace=other&thread=t-42");
+    await userEvent.click(link);
+    expect(location.pathname + location.search).toBe("/conversations?namespace=other&thread=t-42");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-42", namespace: "other" });
   });
 });
 

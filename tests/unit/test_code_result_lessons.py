@@ -27,6 +27,7 @@ from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import result_lessons, search_memo
 from server.code.domain.units import CodeUnit
 from server.memory.app import code_plane_reads, for_file, path_lessons
+from server.memory.domain import trust
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -1091,6 +1092,109 @@ async def test_unlimited_lessons_keep_all_selected_rows(monkeypatch: pytest.Monk
     ]
     found = await _lessons(monkeypatch, {"a.py": rows}, ["a.py"], budget=0)
     assert {row["memory_key"] for row in found} == {str(i) for i in range(8)}
+
+
+def test_a_lesson_keeps_the_links_the_code_moved_to() -> None:
+    from server.code.domain.lesson import code_lessons
+
+    moved = [{"path": "b.py", "symbol": "g", "state": "moved", "was_path": "a.py"}]
+    [kept] = code_lessons.validate_python([{"memory_key": "k", "code_moved": moved}])
+    assert kept["code_moved"] == moved
+
+
+def test_a_lesson_keeps_its_revision_and_first_written_time() -> None:
+    from server.code.domain.lesson import code_lessons
+
+    [kept] = code_lessons.validate_python([{"memory_key": "k", "rev": "2", "first_written": "t0"}])
+    assert (kept["rev"], kept["first_written"]) == ("2", "t0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("searched", "unchecked"), [("code-repo", False), ("code-repo-branch", True)]
+)
+async def test_a_branch_search_reads_its_lessons_without_trunk_checked_guidance(
+    monkeypatch: pytest.MonkeyPatch, searched: str, unchecked: bool
+) -> None:
+    seen: list[Any] = []
+
+    async def namespaces(*_args: Any) -> list[str]:
+        return ["mem-home", "code-repo"]
+
+    async def read(inp: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], bool]:
+        seen.append(kwargs.get("unchecked", False))
+        return [], False
+
+    monkeypatch.setattr(code_plane_reads, "lesson_namespaces", namespaces)
+    monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda *_: "code-repo")
+    monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
+    monkeypatch.setattr(path_lessons, "listing_rows", read)
+    await result_lessons.lessons_for(
+        CodeSearchInput(org="acme", namespace=searched, query="run"), ["a.py"], time.monotonic()
+    )
+    assert seen and set(seen) == {unchecked}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("searched", "followed"), [("code-repo", True), ("code-repo-branch", False)]
+)
+async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_followed_there(
+    monkeypatch: pytest.MonkeyPatch, searched: str, followed: bool
+) -> None:
+    """A human-verified lesson whose link was checked fresh against trunk: a search of trunk
+    follows it. A search of a second branch, where the definition changed and nothing checked
+    the link, serves it with an unknown code state and no positive step."""
+    value = json.dumps("Keep 32.")
+    digest = trust.sha256_value_json(value)
+    row = _hit("rule", "code-repo", state="fresh", value="Keep 32.")
+    row.update(
+        status="active",
+        verified_by="human:alice",
+        verified_sha256=digest,
+        content_sha256=digest,
+        requires_review=0,
+        value=value,
+    )
+
+    class _Files:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [dict(row)] if params["ns"] == "code-repo" and "arrayExists" in sql else []
+
+    async def fresh(_org: str, rows: list[Any]) -> list[str]:
+        return ["fresh"] * len(rows)
+
+    async def unchanged(_org: str, rows: list[Any]) -> list[str]:
+        return ["unchanged"] * len(rows)
+
+    async def namespaces(*_args: Any) -> list[str]:
+        return ["code-repo"]
+
+    async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
+        link = {
+            "state": "fresh",
+            "complete": 1,
+            "qualified_name": "a::run",
+            "namespace": "code-repo",
+        }
+        return {"code-repo/rule": [link]} if "code-repo" in nss else {}
+
+    monkeypatch.setattr(for_file, "_linked", linked)
+    monkeypatch.setattr(for_file, "get_client", _Files)
+    monkeypatch.setattr(for_file, "guidance_code_states", fresh)
+    monkeypatch.setattr(for_file, "guidance_source_states", unchanged)
+    monkeypatch.setattr(code_plane_reads, "lesson_namespaces", namespaces)
+    monkeypatch.setattr(
+        "server.code.app.memory_links.trunk_namespace", lambda _org, ns: "code-repo"
+    )
+    monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
+    found = await result_lessons.lessons_for(
+        CodeSearchInput(org="acme", namespace=searched, query="run"), ["a.py"], time.monotonic()
+    )
+    guidance = found.rows[0]["use_guidance"]
+    assert guidance["next_step"] == ("follow_if_applicable" if followed else "validate_lead")
+    assert guidance["freshness"]["code"] == ("fresh" if followed else "unknown")
+    assert found.rows[0]["code_state"] == ("fresh" if followed else "unknown")
 
 
 @pytest.mark.asyncio

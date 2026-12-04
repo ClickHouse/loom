@@ -339,6 +339,7 @@ async def _expand_unit_bodies(
         or getattr(input, "_merged_into_parent", False)
     ):
         return (0, 0, 0)
+    from server.core.hashing import served_content_sha256
     from server.memory.store import Identity, get_many_by_keys
 
     budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
@@ -442,6 +443,11 @@ async def _expand_unit_bodies(
         text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
         cost = max(1, len(text) // 4)
         if spent + cost <= budget:
+            if getattr(h, "use_guidance", None) is not None and (
+                body_row.version != h._guidance_head_version
+                or served_content_sha256(v) != h._guidance_content_sha256
+            ):
+                h.use_guidance = None
             h.content_excerpt = text
             h.body_truncated = False
             spent += cost
@@ -600,6 +606,8 @@ async def _expand_source_bodies(
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
+        if getattr(h, "use_guidance", None) is not None:
+            h.use_guidance = None
         served.add(eid)
         spent += cost
         n_served += 1

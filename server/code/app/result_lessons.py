@@ -30,6 +30,7 @@ from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain import deadline as code_deadline
 from server.code.domain.anchor import local_name
+from server.code.domain.lesson import code_lessons
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
@@ -171,6 +172,7 @@ async def lessons_for(
                 matched_symbols=matched_symbols if on_trunk else None,
                 source=source,
                 query=query,
+                unchecked=not on_trunk,  # the links were checked against trunk, not this branch
             )
         except Exception as e:  # noqa: BLE001 — lesson enrichment must not fail the code answer
             logger.debug("code lessons skipped: %s", e)
@@ -210,7 +212,7 @@ class WithLessons:
             matched_symbols=symbols,
             source=source,
         )
-        out.lessons, out.lessons_left_out = found.rows, found.left_out
+        out.lessons, out.lessons_left_out = code_lessons.validate_python(found.rows), found.left_out
         return out
 
 
