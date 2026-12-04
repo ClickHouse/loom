@@ -80,6 +80,6 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
 
 
 def test_every_worker_mode_has_its_own_approval_bit() -> None:
-    bits = approvals._MODE_BITS
+    bits = approvals.MODE_BITS
     assert set(bits) == set(get_args(WorkerMode.__value__))
     assert len(set(bits.values())) == len(bits)
