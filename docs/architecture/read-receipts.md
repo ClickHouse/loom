@@ -203,11 +203,10 @@ names no agent has `agent` `-`.
 
 Five ops have no user or session field in their input, and all but `search.query` no
 agent field: `knowledge.search`, `knowledge.get`, `search.query`, `memory.get_by_id` and
-`memory.for_file`. A read through one of them is filed by its transport:
-
-- Over HTTP, under the agent, user and session the request's body named.
-- Over MCP, under the token's read scope when the token is pinned to a user, else under
-  no user and the connection's id, whatever the call's arguments name.
+`memory.for_file`. A read through one of them is filed under the agent, user and session
+the request names: in its body over HTTP, and in the op's arguments over MCP (under
+`loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
+A token pinned to a user is filed as that user, whatever the request names.
 
 A read that names no user has `user_id` `-`: the token's subject is in `actor`, so reads
 made as an end user stay apart from reads a token of the same name made. A request that

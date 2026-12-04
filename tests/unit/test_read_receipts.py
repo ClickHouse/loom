@@ -436,6 +436,25 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     assert (row["actor"], row["user_id"], row["session_id"]) == ("svc-reader", "-", "-")
 
 
+def test_the_receipted_ops_without_a_user_or_session_field_are_the_five_the_page_names() -> None:
+    """Their receipts name the user and session the request named to the transport: the
+    design page lists these ops, and that all but `search.query` have no agent field."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    def lacks(name: str, field: str) -> bool:
+        return field not in OPERATIONS_BY_NAME[name].input_model.model_fields
+
+    unnamed = {name for name in RECEIPTED if lacks(name, "user_id") or lacks(name, "session_id")}
+    assert unnamed == {
+        "knowledge.search",
+        "knowledge.get",
+        "search.query",
+        "memory.get_by_id",
+        "memory.for_file",
+    }
+    assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query"}
+
+
 def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
