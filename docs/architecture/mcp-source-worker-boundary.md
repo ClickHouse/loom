@@ -111,13 +111,13 @@ that generation and answers the new one. When another change landed first it ans
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so
 the answer does not show whether another collection or approval exists. Both run the
-administrator check in [Worker provisioning](#worker-provisioning) first, and the list
-runs it again after its read. Only then does `unavailable` say that the deployment has
-no routes file or no Postgres authority; the list then reads no approvals, so it never
-makes up a generation `0`. Both refuse tokens restricted to one user or session. An
-approval is written in the namespace's scope transaction, which a namespace erasure's
-delete waits for, once Postgres's erasure ledger shows no unfinished erasure that may
-reach the namespace.
+administrator check in [Worker provisioning](#worker-provisioning) first; only then does
+`unavailable` say that the deployment has no routes file or no Postgres authority, and
+the list then reads no approvals, so it never makes up a generation `0`. After its read
+the list runs the administrator check again. Both refuse tokens restricted to one user
+or session. An approval is written in the namespace's scope transaction, which a
+namespace erasure's delete waits for, once Postgres's erasure ledger shows no unfinished
+erasure that may reach the namespace.
 
 ## Binding a live read
 

@@ -573,5 +573,27 @@ async def test_an_approval_page_reads_stored_rows_in_key_order(pg_conn: Connecti
             assert not await approvals.page_after(
                 org, "elsewhere", after=None, provisioned=(first,), limit=50
             )
+
+            # Postgres orders (uuid, text) keys as Python's sorted() does, which the
+            # handler's merge and cursor rely on: high uuid bits, digits before letters.
+            mixed = [
+                (UUID(int=1 << 120), "0" + "f" * 63),
+                (UUID(int=5), "a" * 64),
+                (UUID(int=5), "9" * 64),
+                (UUID(int=5), "9" * 63 + "a"),
+            ]
+            for key in mixed:
+                scope = approvals.ApprovalKey(org, "order", *key)
+                async with approvals.scope_transaction(scope) as conn:
+                    await approvals.replace_on(
+                        conn,
+                        scope,
+                        expected_generation=0,
+                        modes=approvals.LIVE,
+                        team_access=False,
+                        origin=origin,
+                    )
+            ordered = await approvals.page_after(org, "order", after=None, provisioned=(), limit=50)
+            assert list(ordered) == sorted(mixed)
     finally:
         await _cleanup(pg_conn, org)
