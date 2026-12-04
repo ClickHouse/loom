@@ -3,9 +3,10 @@
 A source whose turn failed has its failure in its own sync state (`status`, `error`),
 which its namespace's readers see; the pass notes no failure for it. Each leg of the
 pass (the sync turns, the mining, the retirement of removed sources) notes one failure
-only when most of the orgs the pass serves had most of their sources fail: an outage of
-what every source relies on, or a deployment with a single org. One org's failures, however
-many of the sources are its own, are no failure of the worker every org shares."""
+only when most of the orgs the pass serves had most of their units (sources, or the
+documents mining tried) fail: an outage of what every source relies on, or a deployment
+with a single org. One org's failures, however many of the sources are its own, are no
+failure of the worker every org shares."""
 
 from __future__ import annotations
 

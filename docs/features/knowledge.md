@@ -696,8 +696,9 @@ the worker's failure streak only as part of an outage of most orgs:
   bound left for the next pass, has not failed.
 - So what most orgs' sources rely on counts: the store, a provider most of them use, the
   model, or the deployment's secret, when it no longer opens the stored credentials. So
-  does every failure where one org is the only one the pass serves: it holds every
-  source the pass syncs, or every other org's turns were refused. Otherwise one org's
+  does a failure of most of an org's sources, or of the documents it tried, where that
+  org is the only one the pass serves: it holds every source the pass syncs, or every
+  other org's turns were refused. Otherwise one org's
   failing sources, however many they are, never degrade the worker or `ops.incidents`
   for the other orgs, and neither does an outage of a provider fewer than half the orgs
   use.
@@ -718,7 +719,9 @@ the worker's failure streak only as part of an outage of most orgs:
 
 Counted or not, a source whose last sync turn failed shows in its `status` and in its
 org's `ops.incidents` `sources`, and a document that failed to mine shows in its
-source's `extract_error`.
+source's `extract_error`. A removed source whose documents could not be retired shows
+in the server's log and in the pass's `failed` count, and `add` with its name answers
+`SOURCE_DELETE_PENDING` until its documents are retired; the next pass tries again.
 
 ### A recording source
 
