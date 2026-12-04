@@ -1,9 +1,9 @@
 """Per-merge compiler-tier freshness for Go.
 
 `code_scip_delta` keeps the C++ compiler tier current, `code_scip_ts_delta`
- the TypeScript one. This worker is the Go row: for every
-repository entry whose `scip_producer` is "go" it compares `git_head` with
-`scip_commit_go`, moves the configured checkout to `git_head` (fetching from
+ the TypeScript one. This worker is the Go row: for every repository
+entry that runs the Go tier (`producer_inference.worker_owns`) it compares
+`git_head` with `scip_commit_go`, moves the configured checkout to `git_head` (fetching from
 the LOCAL bare clone code_ingest already advanced — never the network),
 works out which Go modules the window touched (the nearest `go.mod` above
 every changed `.go` / `go.mod` / `go.sum`; the first run with no watermark

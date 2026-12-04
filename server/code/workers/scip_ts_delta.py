@@ -3,8 +3,8 @@
 `code_scip_delta` keeps the C++ compiler tier current by running scip-clang
 over the changed translation units when the fast tier's `git_head` outruns
 `scip_commit`. This worker is the TypeScript row: for every repository
-entry whose `scip_producer` is "typescript" it compares `git_head` with
-`scip_commit_ts`, moves the configured checkout to `git_head` (fetching
+entry that runs the TypeScript tier (`producer_inference.worker_owns`) it
+compares `git_head` with `scip_commit_ts`, moves the configured checkout to `git_head` (fetching
 from the LOCAL bare clone code_ingest already advanced — never the
 network), runs `run_typescript_delta.sh` in DELTA_OUT mode (scip-typescript
 over the workspace, the converter's `--changed-files` bounding the delta to
