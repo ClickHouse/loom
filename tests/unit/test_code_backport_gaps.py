@@ -562,7 +562,7 @@ async def test_a_ref_or_mirror_that_is_not_there_is_never_path_absent(mirror, tm
     hp = await ph.branch_history(git_dir, "no-such-branch", groups)
     assert (hp.verdict, hp.reason, hp.paths_absent) == ("", "no_branch_ref", 0)
     (tmp_path / "empty").mkdir()
-    for gd in ("/nonexistent/mirror.git", str(tmp_path / "empty")):
+    for gd in ("", "/nonexistent/mirror.git", str(tmp_path / "empty")):
         with pytest.raises(ph.MirrorReadError):
             await ph.branch_history(gd, branch, groups)
 

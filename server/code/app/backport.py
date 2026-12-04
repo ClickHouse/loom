@@ -76,11 +76,12 @@ _HISTORY_GIT_PROCS = 4
 
 
 # A note about one branch's read whose row claims no more than the read: a symbol-presence
-# cut or failure stores `unknown` with `deadline` or `error:*`, a patch or history one the
-# symbol floor (unsettled, no reason), and no row stores the lag. So the nightly worker
-# writes such a read as it is. Left out, so the fix keeps its previous rows:
+# cut or failure stores `unknown` with `deadline` or `error:*`, a patch or history one
+# leaves the row that presence and the record gave, and no row stores the lag. So the
+# nightly worker writes such a read as it is. Left out, so the fix keeps its previous rows:
 # `file_presence_unread` (the row would read `no_index`), `backport_ledger_dropped` (`gap`
-# where the ledger holds the backport) and `as_of_unread` (`unknown` or `no_index`).
+# where the ledger holds the backport) and `as_of_unread` (`unknown(no_index)` where it
+# would read `not_affected`).
 BRANCH_NOTES = frozenset(
     {
         "code_index: symbol_presence_timed_out",
@@ -91,8 +92,8 @@ BRANCH_NOTES = frozenset(
         "git_mirror: branch_history_unread",
         "git_mirror: patch_history_timed_out",  # one git command of a branch's history read
         "git_mirror: patch_history_unread",  # a branch's tip read raised: `error:*`
-        # a line probe raised: the branch stays undecided (`error:*`) unless another probe
-        # names the pick
+        # a line probe raised: the branch stays undecided (`error:*`, or `deadline` when
+        # another probe timed out) unless another probe names the pick
         "git_mirror: patch_history_line_unread",
         "git_mirror: lag_unknown",  # a branch's lag, which no row stores
     }

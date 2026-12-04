@@ -346,10 +346,13 @@ async def line_origin(
 async def _unreadable_ref(git_dir: str, branch: str, *, timeout_s: float) -> str:
     """Why `branch` has no tip to read ("no_branch_ref", "deadline"), or "" when it
     does. A path read against a ref the mirror lacks fails like any other read,
-    so only a resolved tip may read as `path_absent`. Only the ref's miss (exit
-    1) is `no_branch_ref`; a mirror git cannot read raises `MirrorReadError`."""
-    if not branch or not git_dir:
+    so only a resolved tip may read as `path_absent`. Only a missing ref (no branch
+    name, or exit 1) is `no_branch_ref`; no mirror, or one git cannot read, raises
+    `MirrorReadError`."""
+    if not branch:
         return "no_branch_ref"
+    if not git_dir:
+        raise MirrorReadError(f"no mirror to read {branch}")
     rc, _ = await _git_rc(
         git_dir, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}", timeout_s=timeout_s
     )
@@ -465,8 +468,9 @@ def _unread(error: BaseException) -> str:
 
 
 def _unread_line(path: str, line: str, error: BaseException) -> LineHistory:
-    """A line probe that raised: the branch stays undecided (`error:*`) unless
-    another probe names the pick, and the probe is named in `degraded`."""
+    """A line probe that raised: the branch stays undecided (`error:*`, or
+    `deadline` when another probe timed out) unless another probe names the pick,
+    and the probe is named in `degraded`."""
     degradations.partial("git_mirror", "patch_history_line_unread", error)
     return LineHistory(path, line, f"error:{type(error).__name__}")
 
