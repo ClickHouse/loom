@@ -256,16 +256,16 @@ def test_a_resent_begin_keeps_no_session_run_of_another_form(env) -> None:
 
 
 def test_truncated_metadata_keeps_the_session_run(env) -> None:
-    """Metadata past the limit is replaced by a marker. The keys the server reads from
-    the row survive it; a `session_run` the server would not read does not."""
+    """Metadata past the limit is replaced by a marker. The marker keeps `implicit`,
+    `subject` and a `session_run` of the session-run form; one of another form goes."""
     _, _, h = env
-    read_back = {"implicit": True, "subject": "sa:t", "session_run": SESSION_RUN}
-    cut = json.loads(h._metadata_json({**read_back, "notes": "x" * h._METADATA_LIMIT}))
+    kept = {"implicit": True, "subject": "sa:t", "session_run": SESSION_RUN}
+    cut = json.loads(h._metadata_json({**kept, "notes": "x" * h._METADATA_LIMIT}))
     assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
-    assert cut == read_back
+    assert cut == kept
 
-    unread = {"session_run": "r-of-another-run"}
-    cut = json.loads(h._metadata_json({**unread, "notes": "x" * h._METADATA_LIMIT}))
+    other_form = {"session_run": "r-of-another-run"}
+    cut = json.loads(h._metadata_json({**other_form, "notes": "x" * h._METADATA_LIMIT}))
     assert set(cut) == {"_truncated", "_bytes"}
 
 

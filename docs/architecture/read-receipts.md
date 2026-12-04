@@ -384,7 +384,7 @@ have no statement:
   coding-agent plugins work this way: a hook calls `run.begin`, the model calls the MCP
   tools.
 
-Every statement over the table follows these rules:
+When writing a statement over the table:
 
 - **Count revisions, not rows.** `request_id` is the caller's when the caller sends one,
   so it is not unique, and a request sent again writes its rows again. One content can
@@ -629,8 +629,8 @@ own id alone.
 - Over MCP every receipted op is labelled with the session's run: an op whose input takes
   no `run_id` is in `_LABELLED_READS`.
 - An op that serves a run's receipts by `metadata.session_run` must scope them to what
-  its caller may read itself: the value chooses which receipts, never whose. No op reads
-  the key.
+  its caller may read itself: the value chooses which receipts, never whose. No op serves
+  receipts by it.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
   reads.
