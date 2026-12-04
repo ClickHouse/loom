@@ -58,6 +58,7 @@ from server.memory.app.handlers import (
     handle_memory_unpin,
 )
 from server.memory.app.query import handle_memory_keys, handle_memory_list, handle_memory_statuses
+from server.memory.app.read_receipts import records_receipts
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
 from server.memory.app.verify import handle_memory_verify
@@ -72,7 +73,7 @@ memory_get = Operation(
     name="memory.get",
     input_model=MemoryGetInput,
     output_model=MemoryGetOutput,
-    handler=handle_memory_get,
+    handler=records_receipts()(handle_memory_get),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -216,7 +217,7 @@ memory_get_by_id = Operation(
     name="memory.get_by_id",
     input_model=MemoryGetByIdInput,
     output_model=MemoryGetByIdOutput,
-    handler=handle_memory_get_by_id,
+    handler=records_receipts()(handle_memory_get_by_id),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

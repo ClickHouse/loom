@@ -143,10 +143,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes only orphan row links: rows of `entity_triple_rows` and `entity_edge_rows`
-   in each erasure's scope whose memory has no live row and no row written since the
-   erasure's census. Without `--resume` it counts them and exits 1 if any are left.
-   Data written after the erasure stays.
+   deletes two things in each erasure's scope: orphan row links (rows of
+   `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
+   written since the erasure's census) and read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   counts them and exits 1 if any are left. Data written after the erasure stays. A run
+   that stops on a store error has not checked the erasures after it
+   ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -440,6 +443,18 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
+for the deployment (`loom settings set read_receipts_enabled false`, which every replica
+applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
+environment) and run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
+(`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
+table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
+first replica of the previous build serves, for the rows written in between: that
+build's erasure has no step for the table
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
+newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+receipts back on.
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
