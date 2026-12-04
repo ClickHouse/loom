@@ -78,7 +78,7 @@ RUBY_CLIENT_METHODS: dict[str, str] = {
     "query": "",
 }
 
-_MAX_DOC = 2000
+_MAX_DOC = 2000  # not a setting: the cut every doc_comment of this lane takes
 _DEF_NODES = frozenset({"class", "module", "method", "singleton_method"})
 _PARAMETER_NODES = frozenset({"method_parameters", "block_parameters", "lambda_parameters"})
 _PATTERN_NODES = frozenset({"in_clause", "match_pattern", "test_pattern"})
