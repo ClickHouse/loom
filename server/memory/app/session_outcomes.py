@@ -48,8 +48,11 @@ _JUDGE_SYSTEM = """You read a short digest of one agent session and decide how i
 Answer with JSON only:
 {"outcome": "positive" | "negative" | "unclear", "confidence": 0.0-1.0, "reason": "<one sentence>"}
 positive = the session accomplished what it set out to do;
-negative = it failed, gave up, or left the goal unmet;
-unclear = the digest does not say.
+negative = the session's own work failed: it failed at what it was asked, gave up, or left the goal
+  unmet for a reason within its own work;
+unclear = the digest does not say, or the session stopped where it had to (a user restriction, a
+  missing permission, a policy or a required approval), or it delivered the report it was asked for.
+  Such a stop is not a failure.
 Judge only from the digest. Do not reward effort; reward the goal being met."""
 
 _JUDGE_USER = """## Session digest

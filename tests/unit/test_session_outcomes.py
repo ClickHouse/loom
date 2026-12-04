@@ -87,6 +87,20 @@ def test_parse_judgement_reads_json_and_never_invents_a_label() -> None:
     assert so.parse_judgement('{"outcome":"positive","confidence":7}')[1] == 1.0
 
 
+def test_judge_prompt_reads_a_required_stop_as_unclear_not_negative() -> None:
+    system, _ = so.judge_prompt(
+        "The change is implemented and CI is green. It is not merged: the user approves every merge.",
+        [],
+    )
+    negative = system[system.index("negative = ") : system.index("unclear = ")]
+    unclear = system[system.index("unclear = ") : system.index("Judge only")]
+    # a stop the user, a permission, a policy or an approval called for is not a failure
+    for word in ("restriction", "permission", "policy", "approval", "report"):
+        assert word in unclear
+    assert "own work" in negative
+    assert "approval" not in negative
+
+
 def test_parse_lessons_strips_numbering_dedups_and_caps_at_four() -> None:
     text = json.dumps(
         {
