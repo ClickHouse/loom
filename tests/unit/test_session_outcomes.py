@@ -396,6 +396,62 @@ async def test_a_session_whose_run_is_still_open_is_judged_after_it_completes() 
     assert [(r["session_id"], r["run_id"]) for r in ch.inserted[1][1]] == [("s1", "r1")]
 
 
+class SummaryLedgerCH(RunLedgerCH):
+    """RunLedgerCH that serves the unlabelled summaries newest first, after the `after`
+    cursor when one is bound, `lim` at a time."""
+
+    def __init__(self, runs: list[dict[str, Any]], summaries: list[dict[str, Any]]) -> None:
+        super().__init__(runs)
+        self.summaries = summaries
+
+    async def query_all(self, sql, params=None):
+        if "FROM loom.session_summaries" not in sql:
+            return await super().query_all(sql, params)
+        self.calls.append(("all", " ".join(sql.split()), dict(params or {})))
+        rows = sorted(self.summaries, key=_page_key, reverse=True)
+        if (params or {}).get("after") is not None:
+            rows = [r for r in rows if _page_key(r) < tuple(params["after"])]
+        return [dict(r) for r in rows[: params["lim"]]]
+
+
+def _page_key(r: dict[str, Any]) -> tuple[Any, ...]:
+    cols = ("created_at", "org", "namespace", "agent", "user_id", "session_id", "embedding_model")
+    return tuple(r[c] for c in cols)
+
+
+def _summary(sid: str, run_id: str, hour: int, model: str = "e") -> dict[str, Any]:
+    return {
+        **_unlabelled(sid),
+        "run_id": run_id,
+        "created_at": datetime(2026, 1, 1, hour),
+        "embedding_model": model,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_session_with_two_summaries_is_judged_or_deferred_once() -> None:
+    ch = SummaryLedgerCH(
+        [
+            _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1),
+            _ledger_run("cc", "r2", "Fix the parser", "Done.", 8, session_id="s2"),
+        ],
+        # one summary per embedding model
+        [
+            _summary("s1", "r1", 12, "e2"),
+            _summary("s1", "r1", 11, "e1"),
+            _summary("s2", "r2", 10, "e2"),
+            _summary("s2", "r2", 9, "e1"),
+        ],
+    )
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    result = so.DistillResult()
+    await so.label_sessions(ch, llm, so.DistillConfig(max_judged_per_pass=3), result)
+    assert len(llm.calls) == 1
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s2"]
+    assert (result.sessions_scanned, result.deferred, result.labelled) == (2, 1, 1)
+
+
 @pytest.mark.asyncio
 async def test_label_sessions_writes_nothing_when_everything_is_labelled() -> None:
     ch = FakeCH()

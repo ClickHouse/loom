@@ -304,7 +304,11 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
     )
     from server.memory.store.summary_sources import verified_summary_batch
 
-    rows = await verified_summary_batch(ch, rows)
+    first: dict[tuple[str, str, str, str, str], Any] = {}
+    for r in await verified_summary_batch(ch, rows):
+        # A session holds a summary per embedding model and takes one label for all of them.
+        first.setdefault(_session_key(r), r)
+    rows = list(first.values())
     result.sessions_scanned = len(rows)
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
