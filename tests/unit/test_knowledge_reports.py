@@ -8,7 +8,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -79,14 +79,31 @@ class _Store:
         if current is None or row["version"] >= current["version"]:
             self.rows[row["report_id"]] = dict(row)
 
-    async def list_reports(self, org: str, namespace: str, **_: Any) -> Any:
-        return sorted(self.rows.values(), key=lambda r: r["updated_at"], reverse=True)
+    async def list_reports(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        target_key: str = "",
+        copies: list[str] | None = None,
+        limit: int = 50,
+        **_: Any,
+    ) -> Any:
+        """Filtered as the statement filters, `copies` included, then cut to `limit`."""
+        rows = [r for r in self.rows.values() if not target_key or r["target_key"] == target_key]
+        if copies is not None:
+            rows = [r for r in rows if r["target_kind"] != "document" or r["target_copy"] in copies]
+        return sorted(rows, key=lambda r: r["updated_at"], reverse=True)[:limit]
+
+    async def copies_at(self, org: str, namespace: str, target_key: str, **_: Any) -> Any:
+        docs = (r for r in self.rows.values() if r["target_kind"] == "document")
+        return sorted({r["target_copy"] for r in docs if r["target_key"] == target_key})
 
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
-    for name in ("latest", "latest_many", "insert_version", "list_reports"):
+    for name in ("latest", "latest_many", "insert_version", "list_reports", "copies_at"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
 
@@ -796,6 +813,27 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     _as(monkeypatch, "maria", Role.ADMIN)
     report = _get(rid).report
     assert report.target_readable and report.problem != "" and report.target_key == uri
+
+
+def test_a_filter_on_an_address_keeps_the_copies_the_caller_knows_before_the_limit(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"bob"})
+    copies.reader = "bob"
+    _as(monkeypatch, "bob")
+    private = _submit(target_kind="document", target_key=uri).report_id
+    copies.own(uri, "Q3 price: $12", 3)
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    visible = _submit(target_kind="document", target_key=uri).report_id
+    # The report on the private mirror is the newer change.
+    store.rows[private]["updated_at"] = store.rows[visible]["updated_at"] + timedelta(minutes=1)
+    copies.reader = "maria"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert [r.report_id for r in _list(target_key=uri, limit=1)] == [visible]
+    assert [r.target_key for r in _list(limit=1)] == [""]
 
 
 @pytest.mark.parametrize("read", ["list", "get"])

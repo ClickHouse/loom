@@ -102,10 +102,12 @@ async def list_reports(
     assignee: str,
     reporter: str,
     limit: int,
+    copies: list[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's reports, newest change first. An empty filter matches every
-    report; `reporter` and `assignee` compare exactly."""
+    report; `reporter` and `assignee` compare exactly. With `copies`, a document report
+    is listed only when its copy is one of them, before the limit."""
     where = ["org = {org:String}", "namespace = {ns:String}", "NOT deleted"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if states:
@@ -126,9 +128,27 @@ async def list_reports(
     if reporter:
         where.append("reporter = {reporter:String}")
         params["reporter"] = reporter
+    if copies is not None:
+        where.append("(target_kind != 'document' OR has({copies:Array(String)}, target_copy))")
+        params["copies"] = copies
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
         " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}",
         params=params,
     )
     return [dict(r) for r in rows]
+
+
+async def copies_at(
+    org: str, namespace: str, target_key: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The copies the namespace's document reports at `target_key` are about: the
+    namespace's own ('') and one per mirrored source. A report's copy never changes, so
+    any version names it."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT target_copy FROM {TABLE}"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND target_kind = 'document' AND target_key = {tkey:String}",
+        params={"org": org, "ns": namespace, "tkey": target_key},
+    )
+    return [str(r["target_copy"]) for r in rows]

@@ -216,6 +216,17 @@ async def _known_documents(
     return await known_documents(org, namespace, targets) if targets else set()
 
 
+async def _known_copies(
+    org: str, namespace: str, address: str, copies: list[str]
+) -> set[tuple[str, str]]:
+    """The (address, copy) pairs among `copies` of one address the caller may know of."""
+    from server.knowledge.app.document_reads import known_documents
+
+    return (
+        await known_documents(org, namespace, [(address, c) for c in copies]) if copies else set()
+    )
+
+
 def _addressed(row: dict[str, Any], known: set[tuple[str, str]]) -> bool:
     """Whether the caller may read the report's target address: any memory key (the
     namespace's readers read every one) or a document whose copy is in `known`."""
@@ -485,6 +496,12 @@ async def handle_knowledge_reports_list(
 ) -> KnowledgeReportsListOutput:
     """The namespace's queue, newest change first, without anyone's words. A row about a
     document the caller may not know of carries no address."""
+    known: set[tuple[str, str]] | None = None
+    if input.target_key:
+        # The address's copies the caller may know of, applied before the limit: a report on
+        # a hidden copy is never found and never takes a place on the page.
+        filed = await reports_store.copies_at(input.org, input.namespace, input.target_key)
+        known = await _known_copies(input.org, input.namespace, input.target_key, filed)
     rows = await reports_store.list_reports(
         input.org,
         input.namespace,
@@ -495,11 +512,10 @@ async def handle_knowledge_reports_list(
         assignee=input.assignee,
         reporter=input.reporter,
         limit=input.limit,
+        copies=None if known is None else sorted(copy for _, copy in known),
     )
-    known = await _known_documents(input.org, input.namespace, rows)
-    if input.target_key:
-        # A filter on an address the caller may not know of finds nothing, as on a missing one.
-        rows = [r for r in rows if _addressed(r, known)]
+    if known is None:
+        known = await _known_documents(input.org, input.namespace, rows)
     return KnowledgeReportsListOutput(
         reports=[_summary(r, known=_addressed(r, known)) for r in rows]
     )

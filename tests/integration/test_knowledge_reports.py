@@ -137,6 +137,16 @@ async def test_the_queue_filters_and_orders_by_the_latest_change() -> None:
     assert await ids(target_kind="document", target_key="docs/pricing.md") == ["b"]
     assert await ids(assignee="maria") == ["b"]
     assert await ids(reporter="nobody") == []
+    # An older report on the namespace's own copy of b's address: a copy filter applies
+    # before the limit, and keeps every report that is not about a document.
+    mirrored = _row(org, "b")["target_copy"]
+    await reports_store.insert_version(
+        _row(org, "c", target_copy="", updated_at=T0 + timedelta(minutes=1))
+    )
+    assert sorted(await reports_store.copies_at(org, NS, "docs/pricing.md")) == ["", mirrored]
+    assert await ids(target_key="docs/pricing.md", limit=1) == ["b"]
+    assert await ids(target_key="docs/pricing.md", copies=[""], limit=1) == ["c"]
+    assert await ids(copies=[]) == ["a"]
 
 
 async def test_handlers_file_take_and_add_evidence_under_the_claim(
