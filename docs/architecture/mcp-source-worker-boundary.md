@@ -276,7 +276,11 @@ follows that ownership:
   credential live, and a retry finds the same owners. As for connected accounts, a row
   written at or after the owner's revocation cutoff is kept, and an owner with no
   revocation keeps every row. It takes each namespace's document lock in sorted order,
-  which a live frame holds shared until its handoff.
+  which a live frame holds shared until its handoff. The same owners' worker sources in
+  the source registry go next, by the same cutoff on when each was registered, each
+  namespace's under its source lease and Postgres source lock, so a frame whose
+  handoff follows the delete finds no source ([owner
+  erasure](document-sources.md#erasure-and-audit)).
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 
