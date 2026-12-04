@@ -126,15 +126,16 @@ function settle(state, report) {
  * (`newReport`, else null), and the payload's `cwd`.
  *
  * The report is the command's when the command is one pytest run of one test
- * file (`fileRun`) and its output shows pytest's summary with the seconds
- * the report holds: a run the option did not reach writes no report, and the
- * one read after it is an earlier run's. A run whose output shows no summary
- * may not have ended: it is kept as the session's pending run, with the time
- * its command returned. Any other report is the pending run's when its run
- * began by that time (`settle`), and no run's otherwise. So a run that was
- * put in the background before pytest began is not counted. An open run of
- * another kind than the pending one drops both: one of the two would be
- * counted as the other.
+ * file (`fileRun`) and its output shows pytest's summary with the cases, the
+ * failures and the seconds the report holds: a run the option did not reach
+ * writes no report, and the one read after it is an earlier run's. The
+ * seconds alone do not tell two short runs apart. A run whose output shows
+ * no summary may not have ended: it is kept as the session's pending run,
+ * with the time its command returned. Any other report is the pending run's
+ * when its run began by that time (`settle`), and no run's otherwise. So a
+ * run that was put in the background before pytest began is not counted. An
+ * open run of another kind than the pending one drops both: one of the two
+ * would be counted as the other.
  */
 export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
@@ -144,7 +145,13 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
     const cost = report ? runCost(report.head) : null;
     const open = Boolean(run && run.seconds === null);
     // The summary's seconds and the report's are two clocks on one run.
-    const own = run && !open && cost && Math.abs(run.seconds - cost.seconds) <= Math.max(1, run.seconds / 20);
+    const own =
+      run &&
+      !open &&
+      cost &&
+      run.cases === cost.tests &&
+      run.failed === cost.failed &&
+      Math.abs(run.seconds - cost.seconds) <= Math.max(1, run.seconds / 20);
     // The summary counts the skipped cases apart from the expected failures.
     if (own) add(state, run, { ...cost, skipped: run.skipped });
     else settle(state, report);

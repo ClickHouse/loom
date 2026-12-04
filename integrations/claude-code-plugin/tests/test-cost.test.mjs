@@ -98,7 +98,16 @@ test("a report over the read bound is read for its head", { skip: WINDOWS }, (t)
 });
 
 test("a command's one pytest run of one test file is whole or filtered with -k", () => {
-  const whole = { path: FILE, dir: "", whole: true, seconds: null, skipped: null, values: [] };
+  const whole = {
+    path: FILE,
+    dir: "",
+    whole: true,
+    seconds: null,
+    cases: null,
+    failed: null,
+    skipped: null,
+    values: [],
+  };
   for (const command of [
     `pytest ${FILE}`,
     `python -m pytest ${FILE} -q`,
@@ -131,20 +140,24 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
   assert.equal(fileRun(`pytest ${FILE} -q`, "........\n8000 passed in 140.21s (0:02:20)").seconds, 140.21);
   assert.equal(fileRun(`pytest ${FILE} -k parse`, "12 passed, 7988 deselected in 2.31s").seconds, 2.31);
   assert.equal(fileRun(`pytest ${FILE} -q`, "Command running in background with ID: bash_1").seconds, null);
-  // The last line of a run that ended, whatever it counts, with its skipped
-  // cases apart from the expected failures.
-  for (const [line, seconds, skipped] of [
-    ["8000 passed in 140.21s (0:02:20)", 140.21, 0],
-    ["=== 7000 passed, 100 skipped, 900 xfailed in 170.00s (0:02:50) ===", 170, 100],
-    ["1 failed, 7999 passed in 300.00s", 300, 0],
-    ["8000 deselected in 1.20s", 1.2, 0],
-    ["12 skipped in 0.31s", 0.31, 12],
-    ["3 xfailed in 0.50s", 0.5, 0],
-    ["no tests ran in 0.01s", 0.01, 0],
-    ["1 warning in 0.02s", 0.02, 0],
+  // The last line of a run that ended, whatever it counts: its seconds, the
+  // cases the result file counts too (all but the deselected), the failures
+  // and errors among them, and the skipped ones apart from the expected failures.
+  for (const [line, seconds, cases, failed, skipped] of [
+    ["8000 passed in 140.21s (0:02:20)", 140.21, 8000, 0, 0],
+    ["=== 7000 passed, 100 skipped, 900 xfailed in 170.00s (0:02:50) ===", 170, 8000, 0, 100],
+    ["1 failed, 7999 passed in 300.00s", 300, 8000, 1, 0],
+    ["2 failed, 9 passed, 1 xpassed, 3 warnings, 1 error in 4.00s", 4, 13, 3, 0],
+    ["12 passed, 7988 deselected in 2.31s", 2.31, 12, 0, 0],
+    ["8000 deselected in 1.20s", 1.2, 0, 0, 0],
+    ["12 skipped in 0.31s", 0.31, 12, 0, 12],
+    ["3 xfailed in 0.50s", 0.5, 3, 0, 0],
+    ["2 errors in 0.52s", 0.52, 2, 2, 0],
+    ["no tests ran in 0.01s", 0.01, 0, 0, 0],
+    ["1 warning in 0.02s", 0.02, 0, 0, 0],
   ]) {
     const run = fileRun(`pytest ${FILE} -k parse -q`, `collected 8000 items\n${line}`);
-    assert.deepEqual([run.seconds, run.skipped], [seconds, skipped], line);
+    assert.deepEqual([run.seconds, run.cases, run.failed, run.skipped], [seconds, cases, failed, skipped], line);
   }
 });
 
@@ -400,11 +413,34 @@ test("a report is the command's whose output shows the summary with the report's
     assert.deepEqual(runs().files[file].whole, whole(180));
     // A -k run whose cases skipped is no filtered time.
     note(FILTERED_COMMAND, "12 skipped, 7988 deselected in 0.31s", report({ tests: 12, time: "0.3", skipped: 12 }));
+    // A case whose teardown raised is twice on the summary and once in the report.
+    const raised = report({ tests: 12, time: "2.3", failures: 1 });
+    note(FILTERED_COMMAND, "12 passed, 7988 deselected, 1 error in 2.31s", raised);
     // A run the option did not reach wrote no report: the one read after it is an
     // earlier run's, and its seconds are not the summary's.
     note(`PYTEST_ADDOPTS=-q pytest ${FILE} -k parse`, FILTERED_OUTPUT, report({ tests: 8000, time: "600.0" }));
     note(WHOLE_COMMAND, "8000 passed in 2.31s", report({ tests: 8000, time: "600.0" }));
     assert.deepEqual(runs(), { files: { [file]: { whole: whole(180), filtered } } });
+  });
+});
+
+test("an earlier short run's report is not that of a later short run that wrote none", { skip: WINDOWS }, (t) => {
+  inTmp(t, (cwd, file) => {
+    const note = (output, xml) =>
+      noteCommand(SESSION, { command: `PYTEST_ADDOPTS=-q pytest -x ${FILE}`, output, report: read(xml), cwd });
+    // A -k run that no hook read left its report: 12 cases in 1.4 s. The run
+    // after it set its own options and wrote none, and its summary's seconds
+    // are within a second of the report's: it does not count the report's cases.
+    const earlier = report({ tests: 12, time: "1.4" });
+    note("1 error in 0.52s", earlier);
+    note("1 failed in 0.80s", earlier);
+    // The report's cases, and a failure the report does not hold.
+    note("1 error in 0.52s", report({ tests: 1, time: "0.6" }));
+    note("1 failed, 11 passed in 1.10s", earlier);
+    assert.deepEqual(runs(), {});
+    // The summary of the run that wrote the report counts its cases and failures.
+    note("12 passed in 1.38s", earlier);
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 12, seconds: 1 } } } });
   });
 });
 
@@ -433,7 +469,8 @@ test("a session's state holds eight files, the costliest whole run among them, a
     const note = (name, tests = 12) => {
       fs.writeFileSync(path.join(cwd, name), "");
       const xml = report({ tests, time: "2.3", file: name });
-      noteCommand(SESSION, { command: `pytest ${name} -k parse -q`, output: FILTERED_OUTPUT, report: read(xml), cwd });
+      const output = `${tests} passed, ${8000 - tests} deselected in 2.31s`;
+      noteCommand(SESSION, { command: `pytest ${name} -k parse -q`, output, report: read(xml), cwd });
     };
     note(FILE);
     for (let i = 0; i < 7; i++) note(`tests/test_${i}.py`);
@@ -956,6 +993,22 @@ test("a run that skipped most of its cases, or left cases out by a selection its
   await afterCommand(box, WHOLE_COMMAND, "12 passed, 7988 skipped in 2.31s", xml);
   // The report was the command's, and counted for nothing.
   assert.deepEqual(readJsonFile(box.runs, null), { files: {} });
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("an earlier short run's report, read after a short run that wrote none, does not lower the row", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  // A -k run that no hook read wrote the report. The run of this command set
+  // its own options, wrote none and stopped at an error half a second in.
+  const earlier = report({ tests: 12, time: "1.4" });
+  await afterCommand(box, `PYTEST_ADDOPTS=-q pytest -x ${FILE}`, "1 error in 0.52s", earlier);
+  assert.deepEqual(readJsonFile(box.runs, null), {});
   await endSession(box);
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);

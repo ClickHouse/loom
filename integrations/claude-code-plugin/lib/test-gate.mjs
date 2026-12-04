@@ -1367,20 +1367,27 @@ const PYTHON_FILE = /\.py(?:::|$)/;
 // 0.31s` or `no tests ran in 0.01s`.
 const LAST_LINE =
   /\b(?:\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)|no tests ran)\b.* in [\d.]+s\b/;
+/** The sum of the counts `line` gives for `kinds`, an alternation of the
+ *  words of pytest's last line. */
+const counted = (line, kinds) =>
+  [...line.matchAll(new RegExp(`\\b(\\d+) (?:${kinds})\\b`, "g"))].reduce((sum, found) => sum + Number(found[1]), 0);
 
 /**
  * The pytest run of `command` when it is the command's one pytest run,
  * started in this checkout (`ranHere`), and names one test file and nothing
- * else to run: `{ path, dir, whole, seconds, skipped, values }`, else null.
- * `path` is the file as the command spells it and `dir` the folder of the one
- * `cd` before the run, "" for none. `whole` is false for a run filtered with
- * `-k`. `seconds` is what pytest's last line in the visible `output` shows
- * (`LAST_LINE`) and `skipped` the skipped cases that line counts, apart from
- * the expected failures; both are null where the output holds no such line:
- * the run did not finish inside the call. A run with no `-k` whose last line
- * counts deselected cases is none: a selection its words do not show left
- * cases out (one in `PYTEST_ADDOPTS` or the settings file, or written after
- * `2>&1`, where the words end).
+ * else to run: `{ path, dir, whole, seconds, cases, failed, skipped, values }`,
+ * else null. `path` is the file as the command spells it and `dir` the folder
+ * of the one `cd` before the run, "" for none. `whole` is false for a run
+ * filtered with `-k`. `seconds` is what pytest's last line in the visible
+ * `output` shows (`LAST_LINE`). `cases` is the cases that line counts, all
+ * but the deselected: the result file's `tests`, but for a case whose
+ * teardown raised an error, which the line counts twice and the file once.
+ * `failed` is the failures and errors among them and `skipped` the skipped
+ * ones, apart from the expected failures. All four are null where the output
+ * holds no such line: the run did not finish inside the call. A run with no
+ * `-k` whose last line counts deselected cases is none: a selection its words
+ * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings file,
+ * or written after `2>&1`, where the words end).
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1433,7 +1440,9 @@ export function fileRun(command, output = "") {
     dir: cd.length ? unquoted(cd[0][1]) : "",
     whole,
     seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
-    skipped: summary ? Number(/\b(\d+) skipped\b/.exec(summary)?.[1] ?? 0) : null,
+    cases: summary ? counted(summary, "passed|failed|errors?|skipped|xfailed|xpassed") : null,
+    failed: summary ? counted(summary, "failed|errors?") : null,
+    skipped: summary ? counted(summary, "skipped") : null,
     values,
   };
 }

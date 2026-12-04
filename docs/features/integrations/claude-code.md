@@ -1715,15 +1715,19 @@ session's private state, by the file:
   that names a Python file or a folder counts as neither too.
 
 The result file is the command's when the command's output shows pytest's summary line,
-whatever it counts, with the seconds the file holds (within a second, or a twentieth of
-them), and the file's first case is in the test file the command names. A run that
-outlives its shell call writes the file after the hook ran: it is read after the next
-shell command that names a test runner, or when the session ends. That file is the run's
-when pytest began the run that wrote it before the run's own command returned (the time
-the file was written, less the seconds it holds): a run that any later command started
-began after that, and its file counts for no run. The session has one result file, so
-the next pytest run that ends replaces it: where that run ends before a hook has read
-the file, the run that outlived its call is not counted.
+whatever it counts, with the cases, the failures and the seconds the file holds (the
+seconds within a second, or a twentieth of them), and the file's first case is in the
+test file the command names. The seconds alone do not tell two short runs apart: a run
+that wrote no file, such as one that sets its own `PYTEST_ADDOPTS`, is read with the
+file an earlier run left.
+
+A run that outlives its shell call writes the file after the hook ran: it is read after
+the next shell command that names a test runner, or when the session ends. That file is
+the run's when pytest began the run that wrote it before the run's own command returned
+(the time the file was written, less the seconds it holds): a run that any later command
+started began after that, and its file counts for no run. The session has one result
+file, so the next pytest run that ends replaces it: where that run ends before a hook
+has read the file, the run that outlived its call is not counted.
 
 **What is stored.** When the session ends, what it measured goes to the repository's one
 memory row, in the hand-off that carries the session's turns (`memory.set`, key
@@ -1794,6 +1798,8 @@ What it does not do:
   the cases are expected failures is not counted. Nor does the result file count the
   deselected cases: such a run with a selection its command does not show is counted as
   a whole run, with the cases it ran;
+- a run in which a case's teardown raised an error after the case passed or failed is not
+  counted: pytest's summary line counts that case twice and the result file once;
 - the result file of a run of the same file that something else started while a run that
   outlived its shell call was in that call, such as a script in the background, is
   counted as that run's when a command that is not the other run reads it;
@@ -1801,7 +1807,9 @@ What it does not do:
   run of another file;
 - the row is an ordinary memory row, so recall can serve its sentence, and two
   repositories' rows in one namespace read alike, so the server's conflict check can
-  mark one `conflicted`; both are still read by key;
+  mark one `conflicted`; both are still read by key. Where the other repository's row is
+  pinned, the check refuses the write (409 `PINNED_CONFLICT`), and the repository has no
+  row and no line until that row is unpinned;
 - it is pytest under Claude Code only: Codex names no file for the result-file option.
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the write,

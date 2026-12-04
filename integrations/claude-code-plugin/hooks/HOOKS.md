@@ -1431,15 +1431,17 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     nothing too. The file is the one the command names, from the payload's
     folder and the command's one `cd`, where it is there.
     The report is the command's when the command's visible output shows
-    pytest's summary line with the seconds the report holds, within a
-    second or a twentieth of them, and the report's first case is in the
-    file the command names: a run the option did not reach writes no
-    report, and the one read after it is an earlier run's. The summary is
-    pytest's last line, whatever it counts (`8000 deselected in 1.20s` and
-    `no tests ran in 0.01s` too). A run whose output shows no such line may
-    not have ended: one that outlives its shell call writes the file after
-    the hook ran. It is kept as the session's pending run, with the time its
-    command returned. Any other report the hook reads is the pending run's
+    pytest's summary line with the cases, the failures and the seconds
+    the report holds, the seconds within a second or a twentieth of them,
+    and the report's first case is in the file the command names: a run
+    the option did not reach writes no report, and the one read after it
+    is an earlier run's, which the seconds of two short runs do not tell
+    apart. The summary is pytest's last line, whatever it counts
+    (`8000 deselected in 1.20s` and `no tests ran in 0.01s` too). A run
+    whose output shows no such line may not have ended: one that outlives
+    its shell call writes the file after the hook ran. It is kept as the
+    session's pending run, with the time its command returned. Any other
+    report the hook reads is the pending run's
     when the run that wrote it began by that time, and no run's otherwise:
     pytest began it at the time the file was written less the seconds of
     its `testsuite`, and a run that a later command started, by any
