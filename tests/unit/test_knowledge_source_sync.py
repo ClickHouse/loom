@@ -3441,7 +3441,7 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     assert result.failed == len(result.errors) == expected_failures
     # A refused credential is its org's to rotate: it is left out of the tally.
     if status == "credential_invalid":
-        assert (result.turns.ran, result.turns.refused) == ({}, {ORG})
+        assert (result.turns.ran, result.refused_orgs) == ({}, {ORG})
     else:
         assert (result.turns.ran, result.turns.failed[ORG]) == ({ORG: 1}, expected_failures)
     assert failures == []  # the pass notes its tally, not the turn

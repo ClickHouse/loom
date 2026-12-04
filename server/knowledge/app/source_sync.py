@@ -206,7 +206,7 @@ _LEAST_TRIES = 2
 class SourceTally:
     """Per org, what one leg of a pass handled and what of it failed (sources for the
     sync and retirement legs, documents tried for mining), and the kinds of the
-    failures."""
+    failures, each weighed by its failed units."""
 
     ran: Counter[str] = field(default_factory=Counter)
     failed: Counter[str] = field(default_factory=Counter)
@@ -214,9 +214,6 @@ class SourceTally:
     # A source failed whole (its mining's read, write or raise): the leg is judged however
     # few units it handled.
     whole: bool = False
-    # Orgs with a turn whose credential was refused, which is left out of the tally: it
-    # tells nothing of the worker (`run_sync` serves no org whose every turn was refused).
-    refused: set[str] = field(default_factory=set)
 
     def add(
         self,
@@ -234,8 +231,9 @@ class SourceTally:
         self.ran[src.org] += ran
         self.whole |= whole
         if kind:
-            self.failed[src.org] += ran if failed is None else failed
-            self.kinds[src.org][kind] += 1
+            n = ran if failed is None else failed
+            self.failed[src.org] += n
+            self.kinds[src.org][kind] += n
 
     def note(self, leg: str, orgs: set[str], *, unit: str = "sources", least: int = 1) -> None:
         """One failure for the pass, under the leg's name, when the leg handled at least
@@ -369,6 +367,9 @@ class PassResult:
     turns: SourceTally = field(default_factory=SourceTally)
     mining: SourceTally = field(default_factory=SourceTally)
     retiring: SourceTally = field(default_factory=SourceTally)
+    # Orgs with a turn whose credential was refused, a turn left out of the tally: it
+    # tells nothing of the worker, so no leg counts an org whose every turn was refused.
+    refused_orgs: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled.
     cut: bool = False
@@ -460,7 +461,7 @@ async def run_sync(
             pass_context.set_cursor(_cursor_of(src))
             break
     # An org whose every turn was refused tells nothing of the worker, so no leg counts it.
-    orgs -= result.turns.refused - set(result.turns.ran)
+    orgs -= result.refused_orgs - set(result.turns.ran)
     result.retiring.note("retirement", orgs)
     result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
@@ -599,7 +600,7 @@ async def _sync_turn(
     # A refused credential is never the worker's failure: only its org can rotate it,
     # however many orgs hold one (dormant accounts), so it is left out of the tally.
     if failed and turn.status == "credential_invalid":
-        result.turns.refused.add(src.org)
+        result.refused_orgs.add(src.org)
     else:
         result.turns.add(src, turn.status if failed else "")
     if failed:

@@ -169,8 +169,8 @@ ClickHouse reads runs at most once every 5 seconds per process (the worker strea
 org (the request counts) or per org and collection reach (the failing sources), however
 many clients poll during an outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A
 person's reach holds their own personal collection, so each person who polls as an org
-admin has a read of the failing sources of their own. A read that failed is named in the response's
-`degraded` while its failure is cached, and the other reads still answer. The caller's
+admin has a read of the failing sources of their own. A read that failed is named in the
+response's `degraded` while its failure is cached, and the other reads still answer. The caller's
 collection reach, which the failing sources need, comes from the grant cache every call
 uses and is cut at the same bound.
 
@@ -197,9 +197,9 @@ mining, the retirement of removed sources) failed for most of the sources, or of
 documents mined, of most orgs with a source it syncs or that the leg ran for: an outage
 of what most orgs' sources rely on, such as the store, a provider most of them use or
 the model, or a deployment where one org holds every source the pass syncs. A refused
-credential never counts toward it, for or against (an org whose every source's
-credential was refused is not one the pass counts), and neither does a pass that runs a
-mirrored source's turn, which leaves the streak as it was (see
+credential never counts toward it, for or against (an org whose every turn was refused
+is not one the pass counts), and neither does a pass that runs a mirrored source's turn,
+which leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test

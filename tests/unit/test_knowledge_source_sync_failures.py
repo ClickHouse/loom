@@ -612,3 +612,19 @@ def test_a_note_names_the_kind_most_common_among_the_orgs_that_failed() -> None:
         pass_context.clear()
 
     assert ctx.failures == _noted("sync", "failed", "2 of 3")
+
+
+def test_a_mining_note_names_the_kind_of_most_failed_documents() -> None:
+    """A kind weighs the documents that failed of it, not the sources: 40 documents of
+    one source failing outweigh two sources whose record write raised."""
+    tally = source_sync.SourceTally()
+    tally.add(_source("big"), "not_run", ran=40)
+    for name in ("s1", "s2"):
+        tally.add(_source(name), "ConnectionError", whole=True)
+    ctx = pass_context.begin(source_sync.WORKER)
+    try:
+        tally.note("mining", set(), unit="documents", least=2)
+    finally:
+        pass_context.clear()
+
+    assert ctx.failures == _noted("mining", "not_run")
