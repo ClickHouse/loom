@@ -201,7 +201,7 @@ account signs in under, or an email verified for one (an SSO account or an `sso_
 row), is granted at once through `grants.create`. Any other email gets an invitation: a
 `loom.namespace_invites` row and the link `/spaces#invite=<secret>&org=…&namespace=…`. The
 link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
-the link works once, for seven days. The server emails it when `smtp_url`, `mail_from` and
+the link works once, for seven days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
 `public_base_url` are set; otherwise, or when the send fails, the answer carries the link
 for the admin to pass on. A handle no account holds is refused with 404, so a typo is never
 kept as a grant for whoever signs up under that handle later.

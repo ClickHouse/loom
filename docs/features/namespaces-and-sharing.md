@@ -89,7 +89,7 @@ namespaces it may reach; the grant table decides the role.
 
 A password account's email is never verified, so a grant by email reaches such an
 account only through an invitation. The link is `/spaces#invite=…` on the dashboard, works
-once within seven days, and gives its role to whoever opens it signed in, under their own
+once, within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role to whoever opens it signed in, under their own
 login handle, as granted by the admin who made it. To have the server email it, set
 `LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS),
 `LOOM_MAIL_FROM` and `LOOM_PUBLIC_BASE_URL`; without them, or when a send fails, the

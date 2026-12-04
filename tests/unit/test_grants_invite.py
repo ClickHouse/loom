@@ -187,7 +187,7 @@ async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world
         "admin-ann",
         "open",
     )
-    assert stored.expires_at - time.time() == pytest.approx(domain.TTL_S, abs=5)
+    assert stored.expires_at - time.time() == pytest.approx(settings.invite_ttl_seconds, abs=5)
     assert world.mail[0]["to"] == "michael@example.com"
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
     assert [r.email for r in listed.rows] == ["michael@example.com"]

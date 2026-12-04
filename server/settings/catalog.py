@@ -467,6 +467,11 @@ class AuthSettings(BaseModel):
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty
     # sends none, as does an empty smtp_url or public_base_url (the link needs it).
     mail_from: str = ""
+    # Seconds to wait on the mail server for one invitation email; past it the email is
+    # reported not sent, and the link is shown to pass on.
+    smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
+    invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)
 
     # How callers authenticate: "single-user" (no auth, one anonymous identity),
     # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy

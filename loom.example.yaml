@@ -887,6 +887,14 @@ settings:
   # none, as does an empty smtp_url or public_base_url (the link needs it). [restart]
   # mail_from: ""
 
+  # Seconds to wait on the mail server for one invitation email; past it the email is
+  # reported not sent, and the link is shown to pass on. [restart]
+  # smtp_timeout_seconds: 10.0
+
+  # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
+  # [restart]
+  # invite_ttl_seconds: 604800
+
   # How callers authenticate: "single-user" (no auth, one anonymous identity),
   # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
   # mints short-lived Loom JWTs with the shared HS256 secret; Loom only validates).

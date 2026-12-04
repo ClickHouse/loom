@@ -17,8 +17,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-_TIMEOUT_S = 10
-
 
 def can_send() -> bool:
     return bool(settings.smtp_url and settings.mail_from and settings.public_base_url)
@@ -46,9 +44,11 @@ def _send(msg: EmailMessage) -> None:
     tls = ssl.create_default_context()
     client: smtplib.SMTP
     if u.scheme == "smtps":
-        client = smtplib.SMTP_SSL(host, u.port or 465, context=tls, timeout=_TIMEOUT_S)
+        client = smtplib.SMTP_SSL(
+            host, u.port or 465, context=tls, timeout=settings.smtp_timeout_seconds
+        )
     elif u.scheme == "smtp":
-        client = smtplib.SMTP(host, u.port or 587, timeout=_TIMEOUT_S)
+        client = smtplib.SMTP(host, u.port or 587, timeout=settings.smtp_timeout_seconds)
     else:
         raise ValueError("smtp_url must start with smtp:// or smtps://")
     with client:

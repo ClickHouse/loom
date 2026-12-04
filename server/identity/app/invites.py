@@ -123,7 +123,7 @@ async def _invite(input: GrantsInviteInput, email: str) -> GrantsInviteOutput:
         role=input.role,
         created_by=_caller(),
         created_at=now,
-        expires_at=int(now.timestamp()) + domain.TTL_S,
+        expires_at=int(now.timestamp()) + settings.invite_ttl_seconds,
     )
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)

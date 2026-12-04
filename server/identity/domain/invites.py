@@ -18,9 +18,6 @@ from server.core.datetimes import as_aware_utc
 
 InviteState = Literal["open", "accepted", "cancelled"]
 
-# How long a link stays open.
-TTL_S = 7 * 86400
-
 
 def new_secret() -> str:
     return secrets.token_urlsafe(32)
