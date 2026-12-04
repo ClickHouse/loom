@@ -109,7 +109,8 @@ export function SourcePushDialog({
                 autoComplete="off"
               />
               <p id={hintId} className="mt-1 text-xs text-text-muted">
-                Create a webhook in Linear using the notification address above, then copy its signing secret here.
+                Create a webhook in Linear using the notification address above, subscribed to Documents and Projects,
+                then copy its signing secret here. Loom ignores issue and comment events.
               </p>
               <BusyButton
                 type="primary"
@@ -125,8 +126,8 @@ export function SourcePushDialog({
           {pending && kind === "notion" && status.enabled && (
             <div className="space-y-2">
               <p className="text-sm">
-                Add the notification address to your Notion connection. Refresh after Notion sends its verification
-                token.
+                Add the notification address to your Notion connection, subscribed to the page, database and data source
+                events. Loom ignores comment events. Refresh after Notion sends its verification token.
               </p>
               {status.challenge_fingerprint && !status.verification_token && (
                 <BusyButton
