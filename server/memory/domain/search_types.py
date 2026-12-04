@@ -84,9 +84,6 @@ class SearchQuery:
     # so it acts as a tiebreak, not a re-rank. 0.0 = uncapped. See
     # the rank_score assembly in memory_search for the rationale.
     prior_cap: float = 0.0
-    # Additive penalty applied to status='conflicted' rows so unresolved
-    # contradictions sink below clean matches without being dropped. 0.0=off.
-    conflicted_penalty: float = 0.0
     demote_tags: list[str] = field(default_factory=list)
     # Additive penalty on rows tagged `sensitivity:medium` / `sensitivity:high`
     # so a labelled contact detail does not ride into a window on a question

@@ -873,15 +873,13 @@ _BOOST_FRAGMENTS = {
 
 
 def _boosted_semantic_q() -> SearchQuery:
-    """A semantic query with every discretionary boost turned on, plus both
-    correctness sinks (demote_tags + conflicted_penalty)."""
+    """A semantic query with every discretionary boost turned on and a hard tag sink."""
     return _q(
         search_mode="semantic",
         query_text="deploy window",
         entity_filter=["Alice"],
         recency_intent=True,
         reinforcement_weight=0.2,
-        conflicted_penalty=0.1,
         demote_tags=["noise"],
     )
 
@@ -905,11 +903,11 @@ async def test_bare_ranking_semantic_collapses_to_cosine_plus_correctness(
     assert "least(" not in expr
     assert "prior_cap" not in params
     assert "confidence_weight" not in params
-    # Correctness-only sinks are retained.
+    # The hard tag sink remains, but unresolved conflicts have no ranking penalty.
     assert "-1000.0" in expr  # hard demote_tags sink
-    assert "e.status = 'conflicted'" in expr  # conflicted demotion
+    assert "e.status = 'conflicted'" not in expr
     assert params.get("demote_tags") == ["noise"]
-    assert params.get("conflicted_penalty") == 0.1
+    assert "conflicted_penalty" not in params
 
 
 @pytest.mark.asyncio
@@ -1170,7 +1168,7 @@ async def test_graph_mode_ranks_bare_cosine_plus_capped_structure(monkeypatch) -
         "reinforcement_boost",
     ):
         assert _BOOST_FRAGMENTS[name] not in expr, name
-    assert "e.status = 'conflicted'" in expr  # correctness tail kept
+    assert "e.status = 'conflicted'" not in expr
     assert "confidence_weight" not in params
 
 

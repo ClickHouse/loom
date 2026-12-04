@@ -37,7 +37,7 @@ hint to the user unless it changes what you are about to do.
 | know before deciding what the store already holds | `context.pack` once at session start (working memory, profile, relevant memories, procedures); `memory.search` / `loom_search` before a decision; `memory.brief` to orient on one question | writing without reading |
 | a `memory.get` says `found: false` | `memory.search` (by meaning), `memory.list prefix=` (the siblings); a moved key answers with `canonical_key` — pass `follow=true` | inventing the key again |
 | a write came back with `duplicate_of` or `conflict` | read the named row (`memory.get`, `memory.related`), revise THAT key, or `memory.link supersedes` if yours replaces it; a `conflict` → tell the user both values (`loom-memory`) | writing a third copy |
-| the namespace holds facts that disagree | `conflicts.list` (over HTTP/SDK; the dashboard's Review queue) → `conflicts.resolve`; search penalises conflicted rows until then | leaving them |
+| the namespace holds facts that disagree | ask the user to review the pairs in the dashboard's Review queue; both versions may appear in search results | leaving them unresolved |
 | follow what is connected to an entity | `facts.traverse` from a seed entity, `facts.path` between two names (via loom_op), `memory.related` for a row's neighbours | a chain of searches |
 | do a piece of work whose outcome should grade the memories it used | `run.begin` before, its `run_id` on writes (`memory.set`, `observe.record`; reads carry the session's run), `run.complete(memories_used=[…], outcome=…)` after — callable via `loom_op` | nothing; the store cannot tell which memories helped |
 | make a decision that a future session should be able to check | `decision.record` (scenario, options, choice), later `decision.outcome`; `decision.precedents` before a similar decision — callable via `loom_op` | a memory row that says "we decided X" |
@@ -66,7 +66,7 @@ the owner to select or register a connected source.
 | `documents_as_memories` | rows over ~2 KB or JSON past the embed clip stored as memories | `knowledge.upsert` + pointer row; `loom-optimize` moves the existing ones |
 | `checkpoints_as_memory` | run dumps stored as memory rows | `context.offload`; one short episodic row per run |
 | `duplicates_written` | a tenth or more of writes landed as duplicates | `memory.related` / `memory.get` before the write; revise the same key |
-| `conflicts_pending` | conflicted facts nobody has looked at | `conflicts.list` → `conflicts.resolve` (or the owner's Review queue) |
+| `conflicts_pending` | unresolved conflicts; both versions may appear in search results | ask the user to review the pairs in the dashboard's Review queue |
 | `records_for_identities` | many writes keyed by a number under one prefix | `memory_schema.register` + `memory.record.write` |
 | `coordination_loop` | one key written or read dozens of times in a session | `working_memory.set` / `get` |
 | `facts_graph_unused` | rows carry entities; the graph was never walked | `facts.traverse`, `memory.related`, `facts.path` |

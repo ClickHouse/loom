@@ -55,7 +55,7 @@ def test_rank_expression_carries_the_term_in_the_correctness_tail() -> None:
         / "retrieval"
         / "fact_rank.py"
     ).read_text()
-    # both tails (bare and default) append it next to the conflicted demotion,
+    # both tails (bare and default) append it alongside the other demotions,
     # and no per-mode relevance expression carries it
     assert src.count("({t.trust_boost_expr})") == 2
     assert "+ {t.trust_boost_expr}" not in src.replace("({t.trust_boost_expr})", "")

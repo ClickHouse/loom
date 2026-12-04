@@ -347,6 +347,26 @@ def test_duplicates_need_five_and_a_tenth_of_the_writes(monkeypatch: pytest.Monk
     assert "duplicates_written" not in _codes(_profile())
 
 
+def test_conflicts_pending_hint_is_for_the_person_not_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    ch = _wire(monkeypatch, _store(_usage(memory__set=20), 2, conflicted_rows=3))
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    brief = asyncio.run(
+        handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent="a"))
+    )
+    hint = next(h for h in brief.hints if h.code == "conflicts_pending")
+    assert hint.ops == []
+    assert hint.plane == "conflicts"
+    assert "dashboard's Review queue" in hint.text
+    assert "both versions may appear in search results" in hint.text
+    assert "conflicts.list" not in hint.text
+    assert "conflicts.resolve" not in hint.text
+    m.reset_cache()
+    _wire(monkeypatch, _store(_usage(memory__set=20), 2, conflicted_rows=0))
+    assert "conflicts_pending" not in _codes(_profile())
+
+
 def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -401,7 +421,7 @@ def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
     assert {h.code for h in full} == expected
     for h in full:
         assert len(h.text) <= mentor_rules.HINT_CHARS
-        assert h.ops
+        assert h.ops or h.code == "conflicts_pending"
         _assert_rendered_cleanly(h.text)
     # search.query is on every listing (as loom_search); the note names the op that is not
     abstains = next(h for h in full if h.code == "search_abstains")
