@@ -1,7 +1,8 @@
 """run_typescript_delta.sh gives scip-typescript the shipped modern Yarn as `yarn` for a
-modern-Yarn workspace, with the repository's yarnPath and rc file ignored, and leaves a
-Yarn classic workspace on the `yarn` it found. scip-typescript, both Yarns and the
-converter are stubs; git runs for real."""
+modern-Yarn workspace, with the Yarn settings that ignore the repository's yarnPath and rc
+file, and leaves a Yarn classic workspace on the `yarn` it found. scip-typescript, both
+Yarns and the converter are stubs; git runs for real. The Docker smoke runs the real
+Yarns over a committed yarnPath and rc plugin."""
 
 from __future__ import annotations
 
@@ -130,8 +131,9 @@ def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_
 def test_a_yarn_modern_found_through_a_relative_path_entry_stops_and_says_so(
     tmp_path: Path,
 ) -> None:
-    repo, head, env = _workspace(tmp_path, MODERN, modern_yarn=False)
-    # The harness runs inside the checkout, so a relative entry is resolved there.
+    repo, head, env = _workspace(tmp_path, MODERN)
+    # The harness runs inside the checkout, so a relative entry is resolved there. An
+    # absolute yarn-modern later on PATH does not make the first one usable.
     (repo / "relbin").mkdir()
     (repo / "relbin" / "yarn-modern").write_text("#!/bin/sh\necho modern\n")
     (repo / "relbin" / "yarn-modern").chmod(0o755)
