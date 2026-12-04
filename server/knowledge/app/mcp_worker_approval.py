@@ -1,5 +1,6 @@
-"""Check a source worker setup caller, an administrator or a collection member, and apply
-an administrator's approval within the deployment's worker provision."""
+"""Check a source worker setup caller, an administrator, a collection writer or a
+collection member, and apply an administrator's approval within the deployment's worker
+provision."""
 
 from __future__ import annotations
 
@@ -77,6 +78,12 @@ async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str
     may, and whose token writes there: an account they link serves only their own live
     reads there."""
     return await _require_caller(auth, org, namespace, Role.VIEWER)
+
+
+async def require_worker_writer(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of a collection writer, the role `knowledge.source.add` needs
+    for a source on the caller's own account, who registers a worker source there."""
+    return await _require_caller(auth, org, namespace, Role.WRITER)
 
 
 async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) -> str:

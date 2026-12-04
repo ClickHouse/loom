@@ -1,17 +1,24 @@
 """Operations a collection sets up source workers with: an administrator's profile list
-and approval, and a member's link of their own worker account."""
+and approval, a member's link of their own worker account, and a writer's preview and
+registration of a live worker source on that account."""
 
 from server.knowledge.api.models_worker_setup import (
     WorkerApproveInput,
     WorkerApproveOutput,
     WorkerEnrollInput,
     WorkerEnrollOutput,
+    WorkerPreviewInput,
+    WorkerPreviewOutput,
     WorkerProfilesInput,
     WorkerProfilesOutput,
+    WorkerRegisterInput,
+    WorkerRegisterOutput,
 )
 from server.knowledge.app.mcp_worker_setup_approve import handle_worker_approve
 from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
+from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
 from server.knowledge.app.mcp_worker_setup_profiles import handle_worker_profiles
+from server.knowledge.app.mcp_worker_setup_register import handle_worker_register
 from server.operations.base import Operation, Role
 
 knowledge_source_worker_profiles = Operation(
@@ -52,8 +59,38 @@ knowledge_source_worker_enroll = Operation(
     maturity="experimental",
 )
 
+# A writer, as `knowledge.source.add` needs for a source on the caller's own account:
+# the preview is the registration's first half and spends the worker's checks, so the
+# caller who cannot register gets nothing from it. It writes nothing, so a retry runs it
+# again; one while the first still checks answers `overloaded`.
+knowledge_source_worker_preview = Operation(
+    name="knowledge.source.worker_preview",
+    input_model=WorkerPreviewInput,
+    output_model=WorkerPreviewOutput,
+    handler=handle_worker_preview,
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=False,
+    maturity="experimental",
+)
+
+# Not idempotent: a retry after a lost answer reads `name_taken`, since the first call
+# registered the name.
+knowledge_source_worker_register = Operation(
+    name="knowledge.source.worker_register",
+    input_model=WorkerRegisterInput,
+    output_model=WorkerRegisterOutput,
+    handler=handle_worker_register,
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=True,
+    maturity="experimental",
+)
+
 OPERATIONS = [
     knowledge_source_worker_profiles,
     knowledge_source_worker_approve,
     knowledge_source_worker_enroll,
+    knowledge_source_worker_preview,
+    knowledge_source_worker_register,
 ]

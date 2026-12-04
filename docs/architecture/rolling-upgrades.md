@@ -1092,6 +1092,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     answer cited), and N-1 credits the same keys as N.
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
+73. **An active worker source registration** (`knowledge.source.worker_register`, a
+    `loom.knowledge_sources` row with `source_kind = 'mcp'` and
+    `credential_mode = 'worker'`, no migration): N writes the first active worker rows,
+    through its one store writer that accepts an active worker row
+    (`sources.insert_worker_registration`); every other writer, in both builds, writes a
+    worker row only inactive. N-1 keeps a worker row's raw columns in its history and never
+    interprets them, and treats an active one as it treats any worker-marked row.
+    `knowledge.source.list` and `inspect` show it as `mcp` with its details withheld, and
+    the dashboard offers no action on it; `check`, `remove`, `update`, `rotate`, `sync_now`
+    and the push operations refuse it with `SOURCE_WORKER_OWNED` before they write, and
+    `add` answers `SOURCE_EXISTS` for its name. Its sync worker, mirror reads and pending
+    retirement skip it, connected-account stop and its census match native rows only, and
+    `loom secrets reseal` finds no sealed value in it. Namespace retirement
+    (`code.repo.remove`, `namespace.delete`, `collection.delete` and the erasure step)
+    writes it inactive with its bytes unchanged. N-1's `knowledge.source.live` decodes an
+    active worker row as N does, so it serves the new source to its owner. Two refusals hold
+    in both builds while a worker row exists, active or retired, since no build removes one:
+    owner erasure, which SCIM user deletion runs, stops and revokes the owner's accounts and
+    erases their worker accounts, then refuses with `PRECONDITION_FAILED`, and the
+    connected-account restore cleanup refuses for the whole deployment ([document
+    sources](document-sources.md#erasure-and-audit)). N-1 serves neither setup operation, so
+    it answers a preview or a registration routed to it as an unknown operation; the
+    evidence a preview returns opens on any N process. No gate holds the rollout.
+    `tests/unit/test_mcp_worker_setup_register.py` checks N's writer, and the mixed-version
+    gate does not check this rule.
 
 ## What checks them
 

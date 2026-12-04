@@ -1353,10 +1353,12 @@ statements and census keys against these, and its tests pin each one:
   owner with no native account. It refuses with `PRECONDITION_FAILED` after the
   revocations, as deployment restore refuses worker history; an account the revocation
   cutoff leaves untouched is not erased and does not refuse. SCIM deletion still revokes
-  the user's service accounts when it refuses. This build creates no worker rows and only
-  writes existing ones inactive; the build that creates them adds their account cleanup,
-  and clears a worker row's credentials whenever it writes the row inactive, since
-  namespace retirement rewrites active rows only.
+  the user's service accounts when it refuses. `knowledge.source.worker_register` creates
+  active worker rows ([source registration](mcp-source-worker-boundary.md#source-registration)),
+  which hold no credential; every other writer writes a worker row only inactive, clearing
+  its credentials, since namespace retirement rewrites active rows only. No operation
+  removes a worker row, active or retired, so once an owner registers a worker source
+  their erasure stays held.
 - A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
   authenticate as a mirrored reader. The copies only they presented drop out of the
   union, so the next complete turn writes an empty permission list for them and they stop
