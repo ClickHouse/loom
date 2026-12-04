@@ -189,6 +189,9 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,
   `memory.timeline`, `facts.*`, `memory.record.query`, `procedure.list`,
   `knowledge.synthesize`, `knowledge.query`, and code answers that print memories.
+- **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
+  cited document's text and answers a verdict: the answer carries no part of the
+  document.
 - **A document read under a read scope that does not resolve.** `knowledge.search` and
   `knowledge.get` take no `user_id` or `session_id`, so a call cannot complete the scope
   of an `own_session` token, or of an `own_user` token with no `read_user_id`. The read

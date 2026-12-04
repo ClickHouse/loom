@@ -549,6 +549,8 @@ _OTHER_REQUEST_TABLES = (
     "memory_exposures",
     "memory_webhook_outbox",
     "policy_decisions",
+    # The check's answer carries a verdict and no part of a document: no read receipt.
+    "read_receipts",
 )
 
 
