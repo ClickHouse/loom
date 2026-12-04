@@ -114,10 +114,15 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             text = re.sub(r"(?m)^  version: \d+$", "  version: 9", shipped, count=1)
             assert text != shipped, "the yarn-modern fixture lockfile is not skewed"
             lock.write_text(text)
-            # The repository's own Yarn binary must never run, in the install or the listing.
-            (source / ".yarnrc.yml").write_text("yarnPath: own-yarn.cjs\n")
-            (source / "own-yarn.cjs").write_text(
-                'require("fs").writeFileSync("lifecycle-ran", "");\n'
+            # Neither the repository's own Yarn binary nor its rc file's plugins may run, in
+            # the install or the listing.
+            (source / ".yarnrc.yml").write_text(
+                "yarnPath: own-yarn.cjs\nplugins:\n  - path: own-plugin.cjs\n    spec: own\n"
+            )
+            marker = 'require("fs").writeFileSync("lifecycle-ran", "");'
+            (source / "own-yarn.cjs").write_text(marker + "\n")
+            (source / "own-plugin.cjs").write_text(
+                'module.exports = { name: "own", factory: () => { ' + marker + " return {}; } };\n"
             )
         assert not (source / "lifecycle-ran").exists(), f"{name} executed lifecycle scripts"
     run(source, "git", "init", "-q", "-b", "main")
