@@ -84,6 +84,7 @@ class _Store:
         org: str,
         namespace: str,
         *,
+        target_kind: str = "",
         target_key: str = "",
         copies: list[str] | None = None,
         limit: int = 50,
@@ -91,6 +92,7 @@ class _Store:
     ) -> Any:
         """Filtered as the statement filters, `copies` included, then cut to `limit`."""
         rows = [r for r in self.rows.values() if not target_key or r["target_key"] == target_key]
+        rows = [r for r in rows if not target_kind or r["target_kind"] == target_kind]
         if copies is not None:
             rows = [r for r in rows if r["target_kind"] != "document" or r["target_copy"] in copies]
         return sorted(rows, key=lambda r: r["updated_at"], reverse=True)[:limit]
@@ -209,7 +211,7 @@ def _known(monkeypatch: pytest.MonkeyPatch, known: set[str]) -> None:
     """The document addresses the caller may know of are those in `known`."""
 
     async def known_documents(
-        org: str, namespace: str, targets: list[tuple[str, str]]
+        org: str, namespace: str, targets: list[tuple[str, str]], **_: Any
     ) -> set[tuple[str, str]]:
         return {t for t in targets if t[0] in known}
 
@@ -726,12 +728,16 @@ def test_a_document_is_known_by_its_namespace_or_its_access_list(
     mine, theirs = (f"{MIRROR}/{SID_A}", f"{MIRROR}/{SID_B}")
     targets = [("kb://deleted", ""), ("drive://mine", mine), ("drive://theirs", theirs)]
     # The namespace's own document, deleted ones included, is known to its every reader.
-    assert asyncio.run(document_reads.known_documents(ORG, NS, targets)) == {("kb://deleted", "")}
+    assert asyncio.run(document_reads.known_documents(ORG, NS, targets, publish=False)) == {
+        ("kb://deleted", "")
+    }
     assert reads == [True] and asked == []
     # A mirrored copy is known only where the caller's access list admits that copy, asked
     # once for every copy on the page.
     plan.marked = True
-    assert asyncio.run(document_reads.known_documents(ORG, NS, [*targets, targets[1]])) == {
+    assert asyncio.run(
+        document_reads.known_documents(ORG, NS, [*targets, targets[1]], publish=False)
+    ) == {
         ("kb://deleted", ""),
         ("drive://mine", mine),
     }
@@ -879,6 +885,73 @@ def test_a_mirrored_address_is_rechecked_before_the_response_is_sent(
     with pytest.raises(request_tail.RequiredTailError):
         asyncio.run(respond(revoke=True))
     assert sent == []
+
+
+@pytest.mark.parametrize("left_out", ["by the limit", "by a memory filter"])
+def test_a_mirrored_copy_left_off_the_page_never_holds_the_response(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, left_out: str
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    mirrored = _submit(target_kind="document", target_key=uri).report_id
+    # A newer report at the same address about the namespace's own document, or about a
+    # memory key spelled like the address: only it is on the page.
+    if left_out == "by the limit":
+        copies.own(uri, "Q3 price: $12", 3)
+        shown = _submit(target_kind="document", target_key=uri, problem="It is $12.").report_id
+        filters: dict[str, Any] = {"target_key": uri, "limit": 1}
+    else:
+        shown = "m" * 32
+        store.rows[shown] = {
+            **store.rows[mirrored],
+            "report_id": shown,
+            "target_kind": "memory",
+            "target_copy": "",
+        }
+        filters = {"target_kind": "memory", "target_key": uri}
+    store.rows[shown]["updated_at"] = store.rows[mirrored]["updated_at"] + timedelta(minutes=1)
+    copies.reader = "maria"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        out = await reports_app.handle_knowledge_reports_list(
+            KnowledgeReportsListInput(org=ORG, namespace=NS, **filters)
+        )
+        # The access list drops maria before the response goes out; the page never named
+        # the copy she lost.
+        copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": out.model_dump_json().encode()})
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    asyncio.run(request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send))
+    page = json.loads(sent[-1]["body"])["reports"]
+    assert [(r["report_id"], r["target_key"]) for r in page] == [(shown, uri)]
+
+
+def test_a_filtered_page_drops_a_copy_its_caller_stopped_knowing(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "drive://plans/q3.md"
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (7, "a" * 64))
+    _submit(target_kind="document", target_key=uri)
+    _as(monkeypatch, "maria", Role.ADMIN)
+
+    async def known_documents(
+        org: str, namespace: str, targets: list[tuple[str, str]], *, publish: bool
+    ) -> set[tuple[str, str]]:
+        # Access ends between the filter and the check of the page's own rows.
+        return set() if publish else set(targets)
+
+    monkeypatch.setattr(document_reads, "known_documents", known_documents)
+    assert _list(target_key=uri) == []
 
 
 @pytest.mark.parametrize("write", ["submit", "resolve"])

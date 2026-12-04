@@ -209,22 +209,23 @@ async def _known_documents(
     org: str, namespace: str, rows: list[dict[str, Any]]
 ) -> set[tuple[str, str]]:
     """The documents `rows` are about, as (address, copy) pairs, that the caller may know
-    of: a mirrored copy's address belongs to its readers alone."""
+    of: a mirrored copy's address belongs to its readers alone. Their proofs are kept for
+    the response that serves these rows."""
     from server.knowledge.app.document_reads import known_documents
 
     targets = [(r["target_key"], r["target_copy"]) for r in rows if r["target_kind"] == "document"]
-    return await known_documents(org, namespace, targets) if targets else set()
+    return await known_documents(org, namespace, targets, publish=True) if targets else set()
 
 
-async def _known_copies(
-    org: str, namespace: str, address: str, copies: list[str]
-) -> set[tuple[str, str]]:
-    """The (address, copy) pairs among `copies` of one address the caller may know of."""
+async def _known_copies(org: str, namespace: str, address: str, copies: list[str]) -> list[str]:
+    """The copies of one address among `copies` the caller may know of now. No proof is
+    kept: only the rows a page serves are checked for the response (`_known_documents`)."""
     from server.knowledge.app.document_reads import known_documents
 
-    return (
-        await known_documents(org, namespace, [(address, c) for c in copies]) if copies else set()
-    )
+    if not copies:
+        return []
+    pairs = [(address, c) for c in copies]
+    return sorted(c for _, c in await known_documents(org, namespace, pairs, publish=False))
 
 
 def _addressed(row: dict[str, Any], known: set[tuple[str, str]]) -> bool:
@@ -496,12 +497,12 @@ async def handle_knowledge_reports_list(
 ) -> KnowledgeReportsListOutput:
     """The namespace's queue, newest change first, without anyone's words. A row about a
     document the caller may not know of carries no address."""
-    known: set[tuple[str, str]] | None = None
-    if input.target_key:
+    copies: list[str] | None = None
+    if input.target_key and input.target_kind != "memory":
         # The address's copies the caller may know of, applied before the limit: a report on
         # a hidden copy is never found and never takes a place on the page.
         filed = await reports_store.copies_at(input.org, input.namespace, input.target_key)
-        known = await _known_copies(input.org, input.namespace, input.target_key, filed)
+        copies = await _known_copies(input.org, input.namespace, input.target_key, filed)
     rows = await reports_store.list_reports(
         input.org,
         input.namespace,
@@ -512,10 +513,13 @@ async def handle_knowledge_reports_list(
         assignee=input.assignee,
         reporter=input.reporter,
         limit=input.limit,
-        copies=None if known is None else sorted(copy for _, copy in known),
+        copies=copies,
     )
-    if known is None:
-        known = await _known_documents(input.org, input.namespace, rows)
+    # Checked again for the page's own copies, with proofs: a copy the page leaves out never
+    # holds the response, and a filtered page drops a copy the caller stopped knowing.
+    known = await _known_documents(input.org, input.namespace, rows)
+    if copies is not None:
+        rows = [r for r in rows if _addressed(r, known)]
     return KnowledgeReportsListOutput(
         reports=[_summary(r, known=_addressed(r, known)) for r in rows]
     )
