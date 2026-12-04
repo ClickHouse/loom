@@ -26,6 +26,7 @@ from server.core import llm_free
 from server.core.errors import (
     LoomServerError,
     SessionProtectionRequiredError,
+    UnknownBranchError,
     WrongCellError,
     unverified_class,
 )
@@ -298,10 +299,11 @@ async def _call_tool(
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = _validated_input(
+    validated = await _named_input(
         req_id,
         op,
-        gates.with_resolved_org(op, arguments, auth),
+        arguments,
+        auth,
         request_id,
         toolset=toolset,
         include_example=not explicit_identity,
@@ -776,6 +778,47 @@ async def _idempotency_gate(
         }
         return _ok(req_id, result), replay.scope, replay.body_hash
     return None, replay.scope, replay.body_hash
+
+
+async def _named_input(
+    req_id: Any,
+    op: Operation,
+    arguments: dict[str, Any],
+    auth: Any,
+    request_id: str,
+    *,
+    toolset: str | None = None,
+    include_example: bool = True,
+) -> BaseModel | dict[str, Any]:
+    """Phase 4 of `_call_tool` with a `<repository>@<branch>` namespace resolved to
+    its branch's (`gates.with_branch_name`, as HTTP does), on the arguments as the gate
+    reads them (`gates.with_resolved_org`). The resolved name is written into
+    `arguments`, as the screen writes it, so the ledger and admission rows name the
+    namespace the call runs on. Returns the input model, or the refusal response:
+    UNKNOWN_BRANCH for a branch the caller cannot read, the gate's refusal
+    (`_authorize_call`) when a read check could not run, else `_validated_input`'s."""
+    try:
+        named = await gates.with_branch_name(op, arguments, auth)
+    except UnknownBranchError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return _ok(req_id, refusal_result(e))
+    except PermissionError as e:
+        _emit_refused(
+            op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
+        )
+        org = gates.resolve_org(op, arguments.get("org"), auth)
+        ns = str(arguments.get("namespace") or "")
+        return _ok(req_id, _forbidden_result(op, e, auth, org, ns))
+    if named is not arguments:
+        arguments["namespace"] = named["namespace"]
+    return _validated_input(
+        req_id,
+        op,
+        gates.with_resolved_org(op, arguments, auth),
+        request_id,
+        toolset=toolset,
+        include_example=include_example,
+    )
 
 
 def _validated_input(
