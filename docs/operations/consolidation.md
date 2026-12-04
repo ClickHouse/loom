@@ -8,15 +8,15 @@ run, with their settings. To move a whole deployment onto new hosts, see
 
 ## What moves
 
-| Moves                                                                                       | Stays behind                                                                                                                                                         |
-| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Memory namespaces, with their settings, per-type settings, policies and guide               | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                         |
-| Password accounts, with their argon2id hash, so the person signs in with their old password | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                      |
-| Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                |
-| Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                                                 |
-| Memories: every live head, with its `created_at`, validity and attestation                  | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                    |
-| Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote, and the documents they synced but recording transcripts: the manifest lists the sources to register again, and counts the documents |
-|                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                           |
+| Moves                                                                                       | Stays behind                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Memory namespaces, with their settings, per-type settings, policies and guide               | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                            |
+| Password accounts, with their argon2id hash, so the person signs in with their old password | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                         |
+| Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                   |
+| Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                                                    |
+| Memories: every live head, with its `created_at`, validity and attestation                  | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                       |
+| Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote, and the documents they synced except recording transcripts: the manifest lists the sources to register again, and counts the documents |
+|                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                              |
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
@@ -100,8 +100,8 @@ subjects: # "<org>/<subject>": rule
   It only adds: a key the target namespace holds or has held under the same agent, user
   and session is left as the target has it. The source's refusals that reach the
   source namespace refuse the rows it brings, and none is stored on the target's
-  namespace. It writes live facts only: a row in another
-  state, or past its expiry, is left out, and locks are not carried. A merged row's
+  namespace. It writes live facts only: a row in another state, or past its expiry, is
+  left out, and locks are not carried. A merged row's
   `created_at` is the import's; its validity, expiry, sensitivity and evidence are the
   source's. A document whose `source_uri` the target namespace already serves is left as
   it is. Per-type settings, policies and the guide land with a created namespace only.
@@ -158,7 +158,8 @@ rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
 An erasure that runs on the target while an import is unfinished removes what the
 target holds then, and a purge leaves no row for a later run to find: as after a
-[restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same erasure again once the import finishes.
+[restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same
+erasure again once the import finishes.
 
 ## Related
 

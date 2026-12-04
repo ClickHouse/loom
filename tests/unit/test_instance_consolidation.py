@@ -279,6 +279,14 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     )
     p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": ["acme/alice"]})
     assert p.proposals == renamed
+    # Someone signed up as alice since, with her email: it signs in to their account now.
+    signed_up = TargetOrg(
+        {**names, "alice": {"kind": "memory", "created_at": datetime(2026, 1, 1)}},
+        landed.subjects,
+        landed=dict.fromkeys(marks, AT),
+    )
+    p = _plan(rows, subjects=subjects, target=signed_up, signs_in={"alice@x": ["acme/alice"]})
+    assert p.proposals == {"subjects": {"acme/alice": "alice", "acme/user:7": "drop"}}
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=dict.fromkeys(marks, AT), done=marks)
     p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})

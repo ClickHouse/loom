@@ -332,13 +332,13 @@ class _Org:
 
 
 def _signs_in_elsewhere(o: _Org, name: str, emails: Iterable[str]) -> str:
-    """The first target account other than this source's earlier landing of `name` that
-    one of `emails` signs in to; '' when none."""
+    """The first target account other than this source's landing of `name`, while it is
+    still the import's, that one of `emails` signs in to; '' when none."""
     landed = f"{o.source}/{o.org}/{name}"
     for email in emails:
         for h in o.signs_in.get(email, []):
             org, _, account = h.partition("/")
-            if org != o.target_org or (account, landed) not in o.target.landed:
+            if org != o.target_org or not o.target.holds(account, landed):
                 return h
     return ""
 
@@ -591,9 +591,8 @@ def plan(
     """The decisions for every source org in `selected` (org → exported namespaces) of
     deployment `source`. `grant_subjects` is each source org's grant subjects, namespace
     owners and memory users (`user:<id>`); `links` its accounts' single sign-on link
-    emails; `targets` the target state of each
-    target org; `signs_in` every target account by email; `revoked` the source subjects
-    revoked outright, lower-cased."""
+    emails; `targets` the target state of each target org; `signs_in` every target
+    account by email; `revoked` the source subjects revoked outright, lower-cased."""
     p = Plan(
         bundle=bundle,
         orgs={},

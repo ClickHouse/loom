@@ -1268,8 +1268,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
   carry `high` rows on purpose and write one per row. `loom instance export` is an
   operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
-  own credentials, carries `high` rows into its owner-only bundle, and writes none. A conversation row has no label, so
-  `erasure.export` labels `high` a turn or thread whose text reads as high and audits it
+  own credentials, carries `high` rows into its owner-only bundle, and writes none. A
+  conversation row has no label, so `erasure.export` labels `high` a turn or thread whose text reads as high and audits it
   the same way. `memory.copy_to` and `memory.cross_promote` read a `high` row by key and
   copy it to another namespace with its label; each writes its own audit row (both are
   `audit=True` ops), which records the copy.

@@ -364,16 +364,15 @@ class _Run:
         return None if t is None else t.removeprefix(USER)
 
     async def audit(
-        self, event: str, org: str, namespace: str, name: str, source: str, **more: str
+        self, event: str, org: str, namespace: str, name: str, source: str, created_at: str = ""
     ) -> None:
         from server.observability import audit
 
+        subject = {"name": name, "source": source, **self.digests}
+        if created_at:
+            subject["created_at"] = created_at
         await audit.emit_strict(
-            event_type=event,
-            org=org,
-            namespace=namespace,
-            actor=self.actor,
-            subject={"name": name, "source": source, **more, **self.digests},
+            event_type=event, org=org, namespace=namespace, actor=self.actor, subject=subject
         )
 
 
@@ -414,8 +413,8 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
     async with account_change(d.target_org, d.target):
         existing = await namespaces_repo.fetch_row(d.target_org, d.target, ch=run.ch)
         if existing is not None:
-            # An earlier run's row, or a name someone took since its audit row.
-            if not landed or not landed_row(existing, row["created_at"]):
+            # An earlier run's row, or a name someone took since its audit row: the plan's test.
+            if not landed_row(existing, target.landed.get((d.target, key))):
                 raise in_use
             return
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
