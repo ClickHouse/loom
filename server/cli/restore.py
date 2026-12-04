@@ -130,15 +130,17 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     return ""
 
 
-async def _dry_run_private_sources(ch: Any) -> int:
-    """The connected-account and crawl dry run: 0, or 1 with its failure on one line."""
+async def _private_sources(ch: Any, *, apply: bool) -> int:
+    """The connected-account and crawl cleanup, or its dry run: 0, or 1 with its failure
+    on one line."""
     try:
-        await _restore_private_sources(ch, apply=False)
-    except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
+        await _restore_private_sources(ch, apply=apply)
+    except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
         from server.knowledge.app.connected_restore import failure_text
 
+        step, after = ("cleanup", "; publication remains held") if apply else ("check", "")
         print(
-            f"loom reconcile: connected-account or crawl check failed: {failure_text(e)}",
+            f"loom reconcile: connected-account or crawl {step} failed: {failure_text(e)}{after}",
             file=sys.stderr,
         )
         return 1
@@ -190,7 +192,7 @@ async def reconcile(
                 f"namespace {s['namespace']}, source_uri {s['source_uri']}"
             )
     if not apply:
-        return await _dry_run_private_sources(ch)
+        return await _private_sources(ch, apply=False)
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a
@@ -215,16 +217,7 @@ async def reconcile(
             print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
-    try:
-        await _restore_private_sources(ch, apply=True)
-    except Exception as e:  # noqa: BLE001 — local cleanup must finish before any publication
-        from server.knowledge.app.connected_restore import failure_text
-
-        print(
-            f"loom reconcile: connected-account or crawl cleanup failed: {failure_text(e)}; "
-            "publication remains held",
-            file=sys.stderr,
-        )
+    if await _private_sources(ch, apply=True):
         return 1
     # A step that raises is counted and the rest run: what `hold` held is published
     # whatever an erasure did.

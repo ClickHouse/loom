@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -663,3 +664,27 @@ async def test_push_setup_refuses_a_worker_source_for_good(
     # names nothing: the public callback answers it with a bare 403.
     with pytest.raises(DeliveryRefused, match="^push setup no longer current$"):
         await app._fresh(env.reg)
+
+
+@pytest.mark.asyncio
+async def test_confirm_refuses_a_source_added_again_before_the_lease(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    reads: list[KnowledgeSource] = []
+
+    async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
+        # Removed and added again under the same name right after the unleased read.
+        reads.append(env.src)
+        env.src = dataclasses.replace(env.src, source_id=str(uuid.uuid4()))
+        return reads[-1]
+
+    monkeypatch.setattr(app.sources, "_source_or_404", changing)
+    with pytest.raises(app.sources.SourceReplacedError):
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        )
+    assert len(reads) == 2
