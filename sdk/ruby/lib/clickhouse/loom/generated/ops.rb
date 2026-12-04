@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 382
+      OP_COUNT = 384
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -181,6 +181,8 @@ module ClickHouse
         "knowledge.source.rotate" => OpSpec.new("knowledge.source.rotate", "knowledge", "source_rotate", false, false, "admin", "experimental", %w[org namespace name credential].freeze, %w[org namespace name credential].freeze),
         "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full].freeze, %w[org namespace name].freeze),
         "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include].freeze, %w[org namespace name].freeze),
+        "knowledge.source.worker_approve" => OpSpec.new("knowledge.source.worker_approve", "knowledge", "source_worker_approve", false, false, "admin", "experimental", %w[org namespace worker_id profile_digest modes team_access expected_generation].freeze, %w[org namespace worker_id profile_digest modes expected_generation].freeze),
+        "knowledge.source.worker_profiles" => OpSpec.new("knowledge.source.worker_profiles", "knowledge", "source_worker_profiles", true, false, "admin", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[org namespace source_uri title description tags reindex].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[org namespace source_uri content title description tags metadata original_bytes_b64 original_filename blob_content_type agent session_id source_class].freeze, %w[org namespace source_uri content].freeze),
@@ -1547,6 +1549,20 @@ module ClickHouse
         # Required: org, namespace, name.
         def source_update(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.update", body, fields, request_options)
+        end
+
+        # `knowledge.source.worker_approve` (admin, writes, experimental).
+        # Set or revoke the collection's approval of one provisioned worker profile.
+        # Required: org, namespace, worker_id, profile_digest, modes, expected_generation.
+        def source_worker_approve(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_approve", body, fields, request_options)
+        end
+
+        # `knowledge.source.worker_profiles` (admin, writes, Idempotency-Key, experimental).
+        # List provisioned source worker profiles and their current collection approval.
+        # Required: org, namespace.
+        def source_worker_profiles(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_profiles", body, fields, request_options)
         end
 
         # `knowledge.synthesize` (viewer, writes, Idempotency-Key, experimental).

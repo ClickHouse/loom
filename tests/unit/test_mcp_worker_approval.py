@@ -8,10 +8,17 @@ import pytest
 
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.auth.jwt import AuthInfo
+from server.core.errors import (
+    AuthInsufficientError,
+    SessionProtectionRequiredError,
+    ValidationError,
+)
 from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
     WorkerApprovalRefused,
+    WorkerApprovalStale,
+    WorkerSetupUnavailable,
     _can_approve,
     apply_worker_approval,
 )
@@ -58,6 +65,8 @@ def test_removing_an_approval_does_not_require_provisioning() -> None:
     empty = WorkerRoutes(MappingProxyType({}), MappingProxyType({}), MappingProxyType({}))
     assert _can_approve(replace(_CHANGE, modes=0), empty)
     assert not _can_approve(replace(_CHANGE, modes=0, team_access=True), empty)
+    # Nothing to remove: refused here, so a store refusal is only ever a stale generation.
+    assert not _can_approve(replace(_CHANGE, modes=0, expected_generation=0), empty)
 
 
 @pytest.mark.asyncio
@@ -69,7 +78,8 @@ async def test_unprotected_request_cannot_look_up_erasure_state() -> None:
 
 
 class _Admin:
-    """An approving administrator with every collaborator of `_admin` faked."""
+    """An approving administrator with every collaborator of `require_worker_setup_admin`
+    faked."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.auth = AuthInfo(
@@ -114,8 +124,9 @@ class _Admin:
         monkeypatch.setattr(approval.approvals, "scope_transaction", transaction)
         monkeypatch.setattr(approval.approvals, "replace_on", self.replace_on)
 
-    async def apply(self, change: ApprovalChange = _CHANGE) -> WorkerApproval:
-        return await apply_worker_approval(change, routes=_routes(), not_erasing=self.erasure)
+    async def apply(self, change: ApprovalChange = _CHANGE, *, provisioned=True) -> WorkerApproval:
+        routes = _routes() if provisioned else None
+        return await apply_worker_approval(change, routes=routes, not_erasing=self.erasure)
 
 
 @pytest.mark.asyncio
@@ -150,8 +161,9 @@ async def test_each_admin_refusal_writes_nothing(monkeypatch, refusal: str) -> N
         admin.subject_org = "other"
     else:
         admin.auth = replace(admin.auth, write_namespaces=("elsewhere",))
-    with pytest.raises(WorkerApprovalRefused):
+    with pytest.raises(WorkerApprovalRefused) as refused:
         await admin.apply()
+    assert not isinstance(refused.value, WorkerApprovalStale)
     admin.replace_on.assert_not_awaited()
     admin.erasure.assert_not_awaited()
 
@@ -170,7 +182,7 @@ async def test_a_collection_being_erased_takes_no_approval(monkeypatch) -> None:
 async def test_a_stale_generation_is_refused(monkeypatch) -> None:
     admin = _Admin(monkeypatch)
     admin.replace_on.return_value = None  # another admin changed the approval first
-    with pytest.raises(WorkerApprovalRefused):
+    with pytest.raises(WorkerApprovalStale):
         await admin.apply()
     admin.replace_on.assert_awaited_once()
 
@@ -182,3 +194,44 @@ async def test_an_unprovisioned_mode_never_takes_the_lock(monkeypatch) -> None:
         await admin.apply(replace(_CHANGE, modes=REFRESH))
     assert admin.transactions == 0
     admin.erasure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_no_routes_is_unavailable_only_after_the_administrator_check(monkeypatch) -> None:
+    admin = _Admin(monkeypatch)
+    with pytest.raises(WorkerSetupUnavailable):
+        await admin.apply(provisioned=False)
+    admin.admin = False
+    with pytest.raises(WorkerApprovalRefused):
+        await admin.apply(provisioned=False)
+    assert admin.transactions == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SessionProtectionRequiredError(),
+        AuthInsufficientError("a personal signed-in identity is required"),
+        approval.connected_accounts.unavailable(),
+        approval.connected_accounts.OwnerUnavailable(),
+    ],
+    ids=["session_protection", "service_identity", "expired_sign_in", "lost_standing"],
+)
+@pytest.mark.asyncio
+async def test_an_admission_or_identity_refusal_is_a_plain_refusal(monkeypatch, error) -> None:
+    admin = _Admin(monkeypatch)
+    source = "own_subject" if not isinstance(error, SessionProtectionRequiredError) else "require"
+    owner = approval.connected_accounts if source == "own_subject" else approval.session_admission
+    monkeypatch.setattr(owner, source, AsyncMock(side_effect=error))
+    with pytest.raises(WorkerApprovalRefused) as refused:
+        await approval.require_worker_setup_admin(admin.auth, "org", "team")
+    assert type(refused.value) is WorkerApprovalRefused
+
+
+@pytest.mark.asyncio
+async def test_another_validation_error_is_not_answered_as_a_refusal(monkeypatch) -> None:
+    admin = _Admin(monkeypatch)
+    error = ValidationError("something else", code="SOMETHING_ELSE")
+    monkeypatch.setattr(approval.connected_accounts, "own_subject", AsyncMock(side_effect=error))
+    with pytest.raises(ValidationError):
+        await approval.require_worker_setup_admin(admin.auth, "org", "team")
