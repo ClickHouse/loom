@@ -181,7 +181,10 @@ from the tags the search legs already read with each hit:
   same `memory.search` with a larger `body_budget_tokens`; under `search.query`, which
   takes neither, it is empty. Any other shared row, and a record (`source: "record"`, a
   row of `loom.memory_records`, which `memory.get` does not read), has an empty `next`,
-  since no call reads it, and ends with `[cut here]` alone.
+  since no call reads it, and ends with `[cut here]` alone. `unit` and `source` read no
+  stored value for either, because its key in `loom.memory` names other rows: it keeps
+  the excerpt its search leg served, and is served short when that excerpt is 1,200
+  characters or longer.
 
 ### Ranking terms beyond relevance
 

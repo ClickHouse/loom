@@ -897,31 +897,34 @@ def test_a_long_row_left_out_for_the_body_budget_ends_its_paragraph_with_its_cal
 
 
 @pytest.mark.parametrize("reader", ["memory.search", "loom_search"])
-def test_a_shared_row_left_out_for_the_body_budget_is_marked_with_no_call(
+def test_a_shared_row_keeps_its_clip_and_is_marked_with_no_call(
     search_state, monkeypatch, reader: str
 ):
-    """A shared row's copy is in loom.shared, which no client read reaches by key, so no
-    call reads the rest of it: served short, it ends with the mark alone."""
+    """A shared row's copy is in loom.shared, which no client read reaches by key, and a
+    read of its key in loom.memory answers with another row (here one whose value fits the
+    body budget). The row keeps its clip: served short, it ends with the mark alone."""
 
     import server.memory.store as repo
     from server.memory.domain.cut_mark import rest_call
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
-        return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
+        return [SimpleNamespace(memory_key=k, value="w" * 8_000, sensitivity="") for k in keys]
 
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
     text = "The release checklist the team shares. " + "step " * 300
     shared = replace(_svc("release/checklist", 0.60, text=text), identity=(SHARED_AGENT, "-", "-"))
     search_state.hits_by_ns["ns"] = [shared]
     if reader == "memory.search":
-        out = _search(top_k=1, bodies="unit", body_budget_tokens=200, render="reader")
+        out = _search(top_k=1, bodies="unit", render="reader")
         (row,) = (r.model_dump() for r in out.results)
         block = out.reader_block
+        assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (0, 1, 0)
     else:
         _stub_loom_search_legs(monkeypatch, [])
         payload = _sections([], namespace_scope="this", bodies="unit")
         (row,) = payload["memory"]["results"]
         block = payload["memory"]["reader_block"]
+    assert row["content_excerpt"] == text
     assert row["body_truncated"] is True and row["next"] == "" and rest_call(row) == ""
     assert block.endswith(" [cut here]") and "memory.get" not in block
 
@@ -961,26 +964,30 @@ def test_under_source_a_row_over_the_body_budget_is_served_short_as_under_unit(
     assert sum(p.endswith(" [cut here]") for p in paragraphs) == 1
 
 
-def test_a_record_left_out_for_the_body_budget_is_marked_with_no_call(search_state, monkeypatch):
-    """A record hit is a row of loom.memory_records, keyed by its parent fact. memory.get
-    reads loom.memory, so a call of that key would read the parent fact's row, not the
-    record: served short, a record ends with the mark alone, as a shared row does."""
+def test_a_record_keeps_its_own_text_and_is_marked_with_no_call(search_state, monkeypatch):
+    """A record hit is a row of loom.memory_records, keyed by its parent fact. A read of
+    that key in loom.memory answers with the parent fact's row (here one whose value fits
+    the body budget), not the record, and so would memory.get: the record keeps its text,
+    and served short it ends with the mark alone, as a shared row does."""
     import server.memory.store as repo
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
-        return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
+        return [SimpleNamespace(memory_key=k, value="w" * 8_000, sensitivity="") for k in keys]
 
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    text = "checklist record " * 100
     record = replace(
-        _svc("release/checklist", 0.60, text="checklist record " * 100),
+        _svc("release/checklist", 0.60, text=text),
         source="record",
         source_resource_id="r1",
         memory_type="record",
     )
     search_state.hits_by_ns["ns"] = [record]
-    out = _search(top_k=1, bodies="unit", body_budget_tokens=200, render="reader")
+    out = _search(top_k=1, bodies="unit", render="reader")
     (row,) = (r.model_dump() for r in out.results)
-    assert row["source"] == "record" and row["body_truncated"] is True and row["next"] == ""
+    assert row["source"] == "record" and row["content_excerpt"] == text
+    assert row["body_truncated"] is True and row["next"] == ""
+    assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (0, 1, 0)
     assert out.reader_block.endswith(" [cut here]") and "memory.get" not in out.reader_block
 
 

@@ -157,32 +157,66 @@ async def test_an_own_user_read_never_serves_another_users_body(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_shared_row_is_read_under_the_callers_identity(monkeypatch):
-    # a promoted row's embedding names the `_shared` agent, which no loom.memory row has
+async def test_a_shared_row_is_not_served_the_callers_row_of_its_key(monkeypatch):
+    # A promoted row's copy is in loom.shared. Its key's rows in loom.memory are other rows,
+    # here the caller's own, so a read of the key would serve that row's value as the
+    # shared hit's text.
     reads = []
 
     async def fake_get_many(identity, keys, **_):
-        reads.append(identity.agent)
-        return [SimpleNamespace(memory_key=k, value="the body", sensitivity="") for k in keys]
+        reads.append(((identity.agent, identity.user_id, identity.session_id), list(keys)))
+        if identity.agent != "a":
+            return []
+        return [SimpleNamespace(memory_key="k", value="the caller's row", sensitivity="")]
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
-    h = _hit("k", session_id="-")
-    h._row_identity = ("_shared", "-", "-")
-    await _expand_unit_bodies([h], _input())
-    assert reads == ["*"] and h.content_excerpt == "the body"
+    own = _hit("k", session_id="-", excerpt="the caller's clip")
+    shared = _hit("k", session_id="-", excerpt="the promoted text (#k)")
+    full_clip = _hit("long", session_id="-")
+    own._row_identity = ("a", "-", "-")
+    shared._row_identity = full_clip._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([own, shared, full_clip], _input(agent="a"))
+    assert (shared.content_excerpt, shared.body_truncated, shared.next) == (
+        "the promoted text (#k)",
+        False,
+        "",
+    )
+    # a clip at the write-time limit may be cut, and no call reads the rest
+    assert (full_clip.content_excerpt, full_clip.body_truncated, full_clip.next) == (
+        CLIP,
+        True,
+        "",
+    )
+    assert own.content_excerpt == "the caller's row" and own.body_truncated is False
+    assert reads == [(("a", "-", "-"), ["k"])]
+    assert counts == (1, 1, len("the caller's row") // 4)
 
 
 @pytest.mark.asyncio
-async def test_a_record_body_is_read_under_the_callers_session(monkeypatch):
-    # a record keeps its own session as provenance; its parent fact may live in another
-    sessions = []
+async def test_a_record_is_not_served_its_parent_facts_body(monkeypatch):
+    # A record is a row of loom.memory_records keyed by its parent fact, or by
+    # `record:<schema>:<id>`: a read of that key in loom.memory answers with the fact.
+    reads = []
 
     async def fake_get_many(identity, keys, **_):
-        sessions.append(identity.session_id)
-        return [SimpleNamespace(memory_key=k, value="the fact", sensitivity="") for k in keys]
+        reads.append(list(keys))
+        return [
+            SimpleNamespace(memory_key=k, value="the parent fact", sensitivity="") for k in keys
+        ]
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
-    h = _hit("k", session_id="s2")
-    h.source = "record"
-    await _expand_unit_bodies([h], _input(session_id="s1"))
-    assert sessions == ["s1"] and h.content_excerpt == "the fact"
+    record = _hit("invoice/42", session_id="s2", excerpt="invoice record for invoice/42: total=12")
+    long_record = _hit("record:invoice:r2", session_id="s2")
+    record.source = long_record.source = "record"
+    counts = await _expand_unit_bodies([record, long_record], _input(session_id="s1"))
+    assert (record.content_excerpt, record.body_truncated, record.next) == (
+        "invoice record for invoice/42: total=12",
+        False,
+        "",
+    )
+    assert (long_record.content_excerpt, long_record.body_truncated, long_record.next) == (
+        CLIP,
+        True,
+        "",
+    )
+    assert reads == [] and counts == (0, 1, 0)

@@ -18,7 +18,7 @@ from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
+from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high
 
 log = logging.getLogger(__package__)
@@ -323,8 +323,13 @@ async def _expand_unit_bodies(
     the STORED VALUE, in the order the hits are served (`kinds_first` included), until
     `body_budget_tokens` (len/4) is spent; hits past the budget keep the clip, get
     body_truncated=True and a `next` naming the memory.get that reads that row
-    (`_get_call`; none for a shared row or a record). Only rows of loom.memory qualify (a
-    chunk / summary / code hit keeps its excerpt).
+    (`_get_call`). Only rows of loom.memory are read (a chunk / summary / code hit keeps its
+    excerpt). A governed hit already carries its whole value and spends the budget the same
+    way; past it, it is cut to the clip and its `next` is this search with a larger budget.
+    Any other shared row (its copy is in loom.shared) and a record (a row of
+    loom.memory_records) are not read, since their key names other rows of loom.memory.
+    Each keeps the excerpt its leg served, as a row no read answers for does, and one at
+    the write-time clip's length is marked body_truncated, with an empty `next`.
     One bulk read per distinct (namespace, identity). Fail-open: a read error
     leaves every hit as it was. A pass merged into its parent (the iterative retry) reads
     none: the parent reads every row it serves, and spends its budget on them in its own
@@ -344,26 +349,27 @@ async def _expand_unit_bodies(
         # The body lives under the session the row was WRITTEN in (the hit carries it). Search
         # fans out across sessions, so a point read under the caller's session misses every row
         # another session wrote — and silently: no body returned, no flag.
-        if getattr(h, "source", "") == "record":
-            return read_sid  # a record's session is its own, not its parent fact's
         return str(getattr(h, "session_id", "") or "") or read_sid
 
     def _writer(h: Any) -> tuple[str, str, str, str]:
-        # Read under the row the hit names; a shared row (no row of loom.memory) and any
-        # other hit are read under the caller's identity.
+        # Read under the row the hit names; a hit whose leg named none, under the caller's.
         ns = str(getattr(h, "namespace", "") or input.namespace)
         who = getattr(h, "_row_identity", None)
-        if who is not None and who[0] != SHARED_AGENT:
+        if who is not None:
             return (ns, *who)
         return (ns, str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
 
+    def _reads_its_row(h: Any) -> bool:
+        # A governed hit carries the admin's text, any other shared row's copy is in
+        # loom.shared, and a record is a row of loom.memory_records: a read by their key
+        # under the caller's identity answers with another row of that key.
+        return not (
+            getattr(h, "governed", None) or is_shared_row(h) or getattr(h, "source", "") == "record"
+        )
+
     by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
     for h in hits:
-        # A governed hit carries the admin's text; a read by its key under the caller's
-        # identity could answer with another row of that key.
-        if getattr(h, "governed", None):
-            continue
-        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory", "record"):
+        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory") and _reads_its_row(h):
             by_writer.setdefault(_writer(h), []).append(h)
 
     async def _read(writer: tuple[str, str, str, str], group: list[Any]) -> list[Any]:
@@ -388,7 +394,7 @@ async def _expand_unit_bodies(
     }
 
     def _body_row(h: Any) -> Any:
-        return stored.get((*_writer(h), str(h.memory_key)))
+        return stored.get((*_writer(h), str(h.memory_key))) if _reads_its_row(h) else None
 
     returned = elided = tokens = 0
     spent = 0
@@ -425,9 +431,10 @@ async def _expand_unit_bodies(
             continue
         body_row = _body_row(h)
         if body_row is None:
-            # The row was not readable under any session we could name: say so. A clip that
-            # claims to be the whole body is an invisible failure; body_truncated + next make it
-            # visible and give the caller the one call that fetches it.
+            # No read returned the row's body (or none was made: a shared row, a record): say
+            # so. A clip that claims to be the whole body is an invisible failure;
+            # body_truncated + next make it visible and give the caller the one call that
+            # fetches it, where one does.
             if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
                 h.body_truncated = True
                 h.next = _get_call(h, input)
