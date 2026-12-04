@@ -4332,8 +4332,10 @@ class ModelSettings(BaseModel):
     code_search_concept_expand_model: str = ""
     # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
     # issue-shaped query it reads one line for each of the first 100 ranked units and
-    # names the definitions a fix changes, with how sure it is. The provider's smallest
-    # model is the one measured. The coding-agent plugins ask for it on every
+    # names the definitions a fix changes, with how sure it is. After a pick it is sure
+    # of, a second call of the model reads the report and the text of the first three
+    # picks and states the cause in one sentence. The provider's smallest model is the
+    # one the pick was measured on. The coding-agent plugins ask for it on every
     # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
@@ -7063,6 +7065,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "code_answer_identifiers": 60,
     # code.bisect_candidates: the rerank over the fused top candidates.
     "code_bisect_rerank": 700,
+    # code.search's cause sentence after a confident pick: one sentence, asked for in 30
+    # words, with room for a longer one; an answer cut here is served as none.
+    "code_cause": 150,
     # code.search's listwise pick: at most 8 candidate numbers and a confidence word, with
     # room for a small model's reasoning before its reserve is learned.
     "code_pick": 800,
