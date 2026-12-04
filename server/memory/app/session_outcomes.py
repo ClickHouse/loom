@@ -53,7 +53,8 @@ REFLECTION_KEY_PREFIX = "reflection:contrast:"
 _JUDGE_SYSTEM = """You read a short digest of one agent session and decide how it ended.
 Answer with JSON only:
 {"outcome": "positive" | "negative" | "unclear", "confidence": 0.0-1.0, "reason": "<one sentence>"}
-positive = the session accomplished what it set out to do;
+positive = the session accomplished what it set out to do (a session whose only task was to deliver
+  a report is unclear, not positive);
 negative = the session's own work failed: it failed at what it was asked, gave up, or left the goal
   unmet for a reason within its own work;
 unclear = the digest does not say, or the session stopped where it had to (a user restriction, a
@@ -378,6 +379,7 @@ _NEAREST_POSITIVE_SQL = """
     INNER JOIN (
         SELECT org, namespace, agent, user_id, session_id FROM loom.session_outcomes_by_user FINAL
         WHERE outcome = 'positive' AND confidence >= {minc:Float32}
+          AND has({seed:Array(String)}, source)
     ) AS o ON o.org = s.org AND o.namespace = s.namespace AND o.agent = s.agent
           AND o.user_id = s.user_id AND o.session_id = s.session_id
     WHERE s.org = {org:String} AND s.namespace = {ns:String}
@@ -499,6 +501,7 @@ async def _contrast_pair(ch: Any, llm: Any, cfg: DistillConfig, neg: Any, writer
         params={
             "q": vec,
             "minc": float(cfg.min_confidence),
+            "seed": list(SEEDING_SOURCES),
             "org": str(neg["org"]),
             "ns": str(neg["namespace"]),
             "model": str(neg.get("embedding_model") or ""),

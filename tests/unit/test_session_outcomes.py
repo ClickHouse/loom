@@ -99,6 +99,9 @@ def test_judge_prompt_reads_a_required_stop_as_unclear_not_negative() -> None:
         assert word in unclear
     assert "own work" in negative
     assert "approval" not in negative
+    positive = system[system.index("positive = ") : system.index("negative = ")]
+    # a report-only session is unclear, not positive: the precedence is explicit
+    assert "unclear, not positive" in positive
 
 
 def test_parse_lessons_strips_numbering_dedups_and_caps_at_four() -> None:
@@ -372,6 +375,13 @@ async def test_a_negative_the_earlier_judge_wrote_seeds_no_reflection() -> None:
     assert params["seed"] == ["client", so.JUDGED_SOURCE]
     assert "judged" not in params["seed"]
     assert "has({seed:Array(String)}, o.source)" in sql
+
+
+def test_the_positive_neighbour_is_seeded_only_from_the_same_sources() -> None:
+    # The nearest positive is handed to the model as a success and its lessons are
+    # written: an earlier "judged" positive, from a report-only session, must not be it.
+    assert "has({seed:Array(String)}, source)" in so._NEAREST_POSITIVE_SQL
+    assert "judged" not in so.SEEDING_SOURCES
 
 
 @pytest.mark.asyncio
