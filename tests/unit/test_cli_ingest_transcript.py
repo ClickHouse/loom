@@ -457,3 +457,78 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
     assert "[redacted]" in sent
     assert "ghp_12345678901234567890123456" not in sent
     assert "supersecret" not in sent
+
+
+def test_claude_jsonl_follows_active_branch_and_dedups_replayed_uuids(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "rewound.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-rew",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "start"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1-rewound",
+                "parentUuid": "u1",
+                "sessionId": "s-rew",
+                "timestamp": "2026-12-01T10:00:01Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "abandoned"}],
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-rew",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "start"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2-live",
+                "parentUuid": "u1",
+                "sessionId": "s-rew",
+                "timestamp": "2026-12-01T10:00:02Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "kept"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["start", "kept"]
+
+
+def test_discover_sorts_undated_projects_after_dated_projects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.cli._transcripts import discover_sessions
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "undated" / "s1.jsonl",
+        [{"type": "user", "cwd": "/work/undated", "message": {"role": "user", "content": "hi"}}],
+    )
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "dated" / "s2.jsonl",
+        [
+            {
+                "type": "user",
+                "cwd": "/work/dated",
+                "timestamp": "2026-11-01T10:00:00Z",
+                "message": {"role": "user", "content": "hello"},
+            }
+        ],
+    )
+    summaries = discover_sessions()
+    assert [s.project for s in summaries] == ["/work/dated", "/work/undated"]
