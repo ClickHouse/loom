@@ -712,18 +712,28 @@ _NOT_LOOKED_UP: Any = object()
 def _fresh_heads(
     st: CodeIndexStatusOutput, state: IndexState, entry_producer: str, runs: Collection[str]
 ) -> None:
-    """The heads and compiler tiers a coverage answer is judged against: this call's state
-    read and the tiers the entry `runs` over its tree now, each card keeping its cached lag.
+    """The heads and compiler tiers a coverage answer is judged against, and the primary
+    tier's fields: this call's state read and the tiers the entry `runs` over its tree now.
+    A card keeps its cached lag only while its watermark is the one that lag counts from.
     The cached status is stale-while-revalidate: a web process not asked for an hour would
     answer its hour-old `git_head` and tiers, so one call could say a commit was covered and
     the next that it was not. An empty state (a failed read) keeps the cached ones."""
     for key in ("git_head", "clone_head"):
         if value := state_value(state, key):
             setattr(st, key, value)
-    if state:
-        lags = {t.watermark_key: t.lag for t in st.compiler_tiers}
-        tiers = compiler_tiers(entry_producer, state, lags, runs)
-        st.compiler_tiers = [CodeCompilerTier(**t) for t in tiers]
+    if not state:
+        return
+    lags = {
+        t.watermark_key: t.lag
+        for t in st.compiler_tiers
+        if t.commit == state_value(state, t.watermark_key)
+    }
+    tiers = [CodeCompilerTier(**t) for t in compiler_tiers(entry_producer, state, lags, runs)]
+    primary = next((t for t in tiers if t.primary), None)
+    st.compiler_tiers = tiers
+    st.scip_producer = primary.producer if primary else ""
+    st.scip_commit = primary.commit if primary else ""
+    st.scip_lag = primary.lag if primary else -1
 
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:
