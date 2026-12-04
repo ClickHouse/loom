@@ -413,7 +413,8 @@ carries its term and aliases, its `verdict` (`governed` or `lapsed`), the `lapse
 `sensitive`) and, for a governed one, `lost`: each name it loses to another governed
 definition that holds it, as `name` and the `winner`'s key (the latest promotion wins, a
 tie settled by its promotion event). One past the ceiling is `capped`, and its source is
-not read.
+not read. The dashboard's Review queue shows this list on its **Definitions** tab
+([the admin drawer](../features/dashboard.md#the-admin-drawer)).
 
 ### Governed definitions in search
 
