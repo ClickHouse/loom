@@ -194,12 +194,12 @@ JSONEOF
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
     export YARN_IGNORE_PATH=1
     if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
-      # Absolute: the link below lives in WORK, and the harness runs inside the checkout.
+      # Absolute: the link lives in WORK, and a relative entry resolves in the checkout.
       if ! modern_yarn=$(command -v yarn-modern) || [[ "$modern_yarn" != /* ]]; then
-        echo ">> yarn-modern is not on PATH as an absolute path; install it with" \
-          "sh scripts/install-code-toolchains.sh and put the absolute path of" \
-          "\$LOOM_CODE_TOOLCHAIN_PREFIX/bin (by default var/code-toolchains/bin in the" \
-          "Loom checkout) on PATH" >&2
+        echo ">> no yarn-modern on PATH, or the first one is not at an absolute path;" \
+          "install it with sh scripts/install-code-toolchains.sh and put the absolute" \
+          "path of \$LOOM_CODE_TOOLCHAIN_PREFIX/bin (by default var/code-toolchains/bin" \
+          "in the Loom checkout) on PATH" >&2
         exit 1
       fi
       mkdir -p "$WORK/modern-yarn"
