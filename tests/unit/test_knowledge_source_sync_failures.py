@@ -198,6 +198,42 @@ def test_dormant_orgs_whose_credentials_are_refused_do_not_hide_an_outage(
     assert ctx.failures == _noted("sync", "failed", "2 of 2")
 
 
+def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No leg counts an org whose every turn was refused: the active orgs' changed
+    documents all failing to mine is noted against the active orgs alone."""
+    from server.memory.app import decision_extract
+    from server.memory.app.decision_extract import ExtractReport
+
+    world.sources = [
+        dataclasses.replace(_source(name), org=org)
+        for name, org in (("d1", "o1"), ("d2", "o2"), ("d3", "o3"), ("a", ORG), ("b", "o5"))
+    ]
+
+    async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        out = source_sync.TurnResult()
+        if src.name.startswith("d"):
+            out.fail("credential_invalid", "the provider refused the credential")
+        return out
+
+    async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        if tag.startswith("source:d"):
+            return []
+        return [{"source_uri": f"https://docs.example.com/{tag}/0", "source_revision": "r1"}]
+
+    async def down(org: str, ns: str, uri: str, **kw: Any) -> ExtractReport:
+        return ExtractReport(uri, False, error="model down")
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+    monkeypatch.setattr(decision_extract, "extract_document", down)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("mining", "not_run", "2 of 2")
+
+
 def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

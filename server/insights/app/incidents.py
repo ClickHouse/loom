@@ -11,7 +11,7 @@ an error's kind, never its text, and the request counts and the sources are thos
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
 no namespace or user; a source names its namespace). Each of its ClickHouse reads (the
 worker streaks, the org's request counts and failing sources) runs at most once per
-`_SOURCE_TTL_S` per process (per org, and for the sources per collection reach), so
+`_READ_TTL_S` per process (per org, and for the sources per collection reach), so
 clients polling during an outage do not add load. A read that does not answer within a
 readiness check's bound (`readiness_check_timeout_s`) is named in the answer's
 `degraded`, as long as that failure is cached; the others still answer, so the op
@@ -49,7 +49,7 @@ MAX_SOURCE_SAMPLE = 5
 # not a setting: what "current" means for a worker, documented with the op
 _WORKER_WINDOW_HOURS = 6
 # not a setting: polls within it share each ClickHouse read
-_SOURCE_TTL_S = 5.0
+_READ_TTL_S = 5.0
 # Each org polling holds an entry for its request counts and one for each collection
 # reach its callers have; past this the cache starts over.
 # not a setting: a memory bound, not a behaviour
@@ -69,7 +69,7 @@ def _line(text: object) -> str:
 async def _cached[T](
     name: str, key: str, read: Callable[[], Awaitable[T]], unread: T
 ) -> tuple[T, bool]:
-    """(`read()`'s answer, or the one it gave within `_SOURCE_TTL_S`, or `unread` when it
+    """(`read()`'s answer, or the one it gave within `_READ_TTL_S`, or `unread` when it
     failed; whether that read answered). Polls that arrive while it reads wait for that
     read rather than start their own. A failed read is cached too, and named in
     `degraded` on every answer that serves it."""
@@ -82,11 +82,11 @@ async def _cached[T](
         lock = _locks[entry] = asyncio.Lock()
     async with lock:
         hit = _cache.get(entry)
-        if hit is None or time.monotonic() - hit[0] >= _SOURCE_TTL_S:
+        if hit is None or time.monotonic() - hit[0] >= _READ_TTL_S:
             try:
                 async with asyncio.timeout(settings.readiness_check_timeout_s):
                     answer, failure = await read(), ""
-            except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
+            except Exception as e:  # noqa: BLE001 — a failed read is noted; the others answer
                 answer, failure = unread, caller_text(e)
             hit = _cache[entry] = (time.monotonic(), answer, failure)
     if hit[2]:

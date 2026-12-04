@@ -215,7 +215,7 @@ class SourceTally:
     # few units it handled.
     whole: bool = False
     # Orgs with a turn whose credential was refused, which is left out of the tally: it
-    # tells nothing of the worker, and an org with no other turn is not one it serves.
+    # tells nothing of the worker (`run_sync` serves no org whose every turn was refused).
     refused: set[str] = field(default_factory=set)
 
     def add(
@@ -241,7 +241,7 @@ class SourceTally:
         """One failure for the pass, under the leg's name, when the leg handled at least
         `least` units (or a source failed whole) and most of the orgs it serves (`orgs`,
         with those the leg ran for) had most of their units fail."""
-        serving = (orgs | set(self.ran)) - (self.refused - set(self.ran))
+        serving = orgs | set(self.ran)
         failing = [o for o, n in self.ran.items() if self.failed[o] * 2 > n]
         judged = self.whole or sum(self.ran.values()) >= least
         if judged and len(failing) * 2 > len(serving):
@@ -427,7 +427,6 @@ async def run_sync(
     usable = await _usable(found)
     # The orgs the pass serves: each leg's failure note counts against them.
     orgs = {s.org for s in usable}
-    result.retiring.note("retirement", orgs)
     if full:
         for src in usable:
             await source_ops.request_full_sync(src)
@@ -460,6 +459,9 @@ async def run_sync(
             # holds the others back; a requested source goes first anyway.
             pass_context.set_cursor(_cursor_of(src))
             break
+    # An org whose every turn was refused tells nothing of the worker, so no leg counts it.
+    orgs -= result.turns.refused - set(result.turns.ran)
+    result.retiring.note("retirement", orgs)
     result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
     result.mining.note("mining", orgs, unit="documents", least=_LEAST_TRIES)

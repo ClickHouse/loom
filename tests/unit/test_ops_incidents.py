@@ -1,5 +1,5 @@
 """ops.incidents: the current incidents from readiness, provider health, worker streaks
-and the org's request failures; an unread source is named in `degraded`, never a 500."""
+and the org's request failures; a failed read is named in `degraded`, never a 500."""
 
 from __future__ import annotations
 
@@ -218,7 +218,7 @@ async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_an_unread_source_is_named_in_degraded_and_the_others_answer(monkeypatch) -> None:
+async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypatch) -> None:
     def _down(sql, params):
         raise server_error("Connection refused", code=210)
 
@@ -263,7 +263,7 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
 
 @pytest.mark.asyncio
 async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypatch) -> None:
-    """A stalled store: concurrent polls share the one read in flight per source, so they
+    """A stalled store: concurrent polls share each read in flight, so they
     do not multiply the reads while ClickHouse is slow."""
     from server.insights.store import ops as ops_store
     from server.knowledge.store import sources as sources_store

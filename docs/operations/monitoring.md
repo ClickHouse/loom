@@ -168,8 +168,8 @@ a worker of any of the deployment's processes with its streak and error kind, wh
 ClickHouse reads runs at most once every 5 seconds per process (the worker streaks), per
 org (the request counts) or per org and collection reach (the failing sources), however
 many clients poll during an outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A
-person's reach holds their own personal collection, so each person who polls as an admin
-has a read of the failing sources of their own. A read that failed is named in the response's
+person's reach holds their own personal collection, so each person who polls as an org
+admin has a read of the failing sources of their own. A read that failed is named in the response's
 `degraded` while its failure is cached, and the other reads still answer. The caller's
 collection reach, which the failing sources need, comes from the grant cache every call
 uses and is cut at the same bound.
