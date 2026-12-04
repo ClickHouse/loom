@@ -19,11 +19,7 @@ from pydantic import ValidationError
 from server.core import pg
 from server.knowledge.app.mcp_worker_route_config import load_worker_routes
 from server.knowledge.app.mcp_worker_routes import open_worker_routes
-from server.knowledge.app.mcp_worker_runtime import (
-    current_directory,
-    current_routes,
-    source_worker_runtime,
-)
+from server.knowledge.app.mcp_worker_runtime import current_directory, source_worker_runtime
 from server.settings import Settings
 
 _ROUTE = {
@@ -85,10 +81,9 @@ async def test_provision_operator_pins_trust_and_loads_only_loom_keys(
         if pg_authority:
             assert directory is not None
             assert directory.worker(route.worker_id) is not None
-            assert current_routes() is not None
         else:
-            assert directory is None and current_routes() is None
-    assert current_directory() is None and current_routes() is None
+            assert directory is None
+    assert current_directory() is None
 
 
 def test_an_enrollment_verifier_is_the_workers_own_public_key(tmp_path) -> None:

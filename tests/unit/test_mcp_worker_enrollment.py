@@ -1,6 +1,5 @@
 import time
 import unittest
-from dataclasses import replace
 from uuid import uuid4
 
 import jwt
@@ -9,7 +8,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from server.knowledge.app.mcp_worker_enrollment import (
     EnrollmentChallenge,
     EnrollmentRefused,
-    check_enrollment_write,
     issue_enrollment_grant,
     verify_enrollment,
 )
@@ -90,20 +88,6 @@ class TestWorkerEnrollment(unittest.TestCase):
                 self._verify(claims)
         with self.assertRaises(EnrollmentRefused):
             self._verify(self.claims, key=Ed25519PrivateKey.generate())
-
-    def test_link_retry_cannot_restore_a_revoked_or_different_account(self) -> None:
-        link = self._verify(self.claims)
-        self.assertTrue(check_enrollment_write(None, link))
-        self.assertFalse(check_enrollment_write(link, link))
-        revoked = replace(link, active=False)
-        with self.assertRaises(EnrollmentRefused):
-            check_enrollment_write(revoked, link)
-        rotated = replace(link, binding=replace(link.binding, connection_generation=3))
-        self.assertTrue(check_enrollment_write(revoked, rotated))
-        with self.assertRaises(EnrollmentRefused):
-            check_enrollment_write(rotated, link)
-        with self.assertRaises(EnrollmentRefused):
-            check_enrollment_write(link, replace(rotated, resource_space="c" * 64))
 
     def test_grant_carries_exact_account_and_no_credential(self) -> None:
         token = issue_enrollment_grant(self.challenge, issuer="loom", key=self.key)

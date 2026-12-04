@@ -21,8 +21,6 @@ from server.knowledge.domain.mcp_worker_source import ReaderConnection
 _Identity = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _Counter = Annotated[int, Field(ge=1, le=2**63 - 1)]
-# not a setting: the maximum age of an enrollment challenge across core and worker
-_MAX_LIFETIME = 120
 
 
 class EnrollmentRefused(ValueError):
@@ -64,16 +62,8 @@ def issue_enrollment_grant(
 ) -> str:
     """The caller holds current approval for the challenge's authenticated owner."""
     now = int(time.time())
-    if not (
-        challenge.issued_at <= now < challenge.expires_at
-        and 0 < challenge.expires_at - challenge.issued_at <= _MAX_LIFETIME
-        and challenge.requester != "-"
-        and challenge.worker_id.int
-        and challenge.nonce.int
-        and challenge.connection_id.int
-        and 1 <= len(issuer) <= 255
-        and 1 <= len(challenge.audience) <= 255
-    ):
+    # The challenge's fields are fixed where it is issued; only its window can pass.
+    if not (challenge.issued_at <= now < challenge.expires_at and 1 <= len(issuer) <= 255):
         raise EnrollmentRefused()
     with private_work():
         try:
@@ -125,11 +115,6 @@ def verify_enrollment(
             if not (
                 type(issued) is type(expires) is int
                 and challenge.issued_at <= issued <= now < expires <= challenge.expires_at
-                and 0 < challenge.expires_at - challenge.issued_at <= _MAX_LIFETIME
-                and challenge.requester != "-"
-                and challenge.worker_id.int != 0
-                and challenge.nonce.int != 0
-                and binding.connection_id.int != 0
                 and binding.connection_id == challenge.connection_id
                 and binding.generation == challenge.connection_generation
                 and (
@@ -163,27 +148,6 @@ def verify_enrollment(
         )
 
 
-def check_enrollment_write(previous: CurrentConnection | None, proposed: CurrentConnection) -> bool:
-    """Decide under the challenge and connection locks; return true for a new version."""
-    if proposed.active is not True:
-        raise EnrollmentRefused()
-    if previous is None:
-        return True
-    before, after = previous.binding, proposed.binding
-    if previous.resource_space != proposed.resource_space or (
-        before.worker_id,
-        before.owner,
-        before.connection_id,
-        before.profile_digest,
-    ) != (after.worker_id, after.owner, after.connection_id, after.profile_digest):
-        raise EnrollmentRefused()
-    if after.connection_generation <= before.connection_generation:
-        if proposed == previous:
-            return False
-        raise EnrollmentRefused()
-    return True
-
-
 class _EnrollmentResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -201,9 +165,8 @@ async def enroll_worker_connection(
     consume: Callable[[EnrollmentChallenge, CurrentConnection], Awaitable[None]],
     deadline: float,
 ) -> CurrentConnection:
-    """Consume a verified challenge under durable approval and account locks."""
-    if key.public_key().public_bytes_raw() == verifier.public_bytes_raw():
-        raise EnrollmentRefused()
+    """Consume a verified challenge under durable approval and account locks. The route
+    that supplies `key` and `verifier` refuses them equal (`WorkerRoute`)."""
     with private_work():
         try:
             async with asyncio.timeout_at(deadline):
@@ -211,7 +174,8 @@ async def enroll_worker_connection(
                     raise EnrollmentRefused()
                 grant = issue_enrollment_grant(challenge, issuer=issuer, key=key)
                 response = await request_statement(challenge.worker_id, grant)
-                if len(response) > 8192 + 64 or await require_current() != challenge:
+                # The channel bounds the response (`_MAX_ENROLLMENT_BODY`).
+                if await require_current() != challenge:
                     raise EnrollmentRefused()
                 statement = _EnrollmentResponse.model_validate_json(response).statement
                 connection = verify_enrollment(challenge, statement, verifier=verifier)

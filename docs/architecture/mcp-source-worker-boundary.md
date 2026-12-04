@@ -26,6 +26,18 @@ require. A write to an approval, account or team link row locks that row, which 
 frame fence locks shared, so a revocation that commits before a frame's handoff
 withholds that frame.
 
+The selection proof asks the worker's `/v1/check-access` for each selected identity
+through the owner's own connection; the worker answers the digest of what it read, never
+the content. Loom checks the owner's authority before each request and after each reply,
+runs at most `LOOM_KNOWLEDGE_SOURCE_WORKER_SELECTION_PARALLELISM` checks at once, and
+issues a setup grant only when every identity passed within its short window.
+
+A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
+only a snapshot or selected-refresh registration and looks up the collection approval by
+that registration's mode. The worker's digest must match the stored revision, which must
+not change during the check. The evidence carries Loom's own clock time, not the
+worker's `fetched_at`, and expires within its bounded lifetime.
+
 ## Worker provisioning
 
 The operator mounts a worker routes file and sets
@@ -82,6 +94,8 @@ enrolls a specific connection for the current selection. A different connection 
 the same endpoint or profile cannot stand in for it. The owner and reader
 connections must share a verified resource realm before the reader can request
 access to the selected identity.
+The bundled source worker attests no resource realm, so with it a team read always
+refuses and no team source can be set up yet.
 
 The worker validates the current connection before upstream use and before return. Loom
 checks current source, selection, connection and reader standing again before delivering
@@ -163,7 +177,9 @@ approval again under the same store locks as it consumes the challenge, and neve
 an enrollment statement to authorize a read. A newer connection generation replaces
 older authority without erasing a copy or moving it to another account, and a retired
 generation cannot be restored by replaying a statement. Team readers enroll their own
-accounts separately for the selected source.
+accounts separately for the selected source. A statement may attest the account's
+resource realm, which team access requires; the bundled source worker attests none,
+so no team source can be set up with it yet.
 
 ## Worker account stores
 

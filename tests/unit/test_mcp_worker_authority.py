@@ -243,6 +243,68 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                 channel=channel, current=self._authority(), revision=revision, max_age_seconds=15
             )
 
+    async def test_stored_evidence_uses_loom_time_when_the_worker_clock_is_a_second_off(
+        self,
+    ) -> None:
+        assert self.row is not None
+        self.row = replace(
+            self.row, worker_history=self._history({**self.config, "mode": "snapshot"})
+        )
+        authority = replace(self._authority(), purpose="stored")
+        scope = await authority.resolve()
+        accepted = StoredCopyRevision(
+            org=scope.org,
+            namespace=scope.namespace,
+            source_id=scope.source_id,
+            selection_generation=scope.selection_generation,
+            resource_id_sha256=hashlib.sha256(scope.resource_id.encode()).hexdigest(),
+            revision_id=uuid4(),
+            content_sha256=hashlib.sha256(b"copy").hexdigest(),
+        )
+        signing_key = Ed25519PrivateKey.generate()
+        skew = 0
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            import jwt
+
+            claims = jwt.decode(
+                request.headers["Authorization"].removeprefix("Bearer "),
+                options={"verify_signature": False},
+            )
+            body = {
+                "status": "ok",
+                "request_id": claims["grant"]["request_id"],
+                "content_sha256": accepted.content_sha256,
+                "fetched_at": claims["iat"] + skew,
+                "document": None,
+            }
+            return httpx.Response(
+                200,
+                stream=httpx.ByteStream(json.dumps(body).encode()),
+                headers={"Content-Type": "application/json"},
+            )
+
+        async def revision() -> StoredCopyRevision:
+            return accepted
+
+        channel = WorkerReadChannel(
+            worker_id=scope.worker_id,
+            origin="https://worker.example.test",
+            issuer="loom",
+            signing_key=signing_key,
+            grant_seconds=5,
+            max_response_bytes=4096,
+            _transport=httpx.MockTransport(answer),
+        )
+        self.addAsyncCleanup(channel.close)
+        for skew in (-1, 1):
+            with self.subTest(skew=skew):
+                proof = await confirm_stored_read(
+                    channel=channel, current=authority, revision=revision, max_age_seconds=15
+                )
+                self.assertLessEqual(proof.issued_at, proof.confirmed_at)
+                self.assertLessEqual(proof.confirmed_at, int(time.time()))
+
     async def test_current_worker_approval_generation_cannot_restore_old_selection(self) -> None:
         read = self._authority()
         self.assertEqual((await read.resolve()).approval_generation, 3)

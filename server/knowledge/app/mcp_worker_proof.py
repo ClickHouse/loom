@@ -47,6 +47,8 @@ async def confirm_stored_read(
     reading = await channel.check_access(scope, require_current=current.resolve)
     if reading.content_sha256 != accepted.content_sha256 or await revision() != accepted:
         raise WorkerReadRefused("denied")
+    # Loom's clock, not the worker's `fetched_at`, which may be a second off.
+    confirmed = now()
     reader = ReaderConnection(
         scope.requester,
         scope.worker_id,
@@ -58,7 +60,7 @@ async def confirm_stored_read(
         confirmed_revision=accepted,
         connection=reader,
         issued_at=started,
-        confirmed_at=reading.fetched_at,
+        confirmed_at=confirmed,
         expires_at=started + max_age_seconds,
     )
     if await current.resolve() != scope or not can_read_stored_copy(

@@ -15,7 +15,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     WorkerSourceHistory,
 )
-from server.knowledge.store.sources import get_source
+from server.knowledge.store.sources import _raw_columns, get_source
 
 ITEMS = [{"type": "resource", "id": "urn:resource:Résumé"}]
 
@@ -145,30 +145,39 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
         # The registration lives only in the raw history, as a stored worker row holds it.
         self.assertEqual((row.config, row.items), ({}, []))
 
-    async def test_an_encoded_registration_decodes_after_a_store_read(self) -> None:
+    async def test_an_encoded_registration_decodes_after_a_store_write_and_read(self) -> None:
         row = self._encode()
-        assert row.worker_history is not None
+        history = row.worker_history
+        assert history is not None
+        # The writer stores a worker row's history bytes unchanged (only inactive rows).
+        columns = _raw_columns(replace(row, active=False))
+        self.assertEqual(
+            columns,
+            {
+                "kind": history.legacy_kind,
+                "source_kind": history.source_kind,
+                "config_json": history.config_json,
+                "items_json": history.items_json,
+                "options_json": history.options_json,
+            },
+        )
         client = AsyncMock()
         client.query_one.return_value = {
+            **columns,
             "org": row.org,
             "namespace": row.namespace,
             "name": row.name,
             "source_id": row.source_id,
-            "kind": row.worker_history.legacy_kind,
-            "source_kind": row.worker_history.source_kind,
             "credential_mode": row.credential_mode,
             "access": row.access,
             "owner_subject": row.owner_subject,
             "connection_id": row.connection_id,
-            "config_json": row.worker_history.config_json,
-            "items_json": row.worker_history.items_json,
-            "options_json": row.worker_history.options_json,
             "active": True,
             "pending_delete": False,
         }
         stored = await get_source(row.org, row.namespace, row.name, ch=client)
         assert stored is not None
-        self.assertEqual(stored.worker_history, row.worker_history)
+        self.assertEqual(stored.worker_history, history)
         self.assertEqual(decode_worker_source(stored), decode_worker_source(row))
 
     def test_encoding_refuses_an_unowned_or_ambiguous_registration(self) -> None:

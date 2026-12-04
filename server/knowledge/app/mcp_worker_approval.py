@@ -23,18 +23,12 @@ if TYPE_CHECKING:
     from asyncpg import Connection
 
     from server.auth.jwt import AuthInfo
+    from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
 
 class WorkerApprovalRefused(ValueError):
     def __init__(self) -> None:
         super().__init__("source worker approval unavailable")
-
-
-@dataclass(frozen=True, repr=False)
-class WorkerProvision:
-    key: approvals.ApprovalKey
-    modes: int
-    exact_team_checks: bool
 
 
 @dataclass(frozen=True, repr=False)
@@ -45,22 +39,21 @@ class ApprovalChange:
     team_access: bool
 
 
-# The provision is deployment-owned. Its lookup and the erasure fence must
-# participate in the same authority transaction as an approval mutation.
-type GetProvision = Callable[[approvals.ApprovalKey, Connection], Awaitable[WorkerProvision | None]]
+# The erasure fence runs in the same authority transaction as the approval write.
 type CheckErasure = Callable[[str, str, str, Connection], Awaitable[bool]]
 
 
-def _can_approve(change: ApprovalChange, provision: WorkerProvision | None) -> bool:
-    if type(change.modes) is not int or change.modes < 0 or type(change.team_access) is not bool:
-        return False
+def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
+    """An approval grants only modes and team access the operator's routes file allows for
+    this org, worker and profile; removing one needs no provision. `replace_on` refuses
+    any bit outside the known modes."""
     if change.modes == 0:
         return not change.team_access
-    return (
-        provision is not None
-        and provision.key == change.key
-        and change.modes & provision.modes == change.modes
-        and (not change.team_access or provision.exact_team_checks is True)
+    key = change.key
+    return all(
+        routes.permits(key.worker_id, key.org, key.profile_digest, mode, change.team_access)
+        for mode, bit in approvals.MODE_BITS.items()
+        if change.modes & bit
     )
 
 
@@ -70,7 +63,7 @@ async def _admin(auth: AuthInfo, key: approvals.ApprovalKey) -> str:
         or auth.org != key.org
         or auth.impersonated_by
         or is_answer_token(auth)
-        or (auth.write_namespaces and not auth.can_write(key.org, key.namespace))
+        or not auth.can_write(key.org, key.namespace)
         or not settings.auth_actually_required()
         or not settings.knowledge_mirrored_sources_enabled
         or not protected_for(auth)
@@ -86,7 +79,7 @@ async def _admin(auth: AuthInfo, key: approvals.ApprovalKey) -> str:
 
 
 async def apply_worker_approval(
-    change: ApprovalChange, *, provision: GetProvision, not_erasing: CheckErasure
+    change: ApprovalChange, *, routes: WorkerRoutes, not_erasing: CheckErasure
 ) -> approvals.WorkerApproval:
     with private_work():
         auth = current_auth()
@@ -98,8 +91,7 @@ async def apply_worker_approval(
                 change.key.org, change.key.namespace, subject, conn
             ):
                 raise WorkerApprovalRefused()
-            bound = await provision(change.key, conn) if change.modes else None
-            if not _can_approve(change, bound):
+            if not _can_approve(change, routes):
                 raise WorkerApprovalRefused()
             # The approving admin is the row's writer; the approval is the collection's.
             origin = WriteOrigin(

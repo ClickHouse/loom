@@ -1,43 +1,153 @@
-import unittest
+from contextlib import asynccontextmanager
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from types import MappingProxyType
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import pytest
+
+from server.auth.answer_tokens import ANSWER_JTI_PREFIX
+from server.auth.jwt import AuthInfo
+from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
     WorkerApprovalRefused,
-    WorkerProvision,
     _can_approve,
     apply_worker_approval,
 )
-from server.knowledge.store.pg_mcp_worker_approvals import LIVE, REFRESH, SNAPSHOT, ApprovalKey
+from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoutes
+from server.knowledge.store.pg_mcp_worker_approvals import (
+    LIVE,
+    REFRESH,
+    SNAPSHOT,
+    ApprovalKey,
+    WorkerApproval,
+)
+from server.operations.base import Role
+from server.settings import settings
+
+_SCOPE = ApprovalKey("org", "team", UUID(int=3), "b" * 64)
+_CHANGE = ApprovalChange(_SCOPE, 4, LIVE, False)
 
 
-class TestWorkerApproval(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        self.scope = ApprovalKey("org", "team", UUID(int=3), "b" * 64)
-        self.change = ApprovalChange(self.scope, 4, LIVE, False)
-        self.profile = WorkerProvision(self.scope, LIVE | SNAPSHOT, False)
+def _routes(*, modes=frozenset({"live", "snapshot"}), team_access=False) -> WorkerRoutes:
+    profile = WorkerProfile(_SCOPE.org, _SCOPE.profile_digest, modes, team_access)
+    return WorkerRoutes(
+        MappingProxyType({}),
+        MappingProxyType({(_SCOPE.worker_id, _SCOPE.org, _SCOPE.profile_digest): profile}),
+        MappingProxyType({}),
+    )
 
-    def test_cannot_approve_another_scope_or_unqualified_refresh_or_team_access(self) -> None:
-        self.assertTrue(_can_approve(self.change, self.profile))
-        self.assertFalse(_can_approve(replace(self.change, modes=LIVE | REFRESH), self.profile))
-        self.assertFalse(_can_approve(replace(self.change, team_access=True), self.profile))
-        for key in (
-            replace(self.scope, org="other"),
-            replace(self.scope, namespace="private"),
-            replace(self.scope, profile_digest="a" * 64),
-            replace(self.scope, worker_id=UUID(int=4)),
-        ):
-            self.assertFalse(_can_approve(self.change, replace(self.profile, key=key)))
 
-    def test_removing_an_approval_does_not_require_live_provisioning(self) -> None:
-        self.assertTrue(_can_approve(replace(self.change, modes=0), None))
-        self.assertFalse(_can_approve(replace(self.change, modes=0, team_access=True), None))
+def test_cannot_approve_another_scope_or_unprovisioned_mode_or_team_access() -> None:
+    routes = _routes()
+    assert _can_approve(_CHANGE, routes)
+    assert _can_approve(replace(_CHANGE, modes=LIVE | SNAPSHOT), routes)
+    assert not _can_approve(replace(_CHANGE, modes=LIVE | REFRESH), routes)
+    assert not _can_approve(replace(_CHANGE, team_access=True), routes)
+    assert _can_approve(replace(_CHANGE, team_access=True), _routes(team_access=True))
+    for key in (
+        replace(_SCOPE, org="other"),
+        replace(_SCOPE, profile_digest="a" * 64),
+        replace(_SCOPE, worker_id=UUID(int=4)),
+    ):
+        assert not _can_approve(replace(_CHANGE, key=key), routes)
 
-    async def test_unprotected_request_cannot_look_up_worker_or_erasure_state(self) -> None:
-        provision, erasure = AsyncMock(), AsyncMock()
-        with self.assertRaises(WorkerApprovalRefused):
-            await apply_worker_approval(self.change, provision=provision, not_erasing=erasure)
-        provision.assert_not_awaited()
-        erasure.assert_not_awaited()
+
+def test_removing_an_approval_does_not_require_provisioning() -> None:
+    empty = WorkerRoutes(MappingProxyType({}), MappingProxyType({}), MappingProxyType({}))
+    assert _can_approve(replace(_CHANGE, modes=0), empty)
+    assert not _can_approve(replace(_CHANGE, modes=0, team_access=True), empty)
+
+
+@pytest.mark.asyncio
+async def test_unprotected_request_cannot_look_up_erasure_state() -> None:
+    erasure = AsyncMock()
+    with pytest.raises(WorkerApprovalRefused):
+        await apply_worker_approval(_CHANGE, routes=_routes(), not_erasing=erasure)
+    erasure.assert_not_awaited()
+
+
+class _Admin:
+    """An approving administrator with every collaborator of `_admin` faked."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.auth = AuthInfo(
+            subject="alice",
+            org="org",
+            namespaces=("team",),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+            session_id="session",
+            agent_principal="agent:assistant",
+        )
+        self.protected = True
+        self.admin = True
+        self.subject_org = "org"
+        self.conn = Mock()
+        self.saved = WorkerApproval(5, LIVE, False, True)
+        self.replace_on = AsyncMock(return_value=self.saved)
+        self.erasure = AsyncMock(return_value=True)
+
+        @asynccontextmanager
+        async def transaction(key):
+            assert key == _SCOPE
+            yield self.conn
+
+        monkeypatch.setattr(approval, "current_auth", lambda: self.auth)
+        monkeypatch.setattr(approval, "protected_for", lambda auth: self.protected)
+        monkeypatch.setattr(approval, "writer_actor", lambda: "user:alice")
+        monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+        monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+        monkeypatch.setattr(approval.session_admission, "require", AsyncMock())
+        monkeypatch.setattr(
+            approval.authz, "row_in_scope", AsyncMock(side_effect=lambda *a: self.admin)
+        )
+        monkeypatch.setattr(
+            approval.connected_accounts,
+            "own_subject",
+            AsyncMock(side_effect=lambda auth: (self.subject_org, "alice")),
+        )
+        monkeypatch.setattr(approval.approvals, "scope_transaction", transaction)
+        monkeypatch.setattr(approval.approvals, "replace_on", self.replace_on)
+
+    async def apply(self) -> WorkerApproval:
+        return await apply_worker_approval(_CHANGE, routes=_routes(), not_erasing=self.erasure)
+
+
+@pytest.mark.asyncio
+async def test_a_protected_admin_approves_within_the_provision(monkeypatch) -> None:
+    admin = _Admin(monkeypatch)
+    assert await admin.apply() is admin.saved
+    admin.erasure.assert_awaited_once_with("org", "team", "alice", admin.conn)
+    admin.replace_on.assert_awaited_once()
+    args = admin.replace_on.await_args
+    assert args.args == (admin.conn, _SCOPE)
+    assert args.kwargs["expected_generation"] == 4 and args.kwargs["modes"] == LIVE
+    origin = args.kwargs["origin"]
+    assert (origin.agent, origin.session_id, origin.actor) == ("assistant", "session", "user:alice")
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["impersonated", "answer_token", "unprotected", "not_admin", "another_org", "read_only"],
+)
+@pytest.mark.asyncio
+async def test_each_admin_refusal_writes_nothing(monkeypatch, refusal: str) -> None:
+    admin = _Admin(monkeypatch)
+    if refusal == "impersonated":
+        admin.auth = replace(admin.auth, impersonated_by="operator")
+    elif refusal == "answer_token":
+        admin.auth = replace(admin.auth, token_id=ANSWER_JTI_PREFIX + "1")
+    elif refusal == "unprotected":
+        admin.protected = False
+    elif refusal == "not_admin":
+        admin.admin = False
+    elif refusal == "another_org":
+        admin.subject_org = "other"
+    else:
+        admin.auth = replace(admin.auth, write_namespaces=("elsewhere",))
+    with pytest.raises(WorkerApprovalRefused):
+        await admin.apply()
+    admin.replace_on.assert_not_awaited()
+    admin.erasure.assert_not_awaited()

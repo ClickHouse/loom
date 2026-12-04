@@ -25,7 +25,7 @@ LIVE = 1
 SNAPSHOT = 2
 REFRESH = 4
 _ALL_MODES = LIVE | SNAPSHOT | REFRESH
-_MODE_BITS: dict[WorkerMode, int] = {
+MODE_BITS: dict[WorkerMode, int] = {
     "live": LIVE,
     "snapshot": SNAPSHOT,
     "selected_refresh": REFRESH,
@@ -93,7 +93,7 @@ async def current_generation(
 ) -> int | None:
     key = ApprovalKey(org, namespace, worker_id, digest)
     approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
-    required = _MODE_BITS.get(mode, 0)
+    required = MODE_BITS.get(mode, 0)
     if (
         approval is None
         or not approval.active
