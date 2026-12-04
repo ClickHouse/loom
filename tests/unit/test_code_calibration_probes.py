@@ -288,7 +288,10 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
     text = "a/x.py · a\nf()\n---\ndef f():\n    pass\n"
     ch = RecordingCH()
     ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "doc": "Sum each row."}])
-    ch.on("symbol_ids[1] IN", [{"path": "a/x.py", "context_text": text, "symbol_id": "s1"}])
+    ch.on(
+        "symbol_ids[1] IN",
+        [{"path": "a/x.py", "context_text": text, "symbol_id": "s1", "draw": 3}],
+    )
     ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
     units, pool = await CodeRepo(ch).calibration_units("org", "ns", "m", documented=10, pool=7)
     assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row."}]
@@ -310,6 +313,8 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
     assert "symbol_ids[1] IN" in chunks.sql
     assert "ORDER BY symbol_id, start_line" in chunks.sql
     assert "LIMIT 1 BY symbol_id" in chunks.sql
+    # The read carries the server's draw key so batches of ids merge in one order.
+    assert "cityHash64(chunk_id) AS draw" in chunks.sql
     for read in (chunks, others):
         assert "kind = 'function'" in read.sql
         assert "tombstoned_at IS NULL" in read.sql
