@@ -106,7 +106,7 @@ MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's 
 @dataclass(frozen=True)
 class WorkerSourceHistory:
     """Raw columns of a worker row: only the live read decodes them, and retirement
-    rewrites them as `_raw_columns` states."""
+    rewrites them as `store.sources._raw_columns` states."""
 
     legacy_kind: str
     source_kind: str
@@ -156,8 +156,7 @@ class KnowledgeSource:
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    # A worker row's raw columns: only the live read decodes them, and retirement
-    # rewrites them as the store's `_raw_columns` states.
+    # A worker row's raw columns (`WorkerSourceHistory`).
     worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
