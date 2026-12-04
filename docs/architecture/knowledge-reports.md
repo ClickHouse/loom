@@ -140,14 +140,14 @@ serve mirrored addresses without their proofs, and a retry reads the queue again
 `knowledge.reports.update` (admin, audited) applies one action and may link related
 reports:
 
-| Action             | From                          | To               | Needs                 |
-| ------------------ | ----------------------------- | ---------------- | --------------------- |
-| `take`             | any but resolved or dismissed | `taken`          | sets the assignee     |
-| `release`          | `taken`                       | `open`           | clears the assignee   |
-| `request_evidence` | any but resolved or dismissed | `needs_evidence` | a reason              |
-| `resolve`          | any but resolved or dismissed | `resolved`       | `resolution_revision` |
-| `dismiss`          | any but resolved or dismissed | `dismissed`      | a reason              |
-| `reopen`           | `resolved` or `dismissed`     | `open`           | a reason              |
+| Action             | From                          | To               | Needs                         |
+| ------------------ | ----------------------------- | ---------------- | ----------------------------- |
+| `take`             | any but resolved or dismissed | `taken`          | sets the assignee             |
+| `release`          | `taken`                       | `open`           | clears the assignee           |
+| `request_evidence` | any but resolved or dismissed | `needs_evidence` | a reason                      |
+| `resolve`          | any but resolved or dismissed | `resolved`       | `resolution_revision`         |
+| `dismiss`          | any but resolved or dismissed | `dismissed`      | a reason                      |
+| `reopen`           | `resolved` or `dismissed`     | `open`           | a reason; clears the assignee |
 
 `resolution_revision` names the published revision that corrected the target, not a
 draft or a recommendation: for a report about a memory claim or a document, the revision
@@ -159,7 +159,8 @@ target has no revision to check, so its resolution is the maintainer's words, an
 reason, or that resolution) replaces the reason and `reason_by`. One without, such as
 `take`, `release` or the resolution of a report about a target, carries them forward, so
 a question asked with `request_evidence` stays after the report is released. `reopen`
-clears the resolution. `expected_version` refuses an update made from a stale read (409).
+clears the assignee and the resolution. `expected_version` refuses an update made from a
+stale read (409).
 
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found, also while another change holds the report's claim,
