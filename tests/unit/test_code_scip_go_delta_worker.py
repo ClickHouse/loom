@@ -294,16 +294,20 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
     assert state["scip_commit_go"] == "b" * 40
 
 
-def test_harness_env_carries_the_entrys_generated_rule_and_the_modules(monkeypatch, tmp_path):
+def test_harness_env_carries_the_entrys_generated_rule_and_the_module_list(monkeypatch, tmp_path):
+    """The selected modules go in a NUL-separated file, not a newline-joined variable: a
+    module directory is a path, and one ending in a newline would be cut by the join."""
     monkeypatch.setenv("PATH", "/usr/local/go/bin:/host/go/bin:/usr/bin")
     monkeypatch.setattr(w.settings, "code_scip_go_bin_dir", str(tmp_path))
     monkeypatch.setattr(w.settings, "code_scip_go_private", "go.example.com")
-    env = w._harness_env(tmp_path, ["svc", "lib"], _Cfg())
-    assert env["MODULES"] == "svc\nlib" and env["EXCLUDE_GENERATED"] == "1"
+    env = w._harness_env(tmp_path, ["svc", "svc/e\n"], _Cfg())
+    assert "MODULES" not in env
+    assert Path(env["MODULES_FILE"]).read_bytes() == b"svc\0svc/e\n\0"
+    assert env["EXCLUDE_GENERATED"] == "1"
     assert env["GOPRIVATE"] == "go.example.com" and env["GOFLAGS"] == "-mod=mod"
     assert env["PATH"].startswith(str(tmp_path))
     assert "/usr/local/go/bin" in env["PATH"] and "/host/go/bin" in env["PATH"]
-    assert "MODULES" not in w._harness_env(tmp_path, [], _Cfg())
+    assert "MODULES_FILE" not in w._harness_env(tmp_path, [], _Cfg())
 
 
 def test_harness_env_carries_no_credential_into_module_downloads(monkeypatch, tmp_path):

@@ -11,9 +11,12 @@
 #                  (per module, only the Go files the window
 #                  changed or deleted; a module with none is skipped)
 #
-# Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES (a
-# newline list of module dirs to run instead of every go.mod; e.g. the ones a
-# merge touched), MIN_GO_FILES (skip modules with fewer .go files; default 1),
+# Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
+# (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
+# a merge touched — the worker writes it, because a module directory is a path and a
+# newline-joined variable cannot carry one that ends in a newline), MODULES (the same
+# list newline-separated, for a human at a terminal), MIN_GO_FILES (skip modules with
+# fewer .go files; default 1),
 # JOBS (parallel scip-go runs; default 2 — budget ~4 GB RAM each: the Go compiler
 # runs inside scip-go), EXCLUDE_GENERATED (default 1: drop generated documents). A module whose
 # `go mod download` fails is logged and skipped, never fatal to the run.
@@ -55,15 +58,22 @@ if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
 fi
 
-if [[ -n "${MODULES:-}" ]]; then
+# A module directory is a path: it may end in a newline, and `$(dirname ...)` would
+# strip it, so the `cd` would miss and the module would be skipped while the worker
+# advanced the watermark without its delta. `${m%/*}` keeps every byte; a module at the
+# checkout root has no separator and is `.`, as dirname spells it.
+if [[ -n "${MODULES_FILE:-}" ]]; then
+  [[ -r "$MODULES_FILE" ]] || {
+    echo "MODULES_FILE is not readable: $MODULES_FILE" >&2
+    exit 2
+  }
+  mapfile -t -d '' DIRS <"$MODULES_FILE"
+elif [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
-  # The name is cut with a parameter expansion, not `dirname` in a command
-  # substitution: that drops a trailing newline, and a module directory may end in
-  # one, so the run would probe a directory that does not exist and skip the module.
   mapfile -t -d '' DIRS < <(cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod' \
     | while IFS= read -r -d '' m; do
-      case $m in
+      case "$m" in
         */*) printf '%s\0' "${m%/*}" ;;
         *) printf '%s\0' . ;;
       esac

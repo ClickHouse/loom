@@ -581,7 +581,13 @@ def _harness_env(out_dir: Path, modules: list[str], cfg: RepoConfig) -> dict[str
         env["GOPRIVATE"] = settings.code_scip_go_private
         env["GONOSUMDB"] = settings.code_scip_go_private
     if modules:
-        env["MODULES"] = "\n".join(modules)
+        # A module directory is a path: one whose name ends in a newline cannot ride a
+        # newline-joined variable (the harness would read a truncated `cd` and skip the
+        # module while the watermark advanced). The list goes beside the deltas,
+        # NUL-separated, so the harness reads every byte of it.
+        modules_file = out_dir / "modules"
+        modules_file.write_bytes(b"".join(os.fsencode(m) + b"\0" for m in modules))
+        env["MODULES_FILE"] = str(modules_file)
     return env
 
 
