@@ -168,12 +168,11 @@ apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the
 ID token the provider issues with it: the role lasts while those ID tokens
 list the group. A refresh that brings no ID token Loom can verify for the same
 email refreshes without the role; while discovery or the provider's keys
-cannot be fetched, or the token names a key rotated in since the last fetch,
-the refresh answers 503 and is retried with the role kept. A refresh never
-adds the role: a person added to the group signs in again to get it. The
-provider grants nothing else: namespace roles come from Loom's own grants.
-Taking someone out of the group leaves the `--platform-admin` bots they
-registered working: disable those with `loom bot disable`.
+cannot be fetched, the refresh answers 503 and is retried with the role kept.
+A refresh never adds the role: a person added to the group signs in again to
+get it. The provider grants nothing else: namespace roles come from Loom's own
+grants. Taking someone out of the group leaves the `--platform-admin` bots
+they registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
 
@@ -979,9 +978,10 @@ The same settings work with any OIDC provider that serves discovery at
   claim**) with **Groups assigned to the application**, since a member of more
   than 200 groups otherwise gets no `groups` claim. It lists group object
   IDs: set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's object ID.
-- **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues
-  no refresh token to Loom, so sessions last an hour. Its ID tokens carry no
-  `groups` claim, so no group confers `platform_admin`.
+- **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues no
+  refresh token to Loom, so a session lasts one access token
+  (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default). Its ID tokens
+  carry no `groups` claim, so no group confers `platform_admin`.
 - **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. For a
   platform-admin group, add a **Group Membership** mapper to the client with
   claim name `groups` and **Add to ID token** on. It sends full paths by

@@ -580,6 +580,30 @@ async def test_still_in_admin_group_fails_closed(
     assert await oauth._still_in_admin_group(grant, id_token) is want  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "refused",
+    [
+        jwt.InvalidSignatureError("signature"),
+        jwt.ExpiredSignatureError("expired"),
+        jwt.PyJWKSetError("no usable keys"),
+        jwt.PyJWKClientError('Unable to find a signing key that matches: "never-published"'),
+    ],
+)
+async def test_a_token_that_fails_verification_ends_the_role(
+    monkeypatch: pytest.MonkeyPatch, refused: Exception
+) -> None:
+    # Only an outage is retried: a token that fails a check answers no, never a 503 loop.
+    from server.auth import oidc
+    from server.settings import settings
+
+    async def verify(token: str) -> dict[str, Any]:
+        raise refused
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    assert not await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
+
+
 async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -600,7 +624,6 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
         jwt.PyJWKClientConnectionError("keys"),
         httpx.ConnectError("provider"),
         ConnectionResetError("reading the keys"),
-        jwt.PyJWKClientError('Unable to find a signing key that matches: "rotated-in"'),
     ],
 )
 async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(

@@ -254,11 +254,13 @@ def test_a_signing_key_fetch_follows_no_redirect(key_server: str) -> None:
 def test_a_bot_trusts_keys_never_go_through_the_base(monkeypatch) -> None:
     """A trust's https `jwks_uri` on the issuer's host is fetched from that
     address, never over the base: only the sign-in's own keys are rerouted."""
-    built: list[tuple[str, dict[str, str]]] = []
+    built: list[tuple[str, dict[str, str], float]] = []
 
     class _Client:
-        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str]) -> None:
-            built.append((uri, headers))
+        def __init__(
+            self, uri: str, *, timeout: float, headers: dict[str, str], cooldown_duration: float
+        ) -> None:
+            built.append((uri, headers, cooldown_duration))
 
         def get_signing_key_from_jwt(self, token: str) -> Any:
             return type("K", (), {"key": "k"})()
@@ -267,6 +269,6 @@ def test_a_bot_trusts_keys_never_go_through_the_base(monkeypatch) -> None:
     oidc.signing_key(f"{_ISS}/jwks.json", "t")  # as `machines` asks for a trust's keys
     oidc.signing_key(f"{_ISS}/jwks.json", "t", sign_in=True)
     assert built == [
-        (f"{_ISS}/jwks.json", {}),
-        (f"{_BASE}/oauth/jwks.json", {"Host": "idp.example"}),
+        (f"{_ISS}/jwks.json", {}, 30),  # a caller picks a trust token's key id: PyJWT's cooldown
+        (f"{_BASE}/oauth/jwks.json", {"Host": "idp.example"}, 0),
     ]

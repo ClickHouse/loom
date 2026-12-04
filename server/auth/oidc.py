@@ -240,13 +240,23 @@ async def check_callback_issuer(iss: str) -> bool:
     return iss.rstrip("/") == str(doc["issuer"]).rstrip("/")
 
 
+# What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
+# rather than a token that fails: PyJWT wraps only some transport errors.
+KEYS_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
+
+
 def signing_key(jwks_uri: str, id_token: str, *, sign_in: bool = False) -> Any:
-    """Cache rotating keys per endpoint; only sign-in uses the back channel."""
+    """Cache rotating keys per endpoint; only sign-in uses the back channel. Sign-in's ID
+    tokens come from Loom's own token request, so no caller picks their key id: a key the
+    cache lacks is fetched at once, with no cooldown, and a key rotated in just now verifies."""
     client = _jwk_clients.get((jwks_uri, sign_in))
     if client is None:
         url, headers = _route(jwks_uri) if sign_in else (jwks_uri, {})
         client = _jwk_clients[(jwks_uri, sign_in)] = PyJWKClient(
-            url, headers=headers, timeout=settings.identity_provider_timeout_s
+            url,
+            headers=headers,
+            timeout=settings.identity_provider_timeout_s,
+            cooldown_duration=0 if sign_in else 30,  # 30: PyJWT's own
         )
     return client.get_signing_key_from_jwt(id_token).key
 

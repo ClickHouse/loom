@@ -5,7 +5,7 @@ the token and revocation endpoints, the IdP callback and the dashboard's SSO
 sign-in; `connect_router` adds MCP one-click connect when
 `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
 `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py), and
-one group of it may confer platform_admin (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`). State
+members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as platform_admin. State
 lives in oauth_store.py. The flows, sessions and threat model are in
 docs/architecture/security.md ("OIDC and OAuth").
 """
@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
-import jwt
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
@@ -704,7 +703,7 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
-    except jwt.PyJWKClientConnectionError as e:
+    except oidc.KEYS_AWAY as e:
         log.warning("oidc callback: the identity provider's keys are away: %s", e)
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
@@ -1565,11 +1564,8 @@ async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
         return False
     try:
         id_claims = await oidc.verify_refreshed_id_token(id_token)
-    except (jwt.PyJWKClientError, httpx.HTTPError, OSError):
-        # Discovery or the provider's keys are away (PyJWT wraps only some transport errors),
-        # or the token names a key rotated in since the last fetch, which PyJWT fetches again
-        # only after a cooldown: the refresh is retried with its token put back.
-        raise
+    except oidc.KEYS_AWAY:
+        raise  # the refresh is retried with its token put back
     except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
         log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
         return False

@@ -86,7 +86,7 @@ def test_one_jwk_client_per_jwks_uri(monkeypatch: pytest.MonkeyPatch) -> None:
     built: list[str] = []
 
     class _Client:
-        def __init__(self, uri: str, timeout: int, headers: dict[str, str]) -> None:
+        def __init__(self, uri: str, timeout: int, headers: dict[str, str], **_: Any) -> None:
             built.append(uri)
             assert headers == {}  # no back-channel base set: the issuer's own address
 

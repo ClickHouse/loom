@@ -9,9 +9,11 @@ against an in-process fake IdP.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -174,6 +176,43 @@ async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(
     else:
         with pytest.raises(pyjwt.PyJWTError):
             await oidc.verify_refreshed_id_token(token)
+
+
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_a_sign_in_key_rotated_in_since_the_last_fetch_is_fetched_at_once(
+    monkeypatch, sign_in: bool
+) -> None:
+    # Sign-in's ID tokens come from Loom's own token request, so no caller picks their key
+    # id. A bot trust's tokens come from the caller: that client keeps PyJWT's cooldown.
+    from jwt.algorithms import RSAAlgorithm
+
+    first, rotated = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in "ab")
+    published = {"k1": first}
+
+    class _Endpoint:  # the provider's JWKS endpoint, under PyJWT's own fetch and cache
+        def __init__(self, *_handlers: Any) -> None:
+            pass
+
+        def open(self, _request: Any, timeout: float) -> io.BytesIO:
+            keys = [
+                {**RSAAlgorithm.to_jwk(k.public_key(), as_dict=True), "kid": kid, "use": "sig"}
+                for kid, k in published.items()
+            ]
+            return io.BytesIO(json.dumps({"keys": keys}).encode())
+
+    def token(key: Any, kid: str) -> str:
+        return pyjwt.encode({"sub": "s"}, key, algorithm="RS256", headers={"kid": kid})
+
+    monkeypatch.setattr(oidc, "_jwk_clients", {})
+    monkeypatch.setattr(urllib.request, "build_opener", _Endpoint)
+    oidc.signing_key(f"{_ISS}/jwks", token(first, "k1"), sign_in=sign_in)
+    published["k2"] = rotated
+    if sign_in:
+        key = oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"), sign_in=True)
+        assert key.public_numbers() == rotated.public_key().public_numbers()
+    else:
+        with pytest.raises(pyjwt.PyJWKClientError):
+            oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"))
 
 
 @pytest.mark.parametrize(
@@ -723,7 +762,9 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
     class _Req:
         client = None
         query_params = {"code": "c", "state": "s"}
-        cookies = {oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": 2**31 - 1})}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
 
     monkeypatch.setattr(oauth, "store", store)
     monkeypatch.setattr(oidc, "exchange_code", exchange)
@@ -789,7 +830,9 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
     class _Req:
         client = None
         query_params = {"code": "c", "state": "s"}
-        cookies = {oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": 2**31 - 1})}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(oidc, "exchange_code", exchange)
