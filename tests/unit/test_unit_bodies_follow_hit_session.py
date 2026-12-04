@@ -365,20 +365,22 @@ async def test_a_copy_is_read_both_as_text_and_as_a_stored_value(monkeypatch, co
 
 def _scanned_copies(monkeypatch, copies: dict[str, str]) -> list[int]:
     """Serve `copies` (key -> JSON text) from loom.shared and record the length of each
-    text the high-shape scan reads. Its second reader runs only on the text its first one
-    just read, so the record bounds both."""
+    text the high-shape scan reads. Its second reader runs at most once per scan, on the
+    very text its first one just read, so the record bounds both."""
     import server.memory.app.search.payload as payload
     from server.memory.store import shared as shared_repo
 
     scanned: list[int] = []
+    just_read: list[str] = []  # the text the first reader read last, until the second takes it
     first, second = payload.reads_high, payload.value_reads_high
 
     def spy(text):
         scanned.append(len(text))
+        just_read[:] = [text]
         return first(text)
 
     def spy_decoded(text):
-        assert scanned and scanned[-1] == len(text)
+        assert just_read and just_read.pop() is text
         return second(text)
 
     async def fake_shared_values(org, namespace, keys):
