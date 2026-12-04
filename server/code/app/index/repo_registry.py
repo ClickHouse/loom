@@ -297,13 +297,15 @@ async def insert_entry(
 
 async def registered(org: str, namespace: str) -> bool:
     """Whether (org, namespace) holds an active registry row, read now: a repository
-    another replica added is one before this process's snapshot reads it."""
+    another replica added is one before this process's snapshot reads it. False with
+    self-service off, where the snapshot reads no registry either."""
+    if not settings.code_self_service_enabled:
+        return False
     from server.code.store.index import CodeRepo
     from server.core.ch import sequential_reads
 
     with sequential_reads():
-        row = await CodeRepo().code_repo_row(org, namespace)
-    return bool(row and row.get("active"))
+        return await CodeRepo().code_repo_active(org, namespace)
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

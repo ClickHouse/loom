@@ -163,12 +163,25 @@ async def test_a_write_the_claim_covers_reads_no_registry(repository, monkeypatc
     ("row", "registered"), [({"active": True}, True), ({"active": False}, False), (None, False)]
 )
 async def test_the_registry_read_counts_only_an_active_row(monkeypatch, row, registered):
-    from server.code.store.index import CodeRepo
+    from server.settings import settings
 
-    read = AsyncMock(return_value=row)
-    monkeypatch.setattr(CodeRepo, "code_repo_row", read)
+    reads = []
+
+    class _CH:
+        async def query_one(self, sql, params=None):
+            reads.append((sql, params))
+            return row
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
     assert await repo_registry.registered(ORG, STANDARD) is registered
-    read.assert_awaited_once_with(ORG, STANDARD)
+    [(sql, params)] = reads
+    assert "loom.code_repos" in sql and "LIMIT 1" in sql
+    assert params == {"org": ORG, "ns": STANDARD}
+    # With self-service off the snapshot reads no registry, and neither does this.
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    assert await repo_registry.registered(ORG, STANDARD) is False
+    assert len(reads) == 1
 
 
 async def test_an_entry_is_a_repository_with_no_read_and_an_unread_registry_is_unavailable(
@@ -182,39 +195,6 @@ async def test_an_entry_is_a_repository_with_no_read_and_an_unread_registry_is_u
     row.assert_not_awaited()
     with pytest.raises(ClassificationUnavailable):
         await IdentityDirectory().is_repository(ORG, STANDARD)
-
-
-@pytest.mark.parametrize(("org", "ran"), [(ORG, [(ORG, "personal")]), ("other", [])])
-async def test_an_mcp_call_naming_another_org_takes_no_default_namespace(
-    repository, monkeypatch, org, ran
-):
-    import server.transport.mcp_call as mcp_call
-    from server.settings import settings
-    from tests.unit.ch_fake import RecordingCH
-
-    calls = []
-
-    async def _handler(inp):
-        calls.append((inp.org, inp.namespace))
-        raise RuntimeError("recorded; the handler's answer is not under test")
-
-    async def _defaults(auth, client_name=None):
-        return {"org": ORG, "namespace": "personal", "agent": "a"}
-
-    tool = "loom_memory_get"
-    monkeypatch.setitem(
-        mcp_call.TOOLS_BY_NAME, tool, replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler)
-    )
-    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
-    monkeypatch.setattr(settings, "auth_required", True)
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    RecordingCH(strict=False).install(monkeypatch)
-    args = {"org": org, "agent": "a", "memory_key": "k"}
-    answer = await mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_admin())
-    # Another org's call names its namespace: the caller's own default is not one of it.
-    assert calls == ran
-    if not ran:
-        assert "namespace" in str(answer)
 
 
 async def test_an_ns_write_claim_still_bounds_platform_writes(repository):
@@ -460,16 +440,66 @@ def transports(repository, monkeypatch):
     read = AsyncMock(return_value=([{"path": "src/private.py", "lang": "python"}], 1))
     monkeypatch.setattr(files.CodeRepo, "list_files", read)
     op = OPERATIONS_BY_NAME["code.files"]
-    monkeypatch.setattr(http, "ALL_OPERATIONS", [op])
+    written = []
+
+    async def _write(inp):
+        written.append((inp.org, inp.namespace))
+        return write.output_model(version=1)
+
+    write = replace(OPERATIONS_BY_NAME["memory.set"], handler=_write)
+    monkeypatch.setattr(http, "ALL_OPERATIONS", [op, write])
     monkeypatch.setattr(http, "_emit_event", lambda *a, **kw: None)
     monkeypatch.setattr(mcp_call, "_caller_defaults", AsyncMock())
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_code_files", op)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_set", write)
     for mod in (mcp_call, mcp_outcome):
         monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **kw: None)
     app = FastAPI()
     app.include_router(http.build_router())
     with TestClient(app) as client:
-        yield SimpleNamespace(http=client, tokens=tokens, read=read, audit=audit, mcp=mcp_call)
+        yield SimpleNamespace(
+            http=client, tokens=tokens, read=read, audit=audit, mcp=mcp_call, written=written
+        )
+
+
+# A session's claim names only its own namespaces; another org's standard one is reached
+# through platform authority, which a scoped token holding the role does not have.
+_FOREIGN_WRITE = {"org": "other", "namespace": STANDARD, "agent": "a", "memory_key": "k"}
+
+
+@pytest.mark.parametrize("who", ["admin", "scoped"])
+def test_http_platform_authority_writes_another_orgs_standard_namespace(transports, who):
+    response = transports.http.post(
+        "/v1/memory.set",
+        json={**_FOREIGN_WRITE, "value": "v"},
+        headers={"Authorization": "Bearer " + who},
+    )
+    if who == "admin":
+        assert response.status_code == 200, response.text
+        assert transports.written == [("other", STANDARD)]
+    else:
+        assert response.status_code in (401, 403), response.text
+        assert transports.written == []
+
+
+@pytest.mark.parametrize("who", ["admin", "scoped"])
+async def test_mcp_platform_authority_writes_another_orgs_standard_namespace(
+    transports, monkeypatch, who
+):
+    defaults = {"org": ORG, "namespace": "personal", "agent": "a"}
+    monkeypatch.setattr(transports.mcp, "_caller_defaults", AsyncMock(return_value=defaults))
+    response = await transports.mcp._call_tool(
+        1,
+        {"name": "loom_memory_set", "arguments": {**_FOREIGN_WRITE, "value": "v"}},
+        auth=transports.tokens[who],
+    )
+    result = response["result"]
+    if who == "admin":
+        assert not result["isError"], result
+        assert transports.written == [("other", STANDARD)]
+    else:
+        assert result["isError"], result
+        assert transports.written == []
 
 
 @pytest.mark.parametrize(

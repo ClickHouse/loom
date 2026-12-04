@@ -256,3 +256,28 @@ def test_a_flat_service_account_reads_its_claims_through_its_creator(
     token = _token("sa:inherits", ("team", "solo", "left"), is_service_account=True)
     assert asyncio.run(readable_named_claims(token, ORG)) == ["team"]
     assert set(calls) == {"sa:inherits"}
+
+
+def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) -> None:
+    """Platform authority reaches another org's `team`; the claim's `team` is a namespace
+    of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
+    takes it as the caller's."""
+    from server.auth import context
+
+    async def _granted(org: str, subjects: list[str]) -> set[str]:
+        return {"docs"} if org == ORG else set()
+
+    async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(context, "_granted_namespaces", _granted)
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
+    admin = _token("alice", ("team", "home"), org="other", roles=(Role.PLATFORM_ADMIN,))
+    assert asyncio.run(_gate_reads(admin, "team"))
+    assert asyncio.run(readable_named_claims(admin, ORG)) == []
+    assert asyncio.run(readable_named_claims(admin, "other")) == ["team", "home"]
+    context.set_current_auth(admin)
+    try:
+        assert asyncio.run(context.resolve_my_namespaces(ORG)) == ["docs"]
+    finally:
+        context.set_current_auth(None)

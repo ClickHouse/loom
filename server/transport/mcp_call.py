@@ -673,18 +673,19 @@ async def _bind_caller_identity(
                 missing = not arguments.get(k)
             if v and k in field_names and missing:
                 arguments[k] = v
-    if (
-        defaults
-        and defaults["namespace"]
-        and present(arguments.get("org")) in (None, defaults["org"])
-        and "lesson_namespaces" in op.input_model.model_fields
-    ):
-        # a code read's lessons include the caller's own memories, from its memory home
-        arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and unnamed:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
     _scope_arguments(op.name, arguments, defaults, explicit_agent)
+    if (
+        defaults
+        and defaults["namespace"]
+        and gates.org_for_op(op.name, arguments.get("org"), auth) == defaults["org"]
+        and "lesson_namespaces" in op.input_model.model_fields
+    ):
+        # A code read's lessons include the caller's own memories, from its memory home,
+        # when the read acts in the caller's org (its code scope or plane may be another's).
+        arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
     if op.name == SEARCH_OP and filled_ns:
         await _address_home(arguments, auth)

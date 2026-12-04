@@ -292,3 +292,118 @@ def _admits_in(names: set[str]):
         return ns in names
 
     return _admits
+
+
+def _platform_admin() -> AuthInfo:
+    from tests.unit.principals import principal
+
+    return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+
+
+def _org_wide_writer() -> AuthInfo:
+    from tests.unit.principals import principal
+
+    return principal(Role.WRITER, org="*", namespaces=("*",), service_account=False)
+
+
+def _bind(
+    monkeypatch: pytest.MonkeyPatch,
+    op_name: str,
+    arguments: dict[str, Any],
+    auth: AuthInfo,
+    scope: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """`arguments` as the MCP transport fills them for `auth`, whose default is
+    `o/alice`, on a connection whose code scope is `scope`."""
+    import server.transport.mcp_call as mcp_call
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_call, "current_code_scope", lambda: scope)
+    op = OPERATIONS_BY_NAME[op_name]
+    asyncio.run(mcp_call._bind_caller_identity(op, arguments, auth, None))
+    return arguments
+
+
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize(("org", "namespace"), [(None, "alice"), ("o", "alice"), ("acme", None)])
+def test_the_default_namespace_is_filled_only_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch, who: str, org: str | None, namespace: str | None
+) -> None:
+    """The default is a namespace of the caller's org: another org's namesake is not it."""
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    args: dict[str, Any] = {"agent": "a", "memory_key": "k"}
+    if org:
+        args["org"] = org
+    _bind(monkeypatch, "memory.get", args, auth)
+    assert (args["org"], args.get("namespace")) == (org or "o", namespace)
+
+
+@pytest.mark.parametrize(
+    ("org", "code_org", "scope", "lessons"),
+    [
+        (None, "o", None, ["alice"]),  # the code plane is the caller's org
+        (None, "acme", None, None),  # the code plane is another org's
+        (None, "o", ("acme", "code-x"), None),  # the connection's code scope is another org's
+        ("acme", "o", None, None),  # the call names another org
+    ],
+)
+def test_a_code_reads_lessons_come_from_the_home_only_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str | None,
+    code_org: str,
+    scope: tuple[str, str] | None,
+    lessons: list[str] | None,
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+
+    assert "lesson_namespaces" in OPERATIONS_BY_NAME["code.search"].input_model.model_fields
+    monkeypatch.setattr(settings, "code_org", code_org)
+    args: dict[str, Any] = {"query": "q"}
+    if org:
+        args["org"] = org
+    _bind(monkeypatch, "code.search", args, _platform_admin(), scope)
+    assert args.get("lesson_namespaces") == lessons
+
+
+def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dataclasses
+
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    ran: list[Any] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+        raise RuntimeError("not reached")
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_memory_get"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "agent": "a", "memory_key": "k"}
+    answer = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    result = answer["result"]
+    assert result["isError"] and not ran
+    body = result["structuredContent"]
+    assert body["code"] == "VALIDATION_FAILED"
+    assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]

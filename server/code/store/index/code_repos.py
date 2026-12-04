@@ -60,6 +60,15 @@ class CodeReposMixin(CodeRepoBase):
         )
         return row
 
+    async def code_repo_active(self, org: str, ns: str) -> bool:
+        """Whether the namespace holds an active registry row: one point read."""
+        row: dict[str, Any] | None = await self._ch.query_one(
+            "SELECT active FROM loom.code_repos FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            {"org": org, "ns": ns},
+        )
+        return bool(row and row.get("active"))
+
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         await self._ch.insert("loom.code_repos", [row])
 
