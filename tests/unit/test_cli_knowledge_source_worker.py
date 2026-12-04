@@ -232,7 +232,7 @@ def test_each_worker_command_says_in_its_own_help_that_it_is_refused(
 ) -> None:
     with pytest.raises(SystemExit):
         _parse([name, "-h"])
-    assert "answers denied until the CLI declares session protection" in " ".join(
+    assert "answered denied until the CLI declares session protection" in " ".join(
         capsys.readouterr().out.split()
     )
 

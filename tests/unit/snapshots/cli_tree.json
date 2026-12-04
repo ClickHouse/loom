@@ -4441,7 +4441,7 @@
             "worker-profiles": {
              "prog": "loom knowledge source worker-profiles",
              "usage": null,
-             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles). Experimental: the server answers denied until the CLI declares session protection.",
+             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -4582,7 +4582,7 @@
             "worker-approve": {
              "prog": "loom knowledge source worker-approve",
              "usage": null,
-             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve). Experimental: the server answers denied until the CLI declares session protection.",
+             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -4795,7 +4795,7 @@
             "worker-enroll": {
              "prog": "loom knowledge source worker-enroll",
              "usage": null,
-             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll). Experimental: the server answers denied until the CLI declares session protection.",
+             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -4968,7 +4968,7 @@
             "worker-preview": {
              "prog": "loom knowledge source worker-preview",
              "usage": null,
-             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview). Experimental: the server answers denied until the CLI declares session protection.",
+             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5031,7 +5031,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The namespace the source's documents live in",
+               "help": "The collection (namespace)",
                "metavar": null
               },
               {
@@ -5189,7 +5189,7 @@
             "worker-register": {
              "prog": "loom knowledge source worker-register",
              "usage": null,
-             "description": "Register the worker source a preview showed (knowledge.source.worker_register). Experimental: the server answers denied until the CLI declares session protection.",
+             "description": "Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5253,7 +5253,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The namespace the source's documents live in",
+               "help": "The collection (namespace)",
                "metavar": null
               },
               {
@@ -5452,27 +5452,27 @@
             },
             {
              "dest": "worker-profiles",
-             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles). Experimental: the server answers denied until the CLI declares session protection.",
+             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection).",
              "metavar": "worker-profiles"
             },
             {
              "dest": "worker-approve",
-             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve). Experimental: the server answers denied until the CLI declares session protection.",
+             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection).",
              "metavar": "worker-approve"
             },
             {
              "dest": "worker-enroll",
-             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll). Experimental: the server answers denied until the CLI declares session protection.",
+             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection).",
              "metavar": "worker-enroll"
             },
             {
              "dest": "worker-preview",
-             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview). Experimental: the server answers denied until the CLI declares session protection.",
+             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection).",
              "metavar": "worker-preview"
             },
             {
              "dest": "worker-register",
-             "help": "Register the worker source a preview showed (knowledge.source.worker_register). Experimental: the server answers denied until the CLI declares session protection.",
+             "help": "Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection).",
              "metavar": "worker-register"
             }
            ]

@@ -64,7 +64,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
 
 # Every worker setup op serves only a client that declares session protection, which the
 # CLI does not yet do.
-_REFUSED = " Experimental: the server answers denied until the CLI declares session protection."
+_REFUSED = "; experimental, answered denied until the CLI declares session protection)."
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
 # A test holds the two equal: importing the op here would load its handlers.
@@ -85,7 +85,7 @@ def _register_worker_setup(ssub: Any) -> None:
         ssub,
         "worker-profiles",
         "List the provisioned source worker profiles and the collection's approval of "
-        "each (knowledge.source.worker_profiles).",
+        "each (knowledge.source.worker_profiles",
     )
     _common(p_profiles, _COLLECTION)
     p_profiles.add_argument("--limit", type=int, default=None, help="Profiles per page, 1-50")
@@ -97,7 +97,7 @@ def _register_worker_setup(ssub: Any) -> None:
         ssub,
         "worker-approve",
         "Set or revoke the collection's approval of one worker profile "
-        "(knowledge.source.worker_approve).",
+        "(knowledge.source.worker_approve",
     )
     _common(p_approve, _COLLECTION)
     _profile(p_approve)
@@ -116,7 +116,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_enroll = _worker_parser(
         ssub,
         "worker-enroll",
-        "Link your own worker account to an approved profile (knowledge.source.worker_enroll).",
+        "Link your own worker account to an approved profile (knowledge.source.worker_enroll",
     )
     _common(p_enroll, _COLLECTION)
     _profile(p_enroll)
@@ -129,14 +129,14 @@ def _register_worker_setup(ssub: Any) -> None:
         ssub,
         "worker-preview",
         "Check a worker source's selection through your linked account; nothing is "
-        "written (knowledge.source.worker_preview).",
+        "written (knowledge.source.worker_preview",
     )
     _worker_source(p_preview)
     p_preview.set_defaults(func=_cmd_worker_preview)
     p_register = _worker_parser(
         ssub,
         "worker-register",
-        "Register the worker source a preview showed (knowledge.source.worker_register).",
+        "Register the worker source a preview showed (knowledge.source.worker_register",
     )
     _worker_source(p_register)
     p_register.add_argument(
@@ -187,7 +187,7 @@ def _profile(p: argparse.ArgumentParser) -> None:
 
 
 def _worker_source(p: argparse.ArgumentParser) -> None:
-    _common(p)
+    _common(p, _COLLECTION)
     p.add_argument("--name", required=True, help="The source's name in the namespace")
     _profile(p)
     p.add_argument("--connection-id", required=True, help="Your linked worker account's ID")
