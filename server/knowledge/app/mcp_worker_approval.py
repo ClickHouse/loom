@@ -78,8 +78,9 @@ async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -
 
 
 async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
-    """The sign-in subject of anyone who may read the collection, as a live read's reader
-    may: an account they link serves only their own live reads there."""
+    """The sign-in subject of anyone who may read the collection and whose token writes
+    there, as a live read's reader may: an account they link serves only their own live
+    reads there."""
     return await _require_caller(auth, org, namespace, Role.VIEWER)
 
 
@@ -87,8 +88,9 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
     """The caller's subject when they hold `role` in the collection, in a protected session
     under their own sign-in; anyone else is refused the same way, whatever the collection
     holds."""
-    # Both callers write in the collection: a token whose write scope leaves it out is
-    # refused (`can_write` falls back to the read scope when the token names none).
+    # Setup writes in the collection (an approval, an account link), and the profile list
+    # serves the approval, so a token whose write scope leaves it out is refused
+    # (`can_write` falls back to the read scope when the token names none).
     if (
         auth.org != org
         or not auth.can_write(org, namespace)
