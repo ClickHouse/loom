@@ -702,8 +702,8 @@ the worker's failure streak only as part of an outage of most orgs:
   model, or the deployment's secret, when it no longer opens the stored credentials. So
   does a failure of most of an org's sources, or of the documents it tried, where that
   org is the only one the pass serves: it holds every source the pass syncs, or every
-  other org's turns were refused, and so does the failing retirement above. Otherwise
-  one org's failing sources, however many they are, never degrade the worker or
+  other org's turns were refused. So does the failing retirement above. Otherwise one
+  org's failing sources, however many they are, never degrade the worker or
   `ops.incidents` for the other orgs, and neither does an outage of a provider fewer
   than half the orgs use.
 - A source another copy holds counts neither way.

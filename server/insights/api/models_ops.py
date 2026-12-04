@@ -219,8 +219,8 @@ class OpsIncidentSources(BaseModel):
     itself: a revoked credential is its org's to fix, not a Loom outage. The sync worker
     becomes an incident after 3 failed passes in a row: a pass that fails outright, one
     in which most orgs' sources fail (an outage, or a deployment where one org holds
-    every synced source), or one whose retirement of removed sources fails for most of
-    the orgs it retired for."""
+    every synced source), one in which most orgs' tried documents fail to mine, or one
+    whose retirement of removed sources fails for most of the orgs it retired for."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0
