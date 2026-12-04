@@ -186,7 +186,9 @@ def test_a_sign_in_key_rotated_in_since_the_last_fetch_is_fetched_at_once(
     # id. A bot trust's tokens come from the caller: that client keeps PyJWT's cooldown.
     from jwt.algorithms import RSAAlgorithm
 
-    first, rotated = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in "ab")
+    first, rotated = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2)
+    )
     published = {"k1": first}
 
     class _Endpoint:  # the provider's JWKS endpoint, under PyJWT's own fetch and cache

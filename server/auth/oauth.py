@@ -673,7 +673,7 @@ async def _exchange_at_idp(
     """The IdP's tokens and verified id_token claims for `code`. A code it
     refuses raises _StartAgain and counts against `address`; a fault on its
     side (its outage, a rejected client secret) answers 502 and counts not.
-    Its keys away once the code is spent raise _Spent: a reload cannot finish."""
+    Its discovery or keys away once the code is spent raise _Spent: a reload cannot finish."""
     from server.auth import oidc
 
     try:
@@ -704,7 +704,7 @@ async def _exchange_at_idp(
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
     except oidc.KEYS_AWAY as e:
-        log.warning("oidc callback: the identity provider's keys are away: %s", e)
+        log.warning("oidc callback: the identity provider's discovery or keys are away: %s", e)
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
     except Exception as e:  # any other verify failure refuses the login (re-raised)
