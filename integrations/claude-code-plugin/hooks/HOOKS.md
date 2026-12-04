@@ -514,7 +514,8 @@ in.
   own repository's, whatever `prompt_context` says) setup writes no block:
   the line says nothing of a file without one, and names a block the file
   holds as one setup removes; under `auto` only a block that is not the
-  current text, or one alone in its CLAUDE.md. Under the same limit the line names a CLAUDE.md that holds
+  current text, or one alone in its CLAUDE.md. Under the same limit the line
+  names a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.

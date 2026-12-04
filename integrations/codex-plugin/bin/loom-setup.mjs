@@ -84,8 +84,12 @@ if (args.some((a) => a !== "--remove")) {
 } else {
   try {
     const pointers =
-      !remove && blockPointers(setupPointers(process.env, installPointers()), ownIndexed(lastLookup(root, undefined, asked)));
-    const done = applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
+      !remove &&
+      blockPointers(setupPointers(process.env, installPointers()), ownIndexed(lastLookup(root, undefined, asked)));
+    const done = applyInstructions(root, {
+      client: entryIsFixed() ? "codex" : "claude-code",
+      remove: remove || pointers,
+    });
     const why = pointers ? "prompts in this checkout get Loom's code pointers, so it needs no block: " : "";
     process.stdout.write(
       `loom: ${why}${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,

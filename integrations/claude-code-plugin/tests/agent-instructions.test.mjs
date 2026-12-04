@@ -176,7 +176,8 @@ const POINTED = [
 ].join("\n");
 
 test("where prompts get pointers a checkout holds no block: none is not missing, and one is named for removal", () => {
-  const pointed = (root, either) => setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true, either });
+  const pointed = (root, either) =>
+    setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true, either });
   // Nothing written yet, and a file of the team's own: nothing to say, in a session or the status check.
   const root = scratch();
   const file = path.join(root, "CLAUDE.md");
@@ -219,7 +220,10 @@ test("where prompts get pointers a checkout holds no block: none is not missing,
   fs.writeFileSync(path.join(beside, "AGENTS.md"), rules);
   fs.writeFileSync(alone, `${BLOCK}\n`);
   assert.equal(instructionStatus(beside, "claude-code", true, true).state, "unneeded");
-  assert.deepEqual(applyInstructions(beside, { client: "claude-code", remove: true }), { file: alone, action: "removed" });
+  assert.deepEqual(applyInstructions(beside, { client: "claude-code", remove: true }), {
+    file: alone,
+    action: "removed",
+  });
   assert.equal(fs.existsSync(alone), false);
   assert.equal(fs.readFileSync(path.join(beside, "AGENTS.md"), "utf8"), rules);
   assert.equal(instructionStatus(beside, "claude-code", true, true).state, "none");
@@ -1233,7 +1237,10 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   assert.deepEqual(fs.readdirSync(held.root), [".git"]);
   // A block an earlier setup wrote goes, and the file with it when the block was all it held.
   fs.writeFileSync(file(held), `${POINTED}\n`);
-  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}removed the Loom block from ${file(held)}\n`);
+  assert.equal(
+    setup(held.root, [], {}, held.tmp).stdout,
+    `${POINTERS_SAID}removed the Loom block from ${file(held)}\n`,
+  );
   assert.deepEqual(fs.readdirSync(held.root), [".git"]);
   // The team's own lines stay byte for byte.
   const rules = "# House rules\n\nUse tabs.\n";
