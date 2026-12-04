@@ -983,10 +983,11 @@ in.
   model call that reads at most 6,000 characters of the request and 9,000
   of code and answers in at most 150 tokens, inside the same bound: the
   server starts it only with 2,600 ms of its deadline left after the pick,
-  and cuts one still running shortly before the deadline, so the pointers
-  come back without the sentence and the bound does not move. With the bound at 6,000 ms that is a repository lookup,
-  a search and a pick that ended within about 3,100 ms; an install that wants the sentence
-  more often raises `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`.
+  which with the bound at 6,000 ms is a repository lookup, a search and a
+  pick that ended within about 3,100 ms, and cuts one still running shortly
+  before the deadline. A call it skips or cuts returns the pointers without
+  the sentence, and the bound does not move; an install that wants the
+  sentence more often raises `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`.
   The search carries what is left of the prompt's bound, less 300 ms, as its
   `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
   takes): the server skips a pick it has too little
