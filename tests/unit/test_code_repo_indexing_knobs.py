@@ -121,6 +121,21 @@ async def test_an_unread_tree_is_none_not_an_empty_one() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_tree_read_is_kept_but_a_failed_one_is_not() -> None:
+    """A tree with no build file is an answer and is kept; a failed read is retried."""
+    cfg = _Entry(scip_producer="clang")
+    failing = AsyncMock()
+    failing.live_paths_present.side_effect = RuntimeError("manifest read timed out")
+    assert await pi.read_tree(failing, cfg) is None
+    bare = AsyncMock()
+    bare.live_paths_present.return_value = set()
+    bare.live_paths_named.return_value = []
+    assert await pi.read_tree(bare, cfg) == []
+    assert await pi.read_tree(bare, cfg) == []
+    assert bare.live_paths_present.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_an_excluded_tier_does_not_run_though_the_tree_calls_for_it() -> None:
     repo = AsyncMock()
     repo.live_paths_present.return_value = {"go.mod", "pyproject.toml"}
