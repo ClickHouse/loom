@@ -21,8 +21,7 @@ import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
-import { needsRole } from "../lib/namespaceRole";
-import { holdsDirectRow, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { Loading, Tip, Unavailable } from "./ui";
@@ -526,7 +525,7 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** Why Invite is unavailable on `namespace`, said as its members dialog says it; null for
+/** Why Invite is unavailable on `namespace`, as its members dialog says it (`manageLine`); null for
  *  an admin of it. `loading`: the panel's own read is out and the stored rows predate the
  *  namespace (one just created), so its role is not known yet. */
 function inviteReason(
@@ -538,10 +537,8 @@ function inviteReason(
   if (isNamespaceAdmin(whoami, known, namespace)) return null;
   if (read.loading) return unreadLine(true, namespace);
   if (read.unread) return unreadLine(false, namespace);
-  if (scopedUnseen(whoami, holdsDirectRow(known, namespace))) return serverDecides(namespace);
-  return known.find((r) => r.namespace === namespace)?.kind === "code"
-    ? needsMaintainer(namespace)
-    : needsRole("admin", namespace);
+  const isCode = known.find((r) => r.namespace === namespace)?.kind === "code";
+  return manageLine(whoami, holdsDirectRow(known, namespace), isCode, namespace);
 }
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart

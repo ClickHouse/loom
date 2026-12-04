@@ -119,6 +119,14 @@ export function roleGap(
   return null;
 }
 
+/** Why the caller may not manage the members of `name` once its grants are read and show it
+ *  no admin: the server decides for a scoped token with no direct grant row there (`direct`),
+ *  else the role managing takes. The members dialog and the namespace picker's Invite say it. */
+export function manageLine(whoami: WhoAmI | null, direct: boolean, isCode: boolean, name: string): string {
+  if (scopedUnseen(whoami, direct)) return serverDecides(name);
+  return isCode ? needsMaintainer(name) : needsRole("admin", name);
+}
+
 /** `needsRole("admin")` for a repository, by its name: its admins are its maintainers, and a
  *  repository has no writer role, so maintainer is also what its WRITER ops need. */
 export function needsMaintainer(repository: string): string {

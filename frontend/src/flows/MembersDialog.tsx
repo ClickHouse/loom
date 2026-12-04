@@ -16,7 +16,7 @@ import {
 import { useStore } from "../lib/state";
 import { holdsAdminGrant } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";
-import { needsMaintainer, scopedUnseen, serverDecides } from "../lib/callReason";
+import { manageLine } from "../lib/callReason";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
@@ -216,9 +216,11 @@ export function MembersDialog({
 }: Props) {
   const whoami = useStore((s) => s.whoami);
   const isCode = kind === "code";
+  // A collection is also shared with a group, an agent or everyone (`grants.create`).
+  const isCollection = isCollectionName(namespace);
   // A code index has two roles: readers (viewer) and maintainers (admin); an org admin or a
   // maintainer of it names a maintainer (the server enforces the ceiling — ROLE_CEILING).
-  const roles = isCollectionName(namespace)
+  const roles = isCollection
     ? COLLECTION_ROLES
     : isCode
       ? ROLES.filter((r) => r.value === "viewer" || r.value === "admin").map((r) =>
@@ -300,14 +302,12 @@ export function MembersDialog({
       ? null
       : manage === false
         ? needsRole("admin", name)
-        : scopedUnseen(
-              whoami,
-              rows.some((r) => namesMe(r, me)),
-            )
-          ? serverDecides(name)
-          : isCode
-            ? needsMaintainer(name)
-            : needsRole("admin", name);
+        : manageLine(
+            whoami,
+            rows.some((r) => namesMe(r, me)),
+            isCode,
+            name,
+          );
 
   const onAdd = async () => {
     const subj = newSubject.trim();
@@ -670,10 +670,14 @@ export function MembersDialog({
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <TextField
-                aria-label={`Login handle or email of the ${isCode ? "reader" : "member"} to add`}
+                aria-label={
+                  isCollection
+                    ? "Login handle, email, group, agent or everyone to share with"
+                    : `Login handle or email of the ${isCode ? "reader" : "member"} to add`
+                }
                 value={newSubject}
                 onChange={(value) => setNewSubject(value)}
-                placeholder="login handle or email"
+                placeholder={isCollection ? "login handle, email, group:<id> or everyone" : "login handle or email"}
                 autoFocus
                 onKeyDown={(e) => e.key === "Enter" && onAdd()}
                 {...fieldError(ADD_ERROR_ID, err)}
@@ -695,7 +699,7 @@ export function MembersDialog({
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
           {/* An email no verified account holds is stored as typed and reaches nobody: say so
               before the add, not after. */}
-          <SubjectHelp id={ADD_HELP_ID} />
+          <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
         </div>
       )}
 

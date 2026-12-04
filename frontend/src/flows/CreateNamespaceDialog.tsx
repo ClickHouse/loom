@@ -21,7 +21,7 @@ interface Props {
 }
 
 /**
- * Create-namespace dialog wired into the namespace picker.
+ * The create-namespace dialog of the namespace picker and of Namespaces in your org.
  *
  * Anyone authenticated can create a namespace (`namespace.register` is
  * VIEWER-gated and the caller auto-becomes admin). Visibility defaults

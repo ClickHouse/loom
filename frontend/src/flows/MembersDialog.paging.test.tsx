@@ -521,7 +521,10 @@ describe("MembersDialog paging", () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
     render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
     fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "group:eng" } });
+    // A collection's field names what only a collection takes.
+    const field = screen.getByLabelText("Login handle, email, group, agent or everyone to share with");
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("a group group:<id>, an agent agent:<id>"));
+    fireEvent.change(field, { target: { value: "group:eng" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added group eng as writer", "ok"));
   });
