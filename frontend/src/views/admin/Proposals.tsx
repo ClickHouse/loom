@@ -55,6 +55,9 @@ export function ProposalsPanel() {
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
+  // The key under review as of the latest render, for a read that answers after it opened.
+  const reviewKey = useRef<string | null>(null);
+  reviewKey.current = review?.proposal.memory_key ?? null;
   const [reason, setReason] = useState("");
   // What a key in the address opened instead of a review.
   const [notice, setNotice] = useState<string | null>(null);
@@ -144,13 +147,13 @@ export function ProposalsPanel() {
         setReview(null);
         return;
       }
-      // A row opened or closed while this read is out rewrites the address, and the answer
-      // for a key the address does not name changes nothing.
-      const named = () => live() && urlParam("key") === key;
+      // A row opened or closed while this read is out rewrites the address. The answer for a
+      // key the address does not name, or whose review is already open, changes nothing.
+      const wanted = () => live() && urlParam("key") === key && reviewKey.current !== key;
       // One read beside the list's: the proposal may wait past the rows the list shows.
       listProposals(scope, { keys: [key], signal })
         .then((r) => {
-          if (!named()) return;
+          if (!wanted()) return;
           // Matched by key here: a server a release behind answers its whole list.
           const matches = r.proposals.filter((p) => p.memory_key === key);
           if (matches.length === 1) return void openReview(matches[0], true);
@@ -164,7 +167,7 @@ export function ProposalsPanel() {
           );
         })
         // The address keeps the key, so a reload asks again.
-        .catch((e) => named() && toastError("Couldn't open the proposal", e, { read: true }));
+        .catch((e) => wanted() && toastError("Couldn't open the proposal", e, { read: true }));
     },
     [identity.org, identity.namespace, linked],
   );
@@ -277,6 +280,8 @@ export function ProposalsPanel() {
           onDismiss={() => {
             setNotice(null);
             setViewParam("key", null);
+            // The button pressed leaves with the notice.
+            panel.current?.focus();
           }}
         />
       )}

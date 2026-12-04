@@ -345,11 +345,12 @@ reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 Each listed proposal names who proposed it: `actor` is the identity the server recorded
 for the write, `human:<subject>` or `process:<subject>` from the writer's token, or a
 pipeline's own actor (such as `process:session_contrast`) for a proposal the server wrote,
-beside `agent`, the label the writing client sent. `memory_keys` (at most 500 keys) lists
-only the pending proposals under those keys; `limit` still applies, and `total` and
-`count_only` count the matching rows. A key outside the caller's reach answers as a key
-with no proposal. A `high` row lists no `content_sha256`: its hash comes with its value
-from `memory.get_by_id`.
+beside `agent`, the label the writing client sent. `memory_keys` (at most 500 keys that
+together fit one 64 KiB parameter; a longer list is refused with a 422) lists only the
+pending proposals under those keys; `limit` still applies, and `total` and `count_only`
+count the matching rows. A key outside the caller's reach answers as a key with no
+proposal. A `high` row lists no `content_sha256`: its hash comes with its value from
+`memory.get_by_id`.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.

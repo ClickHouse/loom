@@ -474,6 +474,8 @@ describe("ProposalsPanel", () => {
     await userEvent.click(within(missing).getByRole("button", { name: "close" }));
     expect(screen.queryByText("No pending proposal has this key.")).toBeNull();
     expect(address()).toBe(HOME);
+    // The button pressed leaves with the notice: the focus goes to the panel.
+    expect(screen.getByRole("table", { name: "Proposals" }).closest("[tabindex='-1']")).toHaveFocus();
   });
 
   it("a key several proposals hold says how many and opens no dialog", async () => {
@@ -509,25 +511,30 @@ describe("ProposalsPanel", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  // The address names key_a, and its read is still out when a click opens key_b.
-  it.each<[string, Listed | Error]>([
-    ["with a match", { proposals: [{ ...P, memory_id: "ma", memory_key: "key_a" }], total: 1 }],
-    ["with no match", { proposals: [], total: 0 }],
-    ["with a failure", new Error("unreachable")],
-  ])("a read of the address's key that answers late %s leaves the review opened meanwhile", async (_how, late) => {
-    const a = { ...P, memory_id: "ma", memory_key: "key_a" };
-    const b = { ...P, memory_id: "mb", memory_key: "key_b" };
-    const answer = showLinkedHeld("key_a", [a, b]);
-    await screen.findAllByText("key_b");
-    const dialog = await open("key_b");
-    await answer(late);
-    expect(screen.getByRole("dialog", { name: "Review proposal" })).toBe(dialog);
-    expect(fact(dialog, "Key")).toHaveTextContent("key_b");
-    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
-    expect(address()).toBe(`${HOME}&key=key_b`);
-    expect(api.getMemoryById).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText("No pending proposal has this key.")).toBeNull();
-    expect(toastError).not.toHaveBeenCalled();
+  // The address names key_a, and its read is still out when a click opens a row: another
+  // key's, or key_a's own.
+  describe.each(["key_b", "key_a"])("with the review of %s opened by a click", (opened) => {
+    it.each<[string, Listed | Error]>([
+      ["with a match", { proposals: [{ ...P, memory_id: "ma", memory_key: "key_a" }], total: 1 }],
+      ["with no match", { proposals: [], total: 0 }],
+      ["with a failure", new Error("unreachable")],
+    ])("a read of the address's key that answers late %s leaves that review as it is", async (_how, late) => {
+      const a = { ...P, memory_id: "ma", memory_key: "key_a" };
+      const b = { ...P, memory_id: "mb", memory_key: "key_b" };
+      const answer = showLinkedHeld("key_a", [a, b]);
+      await screen.findAllByText("key_b");
+      const dialog = await open(opened);
+      await userEvent.type(screen.getByRole("textbox", { name: "Reason for rejecting" }), "Out of date");
+      await answer(late);
+      expect(screen.getByRole("dialog", { name: "Review proposal" })).toBe(dialog);
+      expect(fact(dialog, "Key")).toHaveTextContent(opened);
+      expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Reason for rejecting" })).toHaveValue("Out of date");
+      expect(address()).toBe(`${HOME}&key=${opened}`);
+      expect(api.getMemoryById).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("No pending proposal has this key.")).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
   });
 
   it("the table is one tab stop and Enter opens the current row", async () => {
