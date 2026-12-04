@@ -187,13 +187,16 @@ def test_a_retyped_span_is_found_only_where_its_words_stand() -> None:
     ellipsis, is found only if the document holds the changed words too, and a span
     that lost only its trailing punctuation is still found."""
     spans = _spans()
+    print(f"\nretyped spans, of {len(spans)} sampled: changed, then not found")
     for name, (change, stands) in TRANSFORMATIONS.items():
-        changed = 0
+        changed = missed = 0
         for span in spans:
             after = compared_text(change(span.text))
             if after == compared_text(span.text):
                 continue
             changed += 1
             found = bool(_token(span.document, after))
+            missed += not found
             assert found if stands else (not found or after in span.document), (name, span.text)
+        print(f"  {name:<40} {changed:>5} {missed:>5}")
         assert changed, f"no sampled span shows {name}"

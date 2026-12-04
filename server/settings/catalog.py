@@ -6596,7 +6596,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # that namespace's audit-row wait, which this handler makes, not the transport's
     # gate; the budget absorbs it. Priced with bench/knowledge_citations_cost.py; the
     # larger call is the `bulk` shape below.
-    "knowledge.citations.check": 400,
+    "knowledge.citations.check": 1450,
     # The live document and the catalog rows, and with sample_rows the first rows of the
     # first 20 datasets: three reads, the last about 20 ms (a key range a dataset).
     "knowledge.dataset_get": 80,
@@ -7018,7 +7018,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # ClickHouse authority, four under the Postgres authority, for up to four namespaces),
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
-    "knowledge.citations.check": {"bulk": 1500},
+    "knowledge.citations.check": {"bulk": 1750},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
