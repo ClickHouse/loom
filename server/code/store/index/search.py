@@ -16,6 +16,7 @@ from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 
 
@@ -334,6 +335,87 @@ class SearchMixin(CodeRepoBase):
             },
         )
         return _nearest_first(rows, "path")
+
+    async def calibration_units(
+        self, org: str, ns: str, model: str, *, documented: int, pool: int
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """(documented units, pool) for `code.calibrate`'s probes: up to `documented` live
+        function chunks whose unit has a doc comment, each with that comment, and up to
+        `pool` live function chunks of any kind. Both are read in a hash order of their
+        ids, so a rerun on an unchanged index reads the same rows. The documented symbols
+        are read in batches that each fit one HTTP form field."""
+        from server.core.vectors.code_tables import code_vector_table
+
+        table = code_vector_table(model)
+        # The aggregate's alias must not share the column's name: the WHERE would then read
+        # the aggregate, which ClickHouse refuses (ILLEGAL_AGGREGATION).
+        docs = await self._ch.query_all(
+            """
+            SELECT symbol_id, any(doc_comment) AS doc
+            FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
+              AND tier = 'treesitter'
+            GROUP BY symbol_id
+            ORDER BY cityHash64(symbol_id)
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "limit": documented},
+        )
+        doc_of = {str(r["symbol_id"]): str(r["doc"]) for r in docs}
+        chunk_filter = f"""
+            FROM {table} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND embedding_dim > 0
+              AND tombstoned_at IS NULL AND kind = 'function' AND context_text != ''
+        """
+        units: list[dict[str, Any]] = []
+        if doc_of:
+            # `documented` is 5,000 at `code_calibrate_probes`'s 1,000 ceiling: bound whole,
+            # those ids are ~180 KB in one `Array(String)` form field, over the server's
+            # 128 KiB field limit. Read them in batches that fit, each statement in the one
+            # draw order, then merge on it. `draw` is the server's `cityHash64(chunk_id)`, so
+            # the merged first `documented` rows are the ones an unbounded read returned: one
+            # batch can contribute at most `documented` to them, and one unit per symbol makes
+            # `symbol_id` a tie-break.
+            rows: list[dict[str, Any]] = []
+            for part in chunks(list(doc_of)):
+                rows.extend(
+                    await self._ch.query_all(
+                        f"""
+                        SELECT path, context_text, symbol_id, cityHash64(chunk_id) AS draw
+                        FROM (
+                            SELECT path, context_text, chunk_id,
+                                   symbol_ids[1] AS symbol_id, start_line
+                            {chunk_filter}
+                              AND symbol_ids[1] IN {{ids:Array(String)}}
+                            ORDER BY symbol_id, start_line
+                            LIMIT 1 BY symbol_id
+                        )
+                        ORDER BY draw
+                        LIMIT {{limit:UInt32}}
+                        """,
+                        {"org": org, "ns": ns, "model": model, "ids": part, "limit": documented},
+                    )
+                )
+            rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
+            units = [
+                {
+                    "path": r["path"],
+                    "context_text": r["context_text"],
+                    "doc": doc_of[str(r["symbol_id"])],
+                }
+                for r in rows[:documented]
+            ]
+        others = await self._ch.query_all(
+            f"""
+            SELECT path, context_text {chunk_filter}
+            ORDER BY cityHash64(chunk_id)
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "model": model, "limit": pool},
+        )
+        return units, [{"path": r["path"], "context_text": r["context_text"]} for r in others]
 
     async def vector_search_chunks(
         self,

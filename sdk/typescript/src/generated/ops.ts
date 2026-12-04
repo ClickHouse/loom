@@ -433,6 +433,8 @@ export interface CodeCalibrateOutput {
   embedder_model: string;
   positives: number;
   distractors: number;
+  probe_source?: "namespace" | "fixture" | null;
+  strata?: number | null;
 }
 
 export interface CodeCallersInput {

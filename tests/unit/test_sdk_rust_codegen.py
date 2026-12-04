@@ -253,6 +253,27 @@ def test_required_nullable_default_and_keyword_fields() -> None:
     assert 'from_str("5")' in em.defaults[0]
 
 
+def test_a_presence_absent_response_keeps_missing_distinct_from_null() -> None:
+    em = gen.Emitter()
+    em.model(
+        "Contract",
+        {
+            "properties": {
+                "source": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "default": None,
+                    "x-loom-presence": "absent",
+                }
+            },
+        },
+        request=False,
+    )
+    text = em.declarations["Contract"]
+    assert "pub source: Option<Option<String>>" in text
+    assert 'deserialize_with = "present_nullable"' in text
+    assert 'skip_serializing_if = "Option::is_none"' in text
+
+
 def test_type_field_and_method_collisions_are_refused() -> None:
     em = gen.Emitter()
     em.wire_type({"type": "string", "enum": ["yes"]}, "Label")

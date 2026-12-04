@@ -12022,6 +12022,14 @@ fn code_calibrate() {
     let value: clickhouse_loom::CodeCalibrateOutput = serde_json::from_str("{\"noise_floor\":1.0,\"abstain_threshold\":1.0,\"rerank_skip_above\":1.0,\"embedder_model\":\"sample\",\"positives\":1,\"distractors\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert!(
+        encoded.get("probe_source").is_none(),
+        "code.calibrate:probe_source absent"
+    );
+    assert!(
+        encoded.get("strata").is_none(),
+        "code.calibrate:strata absent"
+    );
 }
 #[test]
 fn code_coverage_watch() {
