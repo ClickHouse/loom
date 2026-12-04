@@ -817,35 +817,128 @@ async def test_history_deadline_and_error_leave_the_floor(wired, monkeypatch) ->
     } <= set(degradations.current())
 
 
-@pytest.mark.asyncio
-async def test_a_stage_cut_on_one_branch_still_writes_every_branch_row(wired, monkeypatch) -> None:
-    """The nightly pass, through the composed read: one branch's history stage runs past
-    its wall. That branch's row carries the cut as its floor, so the fix is written whole
-    and the pass notes no failure."""
+_CUT_NS, _CUT = "code-clickhouse-26-5", "26.5"
+
+
+async def _slow(*_a: Any, **_k: Any) -> Any:
+    await asyncio.sleep(5)
+
+
+async def _raises(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("boom")
+
+
+def _on_cut_branch(monkeypatch, repo, name, then) -> None:
+    """`repo.<name>` answers as before on every branch but the cut one, where `then` runs."""
+    original = getattr(repo, name)
+
+    async def read(org, ns, *a, **k):
+        return await (then() if ns == _CUT_NS else original(org, ns, *a, **k))
+
+    monkeypatch.setattr(repo, name, read)
+
+
+def _history_on_cut_branch(monkeypatch, then) -> None:
+    answered = ph.branch_history
+
+    async def read(git_dir, branch, groups, **kw):
+        fn = then if branch == _CUT else answered
+        return await fn(git_dir, branch, groups, **kw)
+
+    monkeypatch.setattr(ph, "branch_history", read)
+
+
+async def _git_timed_out(*_a: Any, **_k: Any) -> Any:
+    # what `_git_rc` notes for a git command past its bound; the leg reads it as `deadline`
+    degradations.partial("git_mirror", "patch_history_timed_out", TimeoutError())
+    return ph.HistoryPresence(reason="deadline")
+
+
+async def _tip_unread(*_a: Any, **_k: Any) -> Any:
+    hp = ph.HistoryPresence()
+    hp.reason = ph._unread(OSError("tip"))
+    return hp
+
+
+def _line_unread(monkeypatch, wired) -> None:
+    answered = ph.branch_history
+
+    async def read(git_dir, branch, groups, **kw):
+        hp = await answered(git_dir, branch, groups, **kw)
+        hp.lines.append(ph._unread_line(SRC, "return x;", OSError("line")))
+        return hp
+
+    _history_on_cut_branch(monkeypatch, read)
+
+
+def _lag_unknown(monkeypatch, wired) -> None:
+    as_of = h.index_as_of
+
+    async def read(repo, org, ns):
+        if ns == _CUT_NS:
+            degradations.partial("git_mirror", "lag_unknown", "git rev-list failed")
+        return await as_of(repo, org, ns)
+
+    monkeypatch.setattr(h, "index_as_of", read)
+
+
+def _budget(monkeypatch, name) -> None:
+    monkeypatch.setattr(settings, name, 50)
+
+
+# How one branch's read produces each per-branch note, through the real stage where cheap.
+_BRANCH_STAGE_CASES = {
+    "code_index: symbol_presence_timed_out": lambda mp, w: (
+        _budget(mp, "code_backport_presence_budget_ms"),
+        _on_cut_branch(mp, w["repo"], "symbol_names_present", _slow),
+    ),
+    "code_index: symbol_presence_unread": lambda mp, w: _on_cut_branch(
+        mp, w["repo"], "symbol_names_present", _raises
+    ),
+    "code_index: patch_presence_timed_out": lambda mp, w: (
+        _budget(mp, "code_backport_patch_budget_ms"),
+        _on_cut_branch(mp, w["repo"], "chunks_for_patch", _slow),
+    ),
+    "code_index: patch_presence_unread": lambda mp, w: _on_cut_branch(
+        mp, w["repo"], "chunks_for_patch", _raises
+    ),
+    "git_mirror: branch_history_timed_out": lambda mp, w: (
+        _budget(mp, "code_backport_history_budget_ms"),
+        _history_on_cut_branch(mp, _slow),
+    ),
+    "git_mirror: branch_history_unread": lambda mp, w: _history_on_cut_branch(mp, _raises),
+    "git_mirror: patch_history_timed_out": lambda mp, w: _history_on_cut_branch(mp, _git_timed_out),
+    "git_mirror: patch_history_unread": lambda mp, w: _history_on_cut_branch(mp, _tip_unread),
+    "git_mirror: patch_history_line_unread": _line_unread,
+    "git_mirror: lag_unknown": _lag_unknown,
+}
+
+
+def test_every_per_branch_stage_note_has_a_worker_case() -> None:
+    assert set(_BRANCH_STAGE_CASES) == h.BRANCH_STAGE_NOTES
+
+
+async def _worker_pass(monkeypatch) -> tuple[list[Any], Any, Any, list[str]]:
+    """One nightly `compute_fix` over three branches through the composed read: its rows,
+    result, pass context, and the notes the read made."""
     from types import SimpleNamespace
 
     import server.code.domain.index.repos as repos
     from server.workers import pass_context
 
-    three = {
-        "code-clickhouse-26-4": "26.4",
-        "code-clickhouse-26-5": "26.5",
-        "code-clickhouse-26-6": "26.6",
-    }
+    three = {"code-clickhouse-26-4": "26.4", _CUT_NS: _CUT, "code-clickhouse-26-6": "26.6"}
     monkeypatch.setattr(
         repos,
         "configured_repos",
         lambda: [_Cfg(NS, "master"), *(_Cfg(n, v) for n, v in three.items())],
     )
-    answered = ph.branch_history
+    seen: list[str] = []
 
-    async def _one_slow(git_dir, branch, groups, **kw):
-        if branch == "26.5":
-            await asyncio.sleep(5)
-        return await answered(git_dir, branch, groups, **kw)
+    async def runner(req):
+        out = await h.run_backport_gap(req)
+        seen.extend(degradations.current())
+        return out
 
-    monkeypatch.setattr(ph, "branch_history", _one_slow)
-    monkeypatch.setattr(settings, "code_backport_history_budget_ms", 50)
     ctx = pass_context.begin("code_backport_gaps")
     degradations.begin()
     result = wk.BackportGapsResult()
@@ -854,15 +947,36 @@ async def test_a_stage_cut_on_one_branch_still_writes_every_branch_row(wired, mo
             SimpleNamespace(org=ORG, namespace=NS),
             115670,
             {},
-            runner=h.run_backport_gap,
+            runner=runner,
             result=result,
             stamp=NOW,
             version=1,
         )
     finally:
         pass_context.clear()
+    return rows, result, ctx, seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("note", sorted(_BRANCH_STAGE_CASES))
+async def test_one_branchs_stage_note_still_writes_every_branch_row(
+    wired, monkeypatch, note
+) -> None:
+    """One branch's read makes a per-branch note: that branch's row carries the outcome (or
+    stores nothing of it), so the fix is written whole and the pass notes no failure."""
+    _BRANCH_STAGE_CASES[note](monkeypatch, wired)
+    rows, result, ctx, seen = await _worker_pass(monkeypatch)
+    assert note in {n.split(" (", 1)[0] for n in seen}
+    assert sorted(r["branch"] for r in rows) == ["26.4", "26.5", "26.6"]
+    assert result.fixes_computed == 1 and result.fixes_unavailable == 0
+    assert ctx.count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_branch_history_cut_writes_that_branch_at_its_floor(wired, monkeypatch) -> None:
+    _BRANCH_STAGE_CASES["git_mirror: branch_history_timed_out"](monkeypatch, wired)
+    rows, _, _, _ = await _worker_pass(monkeypatch)
     by = {r["branch"]: r for r in rows}
-    assert sorted(by) == ["26.4", "26.5", "26.6"]
     assert (by["26.6"]["verdict"], by["26.6"]["epistemic"], by["26.6"]["basis"]) == (
         "gap",
         "exact",
@@ -873,8 +987,25 @@ async def test_a_stage_cut_on_one_branch_still_writes_every_branch_row(wired, mo
         "lower_bound",
         0,
     )
-    assert result.fixes_computed == 1 and result.fixes_unavailable == 0
-    assert ctx.count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_branch_file_presence_read_that_failed_leaves_the_fix_unwritten(
+    wired, monkeypatch
+) -> None:
+    """A fix with files and no symbols reads each branch's file presence. One that fails
+    would read as `no_index`, not `error:*`, so the fix keeps last night's rows."""
+
+    class _FilesOnly(_Source):
+        async def pr_change(self, org, ns, n):
+            return {**(await super().pr_change(org, ns, n)), "hunk_contexts": []}
+
+    wired["src"] = _FilesOnly()
+    _on_cut_branch(monkeypatch, wired["repo"], "live_paths_present", _raises)
+    rows, result, ctx, seen = await _worker_pass(monkeypatch)
+    assert "code_index: file_presence_unread (RuntimeError)" in seen
+    assert rows == [] and result.fixes_unavailable == 1
+    assert [f[:2] for f in ctx.failures] == [("code_backport_gaps:#115670", "FellBack")]
 
 
 @pytest.mark.asyncio

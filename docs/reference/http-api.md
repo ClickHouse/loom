@@ -332,17 +332,24 @@ error's kind only; the full text is in the server log.
   store can cut a rare literal's read too, so `code.search` and `code.ask` do not cache an
   answer built on it, `memory.ask` stores no precedent from it, and a decision's code
   discovery is deferred.
-- `degraded` never leaves out a fallback the served answer used. It can also name one
-  from work the served answer replaced, which costs that answer a cache entry and hides
-  nothing. Loom takes back the entries of the work it drops in these places: a document
-  search that lost access to a mirrored document mid-request and answers from its
-  ordinary pass, and the `memory.ask` attempt discarded for the same reason, list only
-  the served answer's entries. So does a search pass or section the answer leaves out: a
-  wider pass it did not need, with what its legs recorded, a repository-docs leg dropped
-  past its deadline or with the base search that failed, an ordinary render that failed,
-  the passages `context.pack` leaves out, and a `context.pack` knowledge or memory-stack
-  section or a `loom_search` knowledge section dropped for a failed read, whose failure
-  the caller names. Elsewhere an entry of replaced work stays, for example:
+- Loom never takes back an entry of a fallback the served answer used. `degraded` can
+  also name one from work the served answer replaced, which costs that answer a cache
+  entry and hides nothing. Loom takes back entries of the work it drops here:
+  - a document search that lost access to a mirrored document mid-request and answers
+    from its ordinary pass lists only the served render's entries, and the `memory.ask`
+    attempt discarded for the same reason takes back all of its own;
+  - a search pass or section the answer leaves out takes back its renders' entries: a
+    wider pass it did not need, a repository-docs leg dropped past its deadline, an
+    ordinary render that failed, and a `context.pack` knowledge section dropped for a
+    failed read, whose failure the caller names;
+  - a `context.pack` memory-stack section dropped for a failed read takes back all of
+    its build's entries;
+  - `loom_search`'s repository search also takes back what its legs recorded, as one
+    group, when the whole search is dropped: a wider pass the section did not need, a
+    search whose base search failed, and the knowledge section dropped for a failed read.
+- Elsewhere an entry of replaced work stays, for example:
+  - what a dropped pass's legs recorded before it rendered, such as
+    `knowledge: lexical_leg_dropped`, unless the whole repository search is dropped;
   - `knowledge: widened_hits_dropped` from `loom_search`'s renewed knowledge ranking
     when the ordinary section is served in its place;
   - what a repository-docs leg's own legs recorded, when the leg is dropped at its

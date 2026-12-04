@@ -75,8 +75,9 @@ _MAX_FIXES = 8
 _HISTORY_GIT_PROCS = 4
 
 
-# A branch's own stage outcome, which its row carries (a presence reason of `deadline` or
-# `error:*`, not settled): the nightly worker writes such a read as it is.
+# A branch's own read outcome: its row carries it (a presence reason of `deadline` or
+# `error:*`, not settled) or stores nothing of it (the lag), so the nightly worker writes
+# such a read as it is. Not `file_presence_unread`: that row would read `no_index`.
 BRANCH_STAGE_NOTES = frozenset(
     {
         "code_index: symbol_presence_timed_out",
@@ -86,6 +87,9 @@ BRANCH_STAGE_NOTES = frozenset(
         "git_mirror: branch_history_timed_out",
         "git_mirror: branch_history_unread",
         "git_mirror: patch_history_timed_out",  # one git command of a branch's history read
+        "git_mirror: patch_history_unread",  # a branch's tip read raised: `error:*`
+        "git_mirror: patch_history_line_unread",  # a line probe raised: decided without it
+        "git_mirror: lag_unknown",  # a branch's lag, which no row stores
     }
 )
 
