@@ -33,17 +33,17 @@ def _noted(leg: str, kind: str, orgs: str = "1 of 1") -> list[tuple[str, str, st
     return [(source_sync.WORKER, "SourcesFailed", msg)]
 
 
-_KIND = {"status": "credential_invalid", "raises": "ConnectionError"}
+_KIND = {"status": "failed", "raises": "ConnectionError"}
 
 
 def _turns(monkeypatch: pytest.MonkeyPatch, failing: set[str], *, how: str = "status") -> None:
-    """Each source's turn: those in `failing` end `credential_invalid` (`status`), or their
-    state write raises (`raises`); the others end ok."""
+    """Each source's turn: those in `failing` end `failed` (`status`), or their state write
+    raises (`raises`); the others end ok."""
 
     async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
         out = source_sync.TurnResult()
         if src.name in failing and how == "status":
-            out.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+            out.fail("failed", "ConnectionError")
         return out
 
     monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
@@ -82,7 +82,7 @@ def test_one_failing_source_of_three_notes_no_pass_failure(
     assert result.errors[0].startswith(f"{ORG}/{NS}/b: ")
     if how == "status":
         # The failure is the source's own, in the sync state its readers see.
-        assert _detail(world, "b")["status"] == "credential_invalid"
+        assert _detail(world, "b")["status"] == "failed"
         assert _detail(world, "a")["status"] == "ok"
 
 
@@ -108,7 +108,7 @@ def test_the_only_source_failing_notes_one_pass_failure(
 
     _, ctx = asyncio.run(_supervised())
 
-    assert ctx.failures == _noted("sync", "credential_invalid")
+    assert ctx.failures == _noted("sync", "failed")
 
 
 @pytest.mark.parametrize("other_fails", [False, True], ids=["other-ok", "other-fails"])
@@ -127,7 +127,7 @@ def test_one_orgs_failing_sources_are_not_the_others_failure(
     result, ctx = asyncio.run(_supervised())
 
     assert result.failed == (3 if other_fails else 2)
-    assert ctx.failures == (_noted("sync", "credential_invalid", "2 of 2") if other_fails else [])
+    assert ctx.failures == (_noted("sync", "failed", "2 of 2") if other_fails else [])
 
 
 def test_an_org_the_pass_does_not_sync_does_not_dilute_an_outage(
@@ -142,7 +142,32 @@ def test_an_org_the_pass_does_not_sync_does_not_dilute_an_outage(
     result, ctx = asyncio.run(_supervised())
 
     assert result.failed == 2
-    assert ctx.failures == _noted("sync", "credential_invalid")
+    assert ctx.failures == _noted("sync", "failed")
+
+
+def test_refused_credentials_in_most_orgs_are_no_failure_of_the_worker(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused credential is its org's to rotate, however many orgs hold one (dormant
+    accounts whose credentials lapsed): it never counts toward the worker's failure."""
+    world.sources = [
+        _source("a"),
+        dataclasses.replace(_source("b"), org="o2"),
+        dataclasses.replace(_source("c"), org="o3"),
+    ]
+
+    async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        out = source_sync.TurnResult()
+        if src.name in "ab":
+            out.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+        return out
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert result.failed == 2 and _detail(world, "a")["status"] == "credential_invalid"
+    assert ctx.failures == []
 
 
 def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
@@ -200,7 +225,7 @@ def test_a_source_another_copy_holds_is_not_counted(
 
     _, ctx = asyncio.run(_supervised())
 
-    assert ctx.failures == _noted("sync", "credential_invalid")
+    assert ctx.failures == _noted("sync", "failed")
 
 
 def test_mirrored_failures_count_toward_the_pass_with_their_one_code(

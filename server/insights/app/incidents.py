@@ -42,19 +42,20 @@ from server.settings import settings
 MAX_INCIDENTS = 20
 # not a setting: the bound the output model documents
 MAX_SOURCE_SAMPLE = 5
+_UNREAD_SOURCES = OpsIncidentSources(read="unread")
 # A failure streak whose last pass is older is no current incident (the worker stopped,
 # or runs less often than this).
 # not a setting: what "current" means for a worker, documented with the op
 _WORKER_WINDOW_HOURS = 6
 # not a setting: polls within it share one read of each ClickHouse source
 _SOURCE_TTL_S = 5.0
-# Each org polling holds an entry for its request counts and one for each caller's
-# sources; past this the cache starts over.
+# Each org polling holds an entry for its request counts and one for each collection
+# reach its callers have; past this the cache starts over.
 # not a setting: a memory bound, not a behaviour
 _CACHE_MAX = 1024
 
-# (source, org) -> (read at, what it read, the read's failure or ""), and the lock its
-# polls share while one reads
+# (source, key) -> (read at, what it read, the read's failure or ""), and the lock its
+# polls share while one reads; the key is the org, and for the sources the caller's reach
 _cache: dict[tuple[str, str], tuple[float, Any, str]] = {}
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
 
@@ -64,28 +65,28 @@ def _line(text: object) -> str:
 
 
 async def _cached[T](
-    source: str, org: str, read: Callable[[], Awaitable[T]], unread: T
+    source: str, key: str, read: Callable[[], Awaitable[T]], unread: T
 ) -> tuple[T, bool]:
     """(`read()`'s answer, or the one it gave within `_SOURCE_TTL_S`, or `unread` when it
     failed; whether that read answered). Polls that arrive while it reads wait for that
     read rather than start their own. A failed read is cached too, and named in
     `degraded` on every answer that serves it."""
-    key = (source, org)
-    lock = _locks.get(key)
+    entry = (source, key)
+    lock = _locks.get(entry)
     if lock is None:
         if len(_locks) >= _CACHE_MAX:
             _locks.clear()
             _cache.clear()
-        lock = _locks[key] = asyncio.Lock()
+        lock = _locks[entry] = asyncio.Lock()
     async with lock:
-        hit = _cache.get(key)
+        hit = _cache.get(entry)
         if hit is None or time.monotonic() - hit[0] >= _SOURCE_TTL_S:
             try:
                 async with asyncio.timeout(settings.readiness_check_timeout_s):
                     answer, failure = await read(), ""
             except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
                 answer, failure = unread, caller_text(e)
-            hit = _cache[key] = (time.monotonic(), answer, failure)
+            hit = _cache[entry] = (time.monotonic(), answer, failure)
     if hit[2]:
         degradations.partial("ops.incidents", f"{source}_unread", hit[2])
     return hit[1], not hit[2]
@@ -225,14 +226,11 @@ async def _requests(org: str, minutes: int) -> list[OpsIncident]:
     return out
 
 
-async def _sources(org: str) -> OpsIncidentSources:
-    """The org's failing document sources the caller may read: how many, and the latest
-    few. A collection shows only to whom its grants reach, org admins included; a
-    platform admin reads every one."""
-    from server.auth.context import collection_clause
+async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
+    """The org's failing document sources in the namespaces and collections `scope`
+    admits: how many, and the latest few."""
     from server.knowledge.app.sources import failing_sources
 
-    scope, params = await collection_clause(org)
     failing, sample = await failing_sources(
         org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params
     )
@@ -243,13 +241,33 @@ async def _sources(org: str) -> OpsIncidentSources:
     )
 
 
-def _caller(org: str) -> str:
-    """The cache key of the org's sources for the current caller: the collections it
-    reads are its own, so no caller is served another's read."""
-    from server.auth.context import current_auth
+def _sources_unread(kind: str) -> OpsIncidentSources:
+    degradations.partial("ops.incidents", "sources_unread", kind)
+    return OpsIncidentSources(read="unread")
 
-    auth = current_auth()
-    return f"{org}\n{auth.subject}" if auth is not None else org
+
+async def _sources_read(org: str) -> OpsIncidentSources:
+    """The org's failing sources the caller may read. A collection shows only to whom its
+    grants reach, org admins included; a platform admin reads every one. The reach is
+    resolved first and keys the cache, so callers that read the same collections share
+    a read and none is served a wider one. A reach that could not be read is `unread`:
+    `sharing.readable` answers an unread tree or grant as no shared collection, which
+    would be a narrower count passed off as the whole."""
+    from server.auth import fail_closed
+    from server.auth.context import collection_clause
+
+    fail_closed.reset()
+    try:
+        scope, params = await collection_clause(org)
+    except Exception as e:  # noqa: BLE001 — an unread reach leaves the sources unread; the rest answers
+        return _sources_unread(error_kind(e))
+    if fail_closed.unreadable():
+        return _sources_unread("CollectionsUnread")
+    reach = ",".join(params.get("col_readable", ["*"]))
+    sources, _ = await _cached(
+        "sources", f"{org}\n{reach}", lambda: _sources(org, scope, params), _UNREAD_SOURCES
+    )
+    return sources
 
 
 async def _org_reads(
@@ -261,9 +279,9 @@ async def _org_reads(
     reach: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if reach != "read":
         return [], reach, OpsIncidentSources(read=reach)
-    (calls, answered), (sources, _) = await asyncio.gather(
+    (calls, answered), sources = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), list[OpsIncident]()),
-        _cached("sources", _caller(org), lambda: _sources(org), OpsIncidentSources(read="unread")),
+        _sources_read(org),
     )
     return calls, "read" if answered else "unread", sources
 

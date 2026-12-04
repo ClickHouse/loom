@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import readiness
@@ -41,6 +42,9 @@ def _token(
         **kw,
     )
 
+
+# The collections a caller reads, before the fixture stands in for it.
+_READABLE = sharing.readable
 
 # reads the org whole, as the org-wide rollups' rule has it (`reads_every_namespace`)
 ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
@@ -450,21 +454,30 @@ async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatc
     ch = _ch(monkeypatch, sources=_FAILING)
 
     await _incidents()
-    await _incidents(auth=_token(roles=(Role.PLATFORM_ADMIN,), subject="root"))
+    # The same subject as a platform admin reaches every collection: its own read.
+    await _incidents(auth=_token(roles=(Role.PLATFORM_ADMIN,)))
+    # Another org admin with the same reach shares the first read.
     await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
 
-    admin, platform, other = ch.statements("loom.code_index_state")
+    admin, platform = ch.statements("loom.code_index_state")
     assert (admin.params["col_prefix"], admin.params["col_readable"]) == ("col-", ["col-board"])
     assert "startsWith(namespace, {col_prefix:String})" in admin.sql
     assert "col_prefix" not in platform.params and "col_prefix" not in platform.sql
-    assert other.params["col_readable"] == ["col-board"]
 
 
 @pytest.mark.asyncio
-async def test_an_unread_collection_reach_answers_unread(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "server.auth.sharing.readable", AsyncMock(side_effect=RuntimeError("grants down"))
-    )
+@pytest.mark.parametrize(
+    "down",
+    [RuntimeError("tree unread"), BackendUnavailableError("tree unread")],
+    ids=["unread", "backend"],
+)
+async def test_an_unread_collection_reach_answers_unread(monkeypatch, down) -> None:
+    """The collection tree or a grant cannot be read: `sharing.readable` answers no shared
+    collection, or the outage, and the sources are unread rather than a narrower count."""
+    from server.auth import sharing
+
+    monkeypatch.setattr(sharing, "readable", _READABLE)
+    monkeypatch.setattr(sharing, "tree", AsyncMock(side_effect=down))
     ch = _ch(monkeypatch, sources=_FAILING)
 
     out = await _incidents()

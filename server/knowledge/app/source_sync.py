@@ -196,6 +196,11 @@ class SourcesFailed(RuntimeError):
     source's failure is its own, in its sync state, never the worker's."""
 
 
+# A namespace source's turn status that is never the worker's failure: `ok`, and a
+# refused credential, which only its org can rotate, however many orgs hold one.
+_OWN_FAILURES = frozenset({"ok", "credential_invalid"})
+
+
 @dataclass
 class SourceTally:
     """Per org, the sources one leg of a pass handled and those it failed, and the kinds
@@ -218,10 +223,10 @@ class SourceTally:
         """One failure for the pass when most of the orgs it serves (`orgs`, with those
         the leg ran for) had most of their sources in the leg fail; an org the leg had
         nothing to do for has not failed. That is an outage of what every source relies
-        on (the store, the model), or a deployment with one org. One org's failures,
-        however many of the sources are its own, are its own (a source's sync state, and
-        for a state write that failed the server's log), and no failure of the worker
-        every org shares."""
+        on (the store, a source's provider), or a deployment with one org. One org's
+        failures, however many of the sources are its own, are its own (a source's sync
+        state, and for a state write that failed the server's log), and no failure of
+        the worker every org shares."""
         serving = orgs | set(self.ran)
         failing = sum(self.failed[org] * 2 > n for org, n in self.ran.items())
         if failing * 2 > len(serving):
@@ -556,6 +561,7 @@ async def _sync_turn(
         log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
         return None
     if mirror_synced(src):
+        # Every cause alike: a mirror's turn leaves no more than its one code.
         result.turns.add(src, "" if turn.status == "ok" else "SYNC_FAILED")
         if turn.status != "ok":
             _mirror_failure(src, result)
@@ -571,7 +577,7 @@ async def _sync_turn(
         and src.kind == "recording"
         and src.config.get("provider") == "meet"
     )
-    result.turns.add(src, turn.status if failed else "")
+    result.turns.add(src, turn.status if failed and turn.status not in _OWN_FAILURES else "")
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
@@ -1828,7 +1834,9 @@ async def _extract_source(
         log.warning("knowledge_source_sync: mining %s failed: %s", _cursor_of(src), e)
         raised = type(e).__name__
     # One document that fails is its own, in the source's `extract_error`; most of the
-    # source's documents failing is the source's mining failing.
+    # source's documents failing is the source's mining failing. A model outage while a
+    # pass mines only a few changed documents is therefore not noted here: each source's
+    # `extract_error` shows it.
     result.mining.add(src, raised or (mined.error if mined.failures * 2 > len(docs) else ""))
     result.extracted += mined.extracted
     result.flagged_pinned += mined.flagged

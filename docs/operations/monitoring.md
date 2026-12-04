@@ -187,7 +187,10 @@ failing document source is never an incident and never by itself makes `status`
 health. The `knowledge_source_sync` worker becomes a `worker` incident only after 3
 passes in a row in which one of its legs (the sync turns, the mining, the retirement of
 removed sources) failed for most of the sources of most orgs: an outage of what every
-source relies on, such as the store or the model, or a deployment with one org.
+source relies on, such as the store or a source's provider, or a deployment with one org.
+A refused credential never counts toward it, and neither does a pass that runs a
+mirrored source's turn, which leaves the streak as it was (see
+[document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test
 

@@ -3438,7 +3438,9 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     run = source_sync.Pass(source_sync._budget(), left=5)
     turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
     assert turn is not None and turn.status == status and not turn.complete
-    assert result.failed == len(result.errors) == result.turns.failed[ORG] == expected_failures
+    assert result.failed == len(result.errors) == expected_failures
+    # A refused credential is its org's to rotate: never toward the worker's failure.
+    assert result.turns.failed[ORG] == (0 if status == "credential_invalid" else expected_failures)
     assert result.turns.ran == {ORG: 1} and failures == []  # the pass notes its tally, not the turn
     assert (result.changed, result.removed, result.unconverted, result.skipped) == (0, 0, 0, 0)
     assert world.states[src.name]["state_value"] == "old-stamp"

@@ -682,12 +682,20 @@ the org's failing sources in [`ops.incidents`](../operations/monitoring.md#opsin
 mining and the retirement of removed sources) counts the pass as failed toward the
 worker's failure streak only when most of the orgs the pass serves had most of their
 sources in that leg fail (`knowledge_source_sync: sync failed for most sources in 3 of 4
-orgs (most often credential_invalid)`); an org the leg had nothing to do for, or that
-the pass bound left for the next pass, has not failed. That is an outage of what every
-source relies on, such as the store or the model, or a deployment with one org. One
-org's failing sources, however many of the deployment's sources are its own, therefore
-make neither the worker nor `ops.incidents` degraded for the other orgs. A source
-another copy holds counts neither way.
+orgs (most often failed)`); an org the leg had nothing to do for, or that the pass bound
+left for the next pass, has not failed. That is an outage of what every source relies
+on, such as the store or a source's provider, or a deployment with one org. One org's
+failing sources, however many of the deployment's sources are its own, therefore make
+neither the worker nor `ops.incidents` degraded for the other orgs. A source another
+copy holds counts neither way, and a refused credential (`credential_invalid`) of a
+namespace's source never counts: it is its org's to rotate, however many orgs hold one.
+
+The mining leg counts a source as failed when most of its documents failed, so one
+document that fails to mine is that document's, in `extract_error`. A model outage while
+a pass mines only a few changed documents is therefore not counted toward the streak;
+each source's `extract_error` shows it. A pass that runs any mirrored turn is private,
+and the worker's streak stays as it was: on a deployment with an active mirrored source,
+no leg's failure reaches the streak, and the pass's status row reads `SYNC_FAILED`.
 
 ### A recording source
 
