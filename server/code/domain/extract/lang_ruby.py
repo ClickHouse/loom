@@ -84,6 +84,9 @@ _PARAMETER_NODES = frozenset({"method_parameters", "block_parameters", "lambda_p
 _PATTERN_NODES = frozenset({"in_clause", "match_pattern", "test_pattern"})
 _MIXINS = frozenset({"include", "extend", "prepend"})
 _REQUIRES = frozenset({"require", "require_relative"})
+# the calls whose block a `def` lands in: on the receiver, or on its singleton
+_EVALS = frozenset({"class_eval", "class_exec", "module_eval", "module_exec"})
+_INSTANCE_EVALS = frozenset({"instance_eval", "instance_exec"})
 _STRING_NODES = frozenset({"string", "heredoc_beginning"})
 _ESCAPES = {"\\n": "\n", "\\t": "\t", "\\\\": "\\", '\\"': '"', "\\'": "'"}
 _REQUIRE_LINE_RE = re.compile(rb"(?m)^[ \t]*require[ \t]+[\"']([^\"'\n]+)[\"']")
@@ -259,6 +262,10 @@ def _string_literal(call: Any, source: bytes) -> str:
     return "".join(node_text(c, source) for c in first.named_children)  # `%q(x)` too
 
 
+# (owner names, a `def` is a singleton method, `self` is an instance)
+_Context = tuple[tuple[str, ...], bool, bool]
+
+
 class _Reader:
     """The symbols and requires of one file, read from its tree without recursion."""
 
@@ -267,13 +274,13 @@ class _Reader:
         self.requires: list[str] = []
 
     def read(self, root: Any) -> None:
-        # (node, owner names, singleton, doc comment, the siblings before a class body)
-        stack: list[tuple[Any, tuple[str, ...], bool, str, tuple[Any, ...]]] = [
-            (root, (), False, "", ())
+        # (node, context, doc comment, the siblings before a class body)
+        stack: list[tuple[Any, _Context, str, tuple[Any, ...]]] = [
+            (root, ((), False, False), "", ())
         ]
         while stack:
-            node, names, single, doc, lead = stack.pop()
-            nxt = self._visit(node, names, single, doc)
+            node, ctx, doc, lead = stack.pop()
+            nxt = self._visit(node, ctx, doc)
             if nxt is None:
                 continue
             kids = node.named_children
@@ -287,30 +294,50 @@ class _Reader:
                     kid_doc = doc  # `private def x` takes the comment above the call
                 # the tree hangs a comment before a body's first statement on the class
                 kid_lead = tuple(kids[:i]) if kid.type == "body_statement" else ()
-                stack.append((kid, nxt[0], nxt[1], kid_doc, kid_lead))
+                stack.append((kid, nxt, kid_doc, kid_lead))
 
-    def _visit(
-        self, node: Any, names: tuple[str, ...], single: bool, doc: str
-    ) -> tuple[tuple[str, ...], bool] | None:
-        """The owner names and singleton flag the node's children read under; None skips
-        them."""
+    def _visit(self, node: Any, ctx: _Context, doc: str) -> _Context | None:
+        """The context the node's children read under; None skips them."""
+        names, single, instance = ctx
         t = node.type
         if t in ("class", "module"):
-            return self._namespace(node, names, single, doc)
+            return self._namespace(node, ctx, doc)
         if t == "singleton_class":
             # `class << Const` reads as `def Const.x`; an object's singleton class names nothing
             value = node.child_by_field_name("value")
             if value is not None and value.type == "self":
-                return names, True
+                return None if instance else (names, True, False)
             owner = _const_parts(value, self.source)[0] if value is not None else []
-            return (tuple(owner), True) if owner else None
+            return (tuple(owner), True, False) if owner else None
         if t == "method":
             self._method(node, names, single, doc)
-        elif t == "singleton_method":
-            self._singleton_method(node, names, doc)
-        elif t == "call":
+            return names, single, not single  # an instance method runs on an instance
+        if t == "singleton_method":
+            return names, single, self._singleton_method(node, names, instance, doc)
+        if t == "call":
             self._require(node)
-        return names, single
+            return self._block_context(node, ctx)
+        return ctx
+
+    def _block_context(self, call: Any, ctx: _Context) -> _Context | None:
+        """Where a `def` in the call's block lands: `define_method`'s block runs on an
+        instance, `X.class_eval`'s defines in X and `X.instance_eval`'s on X itself. None
+        for an eval on an object the file does not name."""
+        names, single, instance = ctx
+        method = call.child_by_field_name("method")
+        if call.child_by_field_name("block") is None or method is None:
+            return ctx
+        name = node_text(method, self.source)
+        if name == "define_method":
+            return names, single, True
+        if name not in _EVALS and name not in _INSTANCE_EVALS:
+            return ctx
+        on_singleton = name in _INSTANCE_EVALS
+        receiver = call.child_by_field_name("receiver")
+        if receiver is None or receiver.type == "self":
+            return None if instance else (names, single or on_singleton, False)
+        owner = tuple(_const_parts(receiver, self.source)[0])
+        return (owner, on_singleton, False) if owner else None
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
         self.pf.symbols.append(
@@ -326,23 +353,21 @@ class _Reader:
             )
         )
 
-    def _namespace(
-        self, node: Any, names: tuple[str, ...], single: bool, doc: str
-    ) -> tuple[tuple[str, ...], bool]:
+    def _namespace(self, node: Any, ctx: _Context, doc: str) -> _Context:
         name_node = node.child_by_field_name("name")
         parts, rooted = (
             _const_parts(name_node, self.source) if name_node is not None else ([], False)
         )
         if not parts:
-            return names, single
-        inner = (*parts,) if rooted else (*names, *parts)
+            return ctx
+        inner = (*parts,) if rooted else (*ctx[0], *parts)
         sup = node.child_by_field_name("superclass")
         sig = f"{node.type} {node_text(name_node, self.source)}"
         if sup is not None and sup.named_children:
             sig += f" < {_squash(node_text(sup.named_children[0], self.source))}"
         kind = KIND_CLASS if node.type == "class" else KIND_MODULE
         self._add(f"{self.scope}::{'::'.join(inner)}", parts[-1], kind, sig, node, doc)
-        return inner, False
+        return inner, False, False
 
     def _method_qn(self, owner: tuple[str, ...], single: bool, name: str) -> str:
         if not owner:
@@ -357,17 +382,25 @@ class _Reader:
         qn = self._method_qn(names, single, name)
         self._add(qn, name, KIND_FUNCTION, _params(node, self.source), node, doc)
 
-    def _singleton_method(self, node: Any, names: tuple[str, ...], doc: str) -> None:
+    def _singleton_method(
+        self, node: Any, names: tuple[str, ...], instance: bool, doc: str
+    ) -> bool:
+        """`def self.x` or `def Const.x`; one on an instance or a variable names nothing.
+        Returns whether `self` in its body is an instance."""
         name_node = node.child_by_field_name("name")
         target = node.child_by_field_name("object")
-        if name_node is None or target is None:
-            return
-        owner = names if target.type == "self" else tuple(_const_parts(target, self.source)[0])
-        if target.type != "self" and not owner:
-            return
-        name = node_text(name_node, self.source)
-        qn = self._method_qn(owner, True, name)
-        self._add(qn, name, KIND_FUNCTION, _params(node, self.source), node, doc)
+        owner: tuple[str, ...] | None
+        if target is None or target.type == "self":
+            owner = None if instance or target is None else names
+            body_instance = instance
+        else:
+            owner = tuple(_const_parts(target, self.source)[0]) or None
+            body_instance = owner is None
+        if name_node is not None and owner is not None:
+            name = node_text(name_node, self.source)
+            qn = self._method_qn(owner, True, name)
+            self._add(qn, name, KIND_FUNCTION, _params(node, self.source), node, doc)
+        return body_instance
 
     def _require(self, call: Any) -> None:
         method = call.child_by_field_name("method")

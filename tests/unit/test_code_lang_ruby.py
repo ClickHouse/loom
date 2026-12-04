@@ -191,6 +191,50 @@ def test_the_singleton_class_of_a_constant_holds_its_singleton_methods() -> None
     assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == ["root.a::Config.load"]
 
 
+def test_a_method_defined_on_an_instance_is_no_method_of_its_class() -> None:
+    # `self` in an instance method or a `define_method` block is an instance; an eval
+    # block defines on its receiver, and on nothing the file names for a variable
+    src = b"""class Session
+  def open
+    def self.close; end
+    class << self
+      def peek; end
+    end
+    def reset; end
+  end
+
+  define_method(:touch) do
+    def self.stamp; end
+  end
+
+  def self.build
+    def self.again; end
+  end
+
+  instance_eval do
+    def made; end
+  end
+end
+Store.class_eval do
+  def fetch; end
+end
+Store.instance_eval { def connect; end }
+helper.class_eval do
+  def hidden; end
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("session.rb", src).symbols] == [
+        "root.session::Session",
+        "root.session::Session#open",
+        "root.session::Session#reset",
+        "root.session::Session.build",
+        "root.session::Session.again",
+        "root.session::Session.made",
+        "root.session::Store#fetch",
+        "root.session::Store.connect",
+    ]
+
+
 def test_requires_are_include_specifiers_and_dynamic_ones_are_not() -> None:
     pf = parse_ruby("lib/billing.rb", BILLING)
     # `require_relative "x"` keeps a leading `./` so it resolves beside the file
