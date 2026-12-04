@@ -51,9 +51,12 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     """One ingest pass. With org+namespace, only that configured repo runs
     (the code.refresh trigger addresses a single namespace); without, every
     configured repo runs (the poller cadence)."""
+    from server.code.domain.index.repos import derived_once
+
     result = CodeIngestResult()
     with record_pass("code_ingest") as rec:
-        await _run(result, org, namespace)
+        with derived_once():  # each entry is asked whether it is restricted
+            await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease.
         await _record_tier_health(result)
         log_pass_errors(logger, "code_ingest", result.errors)

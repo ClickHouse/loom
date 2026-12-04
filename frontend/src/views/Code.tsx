@@ -33,6 +33,7 @@ import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
+import { SubjectHelp } from "../components/SubjectHelp";
 import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -119,7 +120,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
-import { callReason, loadingLine, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { callReason, loadingLine, manageLine, needsMaintainer, unreadLine } from "../lib/callReason";
 import { isRecord } from "../lib/guards";
 import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -314,6 +315,7 @@ function useJoinActions(onChanged: () => void) {
       failed && `${failed} failed`,
     ].filter((x): x is string => typeof x === "string");
     toast(parts.join(" · ") + (joined || requested ? " · read-only" : ""), failed ? "error" : "ok");
+    invalidateShared("mine:");
     setBusy(null);
     onChanged();
   };
@@ -3102,8 +3104,7 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    if (scopedUnseen(whoami, !!myGrant)) return serverDecides(repoName);
-    return needsMaintainer(repoName);
+    return manageLine(whoami, !!myGrant, true, repoName);
   };
   const manageReason = manageNeeds();
   const roleWord = (r: string) => (r === "viewer" ? "reader" : r === "admin" ? "maintainer" : r);
@@ -3549,8 +3550,9 @@ export function AccessTab({
                 <TextField
                   value={subject}
                   onChange={(v) => setSubject(v)}
-                  placeholder="login handle (sign-in namespace), verified email or service-account subject"
-                  aria-label="Subject to add"
+                  placeholder="login handle or email"
+                  aria-label="Login handle or email of the reader to add"
+                  aria-describedby="add-reader-help"
                   disabled={!canManage}
                 />
               </div>
@@ -3584,9 +3586,12 @@ export function AccessTab({
                   Add
                 </Button>
               </Unavailable>
-              <span className="text-xs text-text-muted basis-full">
-                Adding someone by name works under every rule. Agents read with a token that names this repository.
-              </span>
+              <div className="basis-full space-y-1">
+                <SubjectHelp id="add-reader-help" />
+                <p className="text-xs text-text-muted">
+                  Adding someone by name works under every rule. Agents read with a token that names this repository.
+                </p>
+              </div>
             </form>
           )}
         </section>
