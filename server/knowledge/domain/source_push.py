@@ -14,12 +14,9 @@ MAX_CHANNELS = 20  # not a setting: bounded provider requests per source
 SECRET_PURPOSE = "knowledge_source_push.secret"
 # Event types that cannot concern a source's documents: a `linear` source's turn requests
 # projects and their documents, a `notion` source's turn pages, blocks, databases and
-# data sources, and neither requests an issue or a comment
-# (`server.knowledge.app.source_sync_linear`, `server.knowledge.app.source_sync_notion`).
-# The tracker feed, which copies issues and comments, polls and takes no request from a
-# delivery. A deny-list, because a missing entry costs one sync request that finds
-# nothing, where a wrong value on an allow-list would drop every change of a kind
-# without an error. A type leaves the list in the change that makes a turn request it.
+# data sources, and neither requests an issue or a comment. A deny-list, because a
+# missing entry costs one sync request that finds nothing, where a wrong value on an
+# allow-list would drop every request of a kind without an error.
 IRRELEVANT_TYPES = {
     "linear": frozenset({"Issue", "Comment"}),
     "notion": frozenset({"comment.created", "comment.updated", "comment.deleted"}),

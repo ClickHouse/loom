@@ -38,25 +38,15 @@ renewal without preventing secret resealing or setup retirement.
 
 ## What a receiver never does
 
-The `gdrive`, `notion` and `linear` receivers share these rules. A receiver never:
+Beside the invariants above, the `gdrive`, `notion` and `linear` receivers never:
 
-- writes payload text, titles or metadata as content: a sync request records the time
-  it was made and nothing from the payload;
-- treats a payload as evidence of a deletion: a document is retired only when the
+- treat a payload as evidence of a deletion: a document is retired only when the
   provider's API, read with the source's credential, says it is gone;
-- widens the source's items, adds a source, or lets a payload choose what a turn reads;
-- follows a URL or presents a token found in a payload;
-- stores or logs a payload or its headers;
-- answers with data from a payload: a delivery is answered 200, 403 or 413 with an empty
+- follow a URL or present a token found in a payload;
+- answer with data from a payload: a delivery is answered 200, 403 or 413 with an empty
   body, and any other answer is an error about the callback address or about Loom's own
   state;
-- skips the source lease, the setup generation or the fingerprint check;
-- calls a provider inside the callback, whose budget is four seconds
-  (`CALLBACK_TIMEOUT_S`).
-
-One payload value is kept: the page store's verification token. It arrives once,
-unsigned, for a pending setup, is sealed with the registration, and is the key that
-proves that subscription's later deliveries.
+- call a provider inside the callback.
 
 ## Registration and authentication
 
@@ -82,8 +72,8 @@ the delivery. Callback payloads and headers are not stored or logged.
   generation. Only an admin can reveal it while setup is pending. After verifying
   the subscription in the provider's UI, the admin confirms that exact generation
   and challenge fingerprint. An unsigned challenge cannot activate a subscription
-  or request sync. Active deliveries require the raw-body HMAC and the configured
-  workspace identity.
+  or request sync. Active deliveries require the raw-body HMAC, keyed by that
+  challenge, and the configured workspace identity.
 - Linear setup first exposes a pending notification address. The admin creates
   its webhook there, then confirms the same generation with its signing secret.
   Deliveries require the raw-body HMAC, the signed body's millisecond timestamp
@@ -120,8 +110,11 @@ and a type leaves the list in the change that makes a turn request it.
 
 The list denies types and allows the rest. A type that is missing from it costs one
 sync request that finds nothing to write. A wrong value on an allow-list would drop
-every change of a kind without an error. A delivery about an item outside the source's
-own items also requests a sync: the turn decides what is read, not the payload.
+every request of a kind without an error. A type that is wrongly on the list costs its
+source the head of the next pass and loses no change: a request only orders the pass
+(`run_sync` in `server/knowledge/app/source_sync.py`), which reaches the other sources
+in rotation. A delivery about an item outside the source's own items also requests a
+sync: the turn decides what is read, not the payload.
 
 Each denied type has a delivery in `tests/unit/fixtures/source_push_deliveries.json`.
 `tests/unit/test_source_push_proofs.py` fails for a denied type without one. A delivery
@@ -132,16 +125,23 @@ recording.
 
 A subscription needs only the events that announce something a turn reads:
 
-| Source kind | Subscribe to                                                                                    | What the requested turn does                                                                       |
-| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document                        |
-| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn                     |
-| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                                               |
-| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                                              |
-| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                                    |
-| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists the page where it now is; a full listing retires one that left the source or is in the trash |
-| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                                        |
-| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                                                   |
+| Source kind | Subscribe to                                                                                    | What the requested turn does                                                           |
+| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document            |
+| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn         |
+| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                                   |
+| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                                  |
+| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                        |
+| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists a page that is now in the source; leaves out one that left it or is in the trash |
+| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                            |
+| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                                       |
+
+A delivery requests an incremental turn. A `notion` or `gdrive` turn retires the
+document of a page or a file that left the source, or is in the trash, only on a
+complete full listing, which a delivery does not request: it runs on a full sync
+request and once a day by default (`knowledge_source_sync_full_interval_seconds`). A
+`linear` turn lists every project whole, so any complete turn retires a removed
+document.
 
 Issue and comment events are not needed. A webhook that sends them is answered 200
 after the proof and requests nothing.
