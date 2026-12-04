@@ -477,6 +477,32 @@ def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_
     assert [r.name for r in verify_token(tok["access_token"]).roles] == want
 
 
+def test_a_refresh_never_promotes_a_member_the_group_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A person added to the group signs in again to get the role.
+    from server.auth import oidc
+    from server.auth.jwt import verify_token
+    from server.settings import settings
+
+    async def member(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["writer"]
+
+    async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
+        return oidc.Refreshed("idp-next", "idp-id-token")
+
+    async def listed(grant: dict[str, Any], id_token: str) -> bool:
+        return True
+
+    c = _client()
+    rt = _refresh_token(c, roles=["writer"], verified_email="alice@example.com")
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(login, "refreshed_roles", member)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(oauth, "_still_in_admin_group", listed)
+    tok = _refresh(c, rt).json()
+    assert [r.name for r in verify_token(tok["access_token"]).roles] == ["WRITER"]
+
+
 @pytest.mark.parametrize(("listed", "status"), [(True, 200), (False, 503)])
 def test_a_listed_platform_admin_refreshes_while_the_providers_keys_are_away(
     monkeypatch: pytest.MonkeyPatch, listed: bool, status: int
@@ -556,7 +582,6 @@ def _admin_grant(roles: list[str], email: str = "ada@example.com") -> dict[str, 
         (_admin_grant(["platform_admin"]), "t", {"groups": ["admins"]}, True),
         (_admin_grant(["platform_admin"]), "t", {"groups": ["eng"]}, False),
         (_admin_grant(["platform_admin"]), "t", {"groups": ["admins"], "email": "eve@x.io"}, False),
-        (_admin_grant(["writer"]), "t", {"groups": ["admins"]}, False),  # never promotes
         (_admin_grant(["platform_admin"]), "", {"groups": ["admins"]}, False),  # none sent
         (_admin_grant(["platform_admin"], ""), "t", {"groups": ["admins"], "email": ""}, False),
         (_admin_grant(["platform_admin"]), "t", None, False),  # it fails verification

@@ -741,9 +741,10 @@ def test_declining_another_orgs_account_with_jit_off_is_denied_and_ends_the_gran
     assert denied and "ask your" not in str(denied[-1])  # the bare reason, not the page's advice
 
 
+@pytest.mark.parametrize("cleared", [False, True])
 @pytest.mark.parametrize("decision", ["link", "not_mine"])
 def test_a_sign_in_finished_on_the_link_page_keeps_the_platform_admin_group(
-    sso, bobs_password_account, _world, monkeypatch, decision: str
+    sso, bobs_password_account, _world, monkeypatch, decision: str, cleared: bool
 ) -> None:
     # The link page finishes from the stored sign-in, after the ID token is gone.
     from server.settings import settings
@@ -758,6 +759,8 @@ def test_a_sign_in_finished_on_the_link_page_keeps_the_platform_admin_group(
     c = _client()
     grant = _start(c)
     page = _sso_round_trip(c, grant["user_code"])
+    if cleared:  # the operator cleared the setting while the link page was open
+        monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
     if decision == "link":
         r = _link(c, page.text, "bobpw")
     else:
@@ -766,9 +769,10 @@ def test_a_sign_in_finished_on_the_link_page_keeps_the_platform_admin_group(
     _approve(c, grant["user_code"], r.text)
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
-    assert claims["roles"] == ["platform_admin"]
+    want = ["writer"] if cleared else ["platform_admin"]
+    assert claims["roles"] == want
     approved = [kw for name, kw in _world["events"] if name == "auth.device_approved"]
-    assert approved[-1]["subject"]["roles"] == ["platform_admin"]  # the log names the admin
+    assert approved[-1]["subject"]["roles"] == want  # the log names the admin
 
 
 def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, monkeypatch) -> None:

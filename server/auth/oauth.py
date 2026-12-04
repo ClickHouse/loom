@@ -704,7 +704,7 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
-    except oidc.KEYS_AWAY as e:
+    except oidc.PROVIDER_AWAY as e:
         log.warning("oidc callback: the identity provider's discovery or keys are away: %s", e)
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
@@ -846,7 +846,7 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
-    if pending.get("in_platform_admin_group"):
+    if pending.get("in_platform_admin_group") and settings.oidc_platform_admin_group:
         identity = (identity[0], identity[1], identity[2], ["platform_admin"])
     if verified_claims is not None:
         try:
@@ -1561,19 +1561,20 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
 
 async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
     """Whether the ID token the IdP issued with this refresh still puts the session's person
-    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Only a platform admin's refresh asks. A missing token,
-    one that fails verification or one for another verified email answers no: the role ends.
-    Discovery or the provider's keys away raise `oidc.KEYS_AWAY`, and the refresh is retried."""
+    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held platform_admin
+    (`_refresh_session`), so it never promotes. A missing token, one that fails verification
+    or one for another verified email answers no: the role ends. Discovery or the provider's
+    keys away raise `oidc.PROVIDER_AWAY`, and the refresh is retried."""
     from server.auth import oidc
 
-    if "platform_admin" not in grant["roles"] or not settings.oidc_platform_admin_group:
+    if not settings.oidc_platform_admin_group:
         return False
     email = scim.normalized(str(grant.get("verified_email") or ""))
     if not id_token or not email:
         return False
     try:
         id_claims = await oidc.verify_id_token_without_nonce(id_token)
-    except oidc.KEYS_AWAY:
+    except oidc.PROVIDER_AWAY:
         raise  # the refresh is retried with its token put back
     except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
         log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)

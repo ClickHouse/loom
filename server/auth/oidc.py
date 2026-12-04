@@ -243,7 +243,7 @@ async def check_callback_issuer(iss: str) -> bool:
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
 # rather than a token that fails. PyJWT wraps only URLError, TimeoutError and http.client's
 # errors, so a reset or TLS error while it reads the body comes through raw.
-KEYS_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
+PROVIDER_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
 
 
 def signing_key(jwks_uri: str, id_token: str, *, sign_in: bool = False) -> Any:
