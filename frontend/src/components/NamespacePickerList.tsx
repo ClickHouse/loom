@@ -484,7 +484,12 @@ export function NamespacePickerList({
         {/* Inviting is offered where the namespace is picked, for the one in use; the name is
           in the trigger above, so the label stays one line whatever its length. */}
         {known != null && current !== "—" && (
-          <Unavailable reason={inviteReason(whoami, known, current, unread)}>
+          <Unavailable
+            reason={inviteReason(whoami, known, current, {
+              unread,
+              loading: rows === null && !known.some((r) => r.namespace === current),
+            })}
+          >
             <Button
               type="empty"
               htmlType="button"
@@ -528,24 +533,26 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** The folded group a row belongs in, from the server's `kind`; a collection is set apart
- *  before this by its reserved `col-` prefix. */
 /** Why Invite is unavailable on `namespace`, said as its members dialog says it; null for
- *  an admin of it. */
+ *  an admin of it. `loading`: the panel's own read is out and the stored rows predate the
+ *  namespace (one just created), so its role is not known yet. */
 function inviteReason(
   whoami: WhoAmI | null,
   known: MyNamespaceEntry[],
   namespace: string,
-  unread: boolean,
+  read: { unread: boolean; loading: boolean },
 ): string | null {
   if (isNamespaceAdmin(whoami, known, namespace)) return null;
-  if (unread) return unreadLine(false, namespace);
+  if (read.loading) return unreadLine(true, namespace);
+  if (read.unread) return unreadLine(false, namespace);
   if (scopedUnseen(whoami, holdsDirectRow(known, namespace))) return serverDecides(namespace);
   return known.find((r) => r.namespace === namespace)?.kind === "code"
     ? needsMaintainer(namespace)
     : needsRole("admin", namespace);
 }
 
+/** The folded group a row belongs in, from the server's `kind`; a collection is set apart
+ *  before this by its reserved `col-` prefix. */
 function kindGroup(r: MyNamespaceEntry | undefined): KindGroup | null {
   if (r?.kind === "code") return "code";
   if (r?.kind === "qa" || r?.kind === "tracker") return "tracker";

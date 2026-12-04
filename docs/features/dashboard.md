@@ -121,9 +121,9 @@ show offers **Request access**, which is how a private namespace is asked for by
 repository's or collection's name points to Repositories or the Library instead. **Invite**
 on a namespace you manage opens its members on the add field, which takes a person's
 login handle (their account menu shows it under **Signed in as**; it may be an email) or
-a service account `sa:<name>`; any other email reaches them only once they sign in with it
-through single sign-on, or an operator links it to their account; until then the grant is kept as typed
-and reaches nobody. With sign-in on, the Tokens page links here for giving a person
+a service account `sa:<name>`. An email that is not a login handle reaches its owner only
+once they sign in with it through single sign-on, or an operator links it to their account.
+Until then the grant is kept as typed and reaches nobody. With sign-in on, the Tokens page links here for giving a person
 access: a token is for a tool, agent or script.
 
 The dashboard's text follows the

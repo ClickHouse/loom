@@ -669,7 +669,7 @@ export function MembersDialog({
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <TextField
-                aria-label="Login handle or email of the member to add"
+                aria-label={`Login handle or email of the ${isCode ? "reader" : "member"} to add`}
                 value={newSubject}
                 onChange={(value) => setNewSubject(value)}
                 placeholder="login handle or email"
@@ -681,7 +681,7 @@ export function MembersDialog({
             </div>
             <div className="w-36 shrink-0">
               <Select
-                triggerProps={{ "aria-label": "Role for the new member" }}
+                triggerProps={{ "aria-label": `Role for the new ${isCode ? "reader" : "member"}` }}
                 value={newRole}
                 onSelect={(value) => {
                   const role = oneOf(roleValues, value);

@@ -128,7 +128,8 @@ function NamespacePickerMenu() {
           e.preventDefault();
           triggerRef.current?.focus();
         }}
-        className="w-[360px] max-w-[calc(100vw-16px)] max-h-[480px] flex flex-col gap-2"
+        // 512 px: the list keeps its room beside the footer's five rows.
+        className="w-[360px] max-w-[calc(100vw-16px)] max-h-[512px] flex flex-col gap-2"
       >
         <Suspense fallback={<Loading label="Loading namespaces" />}>
           <NamespacePickerList

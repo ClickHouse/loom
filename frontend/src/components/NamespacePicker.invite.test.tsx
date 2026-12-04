@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
@@ -125,6 +125,25 @@ describe("NamespacePicker invite", () => {
     expect(invite).toHaveAccessibleDescription(
       "The server decides this token's access to team; it does not show here.",
     );
+  });
+
+  it("says the role is still loading on a namespace the stored rows predate", async () => {
+    // Just created: the boot rows have no entry for it, and the panel's own read is out.
+    vi.mocked(listMine).mockReturnValueOnce(new Promise(() => {}));
+    const user = userEvent.setup();
+    showPicker("fresh-ns");
+    await user.click(screen.getByRole("button", { name: /Namespace: fresh-ns/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAccessibleDescription("Your role on this namespace is still loading.");
+  });
+
+  it("says a failed read could not check the access", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    const user = userEvent.setup();
+    showPicker("team");
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    await waitFor(() => expect(invite).toHaveAccessibleDescription("Couldn't check your access to team."));
   });
 
   it("gives the focus back to the picker as the create dialog closes", async () => {
