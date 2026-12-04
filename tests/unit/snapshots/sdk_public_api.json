@@ -1035,7 +1035,15 @@
               "body",
               "options"
             ],
+            "source_worker_preview": [
+              "body",
+              "options"
+            ],
             "source_worker_profiles": [
+              "body",
+              "options"
+            ],
+            "source_worker_register": [
               "body",
               "options"
             ],

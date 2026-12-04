@@ -305,6 +305,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "expected_generation": "0",
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
+        "selection": [{"type": "resource", "id": "doc:canary"}],
+        "fingerprint": "a" * 64,
     }
     out: dict[str, Any] = {}
     fields = model.model_fields

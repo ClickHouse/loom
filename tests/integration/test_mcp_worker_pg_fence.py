@@ -606,3 +606,58 @@ async def test_an_approval_page_reads_stored_rows_in_key_order(pg_conn: Connecti
             assert list(ordered) == sorted(mixed)
     finally:
         await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ch_target_required")  # the source lease is a ClickHouse claim
+async def test_owner_erasure_waits_for_a_registration_holding_the_account(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration reads the owner's account locked and keeps the lock until its row
+    lands; owner erasure's account delete waits for it, and a registration after that
+    delete finds no account."""
+    org = unique_org("worker-register")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_registration_fence(await _seed_source(org), monkeypatch)
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.core.ch import get_client
+    from server.knowledge.api.models_worker_setup import WorkerPreviewInput
+    from server.knowledge.app import mcp_worker_setup_source as setup_source
+    from server.knowledge.app.sources import sources_lease
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    owner = case.scope.source_owner
+    routes = SimpleNamespace(permits=lambda *args: True)
+    monkeypatch.setattr(setup_source, "current_routes", lambda: routes)
+    setup = WorkerPreviewInput(
+        org=case.scope.org,
+        namespace=case.scope.namespace,
+        name="handbook",
+        worker_id=owner.worker_id,
+        profile_digest=owner.profile_digest,
+        connection_id=owner.connection_id,
+        mode="live",
+        selection=[{"type": "resource", "id": "synthetic-resource"}],
+    )
+
+    await get_client().connect()
+    org, namespace = case.scope.org, case.scope.namespace
+    # Under the source lease registration holds, so the fence's idle allowance runs too.
+    async with sources_lease(org, namespace):
+        async with setup_source.account_fence(setup, owner.owner, routes) as authority:
+            assert authority.account.connection == owner
+            erasure = asyncio.create_task(accounts.erase_subject(org, owner.owner))
+            await asyncio.sleep(1)
+            assert not erasure.done()
+    assert await erasure >= 1
+    with pytest.raises(setup_source.SetupRefused, match="denied"):
+        async with sources_lease(org, namespace):
+            async with setup_source.account_fence(setup, owner.owner, routes):
+                pass

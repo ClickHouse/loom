@@ -425,6 +425,10 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
                 "quote": seed.document_text or seed.value_text,
             }
         ],
+        # A worker source names its exact resources, and its registration the preview's
+        # fingerprint.
+        "selection": [{"type": "resource", "id": "canary"}],
+        "fingerprint": "a" * 64,
     }
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():
