@@ -523,6 +523,21 @@ async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_the_analyzer_corpus_runs_the_sources_scope_the_builder_makes(monkeypatch) -> None:
+    """The analyzer corpus EXPLAINs the sources statement with a copied org admin scope;
+    it must be the fragment `collection_clause` builds."""
+    from server.auth.context import collection_clause
+    from tests.analyzer.cases.workers import SOURCES_SCOPE, SOURCES_SCOPE_PARAMS
+
+    monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=["col-board"]))
+    set_current_auth(ORG_WIDE)
+    try:
+        assert await collection_clause("acme") == (SOURCES_SCOPE, SOURCES_SCOPE_PARAMS)
+    finally:
+        set_current_auth(None)
+
+
+@pytest.mark.asyncio
 async def test_org_admins_with_the_same_grants_share_a_read_whatever_their_own_collection(
     monkeypatch,
 ) -> None:

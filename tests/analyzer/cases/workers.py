@@ -10,6 +10,14 @@ from typing import Any
 from tests.analyzer.cases._common import NS, ORG, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH
 
+# The fragment `collection_clause` gives an org admin with one grant (pinned to the builder
+# in tests/unit/test_ops_incidents.py).
+SOURCES_SCOPE = (
+    " AND (NOT startsWith(namespace, {col_prefix:String})"
+    " OR namespace IN {col_readable:Array(String)})"
+)
+SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
+
 
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
@@ -139,12 +147,7 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the collections it cannot read (`collection_clause`).
     await source_store.failing_sources(ORG, sample=5, scope="", scope_params={}, ch=ch)
     await source_store.failing_sources(
-        ORG,
-        sample=5,
-        scope=" AND (NOT startsWith(namespace, {col_prefix:String})"
-        " OR namespace IN {col_readable:Array(String)})",
-        scope_params={"col_prefix": "col-", "col_readable": ["col-board"]},
-        ch=ch,
+        ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
