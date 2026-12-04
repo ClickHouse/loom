@@ -1821,6 +1821,9 @@ What it does not do:
   pytest run, or where a command that names a test runner and starts no pytest, such as
   `pgrep -f pytest`, comes after it ended and before the next pytest run ends, and not
   where a `-k` run follows its end at once;
+- nor is such a run counted where the context is compacted after the run ended and
+  before a hook has read the result file: the SessionStart hook runs again after a
+  compaction and empties the file;
 - a run that outlives its shell call has no summary line, and the result file counts an
   expected failure (`xfail`) as skipped: such a run of a file where more than a tenth of
   the cases are expected failures is not counted. Nor does the result file count the

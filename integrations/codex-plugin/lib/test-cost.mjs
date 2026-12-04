@@ -13,8 +13,9 @@
 // report read later is its when pytest began the run that wrote it before
 // that call returned, and the launcher reads the file once more before it
 // removes it at the session's end (`settleRun`). The file is one a session: a
-// pytest run that ends before a hook read it replaces it, and the run that
-// outlived its call is then not counted.
+// pytest run that ends before a hook read it replaces it, and the session's
+// start after a compaction empties it (`startReport`). The run that outlived
+// its call is then not counted.
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
@@ -174,7 +175,8 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
     // The summary counts the skipped cases apart from the expected failures.
     if (own) add(state, run, { ...cost, skipped: run.skipped });
     const settled = !own && settle(state, report);
-    // A report of the run's file that no pending run took: the run ended in its call.
+    // An open run is kept, but for one whose report is read with it: a report
+    // of its file that no pending run took says the run ended in its call.
     if (open && (!cost || settled || !ofFile(run, cost))) {
       const pending = state.pending;
       const other = pending && pending.file === run.file && pending.whole !== run.whole;

@@ -1455,7 +1455,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     the option did not reach writes no report, and the one read after it
     is an earlier run's, which the seconds of two short runs do not tell
     apart. The summary is pytest's last line, whatever it counts
-    (`8000 deselected in 1.20s` and `no tests ran in 0.01s` too). A run
+    (`8000 deselected in 1.20s` and `no tests ran in 0.01s` too), read
+    without the colours of a pytest told to colour its output. A run
     whose output shows no such line may not have ended: one that outlives
     its shell call writes the file after the hook ran. It is kept as the
     session's pending run, with the time its command returned. Any other
@@ -1486,7 +1487,9 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     The session has one result file, and no hook runs between two
     commands: where the session's next pytest run ends before a hook has
     read the file, that run's report replaces the pending run's, which is
-    then not counted.
+    then not counted. The SessionStart hook runs again after a compaction
+    and empties the file: a pending run that ended before the compaction,
+    with its report not yet read, is not counted either.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
     flusher, beside the session's turns or alone where they are not sent,
     where a prompt of the session read the row, a miss included, and its

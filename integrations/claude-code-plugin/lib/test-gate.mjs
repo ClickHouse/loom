@@ -1372,6 +1372,9 @@ const LAST_LINE =
 // interrupt, `pytest.exit`. The message stands between two runs of `!`, of
 // one each where the message is as wide as the terminal.
 const CUT_SHORT = /^!+ .+ !+$/;
+// What a pytest told to colour its output (`--color=yes`, `PY_COLORS`) writes
+// around each part of those two lines.
+const COLOURS = /\x1b\[[\d;]*m/g;
 /** The sum of the counts `line` gives for `kinds`, an alternation of the
  *  words of pytest's last line. */
 const counted = (line, kinds) =>
@@ -1384,9 +1387,10 @@ const counted = (line, kinds) =>
  * else null. `path` is the file as the command spells it and `dir` the folder
  * of the one `cd` before the run, "" for none. `whole` is false for a run
  * filtered with `-k`. `seconds` is what pytest's last line in the visible
- * `output` shows (`LAST_LINE`). `cases` is the cases that line counts, all
- * but the deselected: the result file's `tests`, but for a case whose
- * teardown raised an error, which the line counts twice and the file once.
+ * `output` shows (`LAST_LINE`), read without its colours. `cases` is the
+ * cases that line counts, all but the deselected: the result file's `tests`,
+ * but for a case whose teardown raised an error, which the line counts twice
+ * and the file once.
  * `failed` is the failures and errors among them and `skipped` the skipped
  * ones, apart from the expected failures. All four are null where the output
  * holds no such line: the run did not finish inside the call. A run with no
@@ -1444,7 +1448,9 @@ export function fileRun(command, output = "") {
   const other = (word) => !BY_NAME.test(word) && (PARTIAL.test(word) || CLUSTER.test(word) || OWN_REPORT.test(word));
   if (!followed || named.length !== 1 || !/^[^\s:]+\.py$/.test(named[0]) || words.some(other)) return null;
   if (values.some((word) => PYTHON_FILE.test(word))) return null;
-  const lines = String(output || "").split(/\r?\n/);
+  const lines = String(output || "")
+    .replace(COLOURS, "")
+    .split(/\r?\n/);
   if (lines.some((line) => CUT_SHORT.test(line.trim()))) return null;
   const summary = lines.findLast((line) => line.length < 300 && LAST_LINE.test(line));
   const whole = !words.some((word) => BY_NAME.test(word));

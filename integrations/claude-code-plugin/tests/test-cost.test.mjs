@@ -46,6 +46,8 @@ const WHOLE_OUTPUT = "8000 passed in 140.21s (0:02:20)";
 const FILTERED = report({ tests: 12, time: "2.3" });
 const FILTERED_COMMAND = `python -m pytest ${FILE} -k "parse and not slow" -q`;
 const FILTERED_OUTPUT = "12 passed, 7988 deselected in 2.31s";
+// The start of a colour escape, as pytest writes one with `--color=yes`.
+const SGR = "\x1b[";
 const BOTH = `In the repository tagged repo:${REPO}, a whole run of ${FILE} collects about 8000 cases and takes about 140 s; a run of it filtered with -k takes about 2 s.`;
 
 // --- the parts ----------------------------------------------------------------
@@ -161,6 +163,20 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     const run = fileRun(`pytest ${FILE} -k parse -q`, `collected 8000 items\n${line}`);
     assert.deepEqual([run.seconds, run.cases, run.failed, run.skipped], [seconds, cases, failed, skipped], line);
   }
+  // A pytest told to colour its output writes an escape before each part of the line.
+  for (const [line, seconds, cases, failed] of [
+    [`${SGR}32m${SGR}32m${SGR}1m8000 passed${SGR}0m${SGR}32m in 140.21s (0:02:20)${SGR}0m${SGR}0m`, 140.21, 8000, 0],
+    [
+      `${SGR}31m=== ${SGR}31m${SGR}1m1 failed${SGR}0m, ${SGR}32m7999 passed${SGR}0m${SGR}31m in 300.00s${SGR}0m`,
+      300,
+      8000,
+      1,
+    ],
+    [`${SGR}33m${SGR}33mno tests ran${SGR}0m${SGR}33m in 0.01s${SGR}0m${SGR}0m`, 0.01, 0, 0],
+  ]) {
+    const run = fileRun(`pytest ${FILE} -q 2>&1 | tail -3`, line);
+    assert.deepEqual([run.seconds, run.cases, run.failed], [seconds, cases, failed], line);
+  }
 });
 
 test("a command with two pytest runs, two paths, another selection or no run of its own is no file run", () => {
@@ -238,7 +254,11 @@ test("a command with two pytest runs, two paths, another selection or no run of 
   ]) {
     assert.equal(fileRun(command, line).seconds > 0, true, command);
     assert.equal(fileRun(command, `collected 8000 items\n${banner}\n${line}`), null, banner);
+    assert.equal(fileRun(command, `${SGR}31m${banner}${SGR}0m\n${SGR}31m${line}${SGR}0m`), null, `coloured ${banner}`);
   }
+  // A selection the words do not show, in colour.
+  const deselected = `${SGR}32m${SGR}1m12 passed${SGR}0m, ${SGR}33m7988 deselected${SGR}0m${SGR}32m in 2.31s${SGR}0m`;
+  assert.equal(fileRun(`pytest ${FILE} -q`, deselected), null);
 });
 
 test("the stored claim and the prompt's line, byte for byte", () => {
