@@ -19,6 +19,12 @@ directly: `knowledge.add` would chunk and embed 180 MiB that no scenario reads. 
 deletes those rows when it ends. Run it only against a ClickHouse you started. It needs
 no provider.
 
+Under the Postgres authority (the server's `/v1/health` says so) a document's head is a
+row in Postgres, which only a write through the server makes, and a check reads the
+heads of what it cites. The 200 documents the scenarios cite are then written with
+`knowledge.add`, which also chunks and embeds them, and the rest directly. Their heads
+and chunks stay when the run ends: use stores you will discard.
+
     PYTHONPATH=$PWD .venv/bin/python bench/knowledge_citations_cost.py \\
         --base-url http://localhost:7777 --calls 100
 
@@ -65,6 +71,8 @@ INSERT_BYTES = 8 * 1024 * 1024
 WARM_UP = 3
 # Just under the refill of the op's rate-limit class, so no call waits out a 429.
 PAUSE_S = 1.05 / DEFAULT_LIMITS[op_class_for(OP)].rate
+# A run of a few hundred calls a scenario takes over an hour.
+TOKEN_TTL_S = 6 * 3600
 
 Scenario = tuple[str, str, list[dict[str, Any]], dict[str, int]]
 
@@ -99,15 +107,42 @@ def _text(namespace: str, d: int, size: int) -> str:
     return "".join(lines) + "x" * (size - used)
 
 
-def _seed(ch: Any, org: str) -> None:
+def _cited(namespace: str) -> set[int]:
+    """The documents of `namespace` that some scenario cites."""
+    return {
+        int(citation["ref"]["key"].rsplit("/", 1)[1])
+        for _, _, citations, _ in _scenarios()
+        for citation in citations
+        if citation["ref"]["namespace"] == namespace
+    }
+
+
+def _add(writer: httpx.Client, org: str, namespace: str, uri: str, text: str) -> None:
+    body = {"org": org, "namespace": namespace, "source_uri": uri, "content": text}
+    while True:
+        r = writer.post("/v1/knowledge.add", json=body)
+        if r.status_code != 429:
+            return raise_for_status(r)
+        time.sleep(retry_after_s(r))
+
+
+def _seed(ch: Any, org: str, writer: httpx.Client | None) -> None:
+    """Write each namespace's documents. `writer` is set under the Postgres authority,
+    where a document's head is a row in Postgres that only a write through the server
+    makes: the documents a scenario cites are then written with `knowledge.add`, and
+    the rest as rows, since no call reads their heads."""
     names = ["org", "namespace", "source_uri", "content", "content_sha256", "version", "revision"]
     for namespace, (count, size) in NAMESPACES.items():
+        through_server = _cited(namespace) if writer else set()
         rows: list[list[Any]] = []
         for d in range(count):
             text = _text(namespace, d, size)
-            sha = hashlib.sha256(text.encode()).hexdigest()
-            rows.append([org, namespace, _uri(d), text, sha, time.time_ns(), 1])
-            if len(rows) * size >= INSERT_BYTES or d == count - 1:
+            if writer and d in through_server:
+                _add(writer, org, namespace, _uri(d), text)
+            else:
+                sha = hashlib.sha256(text.encode()).hexdigest()
+                rows.append([org, namespace, _uri(d), text, sha, time.time_ns(), 1])
+            if rows and (len(rows) * size >= INSERT_BYTES or d == count - 1):
                 ch.insert("loom.documents", rows, column_names=names)
                 rows = []
 
@@ -291,13 +326,23 @@ def main() -> None:
 
     keyring.load_for_offline_mint()
     org = f"bench-citations-{uuid.uuid4().hex[:8]}"
-    token = mint_token(
-        subject="citations-cost-bench",
-        org=org,
-        namespaces=list(NAMESPACES),
-        roles=["viewer"],
-        ttl_seconds=3600,
-        is_service_account=True,
+
+    def bearer(role: str) -> dict[str, str]:
+        token = mint_token(
+            subject="citations-cost-bench",
+            org=org,
+            namespaces=list(NAMESPACES),
+            roles=[role],
+            ttl_seconds=TOKEN_TTL_S,
+            is_service_account=True,
+        )
+        return {"Authorization": f"Bearer {token}"}
+
+    authority = httpx.get(f"{args.base_url}/v1/health", timeout=30).json().get("storage_authority")
+    writer = (
+        httpx.Client(base_url=args.base_url, timeout=600, headers=bearer("writer"))
+        if authority == "postgres"
+        else None
     )
     ch = clickhouse_connect.get_client(
         host=settings.ch_host,
@@ -307,12 +352,13 @@ def main() -> None:
         database=settings.ch_database,
         secure=settings.ch_port == 8443 if settings.ch_secure is None else settings.ch_secure,
     )
-    http = httpx.Client(
-        base_url=args.base_url, timeout=120, headers={"Authorization": f"Bearer {token}"}
-    )
+    http = httpx.Client(base_url=args.base_url, timeout=120, headers=bearer("viewer"))
     try:
-        _seed(ch, org)
-        print(f"org {org}, {args.calls} calls per scenario, load average {os.getloadavg()}")
+        _seed(ch, org, writer)
+        print(
+            f"org {org}, {authority or 'clickhouse'} authority, {args.calls} calls per"
+            f" scenario, load average {os.getloadavg()}"
+        )
         runs = _run(http, org, args.calls)
 
         # The ledger and the query log are written behind the answers.

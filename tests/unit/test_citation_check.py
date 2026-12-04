@@ -7,6 +7,7 @@ import random
 import re
 import sys
 import unicodedata
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 from server.auth import authz
 from server.core import request_work
 from server.core.ch import sequential_reads_active
+from server.core.errors import ValidationError
 from server.core.hashing import canonical_document_text, sha256_text
 from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
 from server.knowledge.api.models_citations import (
@@ -30,7 +32,7 @@ from server.knowledge.api.models_citations import (
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.app import citations as app
 from server.knowledge.domain import citations as matcher
-from server.knowledge.domain.citations import compared_text, holds, locate, text_sha256
+from server.knowledge.domain.citations import compared_text, holds, locate_each, text_sha256
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations import toolsets
 from server.operations.base import Role
@@ -55,6 +57,11 @@ TEXT_SQL = "SELECT org, namespace, source_uri, doc_id"
 # ---- the matcher ------------------------------------------------------------------
 
 
+def _token(canonical: str, needle: str) -> str:
+    """The token of the first place `needle` stands in `canonical`; '' when it does not."""
+    return locate_each(canonical, [needle])[0][0]
+
+
 def test_golden_vector() -> None:
     """A stored token and text hash stay valid only while the compared form and the
     token format stay as they are. A change to either fails here, so it is a decision.
@@ -62,7 +69,7 @@ def test_golden_vector() -> None:
     is assigned stays as it is."""
     canonical = compared_text(TEXT)
     assert canonical == CANONICAL
-    assert locate(canonical, compared_text(QUOTE)) == TOKEN
+    assert _token(canonical, compared_text(QUOTE)) == TOKEN
     assert text_sha256(canonical) == TEXT_SHA
     assert holds(canonical, TOKEN)
 
@@ -74,7 +81,7 @@ def test_quote_matches_across_whitespace_and_compatibility_forms() -> None:
         "limit is 50 MB. It is fixed per tenant.",  # across the line break and the tab
         "  It   is fixed\n\nper tenant.  ",  # whitespace in the quote itself
     ):
-        assert locate(doc, compared_text(quote)), quote
+        assert _token(doc, compared_text(quote)), quote
 
 
 @pytest.mark.parametrize(
@@ -109,15 +116,15 @@ def test_quote_matches_across_whitespace_and_compatibility_forms() -> None:
 def test_retyped_quote_is_not_found(source: str, retyped: str) -> None:
     """The match is exact: a quote a model retyped is not the document's words."""
     doc = compared_text(f"Intro. {source} Outro.")
-    assert locate(doc, compared_text(source))
-    assert locate(doc, compared_text(retyped)) == ""
+    assert _token(doc, compared_text(source))
+    assert _token(doc, compared_text(retyped)) == ""
 
 
 def test_quote_cut_short_of_its_trailing_punctuation_is_found() -> None:
     """Dropping the end of a quote leaves words the document holds."""
     doc = compared_text("Intro. The sweep keeps every pinned row. Outro.")
-    assert locate(doc, "The sweep keeps every pinned row.")
-    assert locate(doc, "The sweep keeps every pinned row")
+    assert _token(doc, "The sweep keeps every pinned row.")
+    assert _token(doc, "The sweep keeps every pinned row")
 
 
 def test_token_of_other_text_does_not_hold() -> None:
@@ -134,20 +141,20 @@ def test_token_past_the_end_does_not_hold() -> None:
 
 def test_first_occurrence_is_named() -> None:
     twice = compared_text("always check twice. then: always check twice. done")
-    assert locate(twice, "always check twice").startswith("0:18:")
+    assert _token(twice, "always check twice").startswith("0:18:")
 
 
 def test_offsets_count_code_points() -> None:
     """A token's start and length count code points of the canonical text, not UTF-16
     units or bytes, whatever the script."""
     astral = compared_text("Deploy \U0001f680 only after the canary passes.")
-    assert locate(astral, "only after the canary").startswith("9:21:")
+    assert _token(astral, "only after the canary").startswith("9:21:")
     cjk = compared_text("保留策略：清理任务保留所有已固定的行，其余全部删除。")
-    token = locate(cjk, "清理任务保留所有已固定的行")
+    token = _token(cjk, "清理任务保留所有已固定的行")
     assert token.startswith("5:13:") and holds(cjk, token)
     # NFKC composes a base letter and its combining mark into one code point.
     combining = compared_text("Le café ferme à dix-huit heures.")
-    token = locate(combining, compared_text("ferme à dix-huit heures"))
+    token = _token(combining, compared_text("ferme à dix-huit heures"))
     assert token.startswith("8:23:") and holds(combining, token)
 
 
@@ -156,15 +163,15 @@ def test_quote_cut_inside_combining_sequence_is_the_known_miss() -> None:
     cut it, is not found: the document composes the letter with its mark."""
     doc = compared_text("The café closes at eighteen hours on weekdays.")
     assert "café" in doc
-    assert locate(doc, compared_text("The cafe") + " closes at") == ""
-    assert locate(doc, compared_text("The café closes at"))
+    assert _token(doc, compared_text("The cafe") + " closes at") == ""
+    assert _token(doc, compared_text("The café closes at"))
 
 
 def test_text_with_lone_surrogate_never_raises() -> None:
     bad = compared_text("alpha beta \ud800 gamma delta epsilon")
     assert text_sha256(bad) == ""
     assert not holds(bad, f"0:{len(bad)}:{'0' * 64}")
-    assert locate(bad, "gamma delta epsilon").startswith("13:19:")
+    assert _token(bad, "gamma delta epsilon").startswith("13:19:")
 
 
 def test_extraction_quirks_are_pinned() -> None:
@@ -175,11 +182,11 @@ def test_extraction_quirks_are_pinned() -> None:
         "The ﬁnal report is conﬁdential. Reten­tion is thirty days. "
         "Dele​tion is permanent. Each back-\nup is encrypted."
     )
-    assert locate(doc, "The final report is confidential.")
-    assert locate(doc, "Retention is thirty days.") == ""
-    assert locate(doc, "Deletion is permanent.") == ""
-    assert locate(doc, "Each backup is encrypted.") == ""
-    assert locate(doc, "Each back- up is encrypted.")
+    assert _token(doc, "The final report is confidential.")
+    assert _token(doc, "Retention is thirty days.") == ""
+    assert _token(doc, "Deletion is permanent.") == ""
+    assert _token(doc, "Each backup is encrypted.") == ""
+    assert _token(doc, "Each back- up is encrypted.")
 
 
 @pytest.mark.parametrize(
@@ -200,11 +207,12 @@ def test_quote_inside_a_longer_word_is_not_found(text: str, quote: str) -> None:
     doc = compared_text(text)
     start = doc.find(quote)
     assert start >= 0
-    assert locate(doc, quote) == ""
+    # No token, and the characters are there: what the answer calls `partial_word`.
+    assert locate_each(doc, [quote, "words the text does not hold"]) == [("", True), ("", False)]
     assert not holds(doc, f"{start}:{len(quote)}:{sha256_text(quote)}")
     # The same quote where the text holds it as words of its own.
     whole = compared_text(f"{text} Then: {quote}.")
-    token = locate(whole, quote)
+    token = _token(whole, quote)
     assert token.startswith(f"{len(doc) + 7}:") and holds(whole, token)
 
 
@@ -212,23 +220,39 @@ def test_quote_edge_on_punctuation_needs_no_word_edge() -> None:
     """The rule is about the quote's own first and last character: where that is
     punctuation, what stands beside it is not looked at."""
     doc = compared_text('He said"keep every pinned row"twice.')
-    assert locate(doc, '"keep every pinned row"').startswith("7:")
-    assert locate(doc, "keep every pinned row").startswith("8:")
+    assert _token(doc, '"keep every pinned row"').startswith("7:")
+    assert _token(doc, "keep every pinned row").startswith("8:")
 
 
 def test_script_without_spaces_matches_inside_a_sentence() -> None:
-    """Chinese, Japanese hiragana, Thai, Lao, Khmer and Myanmar write no spaces between
-    words, so each of their characters is a word: a quote starts and ends anywhere."""
+    """Chinese, Japanese (kanji, hiragana and katakana), Thai, Lao, Khmer and Myanmar
+    write no spaces between words, so each of their characters is a word: a quote starts
+    and ends anywhere."""
     chinese = compared_text("保留策略：清理任务保留所有已固定的行，其余全部删除。")
-    token = locate(chinese, compared_text("任务保留所有已固定的行，其余全部"))
+    token = _token(chinese, compared_text("任务保留所有已固定的行，其余全部"))
     assert token.startswith("7:") and holds(chinese, token)
+    # A katakana word runs on from the one before it, with no space between them.
+    japanese = compared_text("データベースサーバーを再起動してから確認する")
+    token = _token(japanese, "サーバーを再起動してから確認する")
+    assert token.startswith("6:") and holds(japanese, token)
+    # Half-width katakana is folded to katakana before the edges are looked at.
+    assert _token(japanese, compared_text("ｻｰﾊﾞｰを再起動してから確認する")) == token
     thai = compared_text("งานล้างข้อมูลเก็บทุกแถวที่ปักหมุดไว้และลบส่วนที่เหลือ")
-    assert locate(thai, "เก็บทุกแถวที่ปักหมุดไว้")
+    assert _token(thai, "เก็บทุกแถวที่ปักหมุดไว้")
     # A letter of a spaced script beside one of them is still held to its own word.
     mixed = compared_text("清理任务keeps每一行pinned的数据")
-    assert locate(mixed, "任务keeps每一行pinned的")
-    assert locate(mixed, "eeps每一行pinned的数据") == ""
-    assert locate(mixed, "清理任务keeps每一行pinn") == ""
+    assert _token(mixed, "任务keeps每一行pinned的")
+    assert _token(mixed, "eeps每一行pinned的数据") == ""
+    assert _token(mixed, "清理任务keeps每一行pinn") == ""
+
+
+def test_hangul_is_matched_on_whole_words() -> None:
+    """Korean writes spaces between words and joins a particle to its noun, so a Hangul
+    syllable is a word character: a noun quoted without its particle is cut inside a
+    word, and the same noun with the particle is found."""
+    korean = compared_text("데이터베이스 서버를 다시 시작한 뒤 확인합니다")
+    assert locate_each(korean, ["데이터베이스 서버"]) == [("", True)]
+    assert _token(korean, "데이터베이스 서버를").startswith("0:10:")
 
 
 def test_superscripts_and_subscripts_are_not_folded() -> None:
@@ -237,12 +261,12 @@ def test_superscripts_and_subscripts_are_not_folded() -> None:
     doc = compared_text("The ﬁle holds 10⁶ rows of H₂O data, at most ５０ MB™.")
     assert doc == "The file holds 10⁶ rows of H₂O data, at most 50 MB™."
     assert canonical_document_text("holds 10⁶ rows of H₂O") == "holds 106 rows of H2O"
-    assert locate(doc, compared_text("The file holds 10⁶ rows of H₂O data"))
+    assert _token(doc, compared_text("The file holds 10⁶ rows of H₂O data"))
     folded = canonical_document_text(doc)
     for retyped in ("file holds 106 rows", "rows of H2O data", "at most 50 MBTM."):
         # Folding every compatibility form would hold these words.
         assert retyped in folded
-        assert locate(doc, retyped) == "", retyped
+        assert _token(doc, retyped) == "", retyped
     # The form is stable: text already in it does not change.
     assert compared_text(doc) == doc
 
@@ -292,7 +316,7 @@ def test_both_searches_answer_as_the_place_by_place_reference(
     for _ in range(4000):
         text = "".join(rng.choice("ab_ .漢1") for _ in range(rng.randint(0, 40)))
         needle = "".join(rng.choice("ab_ .漢1") for _ in range(rng.randint(1, 4)))
-        token = locate(text, needle)
+        token = _token(text, needle)
         want = _reference(text, needle)
         assert (int(token.split(":")[0]) if token else -1) == want, (text, needle)
         assert not token or holds(text, token)
@@ -307,12 +331,10 @@ def test_many_places_inside_words_end_in_the_marked_search() -> None:
     cell = "ab.ab.ab.ab.a"
     table = "ab." * (matcher._PLACES_BY_FIND * 4)
     assert table.count("ab.ab") > matcher._PLACES_BY_FIND
-    assert locate(table, cell) == ""
-    assert matcher.locate_each(table + " " + cell, [cell, "b.ab.ab.ab.ab.a", cell]) == [
-        f"{len(table) + 1}:13:{sha256_text(cell)}",
-        "",
-        f"{len(table) + 1}:13:{sha256_text(cell)}",
-    ]
+    assert locate_each(table, [cell]) == [("", True)]
+    whole = (f"{len(table) + 1}:13:{sha256_text(cell)}", True)
+    inside = "b.ab.ab.ab.ab.a"
+    assert locate_each(table + " " + cell, [cell, inside, cell]) == [whole, ("", True), whole]
 
 
 # ---- the wire models --------------------------------------------------------------
@@ -352,19 +374,25 @@ def test_lone_surrogate_in_quote_or_key_is_refused() -> None:
         assert e.value.errors()[0]["loc"] == loc
 
 
-def test_both_or_neither_mode_is_refused_at_its_citation() -> None:
-    """A citation carries the quote or the token of an earlier answer, exactly one: the
-    model refuses the other two shapes, as a 422 that names the citation."""
+async def test_both_or_neither_mode_is_refused_by_the_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A citation carries the quote or the token of an earlier answer, exactly one. The
+    wire model takes the other two shapes, so a caller the namespace gate refuses is
+    told nothing of them; the handler refuses them, naming the citation, before any
+    gate of its own and any statement."""
+    ch = RecordingCH().install(monkeypatch)
+    gate = _refuse(monkeypatch)
     for citation in (
         {"ref": {"key": "doc", "version": 1}, "quote": QUOTE, "recheck": TOKEN},
         {"ref": {"key": "doc", "version": 1}},
         {"ref": {"key": "doc", "version": 1}, "quote": "", "recheck": ""},
     ):
-        with pytest.raises(pydantic.ValidationError) as e:
-            _input(_cite(), citation)
-        error = e.value.errors()[0]
-        assert error["loc"] == ("citations", 1)
-        assert "send `quote` or `recheck`, exactly one of them" in error["msg"]
+        with pytest.raises(ValidationError) as e:
+            await app.handle_knowledge_citations_check(_input(_cite(), citation))
+        assert e.value.status_code == 422
+        assert str(e.value) == "citations[1]: send `quote` or `recheck`, exactly one of them"
+    assert ch.calls == [] and gate == []
 
 
 def test_hit_field_names_get_a_correction() -> None:
@@ -385,7 +413,7 @@ def test_the_descriptions_carry_the_bounds_the_handler_holds() -> None:
         for name, field in model.model_fields.items():
             assert len(field.description or "") <= 160, name
     reasons = CitationAnswer.model_fields["reason"].description or ""
-    assert reasons.count(". ") == 0 and reasons.count("`") == 16
+    assert reasons.count(". ") == 0 and reasons.count("`") == 18
 
 
 def test_the_wire_bounds() -> None:
@@ -474,13 +502,18 @@ async def _check(*citations: dict[str, Any]) -> list[dict[str, Any]]:
     assert len(out.citations) == len(citations)
     assert set(out.verdict_counts) == {"found", "not_in_cited_revision", "unchecked"}
     assert sum(out.verdict_counts.values()) == len(citations)
-    assert sum(out.reason_counts.values()) == out.verdict_counts["unchecked"]
+    # Every `unchecked` answer says why, and the counts are of the reasons given.
+    assert all(c.reason for c in out.citations if c.verdict == "unchecked")
+    assert not any(c.reason for c in out.citations if c.verdict == "found")
+    assert out.reason_counts == Counter(c.reason for c in out.citations if c.reason)
     assert out.note == app.NOTE
     return [c.model_dump(exclude_defaults=True) for c in out.citations]
 
 
 FOUND = {"verdict": "found", "recheck": TOKEN, "text_sha256": TEXT_SHA}
 NOT_FOUND = {"verdict": "not_in_cited_revision"}
+# Not found, and the quote's characters are in the text inside longer words.
+PARTIAL_WORD = {"verdict": "not_in_cited_revision", "reason": "partial_word"}
 
 
 def _unchecked(reason: str) -> dict[str, str]:
@@ -510,6 +543,32 @@ async def test_one_true_and_one_altered_citation(
     docs.install(monkeypatch)
     answers = await _check(_cite(), _cite(quote="keeps every locked row. It drops"))
     assert answers == [FOUND, NOT_FOUND]
+
+
+async def test_a_quote_cut_inside_a_word_says_so(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quote whose characters are in the cited text, at places that all start or end
+    inside a word, is not found and carries `partial_word`: a caller that quoted a
+    chunk cut inside a word can tell it from words the text does not hold. A token
+    sent back never carries it: it names one place, not the quote's characters."""
+    docs.put("doc")
+    docs.install(monkeypatch)
+    cut = "eeps every pinned row. It drops"
+    cut_token = {"ref": {"key": "doc", "version": 1}, "recheck": f"22:31:{sha256_text(cut)}"}
+    out = await app.handle_knowledge_citations_check(
+        _input(
+            _cite(quote=cut),
+            _cite(quote="keeps every pinned row. It dro"),
+            _cite(quote="keeps every locked row. It drops"),
+            cut_token,
+            _cite(),
+        )
+    )
+    answers = [c.model_dump(exclude_defaults=True) for c in out.citations]
+    assert answers == [PARTIAL_WORD, PARTIAL_WORD, NOT_FOUND, NOT_FOUND, FOUND]
+    assert out.verdict_counts == {"found": 1, "not_in_cited_revision": 4, "unchecked": 0}
+    assert out.reason_counts == {"partial_word": 2}
 
 
 async def test_a_found_answer_checks_again_without_the_quote(

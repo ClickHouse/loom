@@ -3719,7 +3719,7 @@ export interface KnowledgeCitationsCheckInput {
 export interface CitationAnswer {
   /** `found` (the cited text holds the words, on whole words), `not_in_cited_revision` (it was compared and does not) or `unchecked` (nothing was compared). */
   verdict: "found" | "not_in_cited_revision" | "unchecked";
-  /** Why no comparison was made: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget` or `kind_not_checked`. */
+  /** Not found: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or `partial_word`. */
   reason?: string;
   /** Opaque; empty unless `found`. Store it and send it back unchanged to check this passage again without the quote. It is not a position in any text an op serves. */
   recheck?: string;
@@ -3732,7 +3732,7 @@ export interface KnowledgeCitationsCheckOutput {
   citations: CitationAnswer[];
   /** How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. */
   verdict_counts: Record<string, number>;
-  /** How many citations got each reason that occurred; empty when nothing was `unchecked`. */
+  /** How many citations got each reason that occurred; empty when no answer carries one. */
   reason_counts?: Record<string, number>;
   /** What the verdicts mean and do not mean; fixed text. */
   note: string;

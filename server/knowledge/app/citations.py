@@ -20,6 +20,7 @@ from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import request_work
 from server.core.ch import own_write_reads
+from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.api.models_citations import (
@@ -104,6 +105,11 @@ async def check_citations(
     `namespace` holds a reference that names none. Every namespace the references name,
     `namespace` included, is gated here as a viewer read, so a caller no transport gated
     is held to the same rule. Runs under the reader's auth context."""
+    for n, citation in enumerate(citations):
+        # Refused here and not by the wire model, which is validated before the
+        # namespace gate and would describe the op to a caller that gate refuses.
+        if bool(citation.quote) == bool(citation.recheck):
+            raise ValidationError(f"citations[{n}]: send `quote` or `recheck`, exactly one of them")
     answers: dict[int, CitationAnswer] = {}
     by_namespace = _decided_by_input(org, namespace, citations, answers)
     needed = await _identified(org, by_namespace, answers)
@@ -133,8 +139,8 @@ def _unchecked(answers: dict[int, CitationAnswer], reason: str, indexes: Iterabl
 def _decided_by_input(
     org: str, namespace: str, citations: Sequence[Citation], answers: dict[int, CitationAnswer]
 ) -> dict[str, list[_Pending]]:
-    """Steps 1 and 2: answer what the input alone decides, with no read and no statement,
-    and group the rest by the namespace each names, in order of first citation."""
+    """Answers what the input alone decides, with no read and no statement, and groups
+    the rest by the namespace each names, in order of first citation."""
     by_namespace: dict[str, list[_Pending]] = {}
     auth = current_auth()
     for n, citation in enumerate(citations):
@@ -170,8 +176,8 @@ def _decided_by_input(
 async def _identified(
     org: str, by_namespace: dict[str, list[_Pending]], answers: dict[int, CitationAnswer]
 ) -> dict[tuple[str, str], _Document]:
-    """Step 3: one identifier read per readable namespace, no text. Returns the documents
-    whose live row may be the cited text, with the citations that name each. The read
+    """One identifier read per readable namespace, no text. Returns the documents whose
+    live row may be the cited text, with the citations that name each. The read
     sees the caller's own acknowledged write, as `knowledge.get` does: a replica that
     has not replicated it would answer for the revision the write replaced."""
     needed: dict[tuple[str, str], _Document] = {}
@@ -200,8 +206,8 @@ async def _identified(
 def _within_budget(
     needed: dict[tuple[str, str], _Document], answers: dict[int, CitationAnswer]
 ) -> dict[str, list[_Document]]:
-    """Step 4: the documents to read, by namespace: first fit against the request's text
-    budget, in order of first citation."""
+    """The documents to read, by namespace: first fit against the request's text budget,
+    in order of first citation."""
     left = MAX_TEXT_BYTES
     chosen: dict[str, list[_Document]] = {}
     for document in sorted(needed.values(), key=lambda d: d.first):
@@ -218,10 +224,10 @@ def _within_budget(
 async def _compared(
     org: str, chosen: dict[str, list[_Document]], answers: dict[int, CitationAnswer]
 ) -> None:
-    """Steps 5 and 6: one text read per namespace, under the consistency of the
-    identifier read, then the verdicts on the row that carried the text. A write since
-    the identifier read can have replaced a document with a larger one, so both text
-    budgets are held again on the bytes that were read."""
+    """One text read per namespace, under the consistency of the identifier read, then
+    the verdicts on the row that carried the text. A write since the identifier read can
+    have replaced a document with a larger one, so both text budgets are held again on
+    the bytes that were read."""
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
         with own_write_reads():
@@ -283,7 +289,9 @@ def _keys_that_fit(pending: Sequence[_Pending]) -> dict[str, None]:
 
 def _verdicts(citing: Sequence[_Pending], content: str, revision: int) -> dict[int, CitationAnswer]:
     """The answers for the citations of one text that was read. The text hash decides
-    whether it is the cited text when a reference carries one, else the revision."""
+    whether it is the cited text when a reference carries one, else the revision. A
+    quote that is not found carries `partial_word` when its characters stand in the
+    text: the matcher's first look for them told that, so no text is searched twice."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
@@ -291,13 +299,17 @@ def _verdicts(citing: Sequence[_Pending], content: str, revision: int) -> dict[i
         p for p in citing if (sha == p.ref.sha256 if p.ref.sha256 else revision == p.ref.version)
     ]
     quoted = [p for p in cited if not p.token]
-    tokens = {p.index: p.token if holds(canonical, p.token) else "" for p in cited if p.token}
+    places = {
+        p.index: (p.token if holds(canonical, p.token) else "", False) for p in cited if p.token
+    }
     located = locate_each(canonical, [p.needle for p in quoted])
-    tokens.update(zip((p.index for p in quoted), located, strict=True))
-    for index, token in tokens.items():
+    places.update(zip((p.index for p in quoted), located, strict=True))
+    for index, (token, inside_words) in places.items():
         answers[index] = (
             CitationAnswer(verdict="found", recheck=token, text_sha256=sha)
             if token
-            else CitationAnswer(verdict="not_in_cited_revision")
+            else CitationAnswer(
+                verdict="not_in_cited_revision", reason="partial_word" if inside_words else ""
+            )
         )
     return answers

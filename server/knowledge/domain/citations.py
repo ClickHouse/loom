@@ -28,12 +28,13 @@ from server.core.hashing import sha256_text
 
 # A word character of the edge rule: what `\w` matches, less the letters and digits of
 # scripts written without spaces between words: Thai and Lao, Myanmar, Khmer, hiragana,
-# and Han ideographs.
+# katakana and Han ideographs. Half-width katakana is not listed: the compared form
+# folds it to these ranges.
 _UNSPACED = (
     r"\U00000e00-\U00000eff\U00001000-\U0000109f\U00001780-\U000017ff"
-    r"\U00003040-\U0000309f\U00003400-\U00004dbf\U00004e00-\U00009fff"
-    r"\U0000a9e0-\U0000a9ff\U0000aa60-\U0000aa7f\U0000f900-\U0000faff"
-    r"\U00020000-\U0003ffff"
+    r"\U00003040-\U000030ff\U000031f0-\U000031ff\U00003400-\U00004dbf"
+    r"\U00004e00-\U00009fff\U0000a9e0-\U0000a9ff\U0000aa60-\U0000aa7f"
+    r"\U0000f900-\U0000faff\U00020000-\U0003ffff"
 )
 _WORD = rf"[^\W{_UNSPACED}]"
 _INSIDE_A_WORD = re.compile(rf"(?<={_WORD})(?={_WORD})")
@@ -120,13 +121,15 @@ def _find_marked(marked: str, needle: str) -> int:
     return at - marked.count(_EDGE, 0, at)
 
 
-def locate_each(canonical: str, needles: Iterable[str]) -> list[str]:
+def locate_each(canonical: str, needles: Iterable[str]) -> list[tuple[str, bool]]:
     """For each needle, the token of the first place it stands in `canonical` on whole
-    words; '' when there is none."""
+    words ('' when there is none) and whether its characters stand in `canonical` at
+    all: a needle with no token whose characters do stand is cut inside a word at every
+    place."""
     marked = ""
-    tokens: list[str] = []
+    places: list[tuple[str, bool]] = []
     for needle in needles:
-        start = canonical.find(needle)
+        first = start = canonical.find(needle)
         for _ in range(_PLACES_BY_FIND):
             if start < 0 or _whole(canonical, start, start + len(needle)):
                 break
@@ -134,14 +137,9 @@ def locate_each(canonical: str, needles: Iterable[str]) -> list[str]:
         else:
             marked = marked or _marked(canonical)
             start = _find_marked(marked, needle)
-        tokens.append("" if start < 0 else f"{start}:{len(needle)}:{sha256_text(needle)}")
-    return tokens
-
-
-def locate(canonical: str, needle: str) -> str:
-    """The token of the first place `needle` stands in `canonical` on whole words; ''
-    when it does not."""
-    return locate_each(canonical, [needle])[0]
+        token = "" if start < 0 else f"{start}:{len(needle)}:{sha256_text(needle)}"
+        places.append((token, first >= 0))
+    return places
 
 
 def holds(canonical: str, token: str) -> bool:

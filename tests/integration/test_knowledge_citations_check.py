@@ -184,7 +184,8 @@ def test_a_quote_across_a_chunk_boundary_is_found(kb: Kb) -> None:
 
 def test_a_quote_matches_on_whole_words_and_keeps_superscripts(kb: Kb) -> None:
     """The words of a quote that starts or ends inside a longer word of the document are
-    not in it, and a superscript is not the digit it is drawn from."""
+    not in it, which the answer's reason says, and a superscript is not the digit it is
+    drawn from."""
     nonce = _nonce()
     text = (
         f"Notes for {nonce}. Deletes are unsupported in inactive namespaces.\n"
@@ -192,17 +193,21 @@ def test_a_quote_matches_on_whole_words_and_keeps_superscripts(kb: Kb) -> None:
     )
     uri = kb.add(text)
     quotes = {
-        "unsupported in inactive namespaces": "found",
-        "supported in inactive namespaces": "not_in_cited_revision",
-        "unsupported in active namespaces": "not_in_cited_revision",
-        "unsupported in inactive namespace": "not_in_cited_revision",
-        "holds 10⁶ rows per shard": "found",
-        "holds 106 rows per shard": "not_in_cited_revision",
+        "unsupported in inactive namespaces": ("found", ""),
+        # The characters are there, inside `unsupported` and before the last `s`.
+        "supported in inactive namespaces": ("not_in_cited_revision", "partial_word"),
+        "unsupported in inactive namespace": ("not_in_cited_revision", "partial_word"),
+        # The characters are not there at all.
+        "unsupported in active namespaces": ("not_in_cited_revision", ""),
+        "holds 10⁶ rows per shard": ("found", ""),
+        "holds 106 rows per shard": ("not_in_cited_revision", ""),
         # A ligature is a compatibility form of its letters: it is folded.
-        "the first shard included": "found",
+        "the first shard included": ("found", ""),
     }
-    answers = kb.check(*(_cite(uri, quote, version=1) for quote in quotes))
-    assert [a["verdict"] for a in answers] == list(quotes.values())
+    out = kb.ok(OP, {"citations": [_cite(uri, quote, version=1) for quote in quotes]})
+    assert [(a["verdict"], a["reason"]) for a in out["citations"]] == list(quotes.values())
+    assert out["verdict_counts"] == {"found": 3, "not_in_cited_revision": 4, "unchecked": 0}
+    assert out["reason_counts"] == {"partial_word": 2}
 
 
 def test_a_document_at_the_longest_address_a_statement_carries_is_cited(kb: Kb) -> None:
@@ -610,15 +615,22 @@ def test_check_leaves_no_row_but_the_ledger(kb: Kb, ch_client: Any) -> None:
     assert _stored() == before
 
 
-def test_a_citation_with_both_or_neither_mode_is_refused(kb: Kb) -> None:
+def test_a_citation_with_both_or_neither_mode_is_refused(kb: Kb, mint_test_token: Any) -> None:
+    """The rule is the handler's, so it is told only to a caller the namespace gate let
+    in: one the gate refuses gets the gate's answer for the same body."""
     token = f"0:12:{'0' * 64}"
+    reader = mint_test_token(org=kb.org, namespaces=[kb.ns], roles=["viewer"], subject="reader")
+    elsewhere = f"vault-{uuid.uuid4().hex[:8]}"
     for citation in (
         {"ref": {"key": "a", "version": 1}},
         {"ref": {"key": "a", "version": 1}, "quote": "twelve chars", "recheck": token},
     ):
         r = kb.post(OP, {"citations": [citation]})
         assert r.status_code == 422, r.text
-        assert "exactly one of them" in r.text
+        assert "citations[0]" in r.text and "exactly one of them" in r.text
+        refused = kb.post(OP, {"citations": [citation]}, token=reader, namespace=elsewhere)
+        assert refused.status_code == 403, refused.text
+        assert "exactly one of them" not in refused.text
     # The names a search hit uses for the reference's fields get a correction.
     r = kb.post(OP, {"citations": [{"ref": {"source_uri": "a", "revision": 1}, "quote": "x" * 12}]})
     assert r.status_code == 422

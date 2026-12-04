@@ -1227,6 +1227,9 @@ namespace's `retention_days`) would delete ClickHouse's copy alone and leave the
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so
 search still finds a document that stays.
+A document whose source URI or writer's id holds text a Postgres key column cannot store
+has no head: it is read from ClickHouse, and any write of it (a delete, a metadata edit,
+a restore) is refused (422), so only an erasure removes it.
 
 `knowledge.citations.check` reads the same two places twice. Its first read takes each
 cited source's revision, version and text size, without the text, from the newer of the
@@ -1236,9 +1239,6 @@ have yet, and a document whose delete is committed answers `missing` before the 
 is published. That is four statements for each namespace a call reads, two in each
 place, and the second read deletes a head ClickHouse no longer backs, as it does for
 every caller.
-A document whose source URI or writer's id holds text a Postgres key column cannot store
-has no head: it is read from ClickHouse, and any write of it (a delete, a metadata edit,
-a restore) is refused (422), so only an erasure removes it.
 
 `knowledge.inspect`'s document sections (the totals by format and scheme, the chunks,
 the listed documents) read ClickHouse, so they can miss a commit it does not have yet.

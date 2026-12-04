@@ -959,8 +959,9 @@ the words quoted from it, and answers for each one whether those words are in th
 revision it cites. It calls no model and no embedder, stores nothing and returns no
 document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
 over MCP through `loom_op`. In the dashboard, a document's preview in the Library has
-**Check a quote**, which sends one quote for the document shown and names the line of the
-extracted text a found quote starts on. Citations of code go to `code.verify_citations`.
+**Check a quote**, which sends one quote for the document shown and shows the sentence
+of the extracted text a found quote stands in. Citations of code go to
+`code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -1001,6 +1002,11 @@ Each citation is answered at its own position:
 | `not_in_cited_revision` | The cited text was compared and does not hold the words.                           |
 | `unchecked`             | No comparison was made; `reason` says why ([below](#why-a-citation-is-unchecked)). |
 
+A `not_in_cited_revision` answer carries the reason `partial_word` when the quote's
+characters are in the cited text and every place they stand starts or ends inside a
+longer word: the quote was cut inside a word, and the same quote in whole words may be
+found. Its reason is empty when the characters are not there at all.
+
 `verdict_counts` holds the three verdicts as keys, a verdict that no citation got at 0,
 and sums to the number of citations. `reason_counts` counts each reason that occurred.
 `note` repeats in words what the verdicts do and do not mean.
@@ -1018,18 +1024,20 @@ whole words.
   or an underscore, the character beside it in the document is none of those: "active
   namespaces" is not found in "inactive namespaces", and "supported in" is not found in
   "unsupported in". An edge on punctuation or a symbol needs no word edge. In text of a
-  script written without spaces between words (Han ideographs, hiragana, Thai, Lao,
-  Khmer, Myanmar) every character is a word by itself, so a quote may start and end
-  anywhere in it.
+  script written without spaces between words (Han ideographs, hiragana, katakana, Thai,
+  Lao, Khmer, Myanmar) every character is a word by itself, so a quote may start and end
+  anywhere in it. Hangul is matched on whole words, as Korean is written with spaces: a
+  noun quoted without the particle joined to it is not found.
 - **Everything else matters.** A quote whose case, quote marks or dashes were changed,
   whose Markdown markup was dropped, or whose middle was replaced by an ellipsis reads
   `not_in_cited_revision`.
 
 Copy the quote from the hit's `content`, in whole words. A chunk of a long passage is cut
 at a number of characters, so its first or last word can be a piece of a word: a quote
-that takes in that piece is not found, and the same quote without it is. The comparison
-is made on the whole document, so a quote that crosses two chunks is found. A quote must
-be at least 12 characters in its compared form and at most 2,000 as sent.
+that takes in that piece is not found, with the reason `partial_word`, and the same
+quote without it is. The comparison is made on the whole document, so a quote that
+crosses two chunks is found. A quote must be at least 12 characters in its compared form
+and at most 2,000 as sent.
 
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
@@ -1063,16 +1071,16 @@ show a reviewer the passage, use the hit's `content` and, for an ingested file, 
 
 ### Why a citation is unchecked
 
-| `reason`                | What Loom knows                                                                                                                                                    | Next step                                                                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `superseded`            | The live text is not known to be the cited text. With a hash, the text changed. With a revision only, the revision moved, which a rechunk or a reindex also does.  | Read the document again and cite the live revision. To survive a rechunk, keep `text_sha256` of a `found` answer.                                           |
-| `missing`               | Nothing this caller can read is live under the key: never written, deleted, erased, or a passage of a [connected source](#document-sources), which is not checked. | Check the key and the namespace. A passage of a connected source stays unchecked.                                                                           |
-| `unreadable`            | The caller has no viewer access to the namespace the reference names.                                                                                              | Ask for access, or have a reader with access run the check.                                                                                                 |
-| `revision_not_recorded` | The reference carries revision 0 and no hash.                                                                                                                      | Take the reference from a hit that carries a revision. A live document whose own revision is 0 gets a number when it is written again (`knowledge.upsert`). |
-| `quote_too_short`       | The quote is under 12 characters in its compared form; a match would say nothing.                                                                                  | Quote a longer passage.                                                                                                                                     |
-| `too_large`             | The document's stored text is over 512 KiB, and the check does not read it.                                                                                        | None in this op. Show the citation as unchecked.                                                                                                            |
-| `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys, which holds 100,000 bytes.                                     | Send this citation again in another call. A key that does not fit the list by itself stays unchecked.                                                       |
-| `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                          | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
+| `reason`                | What Loom knows                                                                                                                                                                                          | Next step                                                                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `superseded`            | The live text is not known to be the cited text. With a hash, the text changed. With a revision only, the revision moved, which a rechunk or a reindex also does.                                        | Read the document again and cite the live revision. To survive a rechunk, keep `text_sha256` of a `found` answer.                                           |
+| `missing`               | Loom stores no live document at that address in the namespace: it was never written, was deleted or erased, or it is a document of a [connected source](#document-sources), which Loom does not compare. | Check the key and the namespace. A connected source's document stays unchecked.                                                                             |
+| `unreadable`            | The caller has no viewer access to the namespace the reference names.                                                                                                                                    | Ask for access, or have a reader with access run the check.                                                                                                 |
+| `revision_not_recorded` | The reference carries revision 0 and no hash.                                                                                                                                                            | Take the reference from a hit that carries a revision. A live document whose own revision is 0 gets a number when it is written again (`knowledge.upsert`). |
+| `quote_too_short`       | The quote is under 12 characters in its compared form; a match would say nothing.                                                                                                                        | Quote a longer passage.                                                                                                                                     |
+| `too_large`             | The document's stored text is over 512 KiB, and the check does not read it.                                                                                                                              | None in this op. Show the citation as unchecked.                                                                                                            |
+| `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys, which holds 100,000 bytes.                                                                           | Send this citation again in another call. A key that does not fit the list by itself stays unchecked.                                                       |
+| `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                                                                | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
 
 A request is refused whole only for its own shape or its own namespace: a citation that
 carries both `quote` and `recheck`, or neither, is a 422, and a request namespace the
@@ -1118,8 +1126,8 @@ document, or neighbours, does not.
 Each call's row in `loom.agent_events` carries `out_verdict_counts` and
 `out_reason_counts` in `args`, as `name=count` pairs, and a digest of the citations in
 place of the quotes. No quote and no document text is stored. The share of
-`not_in_cited_revision` and of each `unchecked` reason shows whether the check is useful
-or noisy in a deployment:
+`not_in_cited_revision` and of each reason shows whether the check is useful or noisy
+in a deployment:
 
 ```sql
 SELECT verdict, sum(toUInt64(n)) AS citations

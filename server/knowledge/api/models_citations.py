@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.api.models_query import MAX_LIST_BYTES
@@ -109,12 +109,6 @@ class Citation(BaseModel):
             )
         return v
 
-    @model_validator(mode="after")
-    def _one_mode(self) -> Citation:
-        if bool(self.quote) == bool(self.recheck):
-            raise ValueError("send `quote` or `recheck`, exactly one of them")
-        return self
-
 
 class KnowledgeCitationsCheckInput(BaseModel):
     """Check, without a model, whether each quote is in the document revision it cites.
@@ -147,12 +141,15 @@ class CitationAnswer(BaseModel):
             "`unchecked` (nothing was compared)."
         )
     )
+    # The reasons of `unchecked`, then `partial_word`, which goes with
+    # `not_in_cited_revision`: the quote's characters are in the cited text, and every
+    # place they stand starts or ends inside a word.
     reason: str = Field(
         default="",
         description=(
-            "Why no comparison was made: `superseded`, `missing`, `unreadable`, "
-            "`revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget` or "
-            "`kind_not_checked`."
+            "Not found: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, "
+            "`quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or "
+            "`partial_word`."
         ),
     )
     recheck: str = Field(
@@ -185,7 +182,7 @@ class KnowledgeCitationsCheckOutput(BaseModel):
     reason_counts: dict[str, int] = Field(
         default_factory=dict,
         description=(
-            "How many citations got each reason that occurred; empty when nothing was `unchecked`."
+            "How many citations got each reason that occurred; empty when no answer carries one."
         ),
     )
     note: str = Field(description="What the verdicts mean and do not mean; fixed text.")

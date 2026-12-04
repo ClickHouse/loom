@@ -67,10 +67,6 @@ _BODIES: dict[str, dict[str, Any]] = {
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
-    # A citation carries its quote or a token to check again, exactly one of them.
-    "knowledge.citations.check": {
-        "citations": [{"ref": {"key": "doc://a"}, "quote": "a quote of several words"}]
-    },
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
     # A worker profile is named by its opaque id and digest; a generation is decimal text.

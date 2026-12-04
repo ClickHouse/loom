@@ -1,6 +1,6 @@
 """The citation check against text the chunkers cut: every span of whole words of a
 chunk is found in its own document, a span that takes in a word a chunk edge cut is not,
-and how often a retyped span is not.
+and a retyped span is found only where the document holds the retyped words.
 
 The seven files of `tests/unit/fixtures/knowledge/` go through both write paths: as text
 (`chunk_document`, what `knowledge.add` runs) and as an extracted file (the reference
@@ -24,7 +24,7 @@ from loom_extractor import extract
 from server.knowledge.api.models_citations import MIN_QUOTE_CHARS
 from server.knowledge.app.ingest_run import render_text
 from server.knowledge.domain.chunking import chunk_document
-from server.knowledge.domain.citations import compared_text, locate
+from server.knowledge.domain.citations import compared_text, locate_each
 from server.knowledge.domain.extract import parse_artifact, structural
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "knowledge"
@@ -86,6 +86,11 @@ def _spans() -> list[Span]:
     return out
 
 
+def _token(document: str, quote: str) -> str:
+    """The token of the first place `quote` stands in `document`; '' when it does not."""
+    return locate_each(document, [quote])[0][0]
+
+
 def test_every_span_of_whole_words_is_found_in_its_document() -> None:
     """Whole words copied from a chunk are in the document the chunk was cut from, on
     both write paths. Any miss fails."""
@@ -95,7 +100,7 @@ def test_every_span_of_whole_words_is_found_in_its_document() -> None:
     for span in spans:
         tally = counts.setdefault((span.format, span.path), [0, 0])
         tally[0] += 1
-        if not locate(span.document, compared_text(span.text)):
+        if not _token(span.document, compared_text(span.text)):
             tally[1] += 1
             missed.append(span)
     print("\nspans of whole words, by format and write path: sampled, missed")
@@ -114,8 +119,9 @@ def _joins(a: str, b: str) -> bool:
 
 def test_a_quote_that_takes_in_a_word_a_chunk_edge_cut_is_the_known_miss() -> None:
     """A chunk is a window of characters, so it can start or end inside a word. A quote
-    that takes in that piece of a word is not the document's words; the same quote
-    without the piece is."""
+    that takes in that piece of a word is not the document's words, and the matcher says
+    its characters are there (the answer's `partial_word`); the same quote without the
+    piece is found."""
     edges = cut = 0
     for file in sorted(FIXTURES.iterdir()):
         content = file.read_text(encoding="utf-8")
@@ -140,16 +146,10 @@ def test_a_quote_that_takes_in_a_word_a_chunk_edge_cut_is_the_known_miss() -> No
                 if len(without) < MIN_QUOTE_CHARS:
                     continue
                 cut += 1
-                assert locate(compared, with_piece) == "", with_piece
-                assert locate(compared, without), without
+                assert locate_each(compared, [with_piece]) == [("", True)], with_piece
+                assert _token(compared, without), without
     print(f"\nchunk edges at a {WINDOWS[1][0]}-character window: {edges}, inside a word: {cut}")
-    assert (edges, cut) == (46, 12)
-
-
-_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
-_EMPHASIS = re.compile(r"(?<![\w*])([*_])(?=\S)(.+?)(?<=\S)\1(?![\w*])")
-_CODE = re.compile(r"`+([^`]+)`+")
+    assert cut, "no chunk edge of the fixtures falls inside a word"
 
 
 def _first_letter_case(text: str) -> str:
@@ -157,13 +157,6 @@ def _first_letter_case(text: str) -> str:
         if char.swapcase() != char:
             return text[:n] + char.swapcase() + text[n + 1 :]
     return text
-
-
-def _without_markup(text: str) -> str:
-    text = _LINK.sub(r"\1", text)
-    text = _STRONG.sub(r"\2", text)
-    text = _EMPHASIS.sub(r"\2", text)
-    return _CODE.sub(r"\1", text)
 
 
 def _with_ellipsis(text: str) -> str:
@@ -175,52 +168,32 @@ def _with_ellipsis(text: str) -> str:
     return " ".join([*words[:third], "...", *words[-third:]])
 
 
-# What a model does to a quote it retypes instead of copying.
-TRANSFORMATIONS: dict[str, Callable[[str], str]] = {
-    "straight for curly quote marks": lambda t: t.translate(
-        {0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'}
+# What a model does to a quote it retypes instead of copying, for the changes the
+# fixtures' text can show, and whether a span so changed still stands in its document
+# whatever else the document holds.
+TRANSFORMATIONS: dict[str, tuple[Callable[[str], str], bool]] = {
+    "the first letter's case changed": (_first_letter_case, False),
+    "the whole quote's case changed": (
+        lambda t: t.lower() if t != t.lower() else t.upper(),
+        False,
     ),
-    "a hyphen for a dash": lambda t: t.replace("–", "-").replace("—", "-"),
-    "the first letter's case changed": _first_letter_case,
-    "the whole quote's case changed": lambda t: t.lower() if t != t.lower() else t.upper(),
-    "trailing punctuation dropped": lambda t: t.rstrip().rstrip(".,;:!?)"),
-    "Markdown emphasis, code or link markup removed": _without_markup,
-    "a soft hyphen or zero-width character removed": lambda t: re.sub("[­​‌‍﻿]", "", t),
-    "a hyphenated line break joined": lambda t: re.sub(r"(\w)-[ \t]*\n\s*(\w)", r"\1\2", t),
-    "an ellipsis for the middle of the quote": _with_ellipsis,
-}
-# For each transformation, the sampled spans it changes and, of those, the ones the
-# check then misses. The check is exact, so a changed span misses unless its new form is
-# elsewhere in the document; a change to these figures is a change to the matcher, the
-# chunkers or the fixtures.
-MISSES: dict[str, tuple[int, int]] = {
-    "straight for curly quote marks": (0, 0),
-    "a hyphen for a dash": (0, 0),
-    "the first letter's case changed": (948, 948),
-    "the whole quote's case changed": (948, 948),
-    "trailing punctuation dropped": (120, 0),
-    "Markdown emphasis, code or link markup removed": (0, 0),
-    "a soft hyphen or zero-width character removed": (0, 0),
-    "a hyphenated line break joined": (0, 0),
-    "an ellipsis for the middle of the quote": (410, 410),
+    "trailing punctuation dropped": (lambda t: t.rstrip().rstrip(".,;:!?)"), True),
+    "an ellipsis for the middle of the quote": (_with_ellipsis, False),
 }
 
 
-def test_miss_rate_by_transformation() -> None:
-    """Each transformation's counts over the sampled spans are the ones pinned above."""
+def test_a_retyped_span_is_found_only_where_its_words_stand() -> None:
+    """The check is exact: a span whose case changed, or whose middle became an
+    ellipsis, is found only if the document holds the changed words too, and a span
+    that lost only its trailing punctuation is still found."""
     spans = _spans()
-    assert len(spans) == 948
-    print(f"\nmiss by transformation, over {len(spans)} spans: changed, then missed")
-    got: dict[str, tuple[int, int]] = {}
-    for name, change in TRANSFORMATIONS.items():
-        changed = missed = 0
+    for name, (change, stands) in TRANSFORMATIONS.items():
+        changed = 0
         for span in spans:
-            before = compared_text(span.text)
             after = compared_text(change(span.text))
-            if after == before:
+            if after == compared_text(span.text):
                 continue
             changed += 1
-            missed += not locate(span.document, after)
-        print(f"  {name:<48} {changed:>5} {missed:>5}")
-        got[name] = (changed, missed)
-    assert got == MISSES
+            found = bool(_token(span.document, after))
+            assert found if stands else (not found or after in span.document), (name, span.text)
+        assert changed, f"no sampled span shows {name}"

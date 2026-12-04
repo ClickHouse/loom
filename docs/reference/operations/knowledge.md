@@ -94,7 +94,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 | --- | --- | --- |
 | `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order. |
 | `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
-| `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when nothing was `unchecked`. |
+| `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
 ## `knowledge.dataset_approve`

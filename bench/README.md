@@ -340,8 +340,10 @@ Latency, throughput and storage at scale.
   four namespaces): p50 and p99 at the client and in the ledger, what each
   request's statements read, and the event-loop wait while the compared form
   runs. Seeds its document rows straight into ClickHouse under a per-run org
-  and deletes them when it ends, so point it at a private one. Calls are paced
-  at the op's rate limit. Needs no provider.
+  and deletes them when it ends, so point it at a private one. Against a server
+  of the Postgres authority it writes the cited documents with `knowledge.add`,
+  so that they have heads, and leaves their heads and chunks behind. Calls are
+  paced at the op's rate limit. Needs no provider.
 - **`vector_precision.py`**, **`vector_index_health.py`**,
   **`vector_tenant_recall.py`**, **`ann_final_staleness.py`** — does a
   narrower vector change results; would an HNSW index prune anything (no
