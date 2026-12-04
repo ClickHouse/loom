@@ -415,17 +415,23 @@ def _write_without_references(config: Path) -> Path:
     return Path(name)
 
 
-def write_plan(checkout: Path, targets: list[str], known: list[str] | None = None) -> list[str]:
-    """Write the generated configs and return the plan as tab-separated lines:
-    `config <path>` for each file written, `index <run> <target> <own> <exclusive>`
+def write_plan(
+    checkout: Path, targets: list[str], known: list[str] | None = None
+) -> list[tuple[str, ...]]:
+    """Write the generated configs and return the plan as records of fields:
+    `("config", path)` for each file written, `("index", run, target, own, exclusive)`
     for each run (own is 1 for a member that ran alone before, whose empty run still
     fails the pass; exclusive is 1 for a member's own project no other member's merge
-    reads, whose failure is that member's alone) and `merge <run> <member>` in merge
-    order."""
+    reads, whose failure is that member's alone) and `("merge", run, member)` in merge
+    order.
+
+    A field is a path — a member directory or a generated config — so the caller writes
+    them NUL-terminated: a tab or a newline in a directory's name is a byte of the path,
+    not a field break, and a tab-separated plan cut `packages/li<TAB>b` at the tab."""
     checkout = Path(os.path.abspath(checkout))
     runs, merge = plan_project_runs(checkout, targets, known)
-    lines: list[str] = []
-    index: list[str] = []
+    records: list[tuple[str, ...]] = []
+    index: list[tuple[str, ...]] = []
     written: list[Path] = []
     try:
         for i, run in enumerate(runs):
@@ -433,17 +439,17 @@ def write_plan(checkout: Path, targets: list[str], known: list[str] | None = Non
             if run.drop_references:
                 generated = _write_without_references(run.config)
                 written.append(generated)
-                lines.append(f"config\t{generated}")
+                records.append(("config", str(generated)))
                 target = str(generated.relative_to(checkout))
-            index.append(f"index\t{i}\t{target}\t{int(run.own)}\t{int(run.exclusive)}")
+            index.append(("index", str(i), target, str(int(run.own)), str(int(run.exclusive))))
     except BaseException:
         # The caller learns of a config only from the returned plan: remove those written so far.
         for path in written:
             path.unlink(missing_ok=True)
         raise
-    lines.extend(index)
-    lines.extend(f"merge\t{i}\t{member}" for i, member in merge)
-    return lines
+    records.extend(index)
+    records.extend(("merge", str(i), member) for i, member in merge)
+    return records
 
 
 def posix_path(path: str) -> str:
@@ -605,7 +611,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "discover":
         projects = discover_umbrella_projects(args.checkout)
     elif args.cmd == "plan":
-        projects = write_plan(args.checkout, list(args.targets), args.known_project or None)
+        # The plan's fields are NUL-terminated: see `write_plan`.
+        for record in write_plan(args.checkout, list(args.targets), args.known_project or None):
+            for field in record:
+                sys.stdout.buffer.write(os.fsencode(field) + b"\0")
+        return 0
     elif args.cmd == "has-shared":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         return 0 if any(is_shared_change(path) for path in changed) else 1
@@ -615,10 +625,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         projects = select_projects_for_delta(list(args.projects), changed)
-    # One path per line so a member whose path contains a space is not split
-    # by the shell when it loads the list.
+    # One NUL-terminated path per record: a member directory is a path, so a space, a
+    # tab or a newline in it is a byte of the name, not a record break. The shell loads
+    # the list with `mapfile -t -d ''`.
     for project in projects:
-        sys.stdout.buffer.write(os.fsencode(project) + b"\n")
+        sys.stdout.buffer.write(os.fsencode(project) + b"\0")
     return 0
 
 

@@ -250,7 +250,8 @@ def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None
         check=True,
         capture_output=True,
     )
-    assert out.stdout == b"packages/caf\xe9\n"
+    # NUL-terminated: a member name may hold any byte but NUL, a newline included.
+    assert out.stdout == b"packages/caf\xe9\0"
     changed.write_bytes(b"caf\xe9.md\0package.json\0")
     for cmd in (b"has-config", b"has-shared"):
         argv = [sys.executable, os.fsencode(_SCRIPT), cmd, b"--changed-file-list"]
@@ -386,10 +387,10 @@ def test_plan_without_references_runs_the_members_as_they_are(tmp_path: Path) ->
         _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src"]}))
     targets = ["packages/app", "packages/lib"]
     assert write_plan(tmp_path, targets) == [
-        "index\t0\tpackages/app\t1\t1",
-        "index\t1\tpackages/lib\t1\t1",
-        "merge\t0\tpackages/app",
-        "merge\t1\tpackages/lib",
+        ("index", "0", "packages/app", "1", "1"),
+        ("index", "1", "packages/lib", "1", "1"),
+        ("merge", "0", "packages/app"),
+        ("merge", "1", "packages/lib"),
     ]
     assert sorted(p.name for p in (tmp_path / "packages/app").iterdir()) == ["tsconfig.json"]
 
@@ -398,17 +399,17 @@ def test_plan_writes_a_config_that_extends_the_project_without_its_references(
     tmp_path: Path,
 ) -> None:
     targets = _closure_tree(tmp_path)
-    lines = write_plan(tmp_path, targets)
+    records = write_plan(tmp_path, targets)
     generated = sorted(tmp_path.glob("packages/*/.scip-norefs.*"))
-    assert sorted(line for line in lines if line.startswith("config")) == sorted(
-        f"config\t{path}" for path in generated
+    assert sorted(r for r in records if r[0] == "config") == sorted(
+        ("config", str(path)) for path in generated
     )
     build = next(path for path in generated if path.name.endswith(".tsconfig.build.json"))
     assert build.parent == tmp_path / "packages/a"
     assert json.loads(build.read_text()) == {"extends": "./tsconfig.build.json"}
     # `a`'s build config is read by both of `a`'s members' merges, so neither
     # member's failure may take it.
-    assert f"index\t0\t{build.relative_to(tmp_path)}\t0\t0" in lines
+    assert ("index", "0", str(build.relative_to(tmp_path)), "0", "0") in records
     assert len(generated) == 2  # a's build and spec configs; b has no references
 
 

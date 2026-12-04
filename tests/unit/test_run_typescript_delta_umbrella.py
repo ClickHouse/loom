@@ -1308,3 +1308,43 @@ def test_a_tracked_file_with_the_generated_config_name_is_left_as_it_is(
         "packages/app/tools/indexed.ts",
         "packages/lib/indexed.ts",
     }
+
+
+def _plan_targets(log: str) -> list[str]:
+    """Each indexer run's target, read from its raw line: `run\tindex\t<target>\t--output\t<file>`.
+
+    `_targets` splits the line on tabs, which is what the harness's own reader must not do
+    to a path; this reader takes everything between the record kind and `--output` whole.
+    """
+    return [m.group(1) for m in re.finditer(r"^run\tindex\t(.*)\t--output\t", log, re.M)]
+
+
+def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> None:
+    """The plan's fields are NUL-separated, so a member directory with a tab in its name
+    reaches the indexer as one target and its rows land.
+
+    Read as tab-separated fields, `packages/li<TAB>b` is cut at the tab: the indexer runs
+    `packages/li`, the delta exits successfully and carries no skip record for the member,
+    and the worker retires the compiler rows the member held.
+    """
+    repo = tmp_path / "repo"
+    member = "packages/li\tb"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": member}]}
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        f"{member}/tsconfig.json": json.dumps({"include": ["src"]}),
+        f"{member}/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    assert _plan_targets(log) == ["packages/app", member]

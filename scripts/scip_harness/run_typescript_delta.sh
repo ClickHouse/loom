@@ -49,12 +49,14 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
+elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
+  && [[ -s "$WORK/discovered" ]]; then
   # umbrella root tsconfig: index member projects instead of loading the root.
-  # One path per line (a member directory may contain a space). SCIP_TS_PATHS
-  # stays as configured: the rewrite lands in the config each member is indexed
-  # through, and in an unbuilt workspace it resolves imports between members.
-  mapfile -t PROJECTS <<<"$discovered"
+  # One NUL-terminated path per record (a member directory may contain a space, a tab
+  # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
+  # configured: the rewrite lands in the config each member is indexed through, and in
+  # an unbuilt workspace it resolves imports between members.
+  mapfile -t -d '' PROJECTS <"$WORK/discovered"
   WORKSPACES=""
 fi
 # Ownership uses the full discovered set even when a delta indexes a subset,
@@ -130,6 +132,17 @@ paths_rewrite() {
   "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
   # shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
   on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
+}
+
+# plan_field VAR WHAT: the next NUL-terminated field of the plan, read from this
+# function's stdin. The plan's fields are paths, so nothing splits on whitespace: a
+# member directory may hold a space, a tab or a newline. A plan cut mid-record is not a
+# plan to index against, so it stops the pass instead of indexing a truncated target.
+plan_field() {
+  IFS= read -r -d '' "$1" || {
+    echo ">> plan ends inside $2" >&2
+    exit 1
+  }
 }
 
 # index_workspace: scip-typescript over the checkout into $WORK/index.scip.
@@ -246,16 +259,28 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local plan kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
   done
-  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
-  while IFS=$'\t' read -r kind run arg own excl; do
+  # The plan is a file of NUL-terminated fields, read here field by field: a member
+  # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
+  # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
+  # without a skip record for the member whose rows the worker then retired.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" \
+    -- "${targets[@]}" >"$WORK/plan" || exit $?
+  while IFS= read -r -d '' kind; do
     case "$kind" in
-      config) on_exit "rm -f $(printf %q "$run")" ;;
+      config)
+        plan_field run "a config record"
+        on_exit "rm -f $(printf %q "$run")"
+        ;;
       index)
+        plan_field run "an index record"
+        plan_field arg "an index record"
+        plan_field own "an index record"
+        plan_field excl "an index record"
         runs[run]=$arg
         owns[run]=$own
         exclusive[run]=$excl
@@ -263,11 +288,17 @@ JSONEOF
       merge)
         # One merge input per (run, member) pair: the merge keeps the documents
         # that member's own process would have indexed from that run.
+        plan_field run "a merge record"
+        plan_field arg "a merge record"
         pair_run+=("$run")
         pair_member+=("$arg")
         ;;
+      *)
+        echo ">> unknown plan record: $kind" >&2
+        exit 1
+        ;;
     esac
-  done <<<"$plan"
+  done <"$WORK/plan"
   for run in "${!runs[@]}"; do
     rc=0
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
@@ -369,9 +400,10 @@ if [[ "$BASE" != "--full" ]]; then
     filter_args=()
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
-    filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
-    if [[ -n "$filtered" ]]; then
-      mapfile -t PROJECTS <<<"$filtered"
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
+      -- "${PROJECTS[@]}" >"$WORK/filtered"
+    if [[ -s "$WORK/filtered" ]]; then
+      mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
       # An empty filter is a real empty selection (e.g. an unowned
       # package.json or TypeScript file). Do not keep the full member set.
