@@ -320,8 +320,8 @@ class MemorySearchInput(BaseModel):
     #               carry `next` (a memory.get call; for a shared row, this
     #               search with a larger budget when the largest one serves it
     #               whole, else empty, and empty under search.query) with
-    #               body_truncated=true. A record keeps
-    #               the text the records leg renders.
+    #               body_truncated=true. A record keeps the text the records
+    #               leg renders.
     #               For a consumer that must reuse an exact earlier value
     #               (a derivation, a config block, a decision with its
     #               constants): the write-time clip is 1,200 chars, enough to
@@ -761,10 +761,12 @@ class MemorySearchOutput(BaseModel):
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.
     reader_instructions: str = ""
-    # bodies="unit" accounting: whole values served / withheld for budget,
-    # and the estimated tokens those bodies added (len/4).
+    # bodies="unit" accounting: whole values served / served short, and the
+    # estimated tokens those bodies added (len/4).
     bodies_returned: int = 0
-    # Hits whose whole value was withheld because `body_budget_tokens` ran out.
+    # Hits the body read marked body_truncated: past `body_budget_tokens`, or with no
+    # body read (a shared copy that reads as high included) and a clip as long as the
+    # write-time clip.
     bodies_elided: int = 0
     # Estimated tokens (chars / 4) the whole values served under bodies="unit" added.
     tokens_returned: int = 0

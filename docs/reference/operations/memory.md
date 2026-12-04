@@ -1963,8 +1963,8 @@ Semantic search over the agent's own memory.
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a row served short ends with a mark naming the call that reads the rest, where one does. |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
-| `bodies_returned` | `int` | bodies="unit" accounting: whole values served / withheld for budget, and the estimated tokens those bodies added (len/4). |
-| `bodies_elided` | `int` | Hits whose whole value was withheld because `body_budget_tokens` ran out. |
+| `bodies_returned` | `int` | bodies="unit" accounting: whole values served / served short, and the estimated tokens those bodies added (len/4). |
+| `bodies_elided` | `int` | Hits the body read marked body_truncated: past `body_budget_tokens`, or with no body read (a shared copy that reads as high included) and a clip as long as the write-time clip. |
 | `tokens_returned` | `int` | Estimated tokens (chars / 4) the whole values served under bodies="unit" added. |
 | `namespaces_searched` | `list[str]` | The namespaces in this search's scope: the addressed one first, then the fan-out under namespace_scope=all_mine. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller the fan-out did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |

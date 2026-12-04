@@ -469,7 +469,8 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
     label, and the sweep that labels a source row never reaches its copy, so a copy is
     judged by its text, as a passage is. Only a copy a fill placed is read, so a fill reads
     at most its budget's characters; the scan reads up to about a second per megabyte, and
-    the loop gets a turn before each copy."""
+    the loop gets a turn before each copy. One copy is one scan, as one passage is: a copy
+    the size of the largest budget (128,000 characters) holds the loop up to about 0.13 s."""
     if getattr(h, "governed", None) or not is_shared_row(h):
         return False
     await asyncio.sleep(0)
@@ -477,7 +478,8 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
 
 
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:
-    """Serve each body `_fills` places at `budget` and mark the rest. A row cut here names
+    """Serve each body `_fills` places at `budget`, and mark each row it cuts and each row
+    no read returned whose clip is as long as the write-time clip. A row cut here names
     the memory.get that reads it, and a shared row cut here names `LARGER_BUDGET_NEXT` when
     the same fill at `MAX_BODY_BUDGET_TOKENS` serves it whole: places it, and its copy does
     not read as high. Its `next` is "" otherwise, and on an input marked `_no_larger_budget`

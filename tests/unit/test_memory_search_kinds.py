@@ -1065,9 +1065,9 @@ def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budg
 def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
     search_state, monkeypatch
 ):
-    """A later page reads its governed definitions' bodies again under `unit`, so one over
-    the budget gets memory.search's hint there too; under search.query, whose search names
-    no larger budget on any page, the definition ends with the mark alone."""
+    """A later page reads its governed definitions' bodies again under `unit`; under
+    search.query, whose search names no larger budget on any page, a definition over the
+    budget ends with the mark alone."""
     from server.memory.app import search_pages as sp
     from server.memory.app.search import term_leg
     from server.memory.domain.cut_mark import rest_mark
@@ -1098,6 +1098,50 @@ def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
     (row,) = payload["memory"]["results"]
     assert row["memory_key"] == "glossary/ttl" and row["body_truncated"] is True
     assert row["next"] == "" and rest_mark(row) == " [cut here]"
+
+
+def test_a_later_page_names_a_larger_budget_only_where_the_largest_budget_serves_whole(
+    search_state, monkeypatch
+):
+    """memory.search on a later page reads its governed definitions' bodies again and names
+    the larger budget for one the default budget cuts and the largest serves whole; one
+    past the largest budget keeps its cut clip and names no call."""
+    from server.memory.app import search_pages as sp
+    from server.memory.app.search import term_leg
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+    from server.memory.domain.excerpt import EXCERPT_LIMIT
+
+    def term(key: str, text: str) -> Any:
+        h = _hit(key, 0.9, text=text, ns="ns")
+        h.governed = True
+        h._row_identity = (SHARED_AGENT, "-", "-")
+        return h
+
+    reached = term("glossary/ttl", "TTL: " + "the time a row lives. " * 1000)  # 5,501 tokens
+    past = term("glossary/arr", "ARR: " + "x" * 130_000)  # 32,501 tokens
+    content = sp.encode_page(
+        query="q",
+        top_k=2,
+        candidates_total=2,
+        tail=[reached, past],
+        namespaces_searched=["ns"],
+        namespaces_skipped=[],
+    )
+
+    async def load_page(*a: Any, **k: Any) -> dict[str, Any]:
+        return json.loads(content)
+
+    async def refresh_parked(org: str, ns: str, query: str, hits: list[Any], **_: Any) -> Any:
+        return hits  # the definitions still served as parked
+
+    monkeypatch.setattr(sp, "load_page", load_page)
+    monkeypatch.setattr(term_leg, "refresh_parked", refresh_parked)
+    out = _search(page=sp.make_handle(sp.page_blob_key(content), 0), top_k=2, bodies="unit")
+    rows = {r.memory_key: r for r in out.results}
+    assert rows["glossary/ttl"].body_truncated and rows["glossary/ttl"].next == LARGER_BUDGET_NEXT
+    assert rows["glossary/arr"].body_truncated and rows["glossary/arr"].next == ""
+    assert all(len(r.content_excerpt) <= EXCERPT_LIMIT for r in rows.values())
+    assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (0, 2, 0)
 
 
 def test_a_retry_row_the_parent_has_no_budget_for_is_served_short_with_its_clip(monkeypatch):
