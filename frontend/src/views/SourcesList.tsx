@@ -190,12 +190,15 @@ interface SourcesListProps {
   manageable: boolean;
   /** The caller may add a source from their own connected account and manage the ones they own. */
   connectedManageable?: boolean;
+  /** The caller may link their own worker account here (a member of the namespace under
+   *  their own sign-in): the Source workers menu shows even without an Add. */
+  workerLinkable?: boolean;
   /** Another change on the page is running: Add waits for it. */
   busy?: boolean;
   /** Render as the Library's own section under this heading: a button named for it, in
    *  the header's actions, that opens the section in `panel`, so the closed list takes no
    *  room above the rows. It shows only once the list has answered, and to a caller who
-   *  cannot add, only while it lists a source. */
+   *  can neither add nor link a worker account, only while it lists a source. */
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
@@ -205,7 +208,14 @@ export function SourcesList(props: SourcesListProps) {
   const scope = useStore(actorScope);
   return (
     <ScopedSourcesList
-      key={JSON.stringify([props.org, props.namespace, props.manageable, props.connectedManageable, scope])}
+      key={JSON.stringify([
+        props.org,
+        props.namespace,
+        props.manageable,
+        props.connectedManageable,
+        props.workerLinkable,
+        scope,
+      ])}
       {...props}
     />
   );
@@ -217,12 +227,15 @@ function ScopedSourcesList({
   place,
   manageable,
   connectedManageable = false,
+  workerLinkable = false,
   busy = false,
   section,
   panel,
 }: SourcesListProps) {
   const subject = useStore((s) => s.whoami?.subject);
   const canAdd = manageable || connectedManageable;
+  // Linking a worker account needs only membership; adding a worker source needs Add's role.
+  const canSetupWorkers = canAdd || workerLinkable;
   const [state, setState] = useState<State>({ kind: "loading" });
   const headingId = useId();
   const panelId = useId();
@@ -376,10 +389,11 @@ function ScopedSourcesList({
   };
 
   // The Library's section hides while its list loads, on an empty place that takes
-  // no source or that this caller cannot add to, and from a non-admin when the list failed.
+  // no source or that this caller can neither add to nor link a worker account in, and from
+  // a non-admin when the list failed.
   const empty = state.kind === "ready" && state.sources.length === 0;
   const closedAndEmpty = empty && (!state.accepts || !state.selfService);
-  const nothingForReader = empty && !canAdd;
+  const nothingForReader = empty && !canSetupWorkers;
   const loading = state.kind === "loading";
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
   if (section && (closedAndEmpty || nothingForReader || loading || failedForReader)) return null;
@@ -424,16 +438,16 @@ function ScopedSourcesList({
           ))}
         </ul>
       )}
-      {canAdd && state.kind === "ready" && (
+      {canSetupWorkers && state.kind === "ready" && (
         <div className="flex flex-wrap gap-2">
-          {state.accepts && state.selfService && (
+          {canAdd && state.accepts && state.selfService && (
             <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
               Add a source
             </Button>
           )}
           <WorkerSetupMenu
             admin={manageable}
-            adds={state.accepts && state.selfService}
+            adds={canAdd && state.accepts && state.selfService}
             disabled={blocked}
             onPick={setWorkerStep}
           />

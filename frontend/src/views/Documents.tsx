@@ -341,6 +341,10 @@ export function Documents() {
     (shown
       ? shown.role === "writer" || shown.role === "admin"
       : canCall("knowledge.source.add", roleRead.role, whoami));
+  // A member links their own worker account: any role on the place, the viewer role a
+  // live read needs. Not an `OP_MIN_ROLE` entry, which would ride in the index chunk.
+  const sourcesWorkerLink =
+    canCallOwnConnections(whoami) && whoami?.org === identity.org && (shown ? !!shown.role : roleRead.role !== null);
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
   const seesGaps = shown ? shown.role === "admin" : canCall("knowledge.gaps.list", roleRead.role, whoami);
@@ -1514,6 +1518,7 @@ export function Documents() {
                   }
                   manageable={sourcesAdmin}
                   connectedManageable={sourcesConnected}
+                  workerLinkable={sourcesWorkerLink}
                   section="Sources"
                   panel={sourcesPanel}
                 />

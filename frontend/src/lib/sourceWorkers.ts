@@ -88,6 +88,13 @@ const SOURCE_NAME = /^[a-z][a-z0-9_-]{1,31}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DIGEST = /^[0-9a-f]{64}$/;
 const GENERATION = /^[1-9][0-9]{0,18}$/;
+// The account and approval tables' bigint; 19 digits reach past it.
+const MAX_GENERATION = 2n ** 63n - 1n;
+
+/** A positive generation the server accepts: exact decimal text up to 2**63 - 1. */
+export function validGeneration(text: string): boolean {
+  return GENERATION.test(text) && BigInt(text) <= MAX_GENERATION;
+}
 const MAX_ID_BYTES = 2048;
 // Every C0 and C1 control, the characters the server refuses in an identity.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the server's own rule, matched here.
@@ -117,17 +124,19 @@ export function modesIn(modes: readonly WorkerMode[]): WorkerMode[] {
   return WORKER_MODES.filter((m) => modes.includes(m));
 }
 
-/** The modes an add form offers for a profile: approved, and still provisioned. With no
- *  profile read (a member who cannot list profiles), only `live`, the mode this build
- *  registers; the server answers any other `unavailable`. */
-export function offeredModes(profile: WorkerProfile | null): WorkerMode[] {
-  if (!profile) return ["live"];
+/** A profile's approved modes that the operator still provides, in order. */
+export function servedModes(profile: WorkerProfile): WorkerMode[] {
   return modesIn(profile.approved_modes.filter((m) => profile.provisioned_modes.includes(m)));
 }
 
-/** A profile a member can add a source on: an active approval with a mode still served. */
+/** The one mode a worker source registers with: the setup contract
+ *  (`WorkerSourceSetup`) answers `unavailable` for `snapshot`, `selected_refresh` and team
+ *  reads, so the add form offers neither; approving them stays in Worker profiles. */
+export const REGISTERED_MODE: WorkerMode = "live";
+
+/** A profile a member can add a source on: an active approval that still serves `live`. */
 export function usableProfile(p: WorkerProfile): boolean {
-  return p.approval_active && offeredModes(p).length > 0;
+  return p.approval_active && servedModes(p).includes(REGISTERED_MODE);
 }
 
 /** An opaque id cut to its start, for a row's label; the full id is in its tooltip. */
@@ -143,7 +152,7 @@ export function profileKey(p: Pick<WorkerProfile, "worker_id" | "profile_digest"
 export function approvalLine(p: WorkerProfile): string {
   if (!p.approval_active) return "Not approved";
   if (p.provisioned_modes.length === 0) return "Approved, but the operator no longer provides this profile";
-  const modes = offeredModes(p);
+  const modes = servedModes(p);
   if (modes.length === 0) return "Approved, but the operator no longer allows any approved mode";
   const team = p.approved_team_access ? ", team reads" : "";
   return `Approved: ${modes.map((m) => MODE_LABEL[m]).join(", ")}${team}`;
@@ -156,6 +165,21 @@ export function approvalChange(
 ): { modes: WorkerMode[]; team_access: boolean } {
   const ordered = modesIn(modes);
   return { modes: ordered, team_access: ordered.length > 0 && teamAccess };
+}
+
+/** The profile as an `ok` approval leaves it: the change sent and the new generation. */
+export function approvedProfile(
+  p: WorkerProfile,
+  change: { modes: WorkerMode[]; team_access: boolean },
+  generation: string,
+): WorkerProfile {
+  return {
+    ...p,
+    approved_modes: change.modes,
+    approved_team_access: change.team_access,
+    approval_active: change.modes.length > 0,
+    approval_generation: generation,
+  };
 }
 
 export function approvalChanged(p: WorkerProfile, modes: readonly WorkerMode[], teamAccess: boolean): boolean {
@@ -235,8 +259,6 @@ export interface WorkerSourceForm {
   workerId: string;
   profileDigest: string;
   connectionId: string;
-  mode: WorkerMode;
-  teamAccess: boolean;
   selection: string;
 }
 
@@ -246,8 +268,6 @@ export function emptyWorkerSourceForm(seed: Partial<WorkerSourceForm> = {}): Wor
     workerId: "",
     profileDigest: "",
     connectionId: "",
-    mode: "live",
-    teamAccess: false,
     selection: "",
     ...seed,
   };
@@ -276,8 +296,8 @@ export function workerSetup(form: WorkerSourceForm): WorkerSetup {
     worker_id: form.workerId.trim().toLowerCase(),
     profile_digest: form.profileDigest.trim(),
     connection_id: form.connectionId.trim().toLowerCase(),
-    mode: form.mode,
-    team_access: form.teamAccess,
+    mode: REGISTERED_MODE,
+    team_access: false,
     selection: parseSelection(form.selection).map((id) => ({ type: "resource", id })),
   };
 }
@@ -292,7 +312,7 @@ export interface WorkerEnrollForm {
 export function enrollProblems(form: WorkerEnrollForm): string[] {
   const out = workerIdProblems(form.workerId, form.profileDigest);
   if (!UUID.test(form.connectionId.trim())) out.push("Enter the account id your operator gave you.");
-  if (!GENERATION.test(form.connectionGeneration.trim()))
+  if (!validGeneration(form.connectionGeneration.trim()))
     out.push("Enter the account generation your operator gave you: a whole number from 1.");
   return out;
 }

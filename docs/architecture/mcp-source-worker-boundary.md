@@ -29,14 +29,15 @@ revocation that commits before a frame's handoff withholds that frame.
 
 The dashboard calls the same operations with the signed-in person's session, from the
 **Source workers** menu of a Sources list (the Library's and a repository's): **Worker
-profiles** for the namespace's administrators, **Link a worker account**, and **Add a
-worker source**, which shows the preview's reader policy, stored copy, refresh and
-expiry before **Confirm and add** sends its fingerprint and evidence. A member who is
-not an administrator cannot list profiles, so they type the worker ID and profile digest
-the operator gave them, and the form offers only `live`. The dashboard declares no
-session protection, so on this build the server answers each of its calls `denied`, and
-each `denied` the dialogs show says that setup is served only to a client that declares
-it.
+profiles** for the namespace's administrators, **Link a worker account** for its members,
+and **Add a worker source** for those who add sources, which shows the preview's reader
+policy, stored copy, refresh and expiry before **Confirm and add** sends its fingerprint
+and evidence. The add form registers `live` without team reads, the only setup this build
+serves; approving other modes stays in **Worker profiles**. A member who is not an
+administrator cannot list profiles, so they type the worker ID and profile digest the
+operator gave them. The dashboard declares no session protection, so on this build the
+server answers each of its calls `denied`, and each `denied` the dialogs show says that
+setup is served only to a client that declares it.
 
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never

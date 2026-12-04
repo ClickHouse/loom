@@ -3,13 +3,13 @@ import {
   approvalChange,
   approvalChanged,
   approvalLine,
+  approvedProfile,
   emptyWorkerSourceForm,
   enrollProblems,
   evidenceExpired,
   APPROVE_WORDS,
   ENROLL_WORDS,
   MAX_SELECTION,
-  offeredModes,
   parseSelection,
   previewEvidence,
   PREVIEW_WORDS,
@@ -17,7 +17,9 @@ import {
   PROTECTED_ONLY,
   REGISTER_WORDS,
   selectionProblems,
+  servedModes,
   usableProfile,
+  validGeneration,
   workerSetup,
   workerSourceProblems,
   type WorkerProfile,
@@ -40,27 +42,37 @@ const profile = (over: Partial<WorkerProfile> = {}): WorkerProfile => ({
   ...over,
 });
 
-describe("offered modes", () => {
-  it("offers only live without a profile read, the mode this build registers", () => {
-    expect(offeredModes(null)).toEqual(["live"]);
-  });
-
-  it("offers the approved modes the operator still provides, in order", () => {
+describe("served modes", () => {
+  it("are the approved modes the operator still provides, in order", () => {
     const p = profile({
       approved_modes: ["selected_refresh", "snapshot", "live"],
       provisioned_modes: ["snapshot", "live"],
     });
-    expect(offeredModes(p)).toEqual(["live", "snapshot"]);
+    expect(servedModes(p)).toEqual(["live", "snapshot"]);
   });
 
-  it("a profile is usable only with an active approval and a served mode", () => {
+  it("a profile is usable only with an active approval that still serves live", () => {
     expect(usableProfile(profile())).toBe(true);
+    // Only live registers, so an approval of snapshot alone cannot take a worker source.
+    expect(usableProfile(profile({ approved_modes: ["snapshot"] }))).toBe(false);
     expect(usableProfile(profile({ approval_active: false }))).toBe(false);
     expect(usableProfile(profile({ provisioned_modes: [] }))).toBe(false);
   });
 });
 
 describe("approval", () => {
+  it("an ok approval leaves the row with the change and the new generation", () => {
+    const p = profile({ approval_active: false, approved_modes: [], approval_generation: "0" });
+    expect(approvedProfile(p, { modes: ["live"], team_access: false }, "1")).toEqual(
+      profile({ approval_active: true, approved_modes: ["live"], approval_generation: "1" }),
+    );
+    expect(approvedProfile(profile(), { modes: [], team_access: false }, "4")).toMatchObject({
+      approval_active: false,
+      approved_modes: [],
+      approval_generation: "4",
+    });
+  });
+
   it("drops team access without a mode, and orders modes", () => {
     expect(approvalChange([], true)).toEqual({ modes: [], team_access: false });
     expect(approvalChange(["snapshot", "live"], true)).toEqual({ modes: ["live", "snapshot"], team_access: true });
@@ -129,6 +141,25 @@ describe("forms", () => {
     expect(
       enrollProblems({ workerId: WORKER, profileDigest: DIGEST, connectionId: CONNECTION, connectionGeneration: "7" }),
     ).toEqual([]);
+  });
+});
+
+describe("generations", () => {
+  it("accept exact decimal text up to the bigint bound the server holds, and none past it", () => {
+    expect(validGeneration("1")).toBe(true);
+    expect(validGeneration("9223372036854775807")).toBe(true);
+    expect(validGeneration("9223372036854775808")).toBe(false);
+    expect(validGeneration("9999999999999999999")).toBe(false);
+    expect(validGeneration("0")).toBe(false);
+    expect(validGeneration("01")).toBe(false);
+    expect(
+      enrollProblems({
+        workerId: WORKER,
+        profileDigest: DIGEST,
+        connectionId: CONNECTION,
+        connectionGeneration: "9223372036854775808",
+      }),
+    ).toHaveLength(1);
   });
 });
 

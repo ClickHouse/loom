@@ -325,6 +325,28 @@ describe("SourcesList", () => {
     expect(within(adminMenu).getByRole("menuitem", { name: "Worker profiles" })).toBeInTheDocument();
   });
 
+  it("offers a viewer who may link a worker account only Link, with no Add", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} workerLinkable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Source workers" }));
+    const menu = await screen.findByRole("menu", { name: "Source workers" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Link a worker account"]);
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+  });
+
+  it("offers a reader who may not link a worker account no worker menu", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Source workers" })).toBeNull();
+  });
+
   it("offers a writer no Add where the deployment turned self-service off", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });

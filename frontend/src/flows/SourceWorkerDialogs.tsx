@@ -26,6 +26,7 @@ import {
   approvalChange,
   approvalChanged,
   approvalLine,
+  approvedProfile,
   emptyWorkerSourceForm,
   ENROLL_WORDS,
   enrollProblems,
@@ -34,7 +35,7 @@ import {
   MODE_LABEL,
   MODE_REFRESH,
   modesIn,
-  offeredModes,
+  REGISTERED_MODE,
   PREVIEW_WORDS,
   previewEvidence,
   PROFILE_PAGE,
@@ -115,6 +116,13 @@ function useWorkerProfiles(org: string, namespace: string, nonce: number) {
     },
     [org, namespace, nonce],
   );
+  // An `ok` approval changes only its own row: the pages already shown stay.
+  const replace = (next: WorkerProfile) =>
+    setState((s) =>
+      s.kind === "ready"
+        ? { ...s, profiles: s.profiles.map((p) => (profileKey(p) === profileKey(next) ? next : p)) }
+        : s,
+    );
   const loadMore = async () => {
     if (state.kind !== "ready" || !state.next || more) return;
     const asked = generation.current;
@@ -135,7 +143,7 @@ function useWorkerProfiles(org: string, namespace: string, nonce: number) {
       if (asked === generation.current) setMore(false);
     }
   };
-  return { state, more, loadMore };
+  return { state, more, loadMore, replace };
 }
 
 // ---- Worker profiles (admin)
@@ -144,11 +152,13 @@ function ProfileRow({
   org,
   namespace,
   profile,
+  onApproved,
   onReload,
 }: {
   org: string;
   namespace: string;
   profile: WorkerProfile;
+  onApproved: (next: WorkerProfile) => void;
   onReload: () => void;
 }) {
   const mounted = useMounted();
@@ -169,14 +179,12 @@ function ProfileRow({
     setNote(null);
     setError(null);
     try {
-      const r = await approveWorkerProfile(
-        { org, namespace },
-        profile,
-        verb === "revoke" ? { modes: [], team_access: false } : change,
-        profile.approval_generation,
-      );
+      const sent = verb === "revoke" ? { modes: [], team_access: false } : change;
+      const r = await approveWorkerProfile({ org, namespace }, profile, sent, profile.approval_generation);
       if (!mounted.current) return;
-      if (r.status === "ok") onReload();
+      // An `ok` without its generation cannot be changed again from here: read the list.
+      if (r.status === "ok" && r.approval_generation) onApproved(approvedProfile(profile, sent, r.approval_generation));
+      else if (r.status === "ok") onReload();
       else if (r.status === "stale") setStale(true);
       else setNote(APPROVE_WORDS[r.status]);
     } catch (e) {
@@ -268,7 +276,7 @@ function ProfileRow({
 
 export function WorkerProfilesDialog({ org, namespace, label, onClose }: Place & { onClose: () => void }) {
   const [nonce, setNonce] = useState(0);
-  const { state, more, loadMore } = useWorkerProfiles(org, namespace, nonce);
+  const { state, more, loadMore, replace } = useWorkerProfiles(org, namespace, nonce);
   const reload = () => setNonce((n) => n + 1);
   return (
     <DialogFrame
@@ -303,6 +311,7 @@ export function WorkerProfilesDialog({ org, namespace, label, onClose }: Place &
               org={org}
               namespace={namespace}
               profile={p}
+              onApproved={replace}
               onReload={reload}
             />
           ))}
@@ -511,8 +520,6 @@ export function AddWorkerSourceDialog({
     const first = seeded ?? (usable.length === 1 && !seed.workerId ? usable[0] : null);
     if (first) pick(profileKey(first));
   });
-  const modes = offeredModes(profile);
-  const teamOffered = !!profile && profile.provisioned_team_access && profile.approved_team_access;
   const [busy, setBusy] = useState<"preview" | "register" | null>(null);
   const [preview, setPreview] = useState<{ evidence: WorkerPreviewEvidence; result: WorkerPreviewResult } | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -532,19 +539,13 @@ export function AddWorkerSourceDialog({
     setNote(null);
     setForm((f) => ({ ...f, [key]: value }));
   };
+  // The form holds no mode or team choice, so a pick changes only the ids, which the id
+  // fields show again after "Another profile".
   function pick(key: string) {
     setPicked(key);
     setNote(null);
     const p = usable.find((x) => profileKey(x) === key);
-    if (!p) return;
-    const offered = offeredModes(p);
-    setForm((f) => ({
-      ...f,
-      workerId: p.worker_id,
-      profileDigest: p.profile_digest,
-      mode: offered.includes(f.mode) ? f.mode : (offered[0] ?? "live"),
-      teamAccess: f.teamAccess && p.approved_team_access && p.provisioned_team_access,
-    }));
+    if (p) setForm((f) => ({ ...f, workerId: p.worker_id, profileDigest: p.profile_digest }));
   }
 
   const runPreview = async () => {
@@ -591,8 +592,9 @@ export function AddWorkerSourceDialog({
         onClose();
         return;
       }
-      // Each refusal needs a new preview, which the person starts.
-      setPreview(null);
+      // `overloaded` asks for a retry, and the evidence holds until it expires, so the
+      // preview and Confirm stay; every other refusal needs a new preview.
+      if (r.status !== "overloaded") setPreview(null);
       setNote(REGISTER_WORDS[r.status]);
     } catch (e) {
       if (mounted.current) setError(errorWords(e));
@@ -691,23 +693,9 @@ export function AddWorkerSourceDialog({
         disabled={busy !== null}
         onChange={(v) => set("connectionId", v)}
       />
-      {modes.length > 0 && (
-        <ChoiceGroup
-          label="Mode"
-          value={modes.includes(form.mode) ? form.mode : modes[0]}
-          disabled={busy !== null}
-          onChange={(v) => set("mode", v)}
-          options={modes.map((m) => ({ value: m, label: MODE_LABEL[m], hint: MODE_HINT[m] }))}
-        />
-      )}
-      {teamOffered && (
-        <Checkbox
-          label="Team reads: other members read through their own accounts"
-          checked={form.teamAccess}
-          disabled={busy !== null}
-          onCheckedChange={(v) => set("teamAccess", v === true)}
-        />
-      )}
+      <p className="text-sm">
+        Mode: {MODE_LABEL[REGISTERED_MODE]}. {MODE_HINT[REGISTERED_MODE]} Only you read through it.
+      </p>
       <TextAreaField
         id="worker-source-selection"
         label="Resource ids, one per line, exactly as the worker names them"
@@ -725,7 +713,11 @@ export function AddWorkerSourceDialog({
       )}
       {busy === "preview" && (
         <div className="space-y-1">
-          <Loading layout="inline" label={`Checking each resource through your account: ${elapsed} s`} />
+          {/* The live region keeps one label; the counter outside it is not announced each second. */}
+          <Loading layout="inline" label="Checking each resource through your account" />
+          <p className="text-xs text-text-muted tabular-nums" aria-hidden="true">
+            {elapsed} s
+          </p>
           <p className="text-xs text-text-muted">
             This can take up to five minutes for a long list. Cancel stops it; nothing is added.
           </p>

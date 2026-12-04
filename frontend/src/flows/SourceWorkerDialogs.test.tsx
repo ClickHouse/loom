@@ -97,7 +97,7 @@ describe("WorkerProfilesDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("revokes with no modes, and reads the list again on ok", async () => {
+  it("revokes with no modes", async () => {
     vi.mocked(listWorkerProfiles).mockResolvedValue({
       status: "ok",
       profiles: [profile({ approval_active: true, approved_modes: ["live"], approval_generation: "7" })],
@@ -105,7 +105,8 @@ describe("WorkerProfilesDialog", () => {
     vi.mocked(approveWorkerProfile).mockResolvedValue({ status: "ok", approval_generation: "8" });
     render(<WorkerProfilesDialog {...PLACE} onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: "Revoke" }));
-    await waitFor(() => expect(listWorkerProfiles).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(approveWorkerProfile).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Not approved", { selector: "p" })).toBeInTheDocument();
     expect(vi.mocked(approveWorkerProfile).mock.calls[0]?.slice(2)).toEqual([{ modes: [], team_access: false }, "7"]);
   });
 
@@ -117,6 +118,36 @@ describe("WorkerProfilesDialog", () => {
     render(<WorkerProfilesDialog {...PLACE} onClose={() => {}} />);
     await screen.findAllByRole("listitem", { name: /^Profile/ });
     expect(screen.getAllByRole("checkbox", { name: /^Team reads/ })).toHaveLength(1);
+  });
+
+  it("an ok approval updates its row in place, keeping the pages Load more read", async () => {
+    const second = profile({ profile_digest: "c".repeat(64), approval_generation: "9" });
+    vi.mocked(listWorkerProfiles)
+      .mockResolvedValueOnce({
+        status: "ok",
+        profiles: [profile()],
+        next_page: { worker_id: WORKER, profile_digest: DIGEST },
+      })
+      .mockResolvedValueOnce({ status: "ok", profiles: [second], next_page: null });
+    vi.mocked(approveWorkerProfile)
+      .mockResolvedValueOnce({ status: "ok", approval_generation: "10" })
+      .mockResolvedValueOnce({ status: "ok", approval_generation: "11" });
+    render(<WorkerProfilesDialog {...PLACE} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(screen.getAllByRole("listitem", { name: /^Profile/ })).toHaveLength(2));
+    const row = () => screen.getAllByRole("listitem", { name: /^Profile/ })[1]!;
+    fireEvent.click(within(row()).getByRole("checkbox", { name: /^Live/ }));
+    fireEvent.click(within(row()).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(within(row()).getByText("Approved: Live")).toBeInTheDocument());
+    // No read from the first page again: both pages stay.
+    expect(listWorkerProfiles).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole("listitem", { name: /^Profile/ })).toHaveLength(2);
+    // The next change names the generation the answer gave.
+    fireEvent.click(within(row()).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(approveWorkerProfile).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(approveWorkerProfile).mock.calls[1]?.[3]).toBe("10");
+    await waitFor(() => expect(within(row()).getByText("Not approved", { selector: "p" })).toBeInTheDocument());
+    expect(listWorkerProfiles).toHaveBeenCalledTimes(2);
   });
 
   it.each(["denied", "unavailable"] as const)("words a %s list", async (status) => {
@@ -211,8 +242,9 @@ describe("AddWorkerSourceDialog", () => {
     render(
       <AddWorkerSourceDialog {...PLACE} seed={seed} canListProfiles={false} onClose={() => {}} onAdded={onAdded} />,
     );
-    // A member who cannot list profiles is offered only the mode this build registers.
-    expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(["Live"]);
+    // A member is offered only the mode this build registers, and no choice of it.
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(screen.getByText(/^Mode: Live\./)).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /Team reads/ })).not.toBeInTheDocument();
     const confirm = screen.getByRole("button", { name: "Confirm and add" });
     expect(confirm).toBeDisabled();
@@ -319,37 +351,122 @@ describe("AddWorkerSourceDialog", () => {
     expect(signals[1]?.aborted).toBe(true);
   });
 
-  it("an admin picks an approved profile, and sees only its modes and team reads", async () => {
+  const both = () =>
+    profile({
+      approval_active: true,
+      provisioned_modes: ["live", "snapshot"],
+      approved_modes: ["live", "snapshot"],
+      provisioned_team_access: true,
+      approved_team_access: true,
+      approval_generation: "5",
+    });
+
+  it("an admin picks an approved profile; the form offers only live and no team reads", async () => {
     vi.mocked(listWorkerProfiles).mockResolvedValue({
       status: "ok",
-      profiles: [
-        profile({
-          approval_active: true,
-          provisioned_modes: ["live", "snapshot"],
-          approved_modes: ["live", "snapshot"],
-          provisioned_team_access: true,
-          approved_team_access: true,
-        }),
-        profile({ profile_digest: "d".repeat(64) }),
-      ],
+      profiles: [both(), profile({ profile_digest: "d".repeat(64) })],
     });
+    vi.mocked(previewWorkerSource).mockResolvedValue({ status: "denied" });
     render(<AddWorkerSourceDialog {...PLACE} canListProfiles onClose={() => {}} onAdded={() => {}} />);
     // The one usable profile is picked; the unapproved one is not listed.
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Snapshot" })).toBeInTheDocument());
-    expect(screen.getAllByRole("radiogroup")).toHaveLength(2);
-    expect(screen.queryByLabelText("Worker id")).not.toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: /^Team reads/ })).toBeInTheDocument();
-    vi.mocked(previewWorkerSource).mockResolvedValue({ status: "unavailable" });
+    await waitFor(() => expect(screen.queryByLabelText("Worker id")).not.toBeInTheDocument());
+    expect(screen.getAllByRole("radiogroup")).toHaveLength(1);
+    expect(screen.queryByRole("radio", { name: "Snapshot" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Team reads/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/^Mode: Live\./)).toBeInTheDocument();
     type(/^Your linked account id/, CONNECTION);
     fill();
-    fireEvent.click(screen.getByRole("radio", { name: "Snapshot" }));
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-    // The server answers what this build cannot serve; the page words it plainly.
-    expect(await screen.findByText(PREVIEW_WORDS.unavailable)).toBeInTheDocument();
+    await screen.findByText(PREVIEW_WORDS.denied);
     expect(vi.mocked(previewWorkerSource).mock.calls[0]?.[1]).toMatchObject({
       worker_id: WORKER,
       profile_digest: DIGEST,
-      mode: "snapshot",
+      mode: "live",
+      team_access: false,
     });
+  });
+
+  it("after Another profile, the preview sends what the form shows", async () => {
+    vi.mocked(listWorkerProfiles).mockResolvedValue({ status: "ok", profiles: [both()] });
+    vi.mocked(previewWorkerSource).mockResolvedValue({ status: "denied" });
+    render(<AddWorkerSourceDialog {...PLACE} canListProfiles onClose={() => {}} onAdded={() => {}} />);
+    await waitFor(() => expect(screen.queryByLabelText("Worker id")).not.toBeInTheDocument());
+    // A form that offered the listed profile's other choices must not carry them past the
+    // switch; this one offers none, so there is nothing to choose here.
+    const snapshot = screen.queryByRole("radio", { name: "Snapshot" });
+    if (snapshot) fireEvent.click(snapshot);
+    const team = screen.queryByRole("checkbox", { name: /^Team reads/ });
+    if (team) fireEvent.click(team);
+    fireEvent.click(screen.getByRole("radio", { name: "Another profile, by its ids" }));
+    const shownWorker = (screen.getByLabelText("Worker id") as HTMLInputElement).value;
+    const shownDigest = (screen.getByLabelText("Profile digest") as HTMLInputElement).value;
+    type(/^Your linked account id/, CONNECTION);
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByText(PREVIEW_WORDS.denied);
+    expect(vi.mocked(previewWorkerSource).mock.calls[0]?.[1]).toMatchObject({
+      worker_id: shownWorker,
+      profile_digest: shownDigest,
+      connection_id: CONNECTION,
+      // The form shows Live and no team reads, so that is what goes.
+      mode: "live",
+      team_access: false,
+    });
+  });
+
+  it("an overloaded confirm keeps the preview, and Confirm sends the same evidence again", async () => {
+    vi.mocked(previewWorkerSource).mockResolvedValue(okPreview());
+    vi.mocked(registerWorkerSource)
+      .mockResolvedValueOnce({ status: "overloaded" })
+      .mockResolvedValueOnce({ status: "ok", name: "design-notes" });
+    const onAdded = vi.fn();
+    render(
+      <AddWorkerSourceDialog {...PLACE} seed={seed} canListProfiles={false} onClose={() => {}} onAdded={onAdded} />,
+    );
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const confirm = await screen.findByRole("button", { name: "Confirm and add" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await screen.findByText(REGISTER_WORDS.overloaded)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-notes"));
+    const [first, second] = vi.mocked(registerWorkerSource).mock.calls;
+    expect(second?.slice(1)).toEqual(first?.slice(1));
+    expect(second?.[3]).toBe("sealed-evidence");
+  });
+
+  it.each(["denied", "name_taken", "unavailable"] as const)("a %s confirm drops the preview", async (status) => {
+    vi.mocked(previewWorkerSource).mockResolvedValue(okPreview());
+    vi.mocked(registerWorkerSource).mockResolvedValue({ status });
+    render(
+      <AddWorkerSourceDialog {...PLACE} seed={seed} canListProfiles={false} onClose={() => {}} onAdded={() => {}} />,
+    );
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const confirm = await screen.findByRole("button", { name: "Confirm and add" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await screen.findByText(REGISTER_WORDS[status])).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+  });
+
+  it("keeps the preview's status label still while its counter ticks outside the live region", async () => {
+    vi.mocked(previewWorkerSource).mockImplementation(() => new Promise(() => {}));
+    render(
+      <AddWorkerSourceDialog {...PLACE} seed={seed} canListProfiles={false} onClose={() => {}} onAdded={() => {}} />,
+    );
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const label = "Checking each resource through your account";
+    const live = () => screen.getAllByRole("status").find((el) => el.textContent?.includes("Checking"));
+    await waitFor(() => expect(live()?.textContent).toBe(label));
+    await waitFor(() => expect(screen.getByText("1 s")).toBeInTheDocument(), { timeout: 3000 });
+    expect(live()?.textContent).toBe(label);
+    expect(screen.getByText("1 s").closest('[role="status"]')).toBeNull();
+    expect(screen.getByText("1 s").closest('[aria-hidden="true"]')).not.toBeNull();
   });
 });

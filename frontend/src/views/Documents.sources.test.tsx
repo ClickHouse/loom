@@ -292,9 +292,23 @@ describe("Library sources", () => {
     expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
   });
 
-  it("shows a viewer no Sources section on a place with no source", async () => {
+  it("shows a viewer of a place with no source only the worker account link", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, sources: [] });
     show("viewer");
+    await openSources();
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Source workers" }));
+    const menu = await screen.findByRole("menu", { name: "Source workers" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Link a worker account"]);
+  });
+
+  it("shows a viewer signed in to another org no Sources section on a place with no source", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, sources: [] });
+    show("viewer", { ...whoami, org: "other" });
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
     await act(async () => {
       await sources.listKnowledgeSources.mock.results[0]?.value;
