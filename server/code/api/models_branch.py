@@ -106,9 +106,11 @@ class CodeBranchDiffOutput(BaseModel):
     # this branch removing a path or the trunk adding it after the fork.
     divergence: BranchDiffDivergence | None = None
     # False when either side's indexed head, or an overlap row's, moved while the rows were
-    # read, was partway through publishing a commit, or has rows written after it for another
-    # commit: the answer may mix two commits of that side. Call again once the publish
-    # completes.
+    # read; was partway through publishing a commit; holds definition rows another
+    # commit's — changed under the read, whatever version their writer stamped them with, or
+    # naming a commit the head does not contain — or holds a file the head's tree does not:
+    # the answer may mix two commits of that side. A file the index declines to hold is not a
+    # publish. Call again once the publish completes.
     heads_stable: bool = True
     # Paths `namespace` has and `against` lacks, removed paths the other way round, and
     # paths both have with a different blob; each list is sorted and cut at `limit`.

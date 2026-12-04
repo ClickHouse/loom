@@ -9,8 +9,13 @@ what a merge would do. Both heads are pinned in the answer, and `divergence` giv
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
 `heads_stable` is false when either head, or the head of an overlap row, moved during the
 reads, when that side was partway through publishing a commit before or after them, or when
-its rows under the prefix hold a file, definition or chunk written after its `git_head` for
-another commit: its rows may then hold files of a commit its `git_head` does not name yet.
+the rows the answer is built from were not the rows the read captured: definitions whose
+`code_symbols` or `code_chunks` rows changed under the read, or name a commit the head does
+not contain (another commit's either way, whatever version its writer stamped it with), or
+files the head's tree does not hold at the manifest's paths. A file the index declines to
+hold — a binary, a path outside the configured prefixes — is not a publish. Where the
+serving process holds no mirror of the repository, the tree and ancestry legs are left out
+and the rest stands.
 
 Both namespaces are authorized before any read (fail closed: one unreadable side refuses
 the call). `overlaps` adds the other namespaces of the repository that Loom itself looks up;
@@ -22,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.api.models_branch import (
     BranchDiffDefinition,
@@ -93,7 +98,16 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
     read_paths = paths[: settings.code_branch_diff_max_definition_paths]
     model = _chunk_model()
     with code_span("branch_diff.definitions", route="branch_diff") as sp:
-        head_symbols, base_symbols, head_fps, base_fps = await asyncio.gather(
+        (
+            head_capture,
+            base_capture,
+            head_symbols,
+            base_symbols,
+            head_fps,
+            base_fps,
+        ) = await asyncio.gather(
+            repo.definition_capture(org, ns, read_paths, model, _TIER),
+            repo.definition_capture(org, against, read_paths, model, _TIER),
             repo.live_symbols_for_paths(org, ns, read_paths, _TIER),
             repo.live_symbols_for_paths(org, against, read_paths, _TIER),
             repo.definition_fingerprints(org, ns, read_paths, model),
@@ -124,6 +138,10 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             {ns: head_commit, against: base_commit},
             input.path_prefix,
             manifests={ns: head_files, against: base_files},
+            captures={
+                ns: _Captured(*head_capture),
+                against: _Captured(*base_capture),
+            },
         )
     )
     limit = input.limit
@@ -191,10 +209,12 @@ async def _published_heads(
     return tuple(value(s, "git_head") for s in sides), any(busy(s) for s in sides)
 
 
-async def _head_tree(org: str, ns: str, head: str, prefix: str) -> dict[str, str] | None:
-    """`head`'s tree (path -> blob) from the mirror this process holds, None when it
-    holds none or git cannot read it (a head the mirror lacks): the fence then keeps
-    the evidence it has. One read, bounded by the divergence budget."""
+async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str, str] | None:
+    """Blob ids at `head` of exactly `paths` — the paths the read's manifest named — from
+    the mirror this process holds, None when it holds none or git cannot read it (a head the
+    mirror lacks): the fence then keeps the evidence it has. One listing scoped to the
+    directory those paths share, holding one entry per path asked, bounded by the divergence
+    budget."""
     from server.code.app.index import gitrepo, mirrors
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -203,8 +223,8 @@ async def _head_tree(org: str, ns: str, head: str, prefix: str) -> dict[str, str
     if not git_dir:
         return None
     try:
-        return await gitrepo.tree_blobs(
-            git_dir, head, prefix, timeout_s=settings.code_branch_diff_divergence_timeout_s
+        return await gitrepo.tree_blobs_at(
+            git_dir, head, paths, timeout_s=settings.code_branch_diff_divergence_timeout_s
         )
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: tree of %s at %s: %s", ns, head[:12], e)
@@ -214,20 +234,59 @@ async def _head_tree(org: str, ns: str, head: str, prefix: str) -> dict[str, str
 def _holds_tree(
     manifest: dict[str, tuple[str, str]], tree: dict[str, str], paths: set[str] | None
 ) -> bool:
-    """Whether the live rows `manifest` holds are exactly the files of `tree`: each
-    row's blob is the blob at its path, and every tree path in scope has a row. A row
-    of an older commit whose file is unchanged at the head is that head's file; one
-    whose content differs, and a tree path with no live row, belong to a commit the
-    head does not name yet. `paths` limits the comparison (an overlap's wanted set);
-    None is every path of the manifest and of the tree."""
+    """Whether every live row in scope is a file of `tree`: the tree holds the row's path,
+    and the blob it holds there is the row's. One direction only. A tree path with no live
+    row is a path the index declines to hold — the denylist, a binary or oversized file, a
+    path outside the repository's `path_prefixes`, a submodule, a parse skip — so its
+    absence is declared, not evidence, and asking the reverse read a settled partial index
+    as a publish in progress. A row whose path the tree does not hold, or whose blob differs,
+    is a commit the head does not name yet. A row older than `blob_sha` ('') cannot be told
+    from a tree id at all, and is left to the version count and the definition fence,
+    unless its path is not in the tree, which is evidence whatever the row holds. `paths`
+    limits the comparison (an overlap's wanted set); None is every path of the manifest."""
     for path, (blob, _hash) in manifest.items():
         if paths is not None and path not in paths:
             continue
-        if tree.get(path) != blob:
+        held = tree.get(path)
+        if held is None:
             return False
-    if paths is None:
-        return set(tree) <= set(manifest)
-    return all(p in manifest for p in paths if p in tree)
+        if blob and held != blob:
+            return False
+    return True
+
+
+class _Captured(NamedTuple):
+    """What a side's definition read was founded on: a digest of the live rows per path, and
+    every commit those rows name. The digest is read again after the reads, because a row
+    that moved in between is another commit's; the commits are asked of git against the
+    head, because a row that names a commit the head does not contain was another commit's
+    before the read began. Neither question is put to a clock."""
+
+    rows: dict[str, str]
+    commits: tuple[str, ...]
+
+
+async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
+    """The commits a side's definitions name that `head` does not contain, read from the
+    mirror this process holds: rows of a commit the head does not name yet, whatever version
+    their writer stamped them with. Empty when there is nothing to ask, when the process
+    holds no mirror or git cannot read the head (the fence then keeps the evidence it has),
+    and empty for a commit the mirror does not hold, which is unverifiable and not evidence."""
+    if not commits:
+        return set()
+    from server.code.app.index import gitrepo, mirrors
+    from server.code.domain.index.repos import repo_for_namespace
+
+    git_dir = await mirrors.present_dir(repo_for_namespace(org, ns))
+    if not git_dir:
+        return set()
+    try:
+        return await gitrepo.commits_outside(
+            git_dir, head, commits, timeout_s=settings.code_branch_diff_divergence_timeout_s
+        )
+    except gitrepo.GitError as e:
+        logger.debug("code.branch.diff: ancestry of %s at %s: %s", ns, head[:12], e)
+        return set()
 
 
 async def _settled(
@@ -238,24 +297,30 @@ async def _settled(
     *,
     manifests: dict[str, Manifest] | None = None,
     paths: set[str] | None = None,
+    captures: dict[str, _Captured] | None = None,
 ) -> bool:
-    """After the reads: every namespace still at the head read before them, none
-    partway through publishing, and none holding a row under `prefix` written after
-    its `git_head` for another commit. Every writer moves `git_head` only after a
-    commit's rows, whichever build it runs, so such a row belongs to a commit the head
-    does not name yet. A live row rewritten at the head itself (a heal) is not counted,
-    but a tombstone is: it keeps the commit of the row it retires, so it cannot be told
-    from a previous-build commit's deletion. A reconcile that tombstones rows after the
-    head therefore reads as unstable until the branch's next commit; unstable is a lower
-    bound, never a false stable.
+    """After the reads: every namespace still at the head read before them, none partway
+    through publishing, and none holding a row under `prefix` written after its `git_head`
+    for another commit. Every writer moves `git_head` only after a commit's rows, whichever
+    build it runs, so such a row belongs to a commit the head does not name yet. A live row
+    rewritten at the head itself (a heal) is not counted, but a tombstone is: it keeps the
+    commit of the row it retires, so it cannot be told from a previous-build commit's
+    deletion. A reconcile that tombstones rows after the head therefore reads as unstable
+    until the branch's next commit; unstable is a lower bound, never a false stable.
 
-    The version count is a writer's clock read against another's, and a previous build
-    on a clock behind the head's is invisible to it. So when `manifests` is given and
-    this process holds the namespace's mirror, the rows the read saw must also be the
-    head's tree: a row whose blob is not the head's, or a head path with no row, is a
-    commit the head does not name yet whatever the clocks say. A tree the mirror cannot
-    serve leaves the count as the evidence, as before; a differing tree is a lower
-    bound the same way."""
+    That count reads one writer's clock against another's, so it is the first exclusion and
+    not the fence: a previous build whose clock trails the head's is invisible to it. The
+    fence is what the read itself captured. `captures` is what each side's definitions were
+    read from: a digest of the live rows, read again here, so a row that moved while the
+    read ran is another commit's however its writer stamped it; and the commits those rows
+    name, asked of git against the head, so a row that had already landed before the read
+    began — N-1's shape, it writes a round's chunks before its file rows — is another
+    commit's too. `manifests` is the file manifest the read judged
+    the files by, compared with the blobs `head`'s tree holds at exactly those paths: a row
+    whose path the tree does not hold, or whose blob differs, is a file of another commit,
+    and a tree path with no row is one the index declines to hold (see `_holds_tree`). A
+    mirror this process does not hold, or a head git cannot read, leaves the tree leg out,
+    as before; the capture leg does not depend on git."""
     after, publishing = await _published_heads(repo, org, list(heads))
     if publishing or after != tuple(heads.values()):
         return False
@@ -264,15 +329,31 @@ async def _settled(
     )
     if any(unnamed):
         return False
-    if manifests:
-        trees = await asyncio.gather(
-            *(_head_tree(org, n, head, prefix) for n, head in heads.items())
+    if captures:
+        model = _chunk_model()
+        sides = [(n, held) for n, held in captures.items() if held.rows]
+        fresh = await asyncio.gather(
+            *(repo.definition_capture(org, n, sorted(held.rows), model, _TIER) for n, held in sides)
         )
-        for (n, _head), tree in zip(heads.items(), trees, strict=True):
-            manifest = manifests.get(n)
-            if tree is None or manifest is None:
-                continue
-            if not _holds_tree(manifest, tree, paths):
+        if any(
+            digests != held.rows for (digests, _c), (_n, held) in zip(fresh, sides, strict=True)
+        ):
+            return False
+        outside = await asyncio.gather(
+            *(_commits_outside(org, n, heads[n], held.commits) for n, held in sides)
+        )
+        if any(outside):
+            return False
+    if manifests:
+        asked = [(n, head, manifests[n]) for n, head in heads.items() if n in manifests]
+        trees = await asyncio.gather(
+            *(
+                _head_tree(org, n, head, sorted(p for p in manifest if paths is None or p in paths))
+                for n, head, manifest in asked
+            )
+        )
+        for (_n, _head, manifest), tree in zip(asked, trees, strict=True):
+            if tree is not None and not _holds_tree(manifest, tree, paths):
                 return False
     return True
 
@@ -490,7 +571,8 @@ async def _overlap_with(
         if (p in theirs) != (p in base.files)
         or (p in theirs and not same_blob(theirs[p], base.files[p]))
     ]
-    symbols, fps = await asyncio.gather(
+    capture, symbols, fps = await asyncio.gather(
+        repo.definition_capture(org, sibling, differing, _chunk_model(), _TIER),
         repo.live_symbols_for_paths(org, sibling, differing, _TIER),
         repo.definition_fingerprints(org, sibling, differing, _chunk_model()),
     )
@@ -498,7 +580,13 @@ async def _overlap_with(
         symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints
     )
     held = not publishing and await _settled(
-        repo, org, {sibling: head}, base.prefix, manifests={sibling: theirs}, paths=set(wanted)
+        repo,
+        org,
+        {sibling: head},
+        base.prefix,
+        manifests={sibling: theirs},
+        paths=set(wanted),
+        captures={sibling: _Captured(*capture)},
     )
     return head, shared_changes(here, there), held
 

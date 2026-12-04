@@ -1153,22 +1153,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `git_head` moves. N-1 sets none for a commit of one round, and clears the cursor
     before `git_head` moves, so a missing cursor does not show that N-1 has finished. A
     code-only release keeps the workers on N-1 until it stops (rule 6). N's reader
-    therefore also counts the `code_files`, tree-sitter `code_symbols` and `code_chunks`
-    rows under the prefix that were written after `git_head` for another commit,
-    whichever build wrote them, and reads them as a publish in progress. The chunk rows
-    count because N-1 flushes a round's chunk rows before its symbol and file rows.
-    N writes every state row past its key's newest one, so its cursor holds whatever
-    the worker clocks. The row count compares N-1's clock with the head's version: an
-    N-1 row whose clock trails that version by more than the time since the head was
-    written reads as older and is missed. Where the process holds the namespace's
-    mirror, the fence also reads the head's tree once and compares the rows the read
-    saw with it: a live row whose blob is not the head's file, or a head path with no
-    live row, is a commit the head does not name yet whatever the clocks — an N-1
-    one-round apply from a slower clock is caught by content, not by time. A process
-    without the mirror, or a head it cannot read, keeps the version count alone.
-    `tests/unit/test_code_branch_diff.py` replays N-1's write order;
-    `tests/integration/test_code_branch_diff.py` runs its slower-clock apply against a
-    real head. The mixed-version gate does not check this rule.
+    therefore fences on what the read itself captured, not on the writers' clocks, and the
+    fence has two halves because a write can land on either side of the read. The rows it
+    founded the answer on — the tree-sitter `code_symbols` rows and the `code_chunks` rows
+    under the served embedding model — are digested when they are read and read again after
+    them, which catches a write that lands while the read runs. Each of those rows names the
+    commit it was written at, and every one of those commits must be the head or in its
+    history: one `rev-list --count` against the head catches a write that had already landed
+    before the read began, which is the N-1 shape, since N-1 flushes a round's chunk rows
+    before its symbol and file rows. A commit the mirror does not hold is unverifiable and
+    counted as neither. The files are compared one way with the blobs the head's tree holds
+    at exactly the manifest's paths — a row whose path the tree does not hold, or whose blob
+    differs, is another commit's file, and a tree path with no live row is one the index
+    declines to hold (the denylist, a binary, a path outside the configured prefixes, a
+    submodule), so a settled partial index does not read as a publish. The version count
+    over the three tables stays as the cheap first exclusion; it is not the fence, because a
+    previous build whose clock trails the head's is invisible to it. Without the mirror, the
+    two git legs are left out and the digest and head checks stand.
+    `tests/unit/test_code_branch_diff.py` replays N-1's write order on both sides of the
+    read; `tests/integration/test_code_branch_diff.py` runs its slower-clock apply against a
+    real head and reads the capture off the store. The mixed-version gate does not check
+    this rule.
 
 ## What checks them
 
