@@ -145,18 +145,109 @@ def test_the_label_is_the_id_of_the_sessions_run_and_empty_where_it_has_none() -
     assert mcp_runs.run_id_for("s", DEFAULTS, None) is None
 
 
-def test_a_session_whose_first_begin_failed_has_no_label_until_it_is_tried_again(
-    ledger: _Ledger,
+def test_a_run_begin_in_the_wait_after_a_failed_begin_still_records_the_session_run(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The wait after a failed first begin is this process's alone: its reads of the
+    session go unlabelled meanwhile, but another process labels them, and this one does
+    again after the wait. A run opened in the wait therefore names the session's run."""
+    import json
+
+    import server.tasks.app.run as h
+    from server.tasks.api.models_run import RunBeginInput
+    from server.transport import mcp_call
+    from tests.unit.ch_fake import RecordingCH
+
+    begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.get"]
+    ch = RecordingCH()
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+
+    async def _call(op: Any, arguments: dict[str, Any]) -> None:
+        caller, _ = mcp_call._stamp_session_run(op, arguments, DEFAULTS, "s")
+        await mcp_call._bind_session_run(op, DEFAULTS, "s", caller)
+        await mcp_runs.drain_ledger_writes()
+
     async def _run() -> None:
         ledger.fail_begin = True
-        await mcp_runs.ensure("s", DEFAULTS, CALLER, now=10.0)
-        await mcp_runs.drain_ledger_writes()
-        assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject, now=20.0) == ""
-        again = 10.0 + mcp_runs.CHECK_INTERVAL_S
-        assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject, now=again) == rid("s")
+        await _call(read, {"source_uri": "doc://runbooks/backup"})
+        assert ledger.begins == [] and mcp_runs.run_id_for("s", DEFAULTS, CALLER) is None
+
+        await _call(read, {"source_uri": "doc://runbooks/backup"})
+        assert run_context.current_ledger_run() == ""
+
+        await _call(begin, {"goal": "g"})
+        assert run_context.current_session_run() == rid("s")
+        await h.handle_run_begin(
+            RunBeginInput(org="clickhouse", namespace="ns-a", agent="cursor", goal="g")
+        )
 
     asyncio.run(_run())
+    (row,) = ch.inserted("agent_runs")
+    assert json.loads(row["metadata"]) == {"session_run": rid("s")}
+
+
+def test_a_tokens_reads_and_its_run_begin_carry_the_id_bound_to_its_subject(
+    ledger: _Ledger,
+) -> None:
+    """The session run's id binds the token's subject. The read's label and the id
+    `run.begin` records take it from the same token, so they are one id."""
+    from server.transport import mcp_call
+    from tests.unit.principals import acting_as, principal
+
+    begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.get"]
+    label = session_run_id("clickhouse", "sa:t", "s")
+    assert label != rid("s")
+
+    async def _run() -> None:
+        arguments = {"source_uri": "doc://runbooks/backup"}
+        caller, _ = mcp_call._stamp_session_run(read, arguments, DEFAULTS, "s")
+        await mcp_call._bind_session_run(read, DEFAULTS, "s", caller)
+        await mcp_runs.drain_ledger_writes()
+        assert run_context.current_ledger_run() == label
+        assert [b.run_id for b in ledger.begins] == [label]
+
+        caller, _ = mcp_call._stamp_session_run(begin, {"goal": "g"}, DEFAULTS, "s")
+        await mcp_call._bind_session_run(begin, DEFAULTS, "s", caller)
+        assert run_context.current_session_run() == label
+
+    token = principal("writer", org="clickhouse", namespaces=("ns-a",), subject="sa:t")
+    with acting_as(token):
+        asyncio.run(_run())
+
+
+def test_a_procedure_match_files_its_search_under_the_sessions_run(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`procedure.match` runs a memory search, which writes an exposure row and a trace
+    row under `ledger_run_for` of its own `run_id`. The match's input has no `run_id`, so
+    the search names none and both rows take the session's run."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app import procedure
+    from server.transport import mcp_call
+
+    match = OPERATIONS_BY_NAME["procedure.match"]
+    filed_under: list[str] = []
+
+    async def search(search_in: Any) -> Any:
+        filed_under.append(run_context.ledger_run_for(search_in.run_id))
+        return SimpleNamespace(results=[])
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+
+    async def _run() -> None:
+        arguments = {"situation": "a deploy fails"}
+        caller, stamped = mcp_call._stamp_session_run(match, arguments, DEFAULTS, "s")
+        await mcp_call._bind_session_run(match, DEFAULTS, "s", caller)
+        await mcp_runs.drain_ledger_writes()
+        assert not stamped and "run_id" not in arguments
+        await procedure.handle_procedure_match(
+            ProcedureMatchInput(org="clickhouse", namespace="ns-a", agent="cursor", **arguments)
+        )
+
+    asyncio.run(_run())
+    assert filed_under == [rid("s")]
 
 
 def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:

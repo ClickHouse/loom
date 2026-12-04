@@ -57,8 +57,7 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.domain.budgets import budgets_exceeded
-from server.tasks.domain.run_metadata import SESSION_RUN, session_run_of
-from server.tasks.domain.session_runs import is_session_run_id
+from server.tasks.domain.session_runs import SESSION_RUN, is_session_run_id, session_run_of
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -492,8 +491,7 @@ async def _open_run(
         "observe.record) so the run's writes and observations join this ledger. A body run_id on "
         "memory.search or memory.ask filters to the run's own rows; over HTTP, label "
         "reads with the X-Loom-Run-Id header instead. Over MCP, reads are labelled "
-        "with the session's run, which a run opened over MCP records, so the session's "
-        "reads made while it is open are tied to it. When done, call run.complete "
+        "with the session's own run, not this one. When done, call run.complete "
         "with the memory_keys you actually relied on in memories_used."
     )
     if dropped_usd:

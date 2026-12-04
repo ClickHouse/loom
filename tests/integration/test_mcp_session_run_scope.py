@@ -16,7 +16,8 @@ Those need a server that enforces auth (the isolation step of CI) and skip other
 A read whose input has no `run_id` is filed under the session's run like any other
 read, and a run opened in the session with `run.begin` records that run, so the
 session's reads made while it was open join it and those made before or after do not.
-These two run with auth on or off.
+A run opened over HTTP names no session run and is read by its own id. These three run
+with auth on or off.
 
 All skip without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -25,9 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import uuid
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -35,6 +34,7 @@ import pytest
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.unit.test_run_reads_statement_sql import statement_for_a_run_opened_over_mcp
 
 USER, APP_SESSION = "user-s", "app-session-1"
 FACT = "the nightly backup of the orders cluster runs at 02:00 UTC"
@@ -289,7 +289,8 @@ async def test_reads_with_no_run_id_field_are_filed_under_the_sessions_run(
 ) -> None:
     """The input of these reads has no `run_id`, so the session's run is the only label
     their receipts and ledger rows can carry. A receipt names the token as its reader
-    and the connection as its session, and a session that only reads has a run row."""
+    and the connection as its session, and a session that only reads has a run row,
+    which names no session run: it is the session's run itself."""
     from server.tasks.domain.session_runs import session_run_id
 
     org, ns, session, subject = unique_org("mcp-label"), "ns", uuid.uuid4().hex, _subject()
@@ -336,22 +337,27 @@ async def test_reads_with_no_run_id_field_are_filed_under_the_sessions_run(
     async def session_run() -> list[tuple[Any, ...]]:
         return list(
             ch_client.query(
-                "SELECT run_id, environment, session_id FROM loom.agent_runs FINAL"
+                "SELECT run_id, environment, session_id, metadata FROM loom.agent_runs FINAL"
                 " WHERE org = {org:String} AND namespace = {ns:String}",
                 parameters={"org": org, "ns": ns},
             ).result_rows
         )
 
-    begun = await eventually(session_run, description="the session's run row lands")
-    assert begun == [(label, "mcp", session)]
+    ((run_id, environment, row_session, metadata),) = await eventually(
+        session_run, description="the session's run row lands"
+    )
+    assert (run_id, environment, row_session) == (label, "mcp", session)
+    assert json.loads(metadata) == {"implicit": True, "transport": "mcp", "subject": subject}
 
 
-def _statement_for_a_run_opened_over_mcp() -> str:
-    """The statement docs/architecture/read-receipts.md prints for a run opened over MCP,
-    so the one a reader copies is the one this file runs."""
-    page = Path(__file__).resolve().parents[2] / "docs/architecture/read-receipts.md"
-    after = page.read_text().split("What a run opened over MCP read:", 1)[1]
-    return re.findall(r"```sql\n(.*?)```", after, re.S)[0]
+def _read_by_the_pages_statement(ch_client: Any, org: str, ns: str, run_id: str) -> list[Any]:
+    """The (namespace, kind, item) of each row the statement of
+    docs/architecture/read-receipts.md returns for the run, in item order."""
+    rows = ch_client.query(
+        statement_for_a_run_opened_over_mcp(),
+        parameters={"org": org, "namespace": ns, "run": run_id},
+    ).result_rows
+    return sorted(row[:3] for row in rows)
 
 
 @pytest.mark.asyncio
@@ -361,8 +367,8 @@ async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_o
     """`run.begin` answers an id of its own. A read of the session that names no run is
     filed under the session's run, which the run's row records (a `session_run` the
     client sends is dropped); a read that names the run is filed under its id. The
-    page's statement returns both, and neither the session's read before the run opened
-    nor its read after the run closed."""
+    page's statement returns both, while the run is open and after it closed, and
+    neither the session's read before the run opened nor its read after the run closed."""
     from server.tasks.domain.session_runs import session_run_id
 
     org, ns, session, subject = unique_org("mcp-begin"), "ns", uuid.uuid4().hex, _subject()
@@ -402,6 +408,13 @@ async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_o
             run_id=run_id,
         )
         await eventually(named_read, description="the run's own row reads back")
+
+        async def read_while_open() -> list[Any]:
+            read = _read_by_the_pages_statement(ch_client, org, ns, run_id)
+            return read if len(read) == 2 else []
+
+        still_open = await eventually(read_while_open, description="the open run's receipts")
+        assert still_open == [(ns, "memory", KEY), (ns, "memory", NOTE)]
         await _op(
             c,
             token,
@@ -440,8 +453,41 @@ async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_o
     assert (stored[0], stored[-1]) == (("document", URI, label), ("document", URI, label))
     assert set(stored[1:-1]) == {("memory", KEY, label), ("memory", NOTE, run_id)}
 
-    read = ch_client.query(
-        _statement_for_a_run_opened_over_mcp(),
-        parameters={"org": org, "namespace": ns, "run": run_id},
+    read = _read_by_the_pages_statement(ch_client, org, ns, run_id)
+    assert read == [(ns, "memory", KEY), (ns, "memory", NOTE)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_opened_over_http_is_read_by_its_own_id(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A run opened over HTTP names no session run. Its reads are the ones sent with its
+    id in `X-Loom-Run-Id`, which the page's statement returns; a read sent without the
+    header is filed under no run."""
+    org, ns = unique_org("http-run"), "ns"
+    token = _mint(org, ns)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        memory_id = await _stored_fact(c, token, org, ns)
+        identity = {"org": org, "namespace": ns, "agent": "w"}
+        begun = await _http(c, token, "run.begin", **identity, goal="say when the backup runs")
+        run_id = begun["run_id"]
+        await _http(c, token, "knowledge.get", org=org, namespace=ns, source_uri=URI)
+        labelled = await c.post(
+            "/v1/memory.get_by_id",
+            json={"org": org, "memory_id": memory_id},
+            headers={"Authorization": f"Bearer {token}", "X-Loom-Run-Id": run_id},
+        )
+        assert labelled.status_code == 200 and labelled.json()["found"], labelled.text[:400]
+        await _http(c, token, "run.complete", org=org, namespace=ns, run_id=run_id, status="failed")
+
+    ((metadata,),) = ch_client.query(
+        "SELECT metadata FROM loom.agent_runs FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String}",
+        parameters={"org": org, "ns": ns, "run": run_id},
     ).result_rows
-    assert sorted(row[:3] for row in read) == [(ns, "memory", KEY), (ns, "memory", NOTE)]
+    assert json.loads(metadata) == {}
+
+    async def read() -> list[Any]:
+        return _read_by_the_pages_statement(ch_client, org, ns, run_id)
+
+    assert await eventually(read, description="the run's receipt lands") == [(ns, "memory", KEY)]

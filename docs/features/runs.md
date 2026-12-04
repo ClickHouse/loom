@@ -32,9 +32,9 @@ Which revision of a memory row or document a read of the run carried is kept apa
 changes. Not every read writes a receipt
 ([what gets none](../architecture/read-receipts.md#what-gets-none)): a missing one means
 "not recorded", not "not served". No op serves the table; it is read with SQL
-([reading the table](../architecture/read-receipts.md#reading-the-table)). The reads of
-a run opened over MCP are there under its own id and under its session's run
-([MCP sessions](#mcp-sessions)).
+([reading the table](../architecture/read-receipts.md#reading-the-table)). For a run
+opened over MCP, what its session read while it was open is there under the run's own
+id and under its session's run ([MCP sessions](#mcp-sessions)).
 
 `metadata` holds the client's key/values beside keys the server writes. One key has a
 fixed meaning and is the server's alone: `session_run`, the id of the MCP session's run,
@@ -46,8 +46,9 @@ The server also writes `role` (from `run.begin`) and `recalled_keys` (from
 `run.complete`), and on a session's own run `implicit`, `transport`, `subject` and
 `closed_by`, so a client's value under one of those names can be replaced.
 
-Metadata over 8,000 characters is replaced by a marker (`_truncated`, `_bytes`) that
-keeps `session_run`, `implicit` and `subject`.
+Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
+first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
+keeps `implicit` and `subject`, and `session_run` when it has the session-run form.
 
 ## Budgets
 
@@ -304,18 +305,27 @@ exposure row are filed under it.
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,
 so the session's reads name none and stay under the session's run, and the row
-of the run that was opened names that run in `metadata.session_run`. What such a
-run read is therefore the receipts under its own id and under its session's run
-made while it was open
+of the run that was opened names that run in `metadata.session_run`. The
+receipts under the run's own id and under its session's run, made while the run
+was open, are therefore what the session read in that time
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). A
 `run.begin` sent again with the same `run_id` keeps the session it was first
-opened in, unless it is sent from another MCP session.
+opened in, unless it is sent from another MCP session, which it then names.
 
-Two runs record no `session_run`. One is opened in a session that has no run:
-its token has no default namespace, or the first attempt to begin the session's
-run failed within the last minute. The other is opened over HTTP while its
-agent reads over MCP (a hook calls `run.begin`, the model calls the MCP tools):
-those reads are under the session's run, and nothing ties them to the run.
+That is the session's reads, which is not always the run's:
+
+- Two runs open at once in one session name the same session run, so each is
+  read with the other's reads.
+- A client that reconnects under a new `Mcp-Session-Id` reads under an id the
+  run's row does not name.
+- A begin sent again from another MCP session replaces the stored id, so the
+  first session's reads are no longer tied to the run.
+
+Two runs record no `session_run`. One is opened in a session that has no run,
+because its token has no default namespace. The other is opened over HTTP while
+its agent reads over MCP: those reads are under the session's run, and nothing
+ties them to the run. The coding-agent plugins work this way: a hook calls
+`run.begin`, the model calls the MCP tools.
 
 The sweep closes an active run with
 `environment='mcp'` and `metadata.implicit` true whose id is `mcp-` plus 40 hex
@@ -353,14 +363,14 @@ so no run dated before the erasure comes back.
 
 ## Operations
 
-| Operation            | Role   | Does                                                                                                                                                                                                                                                                                                                    |
-| -------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`          | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
-| `run.complete`       | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                        |
-| `run.get`            | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                      |
-| `run.list`           | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                        |
-| `run.grade`          | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                 |
-| `run.retract_credit` | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                              |
+| Operation            | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.begin`          | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
+| `run.complete`       | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                       |
+| `run.get`            | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
+| `run.list`           | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                                                                                       |
+| `run.grade`          | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                |
+| `run.retract_credit` | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                             |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most

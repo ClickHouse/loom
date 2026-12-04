@@ -57,9 +57,9 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run; `role`, when set, is added to it.
-    # `session_run` is the server's (the MCP session run the run's reads are labelled
-    # with); one sent is dropped.
+    # Free-form key/values stored on the run, except `session_run`, which only the
+    # server writes (one sent is dropped); `role`, when set, is added to it.
+    # `session_run` names the MCP session run the run's reads are labelled with.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Model spend in USD the run may reach; needs a session_id (0 = none, kept on a
     # re-sent begin of the same run_id). Rounded to 6 places, so the smallest
@@ -181,8 +181,8 @@ class RunCompleteInput(BaseModel):
     weight: int = Field(default=1, ge=1, le=100)
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
-    # Key/values merged into the run's stored metadata; keys given here win.
-    # `session_run` is the server's; one sent is dropped.
+    # Key/values merged into the run's stored metadata; keys given here win, except
+    # `session_run`, which only the server writes (one sent is dropped).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.

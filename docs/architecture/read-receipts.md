@@ -230,12 +230,14 @@ read that filters on another run's rows is filed under that run.
 A run opened over MCP with `run.begin` has an id of its own. A read of the session is
 filed under that id only when it names it in `run_id`; every other read of the session
 is filed under the session's run. The run's row therefore names the session's run in
-`metadata.session_run` (`_begin_metadata` in `server/tasks/app/run.py`), and the run's
-reads are the receipts under either id made while it was open. The label is set when the
+`metadata.session_run` (`_begin_metadata` in `server/tasks/app/run.py`). The receipts
+under either id made while the run was open are what its session read in that time,
+which is more than the run's own reads when the session did other work meanwhile
+([reading the table](#reading-the-table) names the cases). The label is set when the
 request runs: a receipt filed without it joins no run later.
 
 `metadata.session_run` is read by its form, `mcp-` and 40 hexadecimal digits
-(`session_run_of` in `server/tasks/domain/run_metadata.py`). The form is not proof that
+(`session_run_of` in `server/tasks/domain/session_runs.py`). The form is not proof that
 this server wrote the value: a build that does not reserve the key stores what a client
 sends there, lets `run.complete` overwrite it, and drops the server's value on a begin
 sent again. The value chooses which receipts a run is read by, never whose: an op that
@@ -305,9 +307,11 @@ GROUP BY namespace, kind, item_key, content_sha256,
 ORDER BY first_read
 ```
 
-What a run opened over MCP read: the receipts under its own id and under its session's
-run, from its start to its close. `ts` is a whole second, so the window starts at the
-second the run opened in.
+What the session read while a run opened over MCP was open: the receipts under the
+run's own id and under its session's run, from the run's start to its close. `ts` is a
+whole second, so the window is whole seconds at both ends: a session read made in the
+second the run opened in, before it opened, or in the second it closed in, after it
+closed, is in the answer.
 
 ```sql
 WITH run AS (
@@ -334,9 +338,19 @@ adds nothing. For a run whose row names no session run, the statement returns th
 filed under the run's own id: those that named it in `run_id` and, over HTTP, those sent
 with it in `X-Loom-Run-Id`.
 
-One case has no statement. A run opened over HTTP whose agent reads over MCP (a hook
-calls `run.begin`, the model calls the MCP tools) has those reads under the session's
-run, and its row names no session run, so nothing ties them to the run.
+The answer is what the session read, which is not always what the run read. Four cases
+have no statement:
+
+- **Two runs open at once in one session** name the same session run, so each answer
+  holds the other's reads.
+- **A client that reconnects under a new `Mcp-Session-Id`** reads under an id the run's
+  row does not name, so its reads after the reconnect are not in the answer.
+- **A begin sent again from another MCP session** replaces the stored id with that
+  session's, so the first session's reads leave the answer.
+- **A run opened over HTTP whose agent reads over MCP** has those reads under the
+  session's run, and its row names no session run, so nothing ties them to the run. The
+  coding-agent plugins work this way: a hook calls `run.begin`, the model calls the MCP
+  tools.
 
 - **Count revisions, not rows.** `request_id` is the caller's when the caller sends one,
   so it is not unique, and a request sent again writes its rows again. One content can
@@ -355,10 +369,13 @@ run, and its row names no session run, so nothing ties them to the run.
   Three kinds of call are filed otherwise: a read that names a `run_id`, under that run;
   a call of the assistant toolset, under the answer it serves; and a call in a session
   that has no run, under `-`. A session has no run when its calls send no
-  `Mcp-Session-Id`, when its token has no default namespace, and for a minute after the
-  first attempt to begin its run failed (`session_label`). A `run.begin` in such a
-  session records no `session_run`. A run opened with `run.begin` is read through its
-  own id and the session's run its row names, as the statement above does.
+  `Mcp-Session-Id` and when its token has no default namespace (`session_label`); a
+  `run.begin` in such a session records no `session_run`. For a minute after a web
+  process failed to begin the session's run, the session's reads that reach that process
+  are filed under `-` too (`run_id_for`). A `run.begin` in that minute still records the
+  session's run: the id is the same on every process, and the reads after the minute,
+  or on another process, carry it. A run opened with `run.begin` is read through its own
+  id and the session's run its row names, as the statement above does.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
@@ -538,7 +555,7 @@ Without the setting, ClickHouse refuses to truncate a table above its
 - `server/memory/store/read_receipts.py`
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
-  `server/tasks/domain/run_metadata.py` (`session_run_of`): the run an MCP read is filed
+  `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under
 
 ## Related
