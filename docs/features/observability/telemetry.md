@@ -231,7 +231,8 @@ passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is
 this table.
 
 A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
-encoded.
+encoded. The same holds for `loom.events`, `loom.memory_usage_events` and
+`loom.memory_drops`.
 
 Successful `code.*` answers also carry numeric content counts in `args`:
 

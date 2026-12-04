@@ -123,3 +123,62 @@ async def test_an_op_ledger_flush_is_written_when_a_row_holds_a_string_utf8_cann
     assert row["agent"] == "x-?"
     assert row["memory_key"] == "x-?"
     assert row["args"] == {"name": "x-?"}
+
+
+async def test_an_events_stream_flush_is_written_when_a_row_holds_a_string_utf8_cannot_encode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = EncodingClient()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    es.record(es.BUDGET_VIOLATION_KIND, {"org": "o", "namespace": "n", "agent": "planner"})
+    es.record(es.BUDGET_VIOLATION_KIND, {"org": "o", "namespace": "n", "agent": TEXT})
+
+    assert await es.flush_now() == 2
+
+    assert "flush_failed" not in es.stats()["dropped"]
+    assert [(table, len(rows)) for table, rows in client.inserts] == [("loom.events", 2)]
+    assert [row["agent"] for row in client.inserts[0][1]] == ["planner", "x-?"]
+
+
+async def test_a_usage_event_flush_is_written_when_an_event_holds_a_string_utf8_cannot_encode() -> (
+    None
+):
+    client = EncodingClient()
+    event: dict[str, Any] = {
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "org": "o",
+        "namespace": "n",
+        "ch": client,
+    }
+    await usage.record_usage_event(event_type="recall", agent="planner", **event)
+    await usage.record_usage_event(event_type="recall", agent=TEXT, **event)
+    label = {**event, "event_type": "used", "actor": "u"}
+    await usage.record_usage_event(agent="planner", run_id="r-1", **label)
+    await usage.record_usage_event(agent=TEXT, run_id=TEXT, **label)
+
+    await usage._flush_once(client, background=True)
+
+    assert [table for table, _ in client.inserts] == ["loom.memory_usage_events"] * 2
+    events_sent, labels_sent = (rows for _, rows in client.inserts)
+    assert [(row["agent"], row["run_id"]) for row in events_sent] == [("planner", ""), ("x-?", "")]
+    assert [(row["agent"], row["run_id"]) for row in labels_sent] == [
+        ("planner", "r-1"),
+        ("x-?", "x-?"),
+    ]
+    assert usage._USAGE_BUFFER == []
+    assert usage._LABEL_RETRY == []
+
+
+async def test_a_drop_ledger_flush_is_written_when_a_row_holds_a_string_utf8_cannot_encode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = EncodingClient()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    drops.record_drop("o", "n", "write", "why", item="k")
+    drops.record_drop("o", "n", "write", "why", item=TEXT)
+
+    assert await drops.flush_drops() == 2
+
+    assert drops.pending_count() == 0
+    assert [(table, len(rows)) for table, rows in client.inserts] == [("loom.memory_drops", 2)]
+    assert [row["item"] for row in client.inserts[0][1]] == ["k", "x-?"]
