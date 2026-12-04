@@ -116,12 +116,6 @@ def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
     return unseal(_CREDENTIAL_PURPOSE, src.credential_enc, warn=warn)
 
 
-def credential_opens(src: KnowledgeSource) -> bool:
-    """Whether the deployment's secrets open the source's stored credential. A connected
-    source's credential is its person's, so it is taken as open."""
-    return src.credential_mode != "shared" or bool(credential_of(src, warn=False))
-
-
 async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential:
     """A connected row selects only its exact owner and generation, never shared auth."""
     if src.credential_mode == "connected":

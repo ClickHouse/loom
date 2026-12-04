@@ -12,12 +12,12 @@ org the call acts in, read only by a token over every namespace of it (the rollu
 no namespace or user; a source names its namespace). Each of its ClickHouse reads (the
 worker streaks, the org's request counts) runs at most once per `_READ_TTL_S` per
 process (per org), and the failing sources once per `_SOURCES_TTL_S` (per org and
-collection reach), so clients polling during an outage do not add load. A read that
-does not answer within a readiness check's bound (`readiness_check_timeout_s`) is named
-in the answer's `degraded`, as long as that failure is cached (`_READ_TTL_S`); the
-others still answer, so the op
-answers during a ClickHouse outage too. The caller's collection reach, which the sources
-need, comes from the grant cache every call uses and is cut at the same bound.
+collection reach), so clients polling during an outage do not add load. Each read is
+cut at a readiness check's bound (`readiness_check_timeout_s`) on both sides, and one
+that does not answer within it is named in the answer's `degraded` as long as that
+failure is cached (`_READ_TTL_S`); the others still answer, so the op answers during a
+ClickHouse outage too. The caller's collection reach, which the sources need, comes
+from the grant cache every call uses and is cut at the same bound.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.ch import statement_timeout
 from server.core.errors import LoomServerError, caller_text, error_kind
 from server.insights.api.models_ops import (
     OpsFailingSource,
@@ -81,8 +82,9 @@ async def _cached[T](
 ) -> tuple[T, bool]:
     """(`read()`'s answer, or the one it gave within `ttl`, or `unread` when it failed;
     whether that read answered). Polls that arrive while it reads wait for that read
-    rather than start their own. A failed read is cached for `_READ_TTL_S`, and named in
-    `degraded` on every answer that serves it."""
+    rather than start their own. The server stops the read at the bound the client
+    waits, so a poll after a slow read's failure never runs beside it. A failed read is
+    cached for `_READ_TTL_S`, and named in `degraded` on every answer that serves it."""
     entry = (name, key)
     lock = _locks.get(entry)
     if lock is None:
@@ -94,8 +96,10 @@ async def _cached[T](
         hit = _cache.get(entry)
         if hit is None or time.monotonic() - hit[0] >= (_READ_TTL_S if hit[2] else ttl):
             try:
-                async with asyncio.timeout(settings.readiness_check_timeout_s):
-                    answer, failure = await read(), ""
+                bound = settings.readiness_check_timeout_s
+                async with asyncio.timeout(bound):
+                    with statement_timeout(bound):
+                        answer, failure = await read(), ""
             except Exception as e:  # noqa: BLE001 — a failed read is noted; the others answer
                 answer, failure = unread, caller_text(e)
             hit = _cache[entry] = (time.monotonic(), answer, failure)

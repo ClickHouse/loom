@@ -446,6 +446,34 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) -> None:
+    """A read past the bound stops on the server too, so a poll after its cached
+    failure never runs beside the statement the last one left."""
+    from server.core.ch import statement_timeout_var
+
+    seen: dict[str, float] = {}
+
+    def _at(name: str, rows: list[dict[str, Any]]):
+        def answer(sql, params):
+            seen[name] = statement_timeout_var.get()
+            return rows
+
+        return answer
+
+    ch = (
+        RecordingCH()
+        .on("loom.worker_status", _at("workers", []))
+        .on("sli_minute", _at("requests", []))
+    )
+    ch.on("loom.code_index_state", _at("sources", _FAILING)).install(monkeypatch)
+
+    await _incidents()
+
+    bound = settings.readiness_check_timeout_s
+    assert seen == {"workers": bound, "requests": bound, "sources": bound}
+
+
+@pytest.mark.asyncio
 async def test_a_sources_read_serves_a_minute_and_a_failed_one_is_retried_soon(
     monkeypatch,
 ) -> None:
