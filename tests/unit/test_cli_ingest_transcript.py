@@ -428,3 +428,32 @@ def test_empty_jsonl_reports_jsonl_specific_error(
     assert shell._cmd_ingest_transcript(_args(src)) == 5
     err = capsys.readouterr().err
     assert "Claude Code or Codex JSONL session file" in err
+
+
+def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    srv = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    src = tmp_path / "secret.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "sessionId": "s-sec",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-11-03T10:00:00Z",
+                "message": {
+                    "role": "user",
+                    "content": "use ghp_12345678901234567890123456 and Bearer supersecret",
+                },
+            }
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, token="tok-12345678")) == 0
+    assert len(srv.rows) == 1
+    sent = next(iter(srv.rows.values()))["content"]
+    assert "[redacted]" in sent
+    assert "ghp_12345678901234567890123456" not in sent
+    assert "supersecret" not in sent

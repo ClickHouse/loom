@@ -20,7 +20,12 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli._paths import write_private
-from server.cli._transcripts import discover_sessions, format_bytes, parse_jsonl_session
+from server.cli._transcripts import (
+    discover_sessions,
+    format_bytes,
+    parse_jsonl_session,
+    redact_secrets,
+)
 
 
 def _cmd_memory_search(args: argparse.Namespace) -> int:
@@ -181,13 +186,6 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
             )
         return 0
 
-    if not args.namespace:
-        print("ERROR: --namespace is required unless --discover is set", file=sys.stderr)
-        return 2
-    if not args.file:
-        print("ERROR: --file is required unless --discover is set", file=sys.stderr)
-        return 2
-
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2
@@ -200,6 +198,13 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         )
         return 2
 
+    if not getattr(args, "namespace", None):
+        print("ERROR: --namespace is required unless --discover is set", file=sys.stderr)
+        return 2
+    if not getattr(args, "file", None):
+        print("ERROR: --file is required unless --discover is set", file=sys.stderr)
+        return 2
+
     src = Path(args.file).expanduser().resolve()
     if not src.is_file():
         print(f"ERROR: file not found: {src}", file=sys.stderr)
@@ -210,7 +215,9 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     if suffix == ".jsonl":
         session = parse_jsonl_session(src)
         if session is not None:
-            turns = [{"role": t.role, "content": t.content} for t in session.turns]
+            turns = [
+                {"role": t.role, "content": redact_secrets(t.content, token)} for t in session.turns
+            ]
     elif suffix == ".json":
         raw = src.read_text(encoding="utf-8")
         try:
