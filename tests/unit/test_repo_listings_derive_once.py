@@ -195,7 +195,8 @@ async def test_code_repos_lists_what_the_caller_may_read_or_ask_to_join(
 
 async def test_code_repos_derives_the_configured_entries_once(derivations: list[int]) -> None:
     """The listing asks the gate about every entry, and the gate asks for the entry's
-    classification and whether it is a repository: each answer derived every entry."""
+    classification and whether it is a repository: outside a block each answer derives
+    every entry."""
     with acting_as(_member()):
         await listing.handle_code_repos(CodeReposInput(org="o"))
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"

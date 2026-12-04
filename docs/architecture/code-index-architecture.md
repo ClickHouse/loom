@@ -85,12 +85,20 @@ it on the host that served the call; every other host's sweep removes its own co
 
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
-directory. A call that asks about every entry in turn (`code.repos`, whose gate reads
-each entry's classification), or about every memory of a namespace (the reads behind
-`namespace.validate`'s code checks, which ask each memory for its repository's trunk),
-runs inside `repos.derived_once()`. Within the block the task derives them once and
-reads a registry snapshot that replaces the one it read at the next call. No task reads
-what a block held once it has ended.
+directory. A lookup of one entry (its classification, its trunk, whether it is a
+repository) derives them all. These calls make one for every entry, or for every memory
+of a namespace, and run that loop inside `repos.derived_once()`:
+
+- `code.repos`, whose gate reads each entry's classification;
+- `stale_links` and `repo_names`, which ask each entry for its repository's trunk;
+- `namespace_resolve.suggestable`, the namespaces a refusal may name, which asks each
+  entry for its classification;
+- the reads behind `namespace.validate`'s code checks (`code_unlinked.unlinked`,
+  `code_renames.planned`), which ask each memory for its repository's trunk.
+
+Within the block the task derives the entries once and reads a registry snapshot that
+replaces the one it read at the next call. No task reads what a block held once it has
+ended. A lookup outside a block derives them each time.
 
 ### A repository's branches
 
