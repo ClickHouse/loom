@@ -714,8 +714,9 @@ the worker's failure streak only as part of an outage of most orgs:
   credentials share, such as a provider refusing every token exchange of a host whose
   clock is off, is not counted either.
 - A folder or shared drive the account no longer sees ends its turn `failed`, which
-  counts like a provider's error: on a deployment where most orgs' sources lost their
-  folders, the sync leg fails every pass until they are fixed or removed.
+  counts like a provider's error, since most orgs' folders lost at once are more likely
+  Loom's own, such as item ids stored wrong: on a deployment where most orgs' sources
+  lost their folders, the sync leg fails every pass until they are fixed or removed.
 - The mining leg is judged from two documents tried in the pass, or from one source that
   failed whole: its documents unread, its record unwritten, or its mining raised. The
   only document a pass tries failing to mine is that document's, and a model outage
