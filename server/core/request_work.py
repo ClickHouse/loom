@@ -43,7 +43,9 @@ class RequestWork:
     # Ask-side stage partition: wall charged to named stages
     # from one origin, the way `StageClock` does for memory.search.
     stage_ms: dict[str, float] = field(default_factory=dict)
-    # Exclusive time per observed code span. Concurrent spans can overlap.
+    # Exclusive time per observed code span, those of in-process calls included: a code
+    # lead leg's time is under its name and again under its op's own spans. Concurrent
+    # spans can overlap.
     code_stage_ms: dict[str, float] = field(default_factory=dict)
     # ClickHouse cost from the response summary header, summed per request.
     ch_statements: int = 0
