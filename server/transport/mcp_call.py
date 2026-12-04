@@ -346,7 +346,7 @@ async def _call_tool(
     # tenant's tags for erasure, and the handler's provider spans read this identity.
     try:
         span_identity = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+            op, input_obj, auth, request_id, mcp_session_id, arguments, org=rl_org, namespace=rl_ns
         )
         otel.set_loom_attributes(**span_identity, capture_level="off")
     except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
