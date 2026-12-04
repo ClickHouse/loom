@@ -90,6 +90,7 @@ _INSTANCE_EVALS = frozenset({"instance_eval", "instance_exec"})
 _CLASS_BUILDERS = frozenset(
     {("Struct", "new"), ("Class", "new"), ("Module", "new"), ("Data", "define")}
 )
+_ASSIGNMENTS = frozenset({"assignment", "operator_assignment"})
 _STRING_NODES = frozenset({"string", "heredoc_beginning"})
 _ESCAPES = {"\\n": "\n", "\\t": "\t", "\\\\": "\\", '\\"': '"', "\\'": "'"}
 _REQUIRE_LINE_RE = re.compile(rb"(?m)^[ \t]*require[ \t]+[\"']([^\"'\n]+)[\"']")
@@ -336,13 +337,9 @@ class _Reader:
         receiver = call.child_by_field_name("receiver")
         if name == "define_method":
             return names, single, _INSTANCE
-        if receiver is not None and (node_text(receiver, self.source), name) in _CLASS_BUILDERS:
-            # `Point = Struct.new(:x) do … end` defines in Point; a class no constant names
-            # holds nothing the index can name
-            parent = call.parent
-            left = parent.child_by_field_name("left") if parent.type == "assignment" else None
-            parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
-            return ((*parts,) if rooted else (*names, *parts), False, _CLASS) if parts else None
+        builder = _const_parts(receiver, self.source)[0] if receiver is not None else []
+        if len(builder) == 1 and (builder[0], name) in _CLASS_BUILDERS:
+            return self._built_class(call, names)
         if name not in _EVALS and name not in _INSTANCE_EVALS:
             return ctx
         on_singleton = name in _INSTANCE_EVALS
@@ -352,6 +349,20 @@ class _Reader:
             return names, self_is == _META or on_singleton, self_is
         owner = tuple(_const_parts(receiver, self.source)[0])
         return (owner, on_singleton, _CLASS) if owner else None
+
+    def _built_class(self, call: Any, names: tuple[str, ...]) -> _Context | None:
+        """`Point = Struct.new(:x) do … end` defines in Point, through a call chained on the
+        block (`end.freeze`) and `||=`; a class no constant names holds nothing to name."""
+        node = call
+        while node.parent.type == "call":
+            receiver = node.parent.child_by_field_name("receiver")
+            if receiver is None or receiver.id != node.id:
+                break
+            node = node.parent
+        parent = node.parent
+        left = parent.child_by_field_name("left") if parent.type in _ASSIGNMENTS else None
+        parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
+        return ((*parts,) if rooted else (*names, *parts), False, _CLASS) if parts else None
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
         self.pf.symbols.append(

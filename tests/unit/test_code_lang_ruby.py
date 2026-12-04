@@ -270,6 +270,27 @@ end
     ]
 
 
+def test_a_built_class_is_named_through_a_rooted_builder_a_chained_call_and_or_assign() -> None:
+    src = b"""module Geo
+  Rooted = ::Struct.new(:a) do
+    def r; end
+  end
+  Frozen = Struct.new(:b) do
+    def f; end
+  end.freeze
+  Lazy ||= Class.new do
+    def l; end
+  end
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("geo.rb", src).symbols] == [
+        "root.geo::Geo",
+        "root.geo::Geo::Rooted#r",
+        "root.geo::Geo::Frozen#f",
+        "root.geo::Geo::Lazy#l",
+    ]
+
+
 def test_an_eval_without_a_receiver_defines_on_what_self_is() -> None:
     # `self` is the class in a method of `class << self`, and its singleton class beside them
     src = b"""class A
