@@ -189,6 +189,8 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
         self.release_live = asyncio.Event()
         self.live_started = asyncio.Event()
         self.checks = 0
+        self.in_flight = 0
+        self.peak = 0
 
     async def _answer(self, request: httpx.Request) -> httpx.Response:
         claims = jwt.decode(
@@ -201,7 +203,12 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
             await self.release_live.wait()
             return httpx.Response(503)
         self.checks += 1
-        await asyncio.sleep(0.01)  # two checks overlap
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        try:
+            await asyncio.sleep(0.01)  # two checks overlap
+        finally:
+            self.in_flight -= 1
         body = {
             "status": "ok",
             "request_id": grant["request_id"],
@@ -241,6 +248,7 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
     async def test_one_live_slot_still_proves_a_selection_two_at_a_time(self):
         receipt = await self._prove(self._channel(max_inflight=1), 6)
         self.assertEqual(receipt.source_id, self.authority.source_id)
+        self.assertEqual((self.checks, self.peak), (6, 2))
 
     async def test_a_proof_succeeds_while_live_reads_hold_every_live_slot(self):
         channel = self._channel(max_inflight=1)

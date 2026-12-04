@@ -7,8 +7,8 @@ import hashlib
 import math
 import ssl
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
 from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
@@ -34,7 +34,7 @@ _ENROLLMENT_CAPACITY = 2
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
 _STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
 # The request slots each share holds on one channel.
-type _Share = Literal["live", "proof", "stored"]
+type _Share = Literal["live", "proof", "stored", "enroll"]
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
 _MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
@@ -239,10 +239,10 @@ class WorkerReadChannel:
             "live": max_inflight,
             "proof": _PROOF_SLOTS,
             "stored": _STORED_CHECK_SLOTS,
+            "enroll": _ENROLLMENT_CAPACITY,
         }
-        self._busy: dict[_Share, int] = {"live": 0, "proof": 0, "stored": 0}
+        self._busy: dict[_Share, int] = dict.fromkeys(self._slots, 0)
         self._proving = False
-        self._enrolling = 0
         self._client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
@@ -289,11 +289,8 @@ class WorkerReadChannel:
         """Send an enrollment grant; its own small pool share keeps live reads unblocked."""
         if worker_id != self._worker_id or not token.isascii() or not 1 <= len(token) <= 8192:
             raise WorkerReadRefused("denied")
-        if self._enrolling >= _ENROLLMENT_CAPACITY:
-            raise WorkerReadRefused("overloaded")
-        self._enrolling += 1
         try:
-            with private_work():
+            with self._slot("enroll"), private_work():
                 async with asyncio.timeout(self._seconds):
                     return await self._post(
                         _ENROLLMENT_PATH, token, maximum=_MAX_ENROLLMENT_BODY, json_object=True
@@ -302,8 +299,17 @@ class WorkerReadChannel:
             raise WorkerReadRefused("timeout") from None
         except httpx.HTTPError:
             raise WorkerReadRefused("unavailable") from None
+
+    @contextmanager
+    def _slot(self, share: _Share) -> Iterator[None]:
+        """Hold one of `share`'s slots, or refuse `overloaded` when they are all taken."""
+        if self._busy[share] >= self._slots[share]:
+            raise WorkerReadRefused("overloaded")
+        self._busy[share] += 1
+        try:
+            yield
         finally:
-            self._enrolling -= 1
+            self._busy[share] -= 1
 
     async def run(
         self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
@@ -357,11 +363,8 @@ class WorkerReadChannel:
         *,
         check_first: bool = False,
     ) -> T:
-        if self._busy[share] >= self._slots[share]:
-            raise WorkerReadRefused("overloaded")
-        self._busy[share] += 1
         try:
-            with private_work():
+            with self._slot(share), private_work():
                 async with asyncio.timeout(self._seconds):
                     if scope.worker_id != self._worker_id or (
                         check_first and await require_current() != scope
@@ -386,5 +389,3 @@ class WorkerReadChannel:
             raise WorkerReadRefused("timeout") from None
         except httpx.HTTPError:
             raise WorkerReadRefused("unavailable") from None
-        finally:
-            self._busy[share] -= 1
