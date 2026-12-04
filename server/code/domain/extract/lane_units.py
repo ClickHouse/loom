@@ -70,6 +70,13 @@ def _top_level(symbols: list[Symbol], kinds: frozenset[str] | None = None) -> li
     return out
 
 
+def _lane_symbols(pf: ParsedFile) -> list[Symbol]:
+    """The lane's own symbols: those of the SQL a file runs follow them, statements first
+    (`ingest_parse._join_island_symbols`)."""
+    own = next((i for i, s in enumerate(pf.symbols) if s.kind == STATEMENT_KIND), len(pf.symbols))
+    return pf.symbols[:own]
+
+
 def _comment_run_above(
     src_lines: list[str],
     start: int,
@@ -162,7 +169,7 @@ def _unit_chunks(
     by_start = sorted(pf.symbols, key=lambda s: s.start_line)
     starts = [s.start_line for s in by_start]
     prev_end = 0
-    for top in _top_level(pf.symbols, unit_kinds):
+    for top in _top_level(_lane_symbols(pf), unit_kinds):
         start = _comment_run_above(src_lines, top.start_line, comment_leaders, comment_blocks)
         # a comment above a unit that starts on the previous one's last line is that unit's
         start = max(1, min(max(start, prev_end + 1), top.start_line))
@@ -280,10 +287,8 @@ def _leftover_chunks(
 
 def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     """The innermost symbol around each line (the first of two alike spans), in one sweep.
-    The SQL a file runs gives none: its symbols, statements first, follow the lane's own
-    (`ingest_parse._join_island_symbols`), and a call written in it is its method's."""
-    own = next((i for i, s in enumerate(pf.symbols) if s.kind == STATEMENT_KIND), len(pf.symbols))
-    starts = sorted((s.start_line, i) for i, s in enumerate(pf.symbols[:own]))
+    The SQL a file runs gives none: a call written in it is its method's."""
+    starts = sorted((s.start_line, i) for i, s in enumerate(_lane_symbols(pf)))
     open_spans: list[tuple[int, int]] = []  # (span length, index in pf.symbols)
     out: dict[int, Symbol] = {}
     k = 0

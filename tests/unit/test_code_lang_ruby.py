@@ -773,6 +773,29 @@ def test_every_line_with_text_is_in_a_chunk_however_short() -> None:
     assert [(c.start_line, c.end_line, c.content) for c in chunks] == [(1, 5, gemfile.decode())]
 
 
+def test_a_sql_function_outside_a_method_is_no_chunk_of_its_own() -> None:
+    src = b"""require "pg"
+class Schema
+  execute <<~SQL
+    CREATE FUNCTION add_one(i int) RETURNS int AS $$ SELECT i + 1 $$ LANGUAGE sql
+  SQL
+
+  def a
+    1
+  end
+end
+"""
+    pf, err = parse_for_ingest("db/schema.rb", src)
+    assert err == "" and pf is not None and "add_one" in {s.name for s in pf.symbols}
+    chunks = span_chunks(pf, 6000, **CHUNK_OPTIONS)
+    assert [(c.kind, c.start_line, c.end_line) for c in chunks] == [
+        ("file_header", 1, 1),
+        ("other", 2, 5),
+        ("function", 7, 9),
+        ("other", 10, 10),
+    ]
+
+
 def test_a_method_that_starts_on_the_last_line_of_another_is_its_own_chunk() -> None:
     src = b"""class Pair
   def first
