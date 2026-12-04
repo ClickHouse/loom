@@ -60,7 +60,9 @@ search once the embedding worker's next full pass embeds them
    ```
 
    Each problem says what settles it. Where a map entry does, the run prints the entries
-   as YAML to copy into the map.
+   as YAML to copy into the map. The dry run builds every memory the run would write, so
+   one the target cannot store (a date past 2106, text the Postgres memory authority
+   refuses) is named here, not part way through the run.
 
 5. Apply the plan it printed. `--expect-plan` refuses to apply a plan that changed since
    the dry run, because the target or the map changed:
@@ -100,12 +102,17 @@ subjects: # "<org>/<subject>": rule
   source org could join at once lands with `join_policy: approval`, so a namespace admin
   approves each member of the target org who asks. `merge` writes into an existing
   namespace through `memory.bulk_set`, so the blacklist, conflict surfacing, pinned
-  peers and the skip of an unchanged restatement hold there. It only adds: a key the
-  target namespace holds or has held under the same agent, user and session is left as
-  the target has it. The source's refusals that reach the source namespace refuse the
+  peers and the skip of an unchanged restatement hold there, with every entry checked,
+  oldest first, and none reinforcing a row. It only adds: a key the target namespace
+  holds or has held under the same agent, user and session is left as the target has it.
+  Under the `newest_wins` policy, where a same-key write retires the older rows in other
+  sessions too, a key is also left alone where the same user holds it in any agent or
+  session, or, for a row with no user, where anyone holds it. Admission may still mark a target row a merged one
+  contradicts as conflicted, and, with the conflict resolver on, retire one it judges the
+  merged row updates. The source's refusals that reach the source namespace refuse the
   rows it brings, and none is stored on the target's namespace. It writes live facts
-  only: a row in another state, or past its expiry, is left out, and locks are not
-  carried. A merged row's `created_at` is the import's; its validity, expiry,
+  only: a row in another state, or past its expiry, is left out, and pins and locks are
+  not carried. A merged row's `created_at` is the import's; its validity, expiry,
   sensitivity and evidence are the source's. A document whose `source_uri` the target
   namespace holds or has held is left as it is. Of two namespaces merged into one, the
   first in the bundle brings an address or key both hold. Admission may decline a memory
@@ -134,7 +141,7 @@ subjects: # "<org>/<subject>": rule
   target deployment; where another org has an account under it, deleting the landed
   account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
   token it already holds keeps its grants until it expires. For a landing an earlier run
-  did not finish, the plan then asks for another handle or `drop`.
+  did not finish, the plan then proposes another handle.
 - **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
   target, as on the source; it lands under the account that verified the address there,
   if one did (see Grants). A `user:` subject is kept in a target org only the import

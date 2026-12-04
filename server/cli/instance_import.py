@@ -39,6 +39,8 @@ from server.cli.instance_plan import (
     landed_row,
     plan,
 )
+from server.core.datetimes import to_naive_utc
+from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.store.rows import key_in_namespace
 
@@ -188,8 +190,10 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     already holds access there (a setting such as `LOOM_PLATFORM_ADMINS` names it, or it
     holds a grant, a namespace, a token or a task, as self-signup refuses it), a refusal
     this deployment cannot compile, a created namespace whose refusals would pass the regex
-    budget, an original missing from the bundle. Each is added as a problem."""
+    budget, a memory the target cannot store, an original missing from the bundle. Each is
+    added as a problem."""
     from fastapi import HTTPException
+    from pydantic import ValidationError as ModelError
 
     from server.auth.self_signup import refuse_empowered
     from server.core.errors import ValidationError
@@ -219,10 +223,12 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 "claim": f"{d.target}-legacy"
             }
     regexes = [b for b in bundle.records("blacklist") if b["pattern_type"] == "regex"]
+    todo: dict[tuple[str, str], NsDecision] = {}
     for d in p.namespaces:
         key = source_key(bundle, d.source_org, d.source)
         if d.action == "skip" or (d.target, key) in targets[d.target_org].done:
             continue
+        todo[(d.source_org, d.source)] = d
         reach = [b for b in regexes if _reaches(b, d)]
         # A merge stores none; a created namespace holds those an earlier run stored.
         stored = await _stored(ch, [_pattern_id(b, d) for b in reach if d.action == "create"])
@@ -246,6 +252,21 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"pass {REGEX_PROGRAM_PER_SCOPE} RE2 instructions on {d.target_org}/{d.target}: "
                 "remove some on the source and export again"
             )
+    # The apply stops at a row the target refuses, at every run: named here instead.
+    run = _Run(ch, bundle, p, targets)
+    for m in bundle.records("memories"):
+        into = todo.get((m["org"], m["namespace"]))
+        if into is None or run.user_id(into.source_org, str(m.get("user_id") or "-")) is None:
+            continue
+        try:
+            _built(into, m)
+        except (ModelError, ValidationError) as e:
+            err = e.errors()[0] if isinstance(e, ModelError) else None
+            why = f"{'.'.join(map(str, err['loc']))}: {err['msg']}" if err else str(e)
+            p.problems.append(
+                f"{into.source_org}/{into.source} memory {m.get('memory_key')!r}: the target "
+                f"refuses it ({why}): change it on the source and export again"
+            )
     landing = {(d.source_org, d.source) for d in p.namespaces if d.action != "skip"}
     for doc in bundle.records("documents"):
         sha = doc.get("blob_path")
@@ -257,6 +278,33 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                     f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: {e}: "
                     "copy the whole bundle"
                 )
+
+
+def _built(d: NsDecision, m: Mapping[str, Any]) -> None:
+    """Build source head `m` as the apply writes it into `d`'s namespace, raising where the
+    target refuses it."""
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.api.models_bulk import _BulkSetEntry
+    from server.memory.app import snapshot_rows as snap
+
+    row = _SnapshotMemoryRow.model_validate(
+        {k: v for k, v in m.items() if k not in ("org", "namespace")}
+    )
+    if d.action == "merge":
+        if (entry := _bulk_entry(row)) is None:
+            return  # left out
+        _BulkSetEntry.model_validate(entry)
+    # Checked as a restore row: the columns a merge writes are among its columns.
+    snap.checked_rows(
+        snap.restore_rows(
+            [row],
+            org=d.target_org,
+            target_namespace=d.target,
+            rebind_agent=None,
+            version_base=1,
+            actor="",
+        )
+    )
 
 
 def _reaches(b: Mapping[str, Any], d: NsDecision) -> bool:
@@ -344,9 +392,12 @@ class _Run:
         self.revoked = _revoked(bundle)
         self.digests = {"bundle": bundle.digest, "plan": p.digest}
         self.counts: dict[str, dict[str, int]] = {}
-        # Per merge: the source refusals, and the keys its target namespace holds.
+        self.by_source: dict[tuple[str, str], NsDecision] = {}  # the landings this run writes
+        # Per merge: the source refusals. Per target namespace: the keys it holds, and under
+        # newest_wins each (user, key) a same-key write retires a row of, None for any user.
         self.refusals: dict[tuple[str, str], list[Any]] = {}
         self.held: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
+        self.reach: dict[tuple[str, str], set[tuple[str | None, str]]] = {}
 
     def next_version(self) -> int:
         self.version += 1
@@ -521,7 +572,7 @@ async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -
         run.count(d, "refusals")
 
 
-async def _grants(run: _Run, decisions: list[NsDecision]) -> None:
+async def _grants(run: _Run) -> None:
     """Each live source grant under its mapped subject, by the import: on a created
     namespace, and on a merged one when the map carries its grants. Never written: a
     dropped subject's, a subject's the source revoked, one the person already holds at
@@ -535,12 +586,11 @@ async def _grants(run: _Run, decisions: list[NsDecision]) -> None:
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
 
-    by_source = {(d.source_org, d.source): d for d in decisions}
     held = await run.ch.query_all(
         "SELECT org, namespace, lower(subject) AS folded, role, revoked_at IS NOT NULL AS "
         f"revoked, ({LIVE_GRANT}) AS live FROM loom.namespace_grants FINAL "
         "WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in decisions})},
+        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
     )
     have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
     for r in held:
@@ -552,7 +602,7 @@ async def _grants(run: _Run, decisions: list[NsDecision]) -> None:
     spelled: dict[tuple[str, str], tuple[str, set[str], set[str]]] = {}
     rows = []
     for g in run.bundle.records("grants"):
-        d = by_source.get((g["org"], g["namespace"]))
+        d = run.by_source.get((g["org"], g["namespace"]))
         subject = run.subject(g["org"], g["subject"])
         if d is None or subject is None or (d.action == "merge" and not d.grants):
             continue
@@ -594,39 +644,49 @@ async def _grants(run: _Run, decisions: list[NsDecision]) -> None:
         await grants_repo.insert_rows(rows, ch=run.ch)
 
 
-async def _links(run: _Run, decisions: list[NsDecision]) -> None:
+async def _links(run: _Run) -> None:
     """Under `sso_same_issuer`, each landed account's single sign-on links, but a revoked
     account's; a link the target holds in any state is the target's."""
-    by_source = {(d.source_org, d.source): d for d in decisions}
     held_links = await run.ch.query_all(
         "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
         "WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in decisions})},
+        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
     )
     linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
-    links = [
-        {
-            **link,
-            "org": d.target_org,
-            "namespace": d.target,
-            "linked_by": run.actor,
-            "version": run.next_version(),
-        }
-        for link in run.bundle.records("sso_links")
-        if (d := by_source.get((link["org"], link["namespace"]))) is not None
-        and d.account
-        and d.source.lower() not in run.revoked
-        # One the target holds in any state, unlinked included, is the target's.
-        and (link["email"], d.target_org, d.target) not in linked
-    ]
+    links = []
+    for link in run.bundle.records("sso_links"):
+        d = run.by_source.get((link["org"], link["namespace"]))
+        if (
+            d is None
+            or not d.account
+            or d.source.lower() in run.revoked
+            # One the target holds in any state, unlinked included, is the target's.
+            or (link["email"], d.target_org, d.target) in linked
+        ):
+            continue
+        links.append(
+            {
+                **link,
+                "org": d.target_org,
+                "namespace": d.target,
+                "linked_by": run.actor,
+                "version": run.next_version(),
+            }
+        )
+        run.count(d, "sso_links")
     if links:
         with _identity():
             await run.ch.insert("loom.sso_links", await _typed(run.ch, "sso_links", links))
 
 
-async def _held_uris(ch: Any, org: str, namespace: str) -> set[str]:
-    """Every document source_uri the namespace has held, deleted ones too."""
-    return {
+async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[str]:
+    """Every document source_uri the namespace has held, deleted ones too. Under the
+    Postgres authority, those of `uris` it holds as well: a head committed since its last
+    publication to ClickHouse is there only."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    held = {
         str(r["v"])
         async for r in stream_rows(
             ch,
@@ -635,15 +695,22 @@ async def _held_uris(ch: Any, org: str, namespace: str) -> set[str]:
             {"org": org, "ns": namespace},
         )
     }
+    if pg.enabled():
+        held |= await pg_documents.held_uris(org, namespace, uris)
+    return held
 
 
-async def _memories(run: _Run, decisions: list[NsDecision]) -> None:
+async def _memories(run: _Run) -> None:
     """Each source head whose key the target namespace never held: a resumed run writes
-    nothing back over what someone wrote there since, nor a merge over the target's own."""
-    by_source = {(d.source_org, d.source): d for d in decisions}
+    nothing back over what someone wrote there since, nor a merge over the target's own.
+    Under `newest_wins` a same-key write retires older rows past its own agent and session,
+    so a merged key also counts as held where it would retire one: the same user's in any
+    agent and session, and, for a row with no user, anyone's."""
+    from server.memory.app.conflicts import namespace_conflict_policy
+
     batch: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for m in run.bundle.records("memories"):
-        d = by_source.get((m["org"], m["namespace"]))
+        d = run.by_source.get((m["org"], m["namespace"]))
         if d is None:
             continue
         user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
@@ -651,13 +718,21 @@ async def _memories(run: _Run, decisions: list[NsDecision]) -> None:
             run.count(d, "memories_of_dropped_users")
             continue
         m["user_id"] = user
-        t = (d.target_org, d.target)
+        t, key = (d.target_org, d.target), str(m["memory_key"])
         if t not in run.held:  # once per target namespace: each write adds its key below
             run.held[t] = await _held_keys(run.ch, *t)
-        if key_in_namespace(m) in run.held[t]:
+            if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
+                run.reach[t] = {r for _, u, _, k in run.held[t] for r in ((u, k), (None, k))}
+        reach = run.reach.get(t)
+        writer = None if is_anonymous_user(user) else user
+        if key_in_namespace(m) in run.held[t] or (
+            d.action == "merge" and reach is not None and (writer, key) in reach
+        ):
             run.count(d, "memories_the_target_holds")
             continue
         run.held[t].add(key_in_namespace(m))
+        if reach is not None:
+            reach.update(((user, key), (None, key)))
         k = (d.source_org, d.source)
         rows = batch.setdefault(k, [])
         rows.append(m)
@@ -666,7 +741,7 @@ async def _memories(run: _Run, decisions: list[NsDecision]) -> None:
             rows.clear()
     for k, rows in batch.items():
         if rows:
-            await _write_memories(run, by_source[k], rows)
+            await _write_memories(run, run.by_source[k], rows)
 
 
 async def _write_memories(run: _Run, d: NsDecision, raw: list[dict[str, Any]]) -> None:
@@ -734,7 +809,8 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
 def _bulk_entry(m: Any) -> dict[str, Any] | None:
     """A source head as a `memory.bulk_set` entry, None when it is no live fact: a row in
     another state, or one past its expiry. Its time of writing becomes the import's; its
-    validity, sensitivity, expiry and temporal anchor stay the source's."""
+    validity, sensitivity, expiry and temporal anchor stay the source's. A pin is not
+    carried: it would refuse the target owners' own later writes of a close fact."""
     if m.status != _MERGED_STATUS:
         return None
     ttl = None
@@ -758,7 +834,6 @@ def _bulk_entry(m: Any) -> dict[str, Any] | None:
         "valid_at": m.valid_at or m.created_at,
         "valid_to": m.valid_to,
         "char_limit": m.char_limit,
-        "pinned": m.pinned,
         "files": m.files,
         "concepts": m.concepts,
         "evidence": m.evidence,
@@ -769,7 +844,11 @@ def _bulk_entry(m: Any) -> dict[str, Any] | None:
 
 async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None:
     """Into a namespace the target already serves: through `memory.bulk_set`, so conflict
-    surfacing, pinned peers and the skip of an unchanged restatement hold."""
+    surfacing, pinned peers and the skip of an unchanged restatement hold, as
+    `memory.import` writes outside facts: every entry checked, oldest first (the later of
+    two statements of one attribute in a call retires the earlier), no update detection
+    on facts the source already distilled, and no reinforcement, which each rerun would
+    add again."""
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES, MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -780,6 +859,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
             continue
         groups.setdefault((m.agent, m.user_id, m.session_id), []).append(entry)
     for (agent, user_id, session_id), entries in groups.items():
+        entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
         for start in range(0, len(entries), MAX_BULK_ENTRIES):
             chunk = entries[start : start + MAX_BULK_ENTRIES]
             out = await handle_memory_bulk_set(
@@ -790,9 +870,12 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
                         "agent": agent,
                         "user_id": user_id,
                         "session_id": session_id,
+                        "detect_updates": False,
                         "entries": chunk,
                     }
-                )
+                ),
+                conflict_check_cap=len(chunk),
+                reinforce=False,
             )
             written = sum(1 for w in out.written if w.version)
             run.count(d, "memories", written)
@@ -800,32 +883,20 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
                 run.count(d, "memories_not_admitted", declined)
 
 
-async def _authority_documents(org: str, namespace: str, uris: list[str]) -> set[str]:
-    """Under the Postgres authority, which of `uris` the namespace holds or has held: a
-    head committed since its last publication to ClickHouse is there only."""
-    from server.core import pg
-    from server.knowledge.store import pg_documents
-
-    return await pg_documents.held_uris(org, namespace, uris) if pg.enabled() else set()
-
-
-async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
+async def _documents(run: _Run) -> None:
     """Each document through `knowledge.upsert`, with its original: chunked and embedded
     by the target's embedder. A source_uri the target namespace serves or has served is
     left as it is, whether an earlier run wrote it or the target's owners did."""
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
 
-    by_source = {(d.source_org, d.source): d for d in decisions}
     uris: dict[tuple[str, str], list[str]] = {}
     for doc in run.bundle.records("documents"):
-        if (d := by_source.get((doc["org"], doc["namespace"]))) is not None:
+        if (d := run.by_source.get((doc["org"], doc["namespace"]))) is not None:
             uris.setdefault((d.target_org, d.target), []).append(str(doc["source_uri"]))
-    seen = {
-        k: await _held_uris(run.ch, *k) | await _authority_documents(*k, v) for k, v in uris.items()
-    }
+    seen = {k: await _held_uris(run.ch, *k, v) for k, v in uris.items()}
     for doc in run.bundle.records("documents"):
-        d = by_source.get((doc["org"], doc["namespace"]))
+        d = run.by_source.get((doc["org"], doc["namespace"]))
         if d is None:
             continue
         if doc["source_uri"] in seen[(d.target_org, d.target)]:
@@ -873,6 +944,7 @@ async def apply(
             run.count(d, "already_imported")
             continue
         todo.append(d)
+    run.by_source = {(d.source_org, d.source): d for d in todo}
     for d in todo:  # every landing and its refusals before any content
         with _for(d):
             await _land(run, d, rows[(d.source_org, d.source)])
@@ -881,11 +953,11 @@ async def apply(
                 await _blacklist(run, d, patterns)
             else:
                 run.refusals[(d.source_org, d.source)] = refusals(patterns, d)
-    await _grants(run, todo)
+    await _grants(run)
     if p.sso_same_issuer:
-        await _links(run, todo)
-    await _memories(run, todo)
-    await _documents(run, todo)
+        await _links(run)
+    await _memories(run)
+    await _documents(run)
     content = carried(bundle)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content:

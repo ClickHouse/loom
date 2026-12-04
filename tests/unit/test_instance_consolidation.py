@@ -426,7 +426,10 @@ def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
 def test_two_accounts_of_the_bundle_never_land_with_one_email() -> None:
     """Single sign-on refuses an email two accounts hold, in any org."""
     rows = [_account("a", "alice", "Alice@X"), _account("b", "alice", "alice@x")]
-    rules = {"orgs": {"a": "t", "b": "t"}, "subjects": {"b/alice": {"claim": "alice-b"}}}
+    rules: dict[str, Any] = {
+        "orgs": {"a": "t", "b": "t"},
+        "subjects": {"b/alice": {"claim": "alice-b"}},
+    }
     p = _plan(rows, targets={"t": EMPTY}, rules=rules, subjects={})
     assert any("its email is also 'a/alice''s" in s for s in p.problems)
     assert p.proposals == {"subjects": {"b/alice": "drop"}}
@@ -469,7 +472,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
         return [h for h in heads if after is None or h > after][:2]
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch"}
+        yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch", "v": "ch.md"}
 
     async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
         return {u for u in uris if u == "held.md"}
@@ -479,7 +482,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
-    assert await imp._authority_documents("o", "n", ["held.md", "new.md"]) == {"held.md"}
+    assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"ch.md", "held.md"}
 
 
 async def test_an_original_changed_after_the_dry_run_stops_its_document(
@@ -503,10 +506,10 @@ async def test_an_original_changed_after_the_dry_run_stops_its_document(
         return set()
 
     monkeypatch.setattr(imp, "_held_uris", nothing)
-    monkeypatch.setattr(imp, "_authority_documents", nothing)
-    run: Any = SimpleNamespace(bundle=bundle, ch=None)
+    d = NsDecision("a", "n", "t", "n", "create")
+    run: Any = SimpleNamespace(bundle=bundle, ch=None, by_source={("a", "n"): d})
     with pytest.raises(BundleError, match="differs from its name"):
-        await imp._documents(run, [NsDecision("a", "n", "t", "n", "create")])
+        await imp._documents(run)
 
 
 def test_an_original_changed_since_the_dry_run_stops_the_apply(
@@ -606,15 +609,17 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Someone wrote a key into the created namespace before the rerun: its source head,
-    whose memory id differs, is not written over it."""
+    whose memory id differs, is not written over it. A created namespace is written as a
+    restore, so the same key under another agent is written, under newest_wins too."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
+    from server.memory.app import conflicts
 
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
-        for k in ("k1", "k2"):
-            head = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": k}
+        for agent, k in (("a", "k1"), ("b", "k1"), ("a", "k2")):
+            head = {"agent": agent, "user_id": "-", "session_id": "-", "memory_key": k}
             sink.write({"org": "acme", "namespace": "n", "memory_id": f"src-{k}", **head})
     w.finish({"source": {"deployment_id": SOURCE}})
     written: list[str] = []
@@ -626,17 +631,23 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     async def write(run: Any, d: Any, rows: list[dict[str, Any]]) -> None:
         written.extend(r["memory_key"] for r in rows)
 
+    async def newest_wins(*_: Any, **__: Any) -> str:
+        return "newest_wins"
+
     monkeypatch.setattr(imp, "_held_keys", held_keys)
     monkeypatch.setattr(imp, "_write_memories", write)
+    monkeypatch.setattr(conflicts, "namespace_conflict_policy", newest_wins)
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),
         ch=None,
         held={},
+        reach={},
+        by_source={("acme", "n"): NsDecision("acme", "n", "acme", "n", "create")},
         user_id=lambda o, u: u,
         count=lambda d, what, n=1: counted.append(what),
     )
-    await imp._memories(run, [NsDecision("acme", "n", "acme", "n", "create")])
-    assert written == ["k2"] and counted == ["memories_the_target_holds"]
+    await imp._memories(run)
+    assert written == ["k1", "k2"] and counted == ["memories_the_target_holds"]
 
 
 async def test_two_merges_into_one_namespace_land_an_address_once(
@@ -665,14 +676,168 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         landed.append(body.content)
 
     monkeypatch.setattr(imp, "_held_uris", nothing)
-    monkeypatch.setattr(imp, "_authority_documents", nothing)
     monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),
         ch=None,
+        by_source={
+            ("acme", ns): NsDecision("acme", ns, "acme", "team", "merge")
+            for ns in ("notes", "scratch")
+        },
         count=lambda d, what, n=1: counted.append(what),
     )
-    merges = [NsDecision("acme", ns, "acme", "team", "merge") for ns in ("notes", "scratch")]
-    await imp._documents(run, merges)
+    await imp._documents(run)
     assert landed == ["notes"] and counted == ["documents", "documents_present"]
+
+
+def _head(namespace: str, key: str, **row: Any) -> dict[str, Any]:
+    """A source memory head as the export writes it."""
+    return {
+        "org": "acme",
+        "namespace": namespace,
+        "memory_id": str(uuid.uuid4()),
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "",
+        "memory_key": key,
+        "memory_type": "semantic",
+        "value": '"v"',
+        "confidence": 1.0,
+        "source_trace": "",
+        "pinned": False,
+        **row,
+    }
+
+
+async def test_under_newest_wins_a_merge_holds_a_key_a_same_key_write_reaches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under newest_wins a same-key write retires the same user's rows in any agent and
+    session, and a write with no user anyone's: a merge counts those keys as held, the
+    ones it writes too. Under another policy only the exact key is held."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.memory.app import conflicts
+
+    heads = [
+        ("b", "alice", "s2", "k1"),  # alice holds k1 in another agent and session
+        ("a", "bob", "s1", "k1"),  # bob holds none
+        ("a", "-", "-", "k1"),  # alice's row has the key
+        ("a", "carol", "s1", "k3"),
+        ("b", "-", "-", "k3"),  # carol's row, written just before, has it
+        ("a", "carol", "s2", "k3"),
+    ]
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memories") as sink:
+        for agent, user, session, key in heads:
+            head = {"agent": agent, "user_id": user, "session_id": session, "memory_key": key}
+            sink.write({"org": "acme", "namespace": "n", **head})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    policy = ""
+    written: list[tuple[str, str, str, str]] = []
+
+    async def held_keys(ch: Any, org: str, ns: str) -> set[tuple[str, str, str, str]]:
+        return {("a", "alice", "s1", "k1")}
+
+    async def current(*_: Any, **__: Any) -> str:
+        return policy
+
+    async def write(run: Any, d: Any, rows: list[dict[str, Any]]) -> None:
+        written.extend((r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows)
+
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
+    monkeypatch.setattr(imp, "_write_memories", write)
+    monkeypatch.setattr(conflicts, "namespace_conflict_policy", current)
+    for policy, expected in (
+        ("newest_wins", [heads[1], heads[3]]),
+        ("auto_reinforce", heads),
+    ):
+        written.clear()
+        run: Any = SimpleNamespace(
+            bundle=Bundle.open(tmp_path / "b"),
+            ch=None,
+            held={},
+            reach={},
+            by_source={("acme", "n"): NsDecision("acme", "n", "acme", "team", "merge")},
+            user_id=lambda o, u: u,
+            count=lambda *_: None,
+        )
+        await imp._memories(run)
+        assert written == expected, policy
+
+
+async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every entry checked, oldest first, with no update detection, no reinforcement and
+    no pin; an entry admission declines is counted."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import bulk_set
+
+    calls: list[tuple[Any, dict[str, Any]]] = []
+    counts: dict[str, int] = {}
+
+    async def bulk(body: Any, **kw: Any) -> Any:
+        calls.append((body, kw))
+        return SimpleNamespace(
+            written=[SimpleNamespace(version=int(e.memory_key != "k-old")) for e in body.entries]
+        )
+
+    def count(d: Any, what: str, n: int = 1) -> None:
+        counts[what] = counts.get(what, 0) + n
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
+    rows = [
+        _SnapshotMemoryRow.model_validate(_head("n", key, valid_at=at, pinned=True))
+        for key, at in (
+            ("k-undated", None),
+            ("k-new", "2025-03-01T00:00:00Z"),
+            ("k-old", "2025-01-01T00:00:00"),
+        )
+    ]
+    run: Any = SimpleNamespace(now=datetime(2026, 2, 1), count=count)
+    await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
+    [(body, kw)] = calls
+    assert [e.memory_key for e in body.entries] == ["k-old", "k-new", "k-undated"]
+    assert kw == {"conflict_check_cap": 3, "reinforce": False}
+    assert body.detect_updates is False and not any(e.pinned for e in body.entries)
+    assert counts == {"memories": 2, "memories_not_admitted": 1}
+
+
+async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> None:
+    """The apply would stop at the same row at every run: the dry run builds each row it
+    writes and names the ones the target refuses, but not a row it leaves out."""
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+
+    late = "2200-01-01T00:00:00"  # past what a DateTime column holds
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memories") as sink:
+        sink.write(_head("notes", "late", valid_at=late))
+        sink.write(_head("notes", "fine"))
+        sink.write(_head("team", "odd", valid_at=late))
+        sink.write(_head("team", "gone", valid_at=late, status="tombstoned"))  # left out
+        sink.write(_head("team", "theirs", valid_at=late, user_id="alice"))  # a dropped user
+        sink.write(_head("old", "skipped", valid_at=late))
+    w.finish({"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme"},
+        namespaces=[
+            NsDecision("acme", "notes", "acme", "notes", "create"),
+            NsDecision("acme", "team", "acme", "team", "merge"),
+            NsDecision("acme", "old", "acme", "old", "skip"),
+        ],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
+    assert [x.split(":")[0] for x in p.problems] == [
+        "acme/notes memory 'late'",
+        "acme/team memory 'odd'",
+    ], p.problems
