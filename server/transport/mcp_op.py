@@ -33,8 +33,9 @@ from typing import Any
 
 from server.observability import invocation
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
+from server.transport.arg_check import bounded_json_string_size
 from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
@@ -343,6 +344,49 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
             "structuredContent": body,
         },
     )
+
+
+# not a setting: the fixed request ID allowance for an op that retains no payload.
+_MAX_PRIVATE_REQUEST_ID_BYTES = 4096
+PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
+
+
+def private_op_name(req: dict[str, Any]) -> str | None:
+    """The op that retains no payload a `tools/call` reaches, directly or through
+    `loom_op`, or None."""
+    params = req.get("params")
+    if req.get("method") != "tools/call" or not isinstance(params, dict):
+        return None
+    name = params.get("name")
+    if not isinstance(name, str):
+        return None
+    if name != LOOM_OP_TOOL_NAME:
+        direct = TOOLS_BY_NAME.get(name)
+        return direct.name if direct is not None and direct.retains_no_payload else None
+    args = params.get("arguments")
+    op = args.get("op") if isinstance(args, dict) else None
+    if not isinstance(op, str):
+        return None
+    # The two spellings route() resolves: the exact name, then the first `_` as `.`.
+    named = op.strip()
+    for spelling in (named, named.replace("_", ".", 1)):
+        if retains_no_payload(spelling):
+            return spelling
+    return None
+
+
+def invalid_private_request_id(req: dict[str, Any]) -> bool:
+    """Check calls that need a bounded ID before routing or refusal."""
+    if private_op_name(req) is None or "id" not in req:
+        # A notification has no ID to bound and gets no response.
+        return False
+
+    request_id = req.get("id")
+    if isinstance(request_id, str):
+        return bounded_json_string_size(request_id, _MAX_PRIVATE_REQUEST_ID_BYTES) is None
+    if type(request_id) is int:
+        return request_id.bit_length() > 128
+    return True
 
 
 def route(

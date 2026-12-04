@@ -75,8 +75,12 @@ from server.transport._common import (
     validation_errors,
     validation_note,
 )
+from server.transport.arg_check import (
+    PRIVATE_ARGUMENT_NAME_ERROR,
+    named_argument_error,
+    private_argument_names_fit,
+)
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import named_argument_error
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.post_rows import post_handler_rows
 
@@ -276,6 +280,12 @@ async def _read_body(
     raw_body: dict[str, Any] = parsed
 
     set_current_consumer(explicit_consumer(raw_body))
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, raw_body):
+        _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "VALIDATION_FAILED", "message": PRIVATE_ARGUMENT_NAME_ERROR},
+        )
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)
     if refused is not None:
@@ -576,9 +586,12 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     )
 
 
-async def _grant_capture_level(call: _HttpCall) -> None:
+async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     """Set the call's capture level to its namespace's consent. Runs after the
-    replay gate, so a replay makes no consent lookup."""
+    replay gate, so a replay makes no consent lookup. An op that retains no
+    payload keeps the stamped "off" level."""
+    if op.retains_no_payload:
+        return
     level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
     genai.set_capture_level(level)
 
@@ -820,7 +833,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         if replay.hit is not None:
             return replay.hit.body
 
-        await _grant_capture_level(call)
+        await _grant_capture_level(op, call)
 
         with required_call_exit(
             op_name=op.name,
