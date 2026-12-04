@@ -1032,8 +1032,8 @@ def test_a_record_keeps_the_text_read_from_its_own_row(search_state, monkeypatch
 def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budget(monkeypatch):
     """memory.search names itself for a governed definition over the body budget, with the
     same arguments and a larger `body_budget_tokens`. search.query takes no
-    `body_budget_tokens`: its search names no larger budget, so there the definition, a shared row, ends with the
-    mark alone."""
+    `body_budget_tokens`: its search names no larger budget, so there the definition, a
+    shared row, ends with the mark alone."""
     from server.memory.app import search
     from server.memory.app.search.payload import _expand_unit_bodies
     from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, rest_mark
