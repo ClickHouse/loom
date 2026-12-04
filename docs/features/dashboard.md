@@ -118,7 +118,12 @@ site describes the latest `main`, which can be ahead of the running release.
 
 On Namespaces in your org, a search for the exact name of a namespace the list does not
 show offers **Request access**, which is how a private namespace is asked for by name; a
-repository's or collection's name points to Repositories or the Library instead.
+repository's or collection's name points to Repositories or the Library instead. **Invite**
+on a namespace you manage opens its members on the add field, which takes a person's login
+handle (their account menu shows it under **Signed in as**; it may be an email) or an email.
+Any other email reaches them only once they sign in with it through single sign-on, or an
+operator links it to their account; until then the grant is kept as typed and reaches nobody. The Tokens page
+points a person here: a token is for a tool, agent or script.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -435,8 +440,9 @@ shows the same namespace.
   targets: it is known by its reserved `col-` name, and the picker's footer links to the
   Library, where collections are. **Find public namespaces to join** follows your
   namespaces until you have joined one; afterwards, and while you search, it is in the
-  footer. The footer also says in one line what a namespace holds: memories, code or
-  tracker data.
+  footer. For an admin of the namespace in use, **Invite people to this namespace** in the
+  footer opens its members on the add field. The footer also says in one line what a
+  namespace holds: memories, code or tracker data.
 
 ### The admin drawer
 
