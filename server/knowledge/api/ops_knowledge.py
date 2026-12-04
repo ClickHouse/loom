@@ -56,7 +56,6 @@ from server.knowledge.app.datasets import (
 )
 from server.knowledge.app.dedup import handle_knowledge_dedup_list, handle_knowledge_dedup_resolve
 from server.knowledge.app.document_reads import (
-    handle_knowledge_get,
     handle_knowledge_list,
     handle_knowledge_outline,
 )
@@ -67,9 +66,9 @@ from server.knowledge.app.ingest import (
     handle_knowledge_ingest_status,
 )
 from server.knowledge.app.inspect import handle_knowledge_inspect
-from server.knowledge.app.knowledge_search import handle_knowledge_search
 from server.knowledge.app.move import handle_knowledge_move
 from server.knowledge.app.query import handle_knowledge_query
+from server.knowledge.app.read_receipts import receipted_knowledge_get, receipted_knowledge_search
 from server.knowledge.app.reads import handle_knowledge_reads
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.app.synthesize import handle_knowledge_synthesize
@@ -109,7 +108,7 @@ knowledge_search = Operation(
     session_content=True,
     input_model=KnowledgeSearchInput,
     output_model=KnowledgeSearchOutput,
-    handler=handle_knowledge_search,
+    handler=receipted_knowledge_search,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -196,7 +195,7 @@ knowledge_get = Operation(
     name="knowledge.get",
     input_model=KnowledgeGetInput,
     output_model=KnowledgeGetOutput,
-    handler=handle_knowledge_get,
+    handler=receipted_knowledge_get,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
