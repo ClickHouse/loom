@@ -28,10 +28,12 @@
 // What leaves the machine is the file's path in the checkout, a case count
 // and seconds, under the repository's id. A path that holds a character
 // outside letters, digits and `._/-`, is over 160 characters or is changed by
-// the secret redaction is not sent.
+// the secret redaction is not sent, and neither is a file git does not list
+// in the checkout: one of a worktree or a submodule under it, or one it
+// ignores (`measured`).
 
 import path from "node:path";
-import { gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
+import { git, gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
 import { fileRun, isFile } from "./test-gate.mjs";
 import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
@@ -346,14 +348,25 @@ export function revised(runs, row) {
 }
 
 /** What the session measured, by each file's path in the checkout at
- *  `root`, for the files that are still there and may be sent. */
+ *  `root`, for the files that are still there, may be sent and are the
+ *  checkout's own: the ones git lists there, tracked or untracked (one
+ *  bounded `git ls-files` for all of them). A file of another checkout under
+ *  the root (a worktree, a submodule) and one git ignores are not listed. A
+ *  git call that fails keeps none. */
 function measured(state, root) {
   const runs = {};
   for (const [file, seen] of Object.entries(state.files || {})) {
     const rel = isFile(file) ? sendable(pathUnder(root, file)) : "";
     if (rel) runs[rel] = seen;
   }
-  return runs;
+  const paths = Object.keys(runs);
+  if (!paths.length) return runs;
+  const listed = git(
+    ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...paths],
+    root,
+    { timeoutMs: 1000, raw: true },
+  ).split("\0");
+  return Object.fromEntries(paths.filter((rel) => listed.includes(rel)).map((rel) => [rel, runs[rel]]));
 }
 
 /**

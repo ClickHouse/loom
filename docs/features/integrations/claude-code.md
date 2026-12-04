@@ -94,7 +94,7 @@ end of this section are the exceptions. The plugin sends:
   the number of cases it collected and the seconds it and a filtered run of it took, to
   `memory.set` at the session's end, as one memory row a repository, which a run of a
   minute or more starts; a session that has the test report reads that row with one
-  `memory.get` at its first bug report
+  `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([what a whole run costs](#what-a-whole-run-costs); `LOOM_TEST_REPORT=off` stops both,
   `LOOM_SESSION_MEMORY=off` the write; Claude Code only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
@@ -1778,7 +1778,10 @@ miss, and goes under the agent that wrote the row, so it replaces no row the ses
 not see. It goes to the key the session's prompt read: the repository is not named again
 from the checkout's remotes at the session's end. Of the run, the file's path in the checkout, the number of cases and the seconds
 are sent; a path that holds a character outside letters, digits and `._/-`, is over 160
-characters or would be changed by the secret redaction is not sent.
+characters or would be changed by the secret redaction is not sent. Neither is a file
+git does not list in the checkout, tracked or untracked (one `git ls-files` at the
+session's end): a file of a worktree or a submodule under the checkout is another
+checkout's, and one git ignores is not the repository's.
 
 **What a prompt gets.** A prompt that reads as a bug report and gets code pointers
 ([what a prompt gets](#what-a-prompt-gets)) carries one more line under them:

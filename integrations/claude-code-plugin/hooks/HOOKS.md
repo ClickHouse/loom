@@ -1541,7 +1541,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     count and the seconds. A path that holds a character outside letters,
     digits and `._/-`, is over 160 characters or is changed by the secret
     redaction is not sent, and neither is a file that is gone by the
-    session's end.
+    session's end or one git does not list in the checkout, tracked or
+    untracked (one `git ls-files` at the session's end, 1,000 ms at most):
+    a file of a worktree or a submodule under the checkout is another
+    checkout's, and one git ignores is not the repository's.
     `loom-prompt-pack` prints the row under a bug report's pointers (**The
     test cost line**, above). `LOOM_SESSION_MEMORY=off` stops the note and
     the write, and a session in code-only mode notes, stores and prints

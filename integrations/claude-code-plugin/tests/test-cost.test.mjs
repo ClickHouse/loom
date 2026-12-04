@@ -1077,6 +1077,46 @@ test("a slow whole run of a file whose path is not sent stores nothing", { skip:
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
+test("a slow whole run of a file that git does not list in the checkout stores nothing", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const trees = [
+    // A worktree of the repository under the root: the file is that checkout's.
+    [
+      ".claude/worktrees/fix",
+      (cwd, tree) => {
+        const git = (...a) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd });
+        git("add", ".");
+        git("commit", "-qm", "c");
+        git("worktree", "add", "-q", tree);
+      },
+    ],
+    // A folder git ignores.
+    ["build", (cwd, tree) => fs.writeFileSync(path.join(cwd, ".gitignore"), `${tree}/\n`)],
+  ];
+  for (const [at, [tree, make]] of trees.entries()) {
+    const box = sandbox(t, server);
+    make(box.cwd, tree);
+    const file = path.join(box.cwd, tree, FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "");
+    // The session's prompt read the row, a miss: its end may store a first one.
+    await ask(box);
+    assert.equal(server.sent("memory.get").length, at + 1, tree);
+    await afterCommand(box, `cd ${tree} && python -m pytest ${FILE} -q`, WHOLE_OUTPUT, WHOLE);
+    assert.deepEqual(
+      readJsonFile(box.runs, null),
+      { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } },
+      tree,
+    );
+    await endSession(box);
+    await settled(box);
+    assert.equal(fs.existsSync(box.runs), false, tree);
+  }
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
 test("a session's end with the test report switched off stores nothing and removes the session's cost state", {
   skip: WINDOWS,
 }, async (t) => {
@@ -1182,7 +1222,7 @@ test("code-only mode notes nothing, stores nothing and prints no line", { skip: 
   assert.deepEqual([box.runs, box.row].filter(fs.existsSync), []);
 });
 
-test("a bug report carries the repository's cost line under its pointers, from one read a session", {
+test("a bug report carries the repository's cost line under its pointers, from one read while the session stays in the checkout", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t, { get: row() });
