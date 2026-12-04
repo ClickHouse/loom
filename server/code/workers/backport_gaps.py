@@ -5,17 +5,17 @@ run `code.backport_gap` with `exact` and `history` in-process and write one
 row per release branch into loom.code_backport_gaps, so `code.backport_gaps`
 answers "which fixes does 26.6 still owe" from loom's own table.
 
-Paced under the QA budgets: one fix per `pace_s` (three tracker reads each, all
+Paced under the QA budgets: one fix per `pace_s` (its tracker reads all go
 through the source layer — predicate, budget, breaker, cache), at most
-`prs_per_pass` fixes a night, never computed first and then the stalest,
-and a fix whose every branch row is settled (covered / not_affected exact)
-is skipped until its window closes. The leg stops cleanly at `budget_s`
-and says where; a QA miss on one fix, or a read its answer fell back on,
-writes nothing for it (a night of `unknown` rows would overwrite a day of
-verdicts) and the next fix runs. A read that made only notes
-`backport.BRANCH_NOTES` lists does not count.
-Rows are inserted in batches, never one fix at a time. Restricted trunks
-are skipped: the table would hold the private record's titles.
+`prs_per_pass` fixes a trunk per pass, never computed first and then the
+stalest, and a fix whose every branch row is settled (covered / not_affected
+exact) is skipped until its window closes. The leg stops cleanly at
+`budget_s` and says where; a QA miss on one fix, or a read its answer fell
+back on, writes nothing for it (a night of `unknown` rows would overwrite a
+day of verdicts) and the next fix runs. A read that made only notes
+`backport.BRANCH_NOTES` lists does not count. Rows are inserted in batches,
+never one fix at a time. Restricted trunks are skipped: the table would hold
+the private record's titles.
 """
 
 from __future__ import annotations
@@ -284,9 +284,10 @@ async def compute_fix(
     smaller answer (a night of unknowns must not overwrite verdicts), counted on
     the result either way. A note `BRANCH_NOTES` lists does not count: the
     fix's rows are written as the read left them. A read that fell back is
-    retried once while the pass is before `deadline` (on the monotonic clock; None: no
-    bound); one that still falls back is a failure of the pass (`note_failure`), so a
-    fix that falls back every night builds the worker's failure streak."""
+    retried once while the pass is before `deadline` (on the monotonic clock;
+    None: no bound); one that still falls back is a failure of the pass
+    (`note_failure`), so a fix that falls back every night builds the worker's
+    failure streak."""
     try:
         out, noted = await _read_fix(cfg, pr, runner)
         if noted and (deadline is None or time.monotonic() < deadline):
