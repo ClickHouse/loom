@@ -586,6 +586,33 @@ describe("Recent search with one key written by two sessions", () => {
     await search();
 
     expect(await screen.findByText("the deploy runs at noon")).toBeInTheDocument();
+    // A chunk has no writer or revision, so it is neither a box nor part of Select All.
+    expect(screen.queryByRole("checkbox", { name: "Select chunk:abc" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /select all/i })).toBeNull();
+  });
+
+  it("leaves a chunk preview out of Select All beside a writable hit", async () => {
+    feed(written("one"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [
+        ranked("one"),
+        ranked("one", {
+          memory_key: "chunk:abc",
+          source: "chunk",
+          agent: undefined,
+          user_id: undefined,
+          session_id: undefined,
+          content_excerpt: "the deploy runs at noon",
+        }),
+      ],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("the deploy runs at noon");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select deploy_note" }));
+    expect(screen.queryByRole("checkbox", { name: "Select chunk:abc" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Select all 1 on this page" })).toBeInTheDocument();
   });
 
   it("joins a ranked hit to its listed row when both carry the placeholder writer", async () => {

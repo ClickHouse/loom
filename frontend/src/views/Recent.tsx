@@ -587,8 +587,9 @@ function MemoryList() {
     [flatList, listFiltered, searchActive, page, pageSize],
   );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
+  // A search's chunk preview has no writer or revision to act on, so it has no box.
   const pageKeys = useMemo(
-    () => pageList.map((e) => rowIdentity(identity.namespace, e)),
+    () => pageList.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdentity(identity.namespace, e)),
     [pageList, identity.namespace],
   );
   // Checkboxes: one row, a Shift-click range, every row on the page; Escape clears them
@@ -1018,7 +1019,8 @@ function MemoryList() {
                     deleted={isTombstoned}
                     className={isNew ? "animate-fade-in" : ""}
                     leading={
-                      selectable && (
+                      selectable &&
+                      !e.memory_key.startsWith("chunk:") && (
                         <Checkbox
                           checked={isSelected}
                           onClick={(ev) => {
