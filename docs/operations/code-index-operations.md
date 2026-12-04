@@ -497,8 +497,8 @@ names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
 exclude it) or `scip_excluded_producers` (the tier does not run). A tier that stops
 running, because the entry excludes it or the tree loses its last build file for it,
 keeps its watermark. `compiler_tiers` shows no card for it, and neither
-`commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` skips an
-excluded Python tier too. When a tree gains a build file, the tier starts on the next pass with no watermark and indexes its modules
+`commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
+Python tier only when the entry runs it. When a tree gains a build file, the tier starts on the next pass with no watermark and indexes its modules
 in full, as a first run does. That costs build time and memory, about 4 GB for each Go
 module job (`LOOM_CODE_SCIP_GO_JOBS`). Each tier works in its own tree: the named
 producer (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in

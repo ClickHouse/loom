@@ -195,7 +195,11 @@ def _ident_snippet() -> str:
         (["CMakeLists.txt"], "", (), (), False, "none"),
         (["go.mod", "pyproject.toml"], "go", (), (), False, "go"),
         (["go.mod", "pyproject.toml"], "go", ("python",), (), False, "go"),
-        (["CMakeLists.txt"], "clang", (), (), False, "manual"),
+        # a named entry runs a Python tier only when it names one or its tree calls for it
+        (["CMakeLists.txt"], "clang", (), (), False, "none"),
+        (["CMakeLists.txt"], "clang", (), (), True, "none"),
+        (["CMakeLists.txt"], "clang", ("python",), (), False, "manual"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), (), False, "manual"),
         (["go.mod"], "", (), (), True, "none"),
         (["go.mod", "pyproject.toml"], "", (), (), True, "worker"),
         (["go.mod", "pyproject.toml"], "go", ("python",), (), True, "worker"),
@@ -211,9 +215,9 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
     monkeypatch, capsys, tree, producer, extras, excluded, py_worker, owner
 ) -> None:
     """The Python worker takes what it owns; a Go or TypeScript entry's worker moves its
-    checkout; an entry naming no producer gets the manual pass only where its tree has a
-    Python build file (its Go and TypeScript tiers work in their own trees), and no entry
-    gets it for a Python tier it excludes."""
+    checkout; any other entry gets the manual pass only for a Python tier it runs, one it
+    names or its tree has a build file for (its other tiers work in their own trees), and
+    no entry gets it for a Python tier it excludes."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry

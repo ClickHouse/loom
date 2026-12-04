@@ -85,8 +85,8 @@ async def m():
         owner = producer  # its in-process worker moves this checkout
     elif cfg and "python" in dropped(cfg):
         owner = "excluded"
-    elif cfg and not producer and not await worker_owns(repo, cfg, "python"):
-        owner = "none"  # the tree calls for no Python tier
+    elif cfg and not await worker_owns(repo, cfg, "python"):
+        owner = "none"  # neither the entry nor its tree calls for a Python tier
     else:
         owner = "manual"
     print(org, ns, wm or "-", head or "-", bare or "-", owner)
@@ -101,7 +101,7 @@ PYEOF
     exit 0
   fi
   if [[ "$OWNER" == "none" ]]; then
-    echo ">> $NS: the tree has no Python build file — no python tier"
+    echo ">> $NS: the tree has no Python build file and the entry names no python tier"
     exit 0
   fi
   if [[ "$OWNER" == "excluded" ]]; then
