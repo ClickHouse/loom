@@ -255,16 +255,14 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
     owner = mint_test_token(org=ORG, namespaces=[home, records], roles=["writer"], subject="w")
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="rr-operator")
 
-    async def default_scope(**body: Any) -> bool:
-        """Set or clear the scope a read with no named scope takes (deployment-wide);
-        whether the server took it."""
+    async def default_scope(**body: Any) -> httpx.Response:
+        """Set or clear the scope a read with no named scope takes (deployment-wide)."""
         async with httpx.AsyncClient(timeout=30.0) as http:
-            r = await http.post(
+            return await http.post(
                 f"{control_plane_url}/v1/admin/settings.set",
                 json={"name": "memory_search_default_namespace_scope", **body},
                 headers={"Authorization": f"Bearer {operator}"},
             )
-        return r.status_code == 200
 
     async def printed(a: Any) -> bool:
         out = await _read(a, "memory.for_file", run, path=path, tags=[repo])
@@ -272,8 +270,11 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
 
     async def shipped(a: Any) -> bool:
         """Clear the override, again when a clear was refused, and say whether no lookup
-        prints the row any more: each web process answers some of them."""
-        if not await default_scope(clear=True):
+        prints the row any more: each web process answers some of them, and takes the
+        cleared override at its next refresh."""
+        cleared = await default_scope(clear=True)
+        # After a clear that took, the next one answers that no override is left.
+        if cleared.status_code != 200 and "no override to reset" not in cleared.text:
             return False
         return not any([await printed(a) for _ in range(_WEB_PROCESS_LOOKUPS)])
 
@@ -289,7 +290,7 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
             files=[path],
             tags=[repo],
         )
-        assert await default_scope(value="all_mine")
+        assert (await default_scope(value="all_mine")).status_code == 200
         try:
             await eventually(
                 lambda: printed(a),
@@ -423,6 +424,73 @@ async def test_a_governed_definition_names_the_shared_copy_it_served(
     [later] = await _landed(ch_client, ns, request_id=after, item_key=ARR_KEY)
     assert (earlier["version"], earlier["content_sha256"]) == (first[0], first_hash)
     assert (later["version"], later["content_sha256"]) == (second[0], second_hash)
+
+
+async def _served_whole(reader: Any, key: str, **body: Any) -> tuple[str, dict[str, Any]]:
+    """A search by `reader` that served `key` its whole body: its request id and the hit."""
+
+    async def served() -> tuple[str, dict[str, Any]] | None:
+        rid = _request_id("body")
+        out = await _read(reader, "memory.search", request_id=rid, bodies="unit", **body)
+        hits = [h for h in out["results"] if h["memory_key"] == key]
+        return (rid, hits[0]) if hits and not hits[0].get("body_truncated") else None
+
+    return await eventually(served, description=f"a search serves {key} whole")
+
+
+async def test_a_whole_body_names_the_row_it_was_read_from(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """`bodies="unit"` reads a hit's row after the legs, and the answer carries that
+    read's text: the receipt names the row as that read held it. A row touched since it
+    was indexed is past the version its search document holds."""
+    from loom import Agent
+
+    ns = _ns("body")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        written = await _stored(ch_client, ns, "backup_window")
+        await _read(a, "memory.touch", memory_key="backup_window", ttl_seconds=86_400)
+
+        async def touched() -> tuple[int, str] | None:
+            now = await _stored(ch_client, ns, "backup_window")
+            return now if now[0] > written[0] else None
+
+        stored = await eventually(touched, description="the touch writes a newer row")
+        rid, hit = await _served_whole(a, "backup_window", query=QUERY)
+
+    assert FIRST in hit["content_excerpt"]
+    assert hit["version"] < stored[0]  # the search document is the row as it was indexed
+    [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
+    assert (receipt["version"], receipt["content_sha256"]) == stored
+
+
+REVENUE_NOTE = "The yearly subscription revenue target is ten million."
+
+
+async def test_a_promoted_rows_whole_body_names_its_shared_copy(
+    control_plane_url: str, ch_client: Any, admin: Any
+) -> None:
+    """Under shared scope a promoted row is served from its copy in `loom.shared`, which
+    stores no hash: the receipt names the copy's version and holds the hash of the value
+    the copy carries, which the row it was promoted from stores."""
+    from loom import Agent
+
+    ns = _ns("copy")
+    row = {"namespace": ns, "agent": "-", "memory_key": "revenue-note"}
+    async with Agent(org=ORG, namespace=ns, agent="bot", base_url=control_plane_url) as bot:
+        await _read(admin, "memory.set", **row, value=REVENUE_NOTE, memory_type="semantic")
+        await _read(admin, "memory.promote", **row)
+        rid, hit = await _served_whole(
+            bot, "revenue-note", query="yearly subscription revenue", scope="shared", top_k=5
+        )
+
+    assert hit["content_excerpt"] == REVENUE_NOTE
+    copy = await _stored(ch_client, ns, "revenue-note", table="loom.shared")
+    source = await _stored(ch_client, ns, "revenue-note", "-")
+    assert copy[0] != source[0]
+    [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="revenue-note")
+    assert (receipt["version"], receipt["content_sha256"]) == (copy[0], source[1])
 
 
 async def test_a_receipt_names_the_run_its_requests_exposure_row_names(
@@ -674,13 +742,21 @@ async def test_a_user_erasure_removes_the_reads_the_user_made(
     )
 
 
+def _receipts_deleted(result: dict[str, Any]) -> int:
+    """How many receipts a completed erasure's last run deleted."""
+    steps = {s["step"]: s for s in result["steps"]}
+    return int(steps["read_receipts.delete"]["rows_affected"])
+
+
 @pytest.mark.slow
 async def test_a_user_who_keeps_reading_is_still_erased(
     control_plane_url: str, ch_client: Any, admin: Any
 ) -> None:
     """Each read the user makes while the saga runs writes a receipt behind its step. The
     census counts the reads stamped up to the second the erasure was recorded in, so the
-    erasure completes and the later receipts stay."""
+    erasure completes and the later receipts stay. A read stamped in that second whose
+    receipt lands behind the step is counted once: the erasure then names the table as
+    its only residue and completes when it is run again."""
     from loom import Agent
 
     ns = _ns("busy")
@@ -707,12 +783,14 @@ async def test_a_user_who_keeps_reading_is_still_erased(
         finally:
             erased.set()
             reads = await reader
+        if result["status"] != "completed":  # a failed run lists its residue and no steps
+            assert set(result["residue"]) == {"loom.read_receipts"}, result
+            result = await admin.erasure.request_user_id(user, requester="ops@example.com")
         await _read(a, "knowledge.get", request_id=after, source_uri=uri, user_id=user)
 
     assert reads > 0
     assert (result["status"], result["residue_count"]) == ("completed", 0)
-    steps = {s["step"]: s for s in result["steps"]}
-    assert steps["read_receipts.delete"]["rows_affected"] >= 1
+    assert _receipts_deleted(result) >= 1
     # the read made before the erasure is gone; one made after it is the user's new activity
     [kept] = await _landed(ch_client, ns, request_id=after)
     assert kept["user_id"] == user

@@ -86,6 +86,9 @@ session, and one op can read a row through more than one table.
   expanded to its whole body (`bodies`) records the body row read for it, which for a
   shared row is its copy in `loom.shared`, and a governed definition records the
   namespace's shared copy that the term leg served, never another row under the same key.
+- **A hit served its source passage** (`bodies="source"`) is still its fact row: the
+  receipt names that row's revision as the search held it. The passage is a row of
+  `loom.memory_evidence`, which has no revision and gets no receipt.
 
 ### The version and the hash
 
@@ -127,8 +130,18 @@ The hash is left empty, and the version still recorded, for:
   `anchor_first` and `recent_first` tiers read it; the other legs record the version
   only);
 - a hit of a later page of a paged search: the page was kept with each hit's version and
-  without its hash;
-- a row whose stored hash is unset and whose value the read did not hold whole.
+  without its hash (a governed definition is read again for that page and keeps its
+  hash);
+- a row whose stored hash is unset, where the read selected the row's columns and not
+  the row: a search leg, the stack's reads and a file lookup record the stored column
+  only. A read that holds the row whole (a key lookup, a whole body, a tier row, a
+  pack's recall, a matched procedure) hashes the value it holds, unless that value was
+  cut.
+
+A hash that one read of an op left out for the first two reasons stays out when another
+read of the same version held it. A row redacted between a search's legs and its body
+read keeps its version: the leg read the removed text's hash, and the answer carries the
+redacted row.
 
 Under the Postgres authority a key lookup, a whole body, a matched procedure and
 `knowledge.get` serve the head Postgres holds, and the receipt names that head without
@@ -310,7 +323,8 @@ ORDER BY first_read
 
 ## Cost
 
-- **On the request's path**, a note is a dictionary write, and the reads that note a
+- **On the request's path**, a note is a dictionary write (a row whose stored hash is
+  unset is first hashed from the value the read holds), and the reads that note a
   revision select its columns from the rows they already read: `content_sha256` in the
   main fact leg; `version`, `content_sha256` and `redacted_at` in the stack's pinned and
   recent reads; `version` and `redacted_at` in the file read; `version` in the

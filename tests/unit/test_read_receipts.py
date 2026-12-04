@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -103,6 +104,28 @@ def test_a_second_note_of_a_version_adds_what_the_first_lacked() -> None:
     add_note(notes, MEMORY, "n", "k", Noted(3, SHA))
     add_note(notes, MEMORY, "n", "k", Noted(3, OTHER_SHA))  # the first hash stays
     assert notes == {(MEMORY, "n", "k"): {3: Noted(3, SHA)}}
+
+
+@pytest.mark.parametrize("withheld_first", [False, True])
+def test_a_hash_one_note_withheld_is_not_added_by_another(withheld_first: bool) -> None:
+    """A row redacted or labelled between two reads of one version: the read that found
+    it so leaves the hash out, and the other read's hash is not recorded for it."""
+    held, withheld = Noted(3, SHA), Noted(3, withheld=True)
+    notes = _notes(
+        *(
+            (MEMORY, "n", "k", noted)
+            for noted in ([withheld, held] if withheld_first else [held, withheld])
+        ),
+        (MEMORY, "n", "k", Noted(3, OTHER_SHA)),  # nor a later read's
+    )
+    # the receipt holds the version and no hash, and nothing of the mark
+    assert revision_of(Item(MEMORY, "n", "k", 3), notes) == Noted(3)
+    assert revision_of(Item(MEMORY, "n", "k"), notes) == Noted(3)
+    assert every_noted(notes) == [(Item(MEMORY, "n", "k", 3), Noted(3))]
+    # a hash passed with the mark is dropped too
+    assert _notes((MEMORY, "n", "k", Noted(3, SHA, withheld=True))) == {
+        (MEMORY, "n", "k"): {3: Noted(3, withheld=True)}
+    }
 
 
 def test_two_stored_versions_of_one_document_revision_are_not_recorded() -> None:
@@ -1060,6 +1083,24 @@ def test_a_row_is_noted_with_its_stored_hash(written: list[list[dict[str, Any]]]
     ]
 
 
+def test_a_row_with_a_stored_hash_is_not_encoded_to_note_it() -> None:
+    """A note runs on the read's path: only a row whose stored hash is unset has its
+    value encoded, to hash it."""
+    from server.memory.domain.trust import row_content_sha256, sha256_value_json
+
+    class Value:
+        encoded = 0
+
+        def __str__(self) -> str:
+            Value.encoded += 1
+            return "v"
+
+    assert row_content_sha256(_row(value=Value())) == SHA
+    assert Value.encoded == 0
+    assert row_content_sha256(_row(value=Value(), content_sha256="")) == sha256_value_json('"v"')
+    assert Value.encoded == 1
+
+
 def test_selected_rows_are_noted_as_the_statement_read_them(
     written: list[list[dict[str, Any]]],
 ) -> None:
@@ -1197,40 +1238,72 @@ def test_search_query_receipts_the_row_a_whole_body_came_from(
     assert "_memory_hits" not in out.model_dump()
 
 
+def _serve_whole_bodies(
+    monkeypatch: pytest.MonkeyPatch,
+    hits: list[Any],
+    leg_notes: dict[str, tuple[int, str]],
+    *,
+    rows: dict[str, Any] | None = None,
+    copies: dict[str, tuple[str, int]] | None = None,
+) -> None:
+    """Answer a search that serves whole bodies with `hits`. Its legs noted `leg_notes`
+    (key: version, hash); the body read of loom.memory returns `rows` and the one of
+    loom.shared returns `copies`, each by key."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import payload
+    from server.memory.store import shared as shared_repo
+
+    async def read_rows(identity: Any, keys: list[str], **_kw: Any) -> list[Any]:
+        return [row for key, row in (rows or {}).items() if key in keys]
+
+    async def read_copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
+        return {key: copy for key, copy in (copies or {}).items() if key in keys}
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", read_rows)
+    monkeypatch.setattr(shared_repo, "shared_values", read_copies)
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        for key, (version, sha256) in leg_notes.items():
+            rr.note_memory("n", key, version=version, sha256=sha256)
+        await payload._expand_unit_bodies(hits, input)
+        return MemorySearchOutput(results=hits, embedding_model="e")
+
+    input = MemorySearchInput(org="o", namespace="n", query="q", bodies="unit")
+    _run(rr.records_receipts(rr.search_items)(handler), input)
+
+
+def _own(key: str, **fields: Any) -> Any:
+    """A hit whose leg read its row's identity: a row of loom.memory an agent wrote."""
+    hit = _hit(key, **fields)
+    hit._row_identity = ("a", "-", "-")
+    return hit
+
+
+def _shared(key: str, **fields: Any) -> Any:
+    """A hit of a promoted row: its body is its copy in loom.shared."""
+    hit = _hit(key, **fields)
+    hit._row_identity = ("_shared", "-", "-")
+    return hit
+
+
 def test_a_whole_body_is_receipted_at_the_row_or_the_shared_copy_it_was_read_from(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A search that serves whole bodies reads each after its legs: a row of loom.memory
     under the hit's identity, a shared row from its copy in loom.shared. The receipt names
     the revision that read returned; a hit the budget cut keeps its leg's."""
-    import server.memory.store as memory_repo
-    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-    from server.memory.app.search import payload
     from server.memory.domain.trust import live_sha256
-    from server.memory.store import shared as shared_repo
 
     copy, long_copy = '"the promoted text"', '"' + "s" * 40_000 + '"'
-
-    async def rows(identity: Any, keys: list[str], **_kw: Any) -> list[Any]:
-        return [_row(memory_key=key, value="the row's text", version=9) for key in keys]
-
-    async def copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
-        return {"shared": (copy, 4), "cut": (long_copy, 6)}
-
-    monkeypatch.setattr(memory_repo, "get_many_by_keys", rows)
-    monkeypatch.setattr(shared_repo, "shared_values", copies)
-    own, shared, cut = _hit("own", version=8), _hit("shared"), _hit("cut", version=5)
-    own._row_identity = ("a", "-", "-")
-    shared._row_identity = cut._row_identity = ("_shared", "-", "-")
-    input = MemorySearchInput(org="o", namespace="n", query="q", bodies="unit")
-
-    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
-        for key, version in (("own", 8), ("cut", 5)):  # the legs: each search document
-            rr.note_memory("n", key, version=version, sha256=OTHER_SHA)
-        await payload._expand_unit_bodies([own, shared, cut], input)
-        return MemorySearchOutput(results=[own, shared, cut], embedding_model="e")
-
-    _run(rr.records_receipts(rr.search_items)(handler), input)
+    own, shared, cut = _own("own", version=8), _shared("shared"), _shared("cut", version=5)
+    _serve_whole_bodies(
+        monkeypatch,
+        [own, shared, cut],
+        {"own": (8, OTHER_SHA), "cut": (5, OTHER_SHA)},  # the legs: each search document
+        rows={"own": _row(memory_key="own", value="the row's text", version=9)},
+        copies={"shared": (copy, 4), "cut": (long_copy, 6)},
+    )
     assert (own.content_excerpt, shared.content_excerpt) == ("the row's text", "the promoted text")
     assert cut.body_truncated is True
     assert _receipts(written) == [
@@ -1238,6 +1311,98 @@ def test_a_whole_body_is_receipted_at_the_row_or_the_shared_copy_it_was_read_fro
         _receipt(MEMORY, "n", "shared", 4, live_sha256(None, copy)),
         _receipt(MEMORY, "n", "cut", 5, OTHER_SHA),
     ]
+
+
+def test_a_hit_no_body_read_served_keeps_the_revision_its_leg_noted(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body step changes a receipt only where it serves a body it read: a governed
+    hit carries the copy the term leg read, a row the body read did not return keeps its
+    clip, and a shared copy whose text reads as high is not served."""
+    governed = _hit("definition/arr", governed=True, version=9, row_version=12)
+    gone, secret = _own("gone", version=5), _shared("secret", version=3)
+    _serve_whole_bodies(
+        monkeypatch,
+        [governed, gone, secret],
+        {"definition/arr": (12, SHA), "gone": (5, SHA), "secret": (3, SHA)},
+        copies={"secret": (json.dumps({"password": "hunter2xyz"}), 4)},
+    )
+    assert (governed.content_excerpt, gone.content_excerpt, secret.content_excerpt) == ("x",) * 3
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "definition/arr", 12, SHA),  # not its search document's 9
+        _receipt(MEMORY, "n", "gone", 5, SHA),
+        _receipt(MEMORY, "n", "secret", 3, SHA),  # not the copy's version 4
+    ]
+
+
+def test_a_row_redacted_before_its_body_read_is_receipted_without_the_hash_its_leg_noted(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction between a search's legs and its body read keeps the row's version. The
+    leg noted the removed text's hash; the answer carries the redacted row."""
+    hit = _own("own", version=8)
+    redacted = _row(memory_key="own", value="[redacted]", version=8, redacted_at=_REDACTED_AT)
+    _serve_whole_bodies(monkeypatch, [hit], {"own": (8, SHA)}, rows={"own": redacted})
+    assert hit.content_excerpt == "[redacted]"
+    assert _receipts(written) == [_receipt(MEMORY, "n", "own", 8)]
+
+
+class _Evidence:
+    """Answers the two reads of a source passage: a fact's links, then the passages."""
+
+    def __init__(self, links: dict[str, str], passages: dict[str, str]) -> None:
+        self.links, self.passages = links, passages
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "loom.memory_belief_sources" in sql:
+            return [
+                {"namespace": "n", "memory_key": key, "evidence_id": eid}
+                for key, eid in self.links.items()
+            ]
+        return [{"eid": eid, "body": body} for eid, body in self.passages.items()]
+
+
+def test_a_hit_served_its_source_passage_is_receipted_as_the_fact_row_it_is(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`bodies="source"` puts the passage a fact was extracted from in the hit's text.
+    The hit is still that fact row: its receipt names the row's revision as the search
+    held it, and the passage, which has no revision, gets none."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import payload
+
+    eid = "11111111-1111-4111-8111-111111111111"
+    evidence = _Evidence({"fact": eid}, {eid: "the transcript turn the fact came from"})
+    monkeypatch.setattr(payload, "get_client", lambda: evidence)
+    hit = _hit("fact", version=7)
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        rr.note_memory("n", "fact", version=7, sha256=SHA)  # the fact leg
+        assert await payload._expand_source_bodies([hit], input) == (1, 0)
+        return MemorySearchOutput(results=[hit], embedding_model="e")
+
+    input = MemorySearchInput(org="o", namespace="n", query="q", bodies="source")
+    _run(rr.records_receipts(rr.search_items)(handler), input)
+    assert hit.content_excerpt == "the transcript turn the fact came from"
+    assert _receipts(written) == [_receipt(MEMORY, "n", "fact", 7, SHA)]
+
+
+def test_a_later_pages_hit_is_receipted_at_the_version_the_page_kept(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """A page parked for a later request keeps each hit's version and no hash, and that
+    request runs no leg: its receipt names the version and leaves the hash out."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import search_pages
+
+    back = search_pages.unparked(search_pages._parked(_own("fact", version=7)))
+    assert back is not None
+    out = MemorySearchOutput(results=[back], embedding_model="e")
+    _run(
+        _op(lambda: None, out, rr.search_items),
+        MemorySearchInput(org="o", namespace="n", query="q"),
+    )
+    assert _receipts(written) == [_receipt(MEMORY, "n", "fact", 7)]
 
 
 def test_a_document_search_receipts_each_chunk_at_its_revision(
