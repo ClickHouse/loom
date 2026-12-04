@@ -41,6 +41,7 @@ from server.code.app.search.definitions import (
     literal_definitions,
     named_definitions,
 )
+from server.code.app.search.rerank import _PICK_SYSTEM
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
 from server.code.domain.idents import (
     _MAX_LITERAL_CHARS,
@@ -1818,10 +1819,12 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         provider, model = "stub", "pick-model"
 
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            # the pick's call; the one after it, for the cause sentence, reads no candidates
-            self.user = getattr(self, "user", user)
+            # the call after the pick's, for the cause sentence, is answered NONE
+            pick = system == _PICK_SYSTEM
+            if pick:
+                self.user = user
             return LLMResult(
-                text='{"picks": [3, 1], "confidence": "high"}',
+                text='{"picks": [3, 1], "confidence": "high"}' if pick else "NONE",
                 tokens_in=1,
                 tokens_out=1,
                 provider="stub",
@@ -1845,7 +1848,7 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         "src/b.cpp:1-5",
     ]
     assert [u.unit_id for u in res.units] == ["b", "d", "a", "c"]
-    assert res.pick_confidence == "high"
+    assert (res.pick_confidence, res.pick_cause) == ("high", "")
 
 
 def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:
