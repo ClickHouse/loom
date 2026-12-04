@@ -93,6 +93,15 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("the members dialog the picker's Invite opens on its add field", async ({ page }) => {
+    await open(page, "/memories");
+    await page.getByRole("button", { name: /^Namespace: / }).click();
+    await page.getByRole("button", { name: "Invite people to this namespace" }).click();
+    await expect(page.getByRole("dialog", { name: /^Members of / })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: /member to add/ })).toBeFocused();
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("the memory inspector", async ({ page }) => {
     await open(page, "/memories");
     await page.locator("[data-memory-key] button").first().click();

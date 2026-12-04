@@ -381,6 +381,9 @@ server/memory/app/promote.py::handle_memory_promote::1                          
 server/memory/app/proposals.py::_surface_conflicts::1                                  write
 server/memory/app/proposals.py::policy_for::1                                          settings
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
+server/memory/app/read_receipts.py::_never_fails.safe::1                               telemetry
+server/memory/app/read_receipts.py::_record::1                                         telemetry
+server/memory/app/read_receipts.py::_send_queued::1                                    telemetry
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
 server/memory/app/rerank.py::_host_of::1                                               telemetry

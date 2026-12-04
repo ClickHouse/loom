@@ -206,9 +206,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 stops serving, re-verify the erasures completed since the rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
     one's scope, the rows of those two tables whose memory has no live row and no row
-    written since the saga's census (orphan row links). It runs no saga step again and
-    touches nothing else: data written in the scope after the erasure finished, its
-    links included, stays, tombstoned by `memory.delete` or not.
+    written since the saga's census (orphan row links). Of the saga's steps it runs one
+    again, `read_receipts.delete`, bounded to the receipts that landed after the saga's
+    census ([read receipts](read-receipts.md#erasure)), and it touches nothing else:
+    data written in the scope after the erasure finished, its links included, stays,
+    tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -640,10 +642,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 erased keeps syncing, and its next full listing writes the namespace's documents
     back. An erasure N-1 started and N finished runs `knowledge_sources.retire` late,
     and its final census reopens the steps for what the source wrote back meanwhile;
-    `loom erasure-re-verify` (rule 14) runs no step. N-1's `add` does not read the
-    ledger, so a source it adds during an erasure N runs, after N's
-    `knowledge_sources.retire`, stays active and syncs after the erasure completes. Once
-    N serves alone, the [upgrade
+    `loom erasure-re-verify --completed-since` (rule 14) runs none of those steps. N-1's
+    `add` does not read the ledger, so a source it adds during an erasure N runs, after
+    N's `knowledge_sources.retire`, stays active and syncs after the erasure completes.
+    Once N serves alone, the [upgrade
     procedure](../operations/upgrades.md#upgrade-procedure), step 13, lists what N-1
     left, with its queries and cleanup. No gate holds the rollout: the cost is those
     refusals and that cleanup, and it ends once no N-1 replica serves. The mixed-version
@@ -1137,6 +1139,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     opens on any N process. No gate holds the rollout.
     `tests/unit/test_mcp_worker_setup_register.py` checks N's writer, and the mixed-version
     gate does not check this rule.
+
+75. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
+    erasure saga has no step for the table. So while any live replica's schema version is
+    below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
+    under rule 48; reads answer as before. Before a rollback, turn
+    `read_receipts_enabled` off with `loom settings set` and truncate the table, then
+    truncate it again after the first N-1 replica serves
+    ([read receipts](read-receipts.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
 ## What checks them
 

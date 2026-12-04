@@ -153,7 +153,7 @@ async def refresh_failing(ch: Any | None = None) -> None:
     registry is first read, which entries are configured is unknown, and the snapshot
     stays as it was. Never raises: a failed read keeps the last snapshot."""
     global _FAILING
-    from server.code.domain.index.repos import configured_repos
+    from server.code.domain.index.repos import configured_repos, derived_once
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -166,31 +166,33 @@ async def refresh_failing(ch: Any | None = None) -> None:
         return  # which entries are configured is unknown: the snapshot stays as it was
     try:
         store = CodeRepo(ch)
-        configured = {(c.org, c.namespace): c for c in configured_repos()}
-        failing: list[tuple[str, str, tier_health.TierHealth]] = []
-        for row in await store.state_rows_with_prefix(tier_health.STATE_PREFIX):
-            org, ns = str(row["org"]), str(row["namespace"])
-            if (org, ns) not in configured:
-                continue
-            tier = str(row["state_key"])[len(tier_health.STATE_PREFIX) :]
-            health = tier_health.parse(tier, str(row.get("state_value") or ""))
-            if health is not None and health.failing:
-                failing.append((org, ns, health))
-        states = await store.all_state_many(sorted({(o, n) for o, n, _ in failing}))
-        out = []
-        for org, ns, health in failing:
-            cfg = configured[(org, ns)]
-            out.append(
-                FailingTier(
-                    org,
-                    ns,
-                    health,
-                    _published_lag(states.get((org, ns)) or {}, health.tier),
-                    cfg.repo,
-                    cfg.git_branch,
-                    await _restricted(org, ns),
+        # the entries are listed, then each failing tier's entry is asked whether it is restricted
+        with derived_once():
+            configured = {(c.org, c.namespace): c for c in configured_repos()}
+            failing: list[tuple[str, str, tier_health.TierHealth]] = []
+            for row in await store.state_rows_with_prefix(tier_health.STATE_PREFIX):
+                org, ns = str(row["org"]), str(row["namespace"])
+                if (org, ns) not in configured:
+                    continue
+                tier = str(row["state_key"])[len(tier_health.STATE_PREFIX) :]
+                health = tier_health.parse(tier, str(row.get("state_value") or ""))
+                if health is not None and health.failing:
+                    failing.append((org, ns, health))
+            states = await store.all_state_many(sorted({(o, n) for o, n, _ in failing}))
+            out = []
+            for org, ns, health in failing:
+                cfg = configured[(org, ns)]
+                out.append(
+                    FailingTier(
+                        org,
+                        ns,
+                        health,
+                        _published_lag(states.get((org, ns)) or {}, health.tier),
+                        cfg.repo,
+                        cfg.git_branch,
+                        await _restricted(org, ns),
+                    )
                 )
-            )
         _FAILING = tuple(sorted(out, key=lambda f: (f.org, f.namespace, f.health.tier)))
     except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
         logger.warning("tier health: failing tiers not re-read: %s", e)
@@ -237,6 +239,7 @@ def problem_rows(now: datetime | None = None) -> tuple[dict[str, Any], ...] | No
     """The failing tiers past the warn threshold, as the `code_tier_failing` health
     problem reads them (plain rows: the problem collector imports no code plane), errors
     first, then by what each line says. None until this process first read the records."""
+    from server.code.domain.index.repos import derived_once
     from server.identity.app.namespace_classification import is_restricted_cached
     from server.settings import settings
 
@@ -245,38 +248,39 @@ def problem_rows(now: datetime | None = None) -> tuple[dict[str, Any], ...] | No
         return None
     at = now or utc_now()
     rows = []
-    for f in snap:
-        level = tier_health.severity(
-            f.health,
-            f.lag_commits,
-            at,
-            warn_passes=settings.code_tier_failing_warn_passes,
-            warn_hours=settings.code_tier_failing_warn_hours,
-            error_lag_commits=settings.code_tier_failing_error_lag_commits,
-        )
-        if level:
-            rows.append(
-                {
-                    "org": f.org,
-                    "namespace": f.namespace,
-                    "tier": f.health.tier,
-                    "kind": f.health.kind,
-                    "since": f.health.failing_since,
-                    "failed_passes": f.health.failed_passes,
-                    "lag_commits": f.lag_commits,
-                    "reason": tier_health.reason(f.health.kind),
-                    # read again here: a restriction made since the snapshot holds now,
-                    # and a snapshot kept through failed refreshes cannot hold it open
-                    "restricted": f.restricted or is_restricted_cached(f.org, f.namespace),
-                    # only a reader who may see the entry reads repo, branch and error
-                    "repo": f.repo,
-                    "branch": f.branch,
-                    "error": tier_health.error_line(f.health.kind, f.health.error),
-                    # the kind's fix without the repository it names: the problem is public
-                    "fix": tier_health.fix_for(f.health.kind, f.health.error, name_where=False),
-                    "severity": level,
-                }
+    with derived_once():  # each tier the snapshot holds as standard is asked again
+        for f in snap:
+            level = tier_health.severity(
+                f.health,
+                f.lag_commits,
+                at,
+                warn_passes=settings.code_tier_failing_warn_passes,
+                warn_hours=settings.code_tier_failing_warn_hours,
+                error_lag_commits=settings.code_tier_failing_error_lag_commits,
             )
+            if level:
+                rows.append(
+                    {
+                        "org": f.org,
+                        "namespace": f.namespace,
+                        "tier": f.health.tier,
+                        "kind": f.health.kind,
+                        "since": f.health.failing_since,
+                        "failed_passes": f.health.failed_passes,
+                        "lag_commits": f.lag_commits,
+                        "reason": tier_health.reason(f.health.kind),
+                        # read again here: a restriction made since the snapshot holds now,
+                        # and a snapshot kept through failed refreshes cannot hold it open
+                        "restricted": f.restricted or is_restricted_cached(f.org, f.namespace),
+                        # only a reader who may see the entry reads repo, branch and error
+                        "repo": f.repo,
+                        "branch": f.branch,
+                        "error": tier_health.error_line(f.health.kind, f.health.error),
+                        # the kind's fix without the repository it names: the problem is public
+                        "fix": tier_health.fix_for(f.health.kind, f.health.error, name_where=False),
+                        "severity": level,
+                    }
+                )
     # errors first, then by what the line itself says, never by which entry it is: the
     # anonymous answer lists the rows in this order, and an order by entry would place
     # a restricted entry among the ones a platform admin sees named
