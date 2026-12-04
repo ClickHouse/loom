@@ -922,7 +922,7 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_REPLACED`
 
-HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one. Category `input`, retryable: no.
 
 #### `SOURCE_TAGS_LOCKED`
 

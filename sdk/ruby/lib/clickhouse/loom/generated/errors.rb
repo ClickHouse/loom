@@ -885,7 +885,7 @@ module ClickHouse
       CODE = "SOURCE_QUOTA"
     end
 
-    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one.
+    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one.
     class SourceReplaced < Error
       CODE = "SOURCE_REPLACED"
     end

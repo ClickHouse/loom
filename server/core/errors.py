@@ -201,8 +201,8 @@ class WrongCellError(LoomServerError):
 
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
-    during the call (an update's or a rotate's probe, a sync request); act on the
-    current one."""
+    during the call (an update's or a rotate's probe, a sync request, a push
+    confirmation); act on the current one."""
 
     code = "SOURCE_REPLACED"
     status_code = 409
