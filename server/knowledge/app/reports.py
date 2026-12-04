@@ -381,6 +381,19 @@ def _first_version(
     }
 
 
+def _check_copy_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
+    """Refuse a document report whose revision or hash the copy found now does not hold: it
+    was read in another copy at the address, and its words would bind to this one. Each
+    copy counts revisions from 1, so only the hash tells two copies at one revision apart."""
+    version, sha = int(input.target_version), input.target_sha256
+    if input.target_kind == "document" and (
+        (version and version != target.version) or (sha and sha != target.sha256)
+    ):
+        raise PreconditionFailedError(
+            f"document {input.target_key[:200]!r} is not the revision you read; read it again"
+        )
+
+
 def _busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
 
@@ -418,6 +431,7 @@ async def handle_knowledge_reports_submit(
         )
     if target is None:
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
+    _check_copy_read(input, target)
     row["related"] = await _linked(input.org, input.namespace, report_id, [], input.related, person)
     # What the reporter read, else what is there now.
     row["target_version"] = int(input.target_version) or target.version

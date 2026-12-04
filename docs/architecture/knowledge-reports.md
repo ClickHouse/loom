@@ -70,7 +70,10 @@ write to it. A document report keeps the copy it was read in, `target_copy`: emp
 namespace's own document, else the mirrored copy's `<mirror>/<source id>`
 (`document_copy` in `server/knowledge/app/document_reads.py`). Every later read of its
 target reads that copy alone, so a document that appears at the same address later is
-never taken for it.
+never taken for it. A first filing that names the revision or hash the reporter read is
+refused with 412 when the copy found now holds another one: the reporter read another
+copy at the address, and their words would be bound to this one. Each copy counts
+revisions from 1, so only the hash tells two copies at one revision apart.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
 (whitespace folded), and for a memory target the found row's identity tuple. A document's

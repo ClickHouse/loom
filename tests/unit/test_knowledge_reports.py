@@ -5,6 +5,7 @@ queue without anyone's words, and the rollout gate."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -822,6 +823,31 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     _as(monkeypatch, "maria", Role.ADMIN)
     report = _get(rid).report
     assert report.target_readable and report.problem != "" and report.target_key == uri
+
+
+@pytest.mark.parametrize("revision", [2, 5])
+def test_a_read_from_another_copy_files_no_report_on_the_copy_there_now(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, revision: int
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
+    read = {"target_version": 2, "target_sha256": hashlib.sha256(b"Q3 price: $10").hexdigest()}
+    # Between alice's read of her private copy and her first submit, the namespace's own
+    # document appears at the address, at the same revision number or another.
+    copies.own(uri, "Q3 price: $12", revision)
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    with pytest.raises(PreconditionFailedError, match="read it again"):
+        _submit(target_kind="document", target_key=uri, problem="The $10 is wrong.", **read)
+    assert store.inserts == []
+    # Read again, the report is about the copy she read.
+    own = {
+        "target_version": revision,
+        "target_sha256": hashlib.sha256(b"Q3 price: $12").hexdigest(),
+    }
+    rid = _submit(target_kind="document", target_key=uri, problem="The $12 is wrong.", **own)
+    assert store.rows[rid.report_id]["target_copy"] == ""
 
 
 def test_a_filter_on_an_address_keeps_the_copies_the_caller_knows_before_the_limit(
