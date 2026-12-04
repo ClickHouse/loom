@@ -672,7 +672,7 @@ def test_a_failed_retirement_is_judged_against_the_orgs_it_ran_for(
 ) -> None:
     """Nothing a tenant does fails a retirement: it deletes Loom's own copies, with no
     credential. An org with no removed source does not dilute it, so one org's retirement
-    failing is the worker's failure, unless most of the orgs it retired for succeeded."""
+    failing is the worker's failure when it fails for most of the orgs it retired for."""
     world.sources = [
         dataclasses.replace(_source("gone"), active=False, pending_delete=True),
         dataclasses.replace(

@@ -427,7 +427,7 @@ async def run_sync(
         await repo_registry.refresh_db_repos()
         require_registry_read()
     usable = await _usable(found)
-    # The orgs the pass serves: each leg's failure note counts against them.
+    # The orgs the pass serves: the sync and mining notes count against them.
     orgs = {s.org for s in usable}
     if full:
         for src in usable:
