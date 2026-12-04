@@ -813,11 +813,22 @@ async def test_a_user_who_keeps_reading_is_still_erased(
             made = await reader
         if result["status"] != "completed":  # a failed run lists its residue and no steps
             assert set(result["residue"]) == {"loom.read_receipts"}, result
-            # The second run is recorded at a new second. The reads have stopped, and a
-            # process sends its receipts in the order of their reads: once the last one
-            # has landed, none is left to land behind the second run's step.
+
+            async def erased_again() -> dict[str, Any] | None:
+                """One more run, recorded at a later second: its result once it completes."""
+                again = await admin.erasure.request_user_id(user, requester="ops@example.com")
+                if again["status"] == "completed":
+                    return again
+                assert set(again["residue"]) == {"loom.read_receipts"}, again
+                return None
+
+            # The reads have stopped. The process that served the last one has sent every
+            # receipt of its own once that one has landed; another process may still hold
+            # one for a send interval, and a run that finds it behind its step is run again.
             await _landed(ch_client, ns, request_id=made[-1])
-            result = await admin.erasure.request_user_id(user, requester="ops@example.com")
+            result = await eventually(
+                erased_again, max_wait=60.0, interval=1.0, description="the erasure completes"
+            )
         await _read(a, "knowledge.get", request_id=after, source_uri=uri, user_id=user)
 
     assert made

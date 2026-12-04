@@ -127,7 +127,7 @@ def row_content_sha256(row: Any) -> str:
         return text
     value = getattr(row, "value", None)
     whole = value is not None and not getattr(row, "value_truncated", False)
-    return live_sha256(stored, json.dumps(value, default=str) if whole else None)
+    return sha256_value_json(json.dumps(value, default=str)) if whole else ""
 
 
 def live_sha256(stored: str | bytes | None, value_json: str | None) -> str:
