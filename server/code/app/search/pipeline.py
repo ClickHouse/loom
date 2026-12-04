@@ -53,8 +53,8 @@ async def search(
     ns: str,
     *,
     query: str,
-    # the text `query` opens, for the definition leg and a long report's prose; "" = the
-    # query
+    # the text `query` opens, for the definition leg, a long report's prose and the cause
+    # sentence; "" = the query
     report: str = "",
     top_k: int = 5,
     token_budget: int = 0,

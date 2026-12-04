@@ -238,7 +238,9 @@ export const REPORT_MAX_CHARS = 20000;
  *  (one line that stops at 2,000 characters). The index reads the definitions a
  *  text names from it: a pasted traceback is read by its lines and prints its
  *  innermost frame last, so the query alone gives the index no frame, or the
- *  outermost ones. The search itself reads the query. */
+ *  outermost ones. The search itself reads the query. After a pick that said
+ *  `high`, the call that writes the cause sentence reads it as sent, and sends
+ *  up to 6,000 characters of it to the pick model. */
 function requestReport(prompt, token) {
   const text = requestText(prompt);
   const query = oneLine(text);
