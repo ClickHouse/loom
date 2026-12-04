@@ -9,7 +9,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, caller_text
 from server.core.repo_base import _CHClient
 from server.erasure.app import ledger_reads
 from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
@@ -47,7 +47,7 @@ class IdentityDirectory:
         try:
             kinds = await namespace_kinds.kind_map(org, fail_closed=True)
         except BackendUnavailableError as e:
-            raise ClassificationUnavailable(str(e)) from e
+            raise ClassificationUnavailable(caller_text(e)) from e
         return kinds.get(namespace) == "code"
 
     def restricted_code_namespaces(self, org: str) -> set[str]:
