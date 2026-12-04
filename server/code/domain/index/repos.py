@@ -551,15 +551,17 @@ def derived_once() -> Iterator[None]:
 
 
 def _operator_entries() -> list[RepoConfig]:
+    """The operator's entries, without the registry's. Inside a `derived_once` block,
+    a copy of the list the block holds."""
     held = _block()
-    if held is not None and held.operator is not None:
-        return held.operator
-    errors: dict[str, str] = {}
-    result = _configured_from_env(settings, errors)
-    _publish_config_errors(errors)
-    if held is not None:
+    if held is None or held.operator is None:
+        errors: dict[str, str] = {}
+        result = _configured_from_env(settings, errors)
+        _publish_config_errors(errors)
+        if held is None:
+            return result
         held.operator = result
-    return result
+    return list(held.operator)
 
 
 def _configured_entries() -> list[RepoConfig]:
