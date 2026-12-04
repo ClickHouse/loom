@@ -1123,6 +1123,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     replaces its rows and no stale mark is written. Apply a kept file with the CLI of
     the build that wrote it, during a rollout or a rollback. N's reader refuses a version
     it does not apply. No gate holds the rollout.
+
 72. **A `/help` address** (N drops the dashboard's docs view and opens docs on the docs
     site): an N-1 tab pushed `/help?page=<page>#<anchor>` entries, and after the
     ReloadBar's reload on N, Back or Forward onto one reaches N in the same document. N

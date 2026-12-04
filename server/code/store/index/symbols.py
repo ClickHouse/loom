@@ -37,6 +37,12 @@ STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
 
 
+def _state_key(prefix: str, tier: str, path: str) -> str:
+    """`<prefix><tier>:<path>`: the state key a path's mark or applied record lives at,
+    spelled once so the write's width and the key it inserts are the same string."""
+    return f"{prefix}{tier}:{path}"
+
+
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
     `keys`. Only a build that writes marks empties one: its apply of the file, once every
@@ -68,6 +74,21 @@ def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
             rendered_width(p),
             sum(rendered_width(f"{SCIP_STALE_PREFIX}{t.producer}:{p}") for t in TIERS),
         ),
+    )
+
+
+def _write_groups(paths: list[str], prefixes: tuple[str, ...], tier: str) -> Iterator[list[str]]:
+    """`paths` grouped so one `set_states_batch` statement binds within `FIELD_BYTES`.
+    `set_states_batch` binds every key it writes as one `Array(String)` parameter, and a
+    round's paths are unbounded — 200 of 334 bytes is a 66.8 KB field on one family,
+    133.6 KB on a clear's two — so a statement that binds them all is a form field past
+    the server's bound, and the failed clear stops the worker before it indexes.
+    `prefixes` names the key families a path writes (a clear writes its mark and its
+    applied record together; a record writes one), and a path's families stay in one
+    statement, since a second statement takes its own version."""
+    return chunks_multi(
+        paths,
+        widths=lambda p: (sum(rendered_width(_state_key(prefix, tier, p)) for prefix in prefixes),),
     )
 
 
@@ -744,21 +765,33 @@ class SymbolsMixin(CodeRepoBase):
         whose two inserts an apply has finished (`apply_delta` writes it last), so the
         row's presence is that apply's record that neither raised. One narrow row per
         marked file the round carried — a file with no mark is not written for, since no
-        reader asks about it — and one version for the batch, past every key's newest
-        row (`set_states_batch`)."""
-        await self.set_states_batch(
-            org,
-            ns,
-            {f"{SCIP_APPLIED_PREFIX}{tier}:{p}": commit for p in paths},
-        )
+        reader asks about it — and one version for each statement's batch, past every
+        key's newest row (`set_states_batch`). A round's paths are unbounded, so they go
+        in as many statements as the bound field carries (`_write_groups`)."""
+        for group in _write_groups(list(dict.fromkeys(paths)), (SCIP_APPLIED_PREFIX,), tier):
+            await self.set_states_batch(
+                org,
+                ns,
+                {_state_key(SCIP_APPLIED_PREFIX, tier, p): commit for p in group},
+            )
 
     async def clear_scip_marks(self, org: str, ns: str, tier: str, paths: list[str]) -> None:
         """Empty the mark of each path of `tier`, and its applied record with it: a mark
         and the record that answers it live and end together, so no later read joins a
-        record to a mark it was not written for. One insert for both families."""
-        values = {f"{SCIP_STALE_PREFIX}{tier}:{p}": "" for p in paths}
-        values.update({f"{SCIP_APPLIED_PREFIX}{tier}:{p}": "" for p in paths})
-        await self.set_states_batch(org, ns, values)
+        record to a mark it was not written for. One insert for both families, in as many
+        statements as the bound field carries: a round's paths are unbounded, and the
+        statement that binds them all is a form field past the server's 128 KiB — the
+        clear fails, and the worker stops before it indexes the round. A path's two keys
+        are counted and written together, so no path's mark and record take two
+        versions."""
+        for group in _write_groups(
+            list(dict.fromkeys(paths)), (SCIP_STALE_PREFIX, SCIP_APPLIED_PREFIX), tier
+        ):
+            values: dict[str, str] = {}
+            for p in group:
+                values[_state_key(SCIP_STALE_PREFIX, tier, p)] = ""
+                values[_state_key(SCIP_APPLIED_PREFIX, tier, p)] = ""
+            await self.set_states_batch(org, ns, values)
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row:

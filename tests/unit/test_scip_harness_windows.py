@@ -523,6 +523,36 @@ def test_a_window_without_cpp_changes_writes_no_delta(tmp_path: Path) -> None:
     assert w.run(head, []) is None and w.compdbs == []
 
 
+def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path) -> None:
+    """`git_paths ls-files` names each `go.mod` verbatim, and a module directory may end
+    in a newline. The discovery strips the file name with a parameter expansion: a
+    command substitution such as `$(dirname ...)` drops the trailing newline, so the run
+    probes a directory that does not exist, skips the module and advances its index
+    without that module's rows."""
+    w = _Window(tmp_path, "go")
+    module = "line\n"
+    (w.repo / module).mkdir()
+    (w.repo / module / "go.mod").write_text("module example.com/line\n")
+    (w.repo / module / "x.go").write_text("package line\n")
+    w.base = _commit(w.repo, "add a module directory ending in a newline")
+    (w.repo / module / "x.go").write_text("package line\n\nvar X = 1\n")
+    head = _commit(w.repo, "edit its one file")
+
+    _write_index(w.index, ["x.go"])
+    subprocess.run(
+        ["bash", str(w.script), str(w.repo), w.base, head],
+        env=w.env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    out = tmp_path / "out" / f"{module}.json"
+    assert out.exists(), "the module under a name ending in a newline was skipped"
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
+
+
 _UNKNOWN_BASE = "0123456789abcdef0123456789abcdef01234567"
 
 

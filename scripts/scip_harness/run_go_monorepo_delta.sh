@@ -58,8 +58,16 @@ fi
 if [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
+  # The name is cut with a parameter expansion, not `dirname` in a command
+  # substitution: that drops a trailing newline, and a module directory may end in
+  # one, so the run would probe a directory that does not exist and skip the module.
   mapfile -t -d '' DIRS < <(cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod' \
-    | while IFS= read -r -d '' m; do printf '%s\0' "$(dirname -- "$m")"; done | sort -zu)
+    | while IFS= read -r -d '' m; do
+      case $m in
+        */*) printf '%s\0' "${m%/*}" ;;
+        *) printf '%s\0' . ;;
+      esac
+    done | sort -zu)
 fi
 
 run_module() {

@@ -31,6 +31,10 @@ _KEY = "src/caf\ufffd.ts"  # what `replace` decoding makes of _INVALID
 _BAD_DIR = b"caf\xe9"
 _BAD_DIR_KEY = "caf\ufffd"
 _BAD_DIR_ARG = _BAD_DIR.decode("utf-8", "surrogateescape")
+# A second member directory that is also not UTF-8 and decodes with `replace` to the
+# same text as _BAD_DIR: the two are one ownership key under `replace`, two under
+# `surrogateescape`.
+_BAD_DIR_SIBLING = b"caf\xe8"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -334,3 +338,29 @@ def test_merge_keeps_a_document_of_a_member_whose_directory_is_not_utf8(
     out = tmp_path / "merged.scip"
     _merge().merge_indexes([part], out, projects=[_BAD_DIR_ARG])
     assert _BAD_DIR + b"/a.ts" in out.read_bytes()
+
+
+def test_a_member_keeps_only_the_documents_of_its_own_raw_name(tmp_path: Path) -> None:
+    """Two member directories whose names are not UTF-8, differing in the one byte that
+    `replace` folds to the same U+FFFD: the merge compares raw paths, so a member selected
+    alone does not take the other's document — which would advance this member's index
+    while the other's rows stayed, or drop its own and leave the index empty."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///repo"
+    _add_doc(index, "cafX/a.ts", [(_fn("f", "aa"), 0)], [])
+    _add_doc(index, "cafY/b.ts", [(_fn("g", "bb"), 0)], [])
+    part = tmp_path / "app.scip"
+    # `cafX` and `cafY` are each the same length as _BAD_DIR, so every length prefix holds
+    part.write_bytes(
+        index.SerializeToString()
+        .replace(b"cafX/", _BAD_DIR + b"/")
+        .replace(b"cafY/", _BAD_DIR_SIBLING + b"/")
+    )
+
+    out = tmp_path / "merged.scip"
+    kept = _merge().merge_indexes([part], out, projects=[_BAD_DIR_ARG])
+
+    assert _BAD_DIR + b"/a.ts" in out.read_bytes()
+    assert _BAD_DIR_SIBLING not in out.read_bytes()
+    assert kept == {_BAD_DIR_KEY + "/a.ts"}
