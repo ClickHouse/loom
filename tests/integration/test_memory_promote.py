@@ -503,6 +503,7 @@ async def test_the_definitions_list_changes_no_row(
     a memory row or of a shared row."""
     from loom import Agent
 
+    from tests.integration._eventually import eventually
     from tests.integration._resources import unique_org
 
     org, ns = unique_org("definition-list-read"), f"def-{uuid.uuid4().hex[:8]}"
@@ -520,19 +521,23 @@ async def test_the_definitions_list_changes_no_row(
             for table in ("memory", "shared")
         ]
 
+    async def one_of_each() -> list[tuple[int, int]] | None:
+        # The rows the list would have had to write. Under the Postgres authority a first
+        # write answers before ClickHouse holds its row.
+        found = versions()
+        return found if [count for count, _ in found] == [1, 1] else None
+
     async with Agent(
         org=org, namespace=ns, agent="detector", base_url=control_plane_url, api_key=tok
     ) as a:
         await a.memory.set(key, value, "definition", agent_id="-")
         got = await a.memory.get(key, agent_id="-")
         await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
-        before = versions()
+        before = await eventually(one_of_each, description="the definition's rows in ClickHouse")
         listed = await a.client.memory.definitions_list()
         after = versions()
     (entry,) = listed["definitions"]
     assert (entry["memory_key"], entry["verdict"]) == (key, "governed")
-    # The list read the rows it would have had to write: one of each is there.
-    assert [count for count, _ in before] == [1, 1]
     assert after == before
 
 
