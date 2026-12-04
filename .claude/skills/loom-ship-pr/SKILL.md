@@ -77,7 +77,7 @@ git push origin --delete <branch>   # the repository keeps merged branches
 
 `--delete-branch` would check out and pull `main` in this linked worktree, which `main`'s shared ref forbids, and fails after the merge when `main` is checked out elsewhere.
 
-- Squash-merge always. Never merge another author's PR for them.
+- Squash-merge always, except a `release/X.Y` line merged into `main` after a dead tag `main` still names: open it from a branch at `release/X.Y`'s head, merge it with `gh pr merge <n> --merge`, and delete only that branch, never `release/X.Y` (as the [release process](../../../docs/development/release-process.md#what-the-release-workflow-does) says). Never merge another author's PR for them.
 - If another PR merged after your last green run and yours adds files the whole-tree gates scan (any `.py`, `.md`, test or doc), rebase on it (`git fetch origin main && git rebase origin/main && git push --force-with-lease`, which asks for approval; `--force`, `-f` and `+ref` are denied) and wait for green again: two PRs green alone can be red together.
 - Two open PRs that bump the plugin to the same version: the second ships nothing. Re-bump before merging.
 

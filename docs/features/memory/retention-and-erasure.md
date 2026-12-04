@@ -235,6 +235,40 @@ flowchart TD
   misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
+  agent's label, the run id and the principal that posted it. A namespace erasure deletes
+  the namespace's events. A user erasure keeps the counts, which the usage totals already
+  summed, and sets the principal to `<erased>`, and the run id when it has one, on the
+  labels posted under any of the user's spellings, case-folded (names equal under case
+  folding are one principal): as a person (`human:<spelling>`), as an end user
+  (`human:user:<id>`), or by a service-account token under that spelling
+  (`process:<spelling>`), such as a trusted caller acting for the user or a
+  `loom mint-token --subject <spelling>` token. Each step
+  first takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
+  namespace it rewrites (for a user, each namespace holding one of their labels, read with
+  sequential consistency) and renews it until its mutation has settled. A retraction holds
+  that claim from its read until its compensating event can no longer land, so none lands
+  after the step. A claim still held after 30 seconds, as another erasure's step keeps it
+  for as long as its mutation runs, fails the step with `BACKEND_UNAVAILABLE` and releases
+  the claims it took first. `erasure_recovery` runs the saga again once its checkpoint is
+  5 minutes old. Each claim's holder names its erasure, and the step judges a held claim
+  by the holder its last attempt read. Held by another erasure's step, which keeps it for
+  at most one mutation wait (`LOOM_ERASURE_MUTATION_WAIT_S`), the attempt is not counted,
+  however old the saga, so another erasure's long mutation does not spend the attempts
+  budget. Held by a credit retraction, the attempt counts, so steady retraction traffic
+  ends the saga abandoned for a person. A run that finds the claim held by another run of
+  the same erasure (a resumed copy beside a first run still in its mutation) leaves the
+  saga's row to that run and writes nothing, and that resume does not abandon the saga.
+  The sweep of sagas past their attempts still can, when the copy checkpointed an
+  earlier step at the budget before it stepped aside. A step whose mutation outlives its
+  claim (its wait runs out, or it loses the lease) leaves the mutation running, and a
+  retraction refuses with `503` until it ends; one that keeps failing ends only once an
+  operator fixes its cause or ends it
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A
+  user's step rewrites only the namespaces it read, so a label the user posts in another
+  one after that read is left alone. The census counts the user's labels across the org,
+  so the saga runs the step again, and the rerun claims that namespace and rewrites the
+  label.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule
@@ -373,13 +407,52 @@ ClickHouse and the Helm chart's dev ClickHouse keep `system.query_log` and
 
 After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
-then escalate. `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
+then escalate. An attempt that found a namespace's credit-retraction claim held by
+another erasure's step is not counted; one that found it held by a credit retraction is.
+`loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones, for the erasures a previous build
 ran during an upgrade; with `--resume` it deletes only their orphan row links
 ([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
+
+### A mutation that keeps failing
+
+ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
+fails with `MutationFailed` in the saga's `failure_reason`, and the server log names the
+mutation and its reason. Each rerun of the saga finds that mutation still queued, waits
+on it and fails again. While one on `loom.memory_usage_events` is queued, every
+[credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run answers
+`503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and its
+cause (`loom` is your `LOOM_CH_DATABASE`):
+
+```sql
+SELECT table, mutation_id, latest_fail_reason FROM system.mutations
+WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
+```
+
+Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
+finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has
+attempts left, and `loom erasure-re-verify --resume` resumes a saga marked `failed`.
+
+Ending the mutation does not get past a cause left in place: the saga's next run submits
+the same statement over the rows it has not rewritten, and a statement that fails on the
+table's data fails the same way. Such a saga ends `failed` after its attempts, and a
+person escalates, as for any [abandoned saga](#abandoned-sagas). `KILL MUTATION` is for
+stopping a mutation that keeps every retraction refused while that is decided:
+
+```sql
+KILL MUTATION WHERE database = 'loom' AND table = '<table>' AND mutation_id = '<id>'
+```
+
+Resume the saga right after (`loom erasure-re-verify --resume` for one marked `failed`).
+Until its next run claims them again, retractions in the namespaces it was rewriting are
+unguarded: the failed step has released its claims, and with the mutation gone a
+retraction no longer refuses. A retraction, in either form, can then cancel a label
+whose compensation the killed mutation already rewrote, and the saga's rerun folds the
+label and both compensations into the `<erased>` group at -1, which no retraction
+reaches, so the extra cancellation stays.
 
 ### Operations
 
