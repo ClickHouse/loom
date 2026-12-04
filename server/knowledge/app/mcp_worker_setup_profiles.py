@@ -1,4 +1,9 @@
-"""Show the operator's provision and current approval to a collection administrator."""
+"""Show the operator's provision and current approval to a collection administrator.
+
+A page lists, in (worker_id, profile_digest) order after the cursor, the profiles the
+routes file provisions for the org and the collection's active approvals of profiles it
+no longer provisions, which the administrator can then revoke. The cursor is the last
+key shown; a next page exists exactly when either list holds a key past it."""
 
 from uuid import UUID
 
@@ -14,9 +19,12 @@ from server.knowledge.app.mcp_worker_approval import (
     WorkerApprovalRefused,
     require_worker_setup_admin,
 )
-from server.knowledge.app.mcp_worker_routes import WorkerProfile
+from server.knowledge.app.mcp_worker_routes import ProfileKey, WorkerProfile, WorkerRoutes
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+type _Provisioned = dict[ProfileKey, tuple[WorkerProfile, bool]]
+type _Stored = dict[ProfileKey, approvals.WorkerApproval]
 
 
 async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOutput:
@@ -29,10 +37,7 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             routes = current_routes()
             if routes is None:
                 return WorkerProfilesOutput(status="unavailable")
-            after = (input.after.worker_id, input.after.profile_digest) if input.after else None
-            items, cursor = routes.provisioned_page(input.org, after=after, limit=input.limit)
-            keys = tuple((worker, profile.digest) for worker, profile, _ in items)
-            current = await approvals.page(input.org, input.namespace, keys)
+            read = await _read(input, routes)
             # The approvals read may outlast a revocation or a routes reload: answer only
             # what the caller could still read when it ended.
             if (
@@ -42,39 +47,60 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
                 raise WorkerApprovalRefused()
         except WorkerApprovalRefused:
             return WorkerProfilesOutput(status="denied")
-    if current is None:
+    if read is None:
         return WorkerProfilesOutput(status="unavailable")
+    return _page(*read, limit=input.limit)
+
+
+async def _read(
+    input: WorkerProfilesInput, routes: WorkerRoutes
+) -> tuple[_Provisioned, _Stored, bool] | None:
+    after = (input.after.worker_id, input.after.profile_digest) if input.after else None
+    items, more = routes.provisioned_page(input.org, after=after, limit=input.limit)
+    provisioned = {
+        (worker, profile.digest): (profile, enrolls) for worker, profile, enrolls in items
+    }
+    stored = await approvals.page_after(
+        input.org, input.namespace, after=after, provisioned=tuple(provisioned), limit=input.limit
+    )
+    return None if stored is None else (provisioned, stored, more is not None)
+
+
+def _page(
+    provisioned: _Provisioned, stored: _Stored, more_provisioned: bool, *, limit: int
+) -> WorkerProfilesOutput:
+    """Both lists hold every key of theirs up to the first `limit` after the cursor, so the
+    first `limit` of their union is exactly the next page."""
+    keys = sorted(provisioned.keys() | stored.keys())
+    shown = keys[:limit]
+    last = shown[-1] if shown and (len(keys) > limit or more_provisioned) else None
     return WorkerProfilesOutput(
         status="ok",
-        profiles=[
-            _choice(worker, profile, enrollment, current.get((worker, profile.digest)))
-            for worker, profile, enrollment in items
-        ],
-        next_page=WorkerProfileCursor(worker_id=cursor[0], profile_digest=cursor[1])
-        if cursor
-        else None,
+        profiles=[_choice(key, provisioned.get(key), stored.get(key)) for key in shown],
+        next_page=WorkerProfileCursor(worker_id=last[0], profile_digest=last[1]) if last else None,
     )
 
 
 def _choice(
-    worker: UUID,
-    profile: WorkerProfile,
-    enrollment: bool,
+    key: tuple[UUID, str],
+    provision: tuple[WorkerProfile, bool] | None,
     approval: approvals.WorkerApproval | None,
 ) -> WorkerProfileChoice:
-    """An approval shows only what the current provision still allows of it."""
+    """An approval shows only what the current provision still allows of it; one of a
+    profile the operator removed shows its generation, to revoke it with."""
+    profile, enrolls = provision if provision is not None else (None, False)
+    modes = profile.modes if profile is not None else frozenset()
     approved = approval.modes if approval is not None and approval.active else 0
-    provisioned = [mode for mode in approvals.MODE_BITS if mode in profile.modes]
+    provisioned = [mode for mode in approvals.MODE_BITS if mode in modes]
     approved_modes = [mode for mode in provisioned if approved & approvals.MODE_BITS[mode]]
+    team = profile is not None and profile.team_access
     return WorkerProfileChoice(
-        worker_id=worker,
-        profile_digest=profile.digest,
+        worker_id=key[0],
+        profile_digest=key[1],
         provisioned_modes=provisioned,
         approved_modes=approved_modes,
-        provisioned_team_access=profile.team_access,
-        approved_team_access=bool(
-            approved_modes and approval and approval.team_access and profile.team_access
-        ),
-        enrollment_configured=enrollment,
+        provisioned_team_access=team,
+        approved_team_access=bool(approved_modes and approval and approval.team_access and team),
+        enrollment_configured=enrolls,
         approval_generation=str(approval.generation) if approval is not None else "0",
     )

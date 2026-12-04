@@ -40,7 +40,9 @@ class WorkerProfilesInput(BaseModel):
 class WorkerProfileChoice(BaseModel):
     worker_id: UUID = Field(description="Opaque worker identifier.")
     profile_digest: _ProfileDigest = Field(description="Opaque profile digest.")
-    provisioned_modes: list[WorkerMode] = Field(description="Modes the operator allows.")
+    provisioned_modes: list[WorkerMode] = Field(
+        description="Modes the operator allows; empty for an approval of a removed profile."
+    )
     approved_modes: list[WorkerMode] = Field(description="Modes the collection approves.")
     provisioned_team_access: bool = Field(description="Whether the operator allows team reads.")
     approved_team_access: bool = Field(description="Whether the collection approves team reads.")
@@ -58,7 +60,8 @@ class WorkerProfilesOutput(BaseModel):
         )
     )
     profiles: list[WorkerProfileChoice] = Field(
-        default_factory=list, description="This page's profiles, by worker and digest."
+        default_factory=list,
+        description="Provisioned profiles and approvals of removed ones, by worker and digest.",
     )
     next_page: WorkerProfileCursor | None = Field(
         default=None, description="Cursor of the next page; none on the last."

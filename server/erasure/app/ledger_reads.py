@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.erasure.domain.scopes import applied_purge, names_namespace
+from server.erasure.domain.scopes import applied_purge, may_cover
 from server.erasure.store import census, ledger, pg_ledger, steps_pg
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
@@ -45,8 +45,7 @@ async def namespace_erasure_open_on(conn: Any, org: str, namespace: str) -> bool
     full page. User erasures are left out: they delete no collection-owned row."""
     rows = await pg_ledger.open_namespace_scopes_on(conn, org, namespace, _OPEN_SCOPE_ROWS)
     return len(rows) >= _OPEN_SCOPE_ROWS or any(
-        names_namespace(str(r["scope_type"]), str(r["scope_value"]), namespace) is not False
-        for r in rows
+        may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows
     )
 
 

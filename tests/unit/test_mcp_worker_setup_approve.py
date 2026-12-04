@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -60,12 +61,13 @@ async def test_a_stale_generation_is_told_apart_from_a_refusal(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_without_worker_routes_nothing_is_approved(monkeypatch) -> None:
+async def test_without_worker_routes_only_an_administrator_hears_unavailable(monkeypatch) -> None:
     monkeypatch.setattr(approve, "current_routes", lambda: None)
-    apply = AsyncMock()
+    apply = AsyncMock(side_effect=approve.WorkerSetupUnavailable())
     monkeypatch.setattr(approve, "apply_worker_approval", apply)
     assert (await approve.handle_worker_approve(_input())).status == "unavailable"
-    apply.assert_not_awaited()
+    # The approval layer decides, after its administrator check, with no routes at all.
+    assert apply.await_args.kwargs["routes"] is None
 
 
 @pytest.mark.asyncio
@@ -124,3 +126,48 @@ async def test_the_erasure_read_runs_on_the_approval_transaction() -> None:
     assert "completed_at IS NULL AND abandoned_at IS NULL" in query
     assert "scope_type <> 'user_id'" in query
     assert args == ["org", "team", 100]
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        {"read_user_id": "u1"},
+        {"read_scope": "own_user"},
+        {"read_user_id": "u1", "read_scope": "own_session"},
+    ],
+    ids=["pinned_user", "own_user", "own_session"],
+)
+@pytest.mark.parametrize(
+    "name", ["knowledge.source.worker_profiles", "knowledge.source.worker_approve"]
+)
+def test_a_token_bounded_below_the_namespace_is_refused(token, name) -> None:
+    from types import SimpleNamespace
+
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core.errors import AuthInsufficientError
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    auth = AuthInfo(
+        subject="alice",
+        org="org",
+        namespaces=("team",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+        session_id="s1",
+        **token,
+    )
+    body = SimpleNamespace(user_id="-", session_id="-")
+    try:
+        with pytest.raises(AuthInsufficientError, match="namespace-scoped token"):
+            gates.read_scope(OPERATIONS_BY_NAME[name], auth, body)
+        # The same administrator with a namespace-scoped token passes this gate.
+        gates.read_scope(
+            OPERATIONS_BY_NAME[name], replace(auth, read_user_id="", read_scope=""), body
+        )
+    finally:
+        set_current_auth(None)
+        bind_request_read_filters(None, WHOLE_NAMESPACE)

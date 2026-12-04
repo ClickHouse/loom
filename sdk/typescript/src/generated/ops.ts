@@ -4907,7 +4907,7 @@ export interface WorkerProfileChoice {
   worker_id: string;
   /** Opaque profile digest. */
   profile_digest: string;
-  /** Modes the operator allows. */
+  /** Modes the operator allows; empty for an approval of a removed profile. */
   provisioned_modes: WorkerMode[];
   /** Modes the collection approves. */
   approved_modes: WorkerMode[];
@@ -4924,7 +4924,7 @@ export interface WorkerProfileChoice {
 export interface KnowledgeSourceWorkerProfilesOutput {
   /** `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. */
   status: "ok" | "denied" | "unavailable";
-  /** This page's profiles, by worker and digest. */
+  /** Provisioned profiles and approvals of removed ones, by worker and digest. */
   profiles?: WorkerProfileChoice[];
   /** Cursor of the next page; none on the last. */
   next_page?: WorkerProfileCursor | null;

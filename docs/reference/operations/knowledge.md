@@ -952,7 +952,7 @@ List provisioned source worker profiles and their current collection approval.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'unavailable']` | `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. |
-| `profiles` | `list[WorkerProfileChoice]` | This page's profiles, by worker and digest. |
+| `profiles` | `list[WorkerProfileChoice]` | Provisioned profiles and approvals of removed ones, by worker and digest. |
 | `next_page` | `WorkerProfileCursor \| None` | Cursor of the next page; none on the last. |
 
 ## `knowledge.synthesize`

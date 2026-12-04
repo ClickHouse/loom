@@ -1,10 +1,11 @@
 """Source worker setup answers only a collection administrator, and refuses with a status
 that says nothing about the collection's approvals.
 
-A writer is refused by the role gate. An administrator's service token is not a
-protected sign-in, and a server without a worker routes file provisions nothing, so an
-administrator gets `denied` or `unavailable` and never a profile or a generation. Needs
-a server that enforces auth; skips otherwise.
+A writer is refused by the role gate, and a token bounded below the namespace by the
+read-scope gate. An administrator's service token is not a personal protected sign-in,
+and the administrator check runs before the deployment's provision is consulted, so it
+gets `denied` whether or not the server has a worker routes file, never `unavailable`, a
+profile or a generation. Needs a server that enforces auth; skips otherwise.
 """
 
 from __future__ import annotations
@@ -62,5 +63,16 @@ def test_an_administrator_without_a_protected_session_learns_nothing(
     r = _call(control_plane_url, token, op, org, namespace)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["status"] in {"denied", "unavailable"}, body
+    assert body["status"] == "denied", body
     assert not body.get("profiles") and not body.get("approval_generation"), body
+
+
+@pytest.mark.parametrize("op", sorted(_BODIES))
+@pytest.mark.parametrize("scope_claim", [{"read_user_id": "u1"}, {"read_scope": "own_user"}])
+def test_a_token_bounded_below_the_namespace_is_refused(
+    control_plane_url: str, mint_test_token, scope: tuple[str, str], op: str, scope_claim
+) -> None:
+    org, namespace = scope
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["admin"], **scope_claim)
+    r = _call(control_plane_url, token, op, org, namespace)
+    assert r.status_code == 403, r.text

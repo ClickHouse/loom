@@ -11,6 +11,11 @@ from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
 from server.auth.session_protection import protected_for
 from server.core.diagnostics import private_work
+from server.core.errors import (
+    AuthInsufficientError,
+    SessionProtectionRequiredError,
+    ValidationError,
+)
 from server.knowledge.app import connected_accounts, session_admission
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
@@ -33,6 +38,10 @@ class WorkerApprovalRefused(ValueError):
 
 class WorkerApprovalStale(WorkerApprovalRefused):
     """The approval changed after the administrator read its generation: read it again."""
+
+
+class WorkerSetupUnavailable(Exception):
+    """The deployment provisions no source workers; answered only to an administrator."""
 
 
 @dataclass(frozen=True, repr=False)
@@ -75,18 +84,28 @@ async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -
         or not protected_for(auth)
     ):
         raise WorkerApprovalRefused()
-    await session_admission.require(auth)
-    if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise WorkerApprovalRefused()
-    owner_org, subject = await connected_accounts.own_subject(auth)
+    try:
+        await session_admission.require(auth)
+        if not await authz.row_in_scope(org, namespace, Role.ADMIN):
+            raise WorkerApprovalRefused()
+        owner_org, subject = await connected_accounts.own_subject(auth)
+    except (SessionProtectionRequiredError, AuthInsufficientError):
+        raise WorkerApprovalRefused() from None
+    except ValidationError as error:
+        # An expired sign-in or a lost standing; any other refusal is not the caller's.
+        if error.to_detail()["code"] != "CONNECTION_UNAVAILABLE":
+            raise
+        raise WorkerApprovalRefused() from None
     if owner_org != org:
         raise WorkerApprovalRefused()
     return subject
 
 
 async def apply_worker_approval(
-    change: ApprovalChange, *, routes: WorkerRoutes, not_erasing: CheckErasure
+    change: ApprovalChange, *, routes: WorkerRoutes | None, not_erasing: CheckErasure
 ) -> approvals.WorkerApproval:
+    """Refuses the caller first, so only an administrator learns that the deployment
+    provisions no workers (`WorkerSetupUnavailable`, for `routes` None)."""
     with private_work():
         auth = current_auth()
         if auth is None:
@@ -95,6 +114,8 @@ async def apply_worker_approval(
         # pooled connection, so they run once before it. The erasure fence, which the
         # lock does fence, runs on the transaction's own connection.
         subject = await require_worker_setup_admin(auth, change.key.org, change.key.namespace)
+        if routes is None:
+            raise WorkerSetupUnavailable()
         # The routes file is in memory, so an unprovisioned change never takes the lock.
         if not _can_approve(change, routes):
             raise WorkerApprovalRefused()

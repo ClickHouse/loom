@@ -48,7 +48,7 @@ async def test_admin_read_does_not_expose_routes_or_unprovisioned_approval(monke
     generation = 2**53 + 1
     approval = setup.approvals.WorkerApproval(generation, setup.approvals.SNAPSHOT, True, True)
     load = AsyncMock(return_value={(route.worker_id, _PROFILE): approval})
-    monkeypatch.setattr(setup.approvals, "page", load)
+    monkeypatch.setattr(setup.approvals, "page_after", load)
     async with open_worker_routes((route,)) as routes:
         monkeypatch.setattr(setup, "current_routes", lambda: routes)
         result = await setup.handle_worker_profiles(
@@ -57,7 +57,9 @@ async def test_admin_read_does_not_expose_routes_or_unprovisioned_approval(monke
     assert result.status == "ok"
     assert authorize.await_count == 2
     assert authorize.await_args.args[1:] == ("org", "docs")
-    load.assert_awaited_once_with("org", "docs", ((route.worker_id, _PROFILE),))
+    load.assert_awaited_once_with(
+        "org", "docs", after=None, provisioned=((route.worker_id, _PROFILE),), limit=20
+    )
     (profile,) = result.profiles
     # The approval names snapshot, which the operator no longer provisions.
     assert profile.provisioned_modes == ["live"] and profile.approved_modes == []
@@ -96,7 +98,7 @@ async def test_without_worker_routes_the_read_is_unavailable(monkeypatch):
     _admin(monkeypatch)
     monkeypatch.setattr(setup, "current_routes", lambda: None)
     load = AsyncMock()
-    monkeypatch.setattr(setup.approvals, "page", load)
+    monkeypatch.setattr(setup.approvals, "page_after", load)
     result = await setup.handle_worker_profiles(WorkerProfilesInput(org="org", namespace="docs"))
     assert result.status == "unavailable" and result.profiles == []
     load.assert_not_awaited()
@@ -108,7 +110,7 @@ async def test_a_revocation_during_the_read_answers_denied(monkeypatch):
     monkeypatch.setattr(setup, "current_auth", object)
     authorize = AsyncMock(side_effect=["alice", setup.WorkerApprovalRefused()])
     monkeypatch.setattr(setup, "require_worker_setup_admin", authorize)
-    monkeypatch.setattr(setup.approvals, "page", AsyncMock(return_value={}))
+    monkeypatch.setattr(setup.approvals, "page_after", AsyncMock(return_value={}))
     async with open_worker_routes((route,)) as routes:
         monkeypatch.setattr(setup, "current_routes", lambda: routes)
         result = await setup.handle_worker_profiles(
@@ -137,17 +139,21 @@ async def test_profile_page_distinguishes_unavailable_authority_from_missing_app
     result = await setup.handle_worker_profiles(WorkerProfilesInput(org="org", namespace="docs"))
 
     assert authorize.await_count == 2
-    if authority_enabled and has_profile:
-        assert result.status == "ok"
+    if not authority_enabled:
+        assert result.status == "unavailable"
+        assert result.profiles == [] and result.next_page is None
+        fetch.assert_not_awaited()
+        return
+    # Even with nothing provisioned the store is read: it may hold a removed profile's.
+    fetch.assert_awaited_once()
+    assert result.status == "ok"
+    if has_profile:
         (profile,) = result.profiles
         assert profile.approval_generation == "0" and profile.approved_modes == []
         assert result.next_page is not None
         assert (result.next_page.worker_id, result.next_page.profile_digest) == key
-        fetch.assert_awaited_once()
     else:
-        assert result.status == ("ok" if authority_enabled else "unavailable")
         assert result.profiles == [] and result.next_page is None
-        fetch.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -170,7 +176,7 @@ async def test_admin_pages_thousands_of_exact_profile_keys_in_one_tenant(monkeyp
     )
     authorize = _admin(monkeypatch)
     load = AsyncMock(return_value={})
-    monkeypatch.setattr(setup.approvals, "page", load)
+    monkeypatch.setattr(setup.approvals, "page_after", load)
     expected = sorted(
         (route.worker_id, row.digest)
         for route in routes
@@ -189,10 +195,70 @@ async def test_admin_pages_thousands_of_exact_profile_keys_in_one_tenant(monkeyp
             assert page.status == "ok"
             assert len(page.profiles) == min(page_size, profile_count - i * page_size)
             segment = tuple((row.worker_id, row.profile_digest) for row in page.profiles)
-            load.assert_awaited_with("org", "docs", segment)
+            assert load.await_args.kwargs["provisioned"] == segment
             actual.extend(segment)
             after = page.next_page
             assert (after is not None) == (i + 1 < pages)
     assert actual == expected
     assert load.await_count == pages
     assert authorize.await_count == 2 * pages
+
+
+def _store(rows: dict) -> AsyncMock:
+    """`page_after` over these rows, as its statement reads them."""
+
+    async def page_after(org, namespace, *, after, provisioned, limit):
+        keys = sorted(
+            key
+            for key, row in rows.items()
+            if (after is None or key > after) and (row.active or key in provisioned)
+        )
+        return {key: rows[key] for key in keys[: limit + 1]}
+
+    return AsyncMock(side_effect=page_after)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2, 3, 50])
+async def test_a_removed_profiles_approval_is_listed_in_order_to_revoke(monkeypatch, limit):
+    approval = setup.approvals.WorkerApproval
+    one, two, three, four = (UUID(int=n) for n in (1, 2, 3, 4))
+    base = _route()
+    routes = (
+        replace(
+            base, worker_id=one, profiles=(WorkerProfile("org", "a" * 64, frozenset({"live"})),)
+        ),
+        replace(
+            base, worker_id=three, profiles=(WorkerProfile("org", "c" * 64, frozenset({"live"})),)
+        ),
+    )
+    rows = {
+        (two, "b" * 64): approval(7, setup.approvals.LIVE, True, True),  # removed, active
+        (three, "c" * 64): approval(9, 0, False, False),  # provisioned, revoked
+        (four, "d" * 64): approval(11, 0, False, False),  # removed and revoked: nothing to do
+    }
+    _admin(monkeypatch)
+    monkeypatch.setattr(setup.approvals, "page_after", _store(rows))
+    seen, after = [], None
+    async with open_worker_routes(routes) as directory:
+        monkeypatch.setattr(setup, "current_routes", lambda: directory)
+        while True:
+            page = await setup.handle_worker_profiles(
+                WorkerProfilesInput(org="org", namespace="docs", limit=limit, after=after)
+            )
+            assert page.status == "ok" and len(page.profiles) <= limit
+            seen.extend(page.profiles)
+            after = page.next_page
+            if after is None:
+                break
+            assert page.profiles, "a next page follows only a full one"
+    assert [(row.worker_id, row.approval_generation) for row in seen] == [
+        (one, "0"),
+        (two, "7"),
+        (three, "9"),
+    ]
+    removed = seen[1]
+    assert removed.provisioned_modes == [] and removed.approved_modes == []
+    assert not removed.provisioned_team_access and not removed.approved_team_access
+    assert not removed.enrollment_configured
+    assert seen[2].provisioned_modes == ["live"] and seen[2].approved_modes == []

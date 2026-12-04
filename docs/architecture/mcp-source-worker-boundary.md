@@ -96,7 +96,11 @@ a time, ordered by worker and digest. Each entry gives the provisioned modes and
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, and the approval generation as exact decimal text,
 `0` when the collection has none. It returns opaque identifiers only, never origins,
-certificates, keys or upstream credentials.
+certificates, keys or upstream credentials. The pages also hold the collection's active
+approvals of profiles the routes file no longer provisions, in the same order, with no
+provisioned or approved modes and their stored generation, so the administrator can
+revoke them. The cursor is the last entry shown, and a next page is returned exactly
+when a provisioned profile or such an approval sorts after it.
 [`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to
@@ -105,13 +109,14 @@ that generation and answers the new one. When another change landed first it ans
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so
-the answer does not show whether another collection or approval exists. `unavailable`
-means the deployment has no routes file or no Postgres authority; the list then never
-reports a missing approval as generation `0`. Both run the administrator check in
-[Worker provisioning](#worker-provisioning), the list again after its read, and both
-refuse tokens restricted to one user or session. An approval is written in the
-namespace's scope transaction, which a namespace erasure's delete waits for, once
-Postgres's erasure ledger shows no unfinished erasure that may reach the namespace.
+the answer does not show whether another collection or approval exists. Both run the
+administrator check in [Worker provisioning](#worker-provisioning) first, and the list
+runs it again after its read. Only then does `unavailable` say that the deployment has
+no routes file or no Postgres authority; the list never reports a missing approval as
+generation `0`. Both refuse tokens restricted to one user or session. An approval is
+written in the namespace's scope transaction, which a namespace erasure's delete waits
+for, once Postgres's erasure ledger shows no unfinished erasure that may reach the
+namespace.
 
 ## Binding a live read
 

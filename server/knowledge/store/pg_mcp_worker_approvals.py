@@ -56,10 +56,15 @@ class WorkerApproval:
 _SCOPE = "org = $1 AND namespace = $2 AND worker_id = $3 AND profile_digest = $4"
 _FIELDS = "generation, modes, team_access, active"
 _CURRENT = f"SELECT {_FIELDS} FROM loom.mcp_worker_approvals WHERE {_SCOPE}"
+# Rows after the cursor in key order: every active approval, and any row of the
+# provisioned keys on the caller's page, so a revoked one shows its generation.
 _PAGE = f"""
 SELECT worker_id, profile_digest, {_FIELDS} FROM loom.mcp_worker_approvals
 WHERE org = $1 AND namespace = $2
-AND (worker_id, profile_digest) IN (SELECT * FROM unnest($3::uuid[], $4::text[]))
+AND ($3::uuid IS NULL OR (worker_id, profile_digest) > ($3::uuid, $4::text))
+AND (active OR (worker_id, profile_digest) IN (SELECT * FROM unnest($5::uuid[], $6::text[])))
+ORDER BY worker_id, profile_digest
+LIMIT $7
 """
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
@@ -113,18 +118,35 @@ async def current_generation(
     return approval.generation
 
 
-async def page(
-    org: str, namespace: str, keys: tuple[tuple[UUID, str], ...]
+async def page_after(
+    org: str,
+    namespace: str,
+    *,
+    after: tuple[UUID, str] | None,
+    provisioned: tuple[tuple[UUID, str], ...],
+    limit: int,
 ) -> dict[tuple[UUID, str], WorkerApproval] | None:
-    """The collection's approvals of exactly these provisioned profiles; None without the
-    Postgres authority, which alone holds them, so no read answers a made-up "none"."""
+    """Up to `limit` + 1 approvals after `after` in key order: the active ones, and any of
+    the `provisioned` keys. None without the Postgres authority, which alone holds them,
+    so no read answers a made-up "none"."""
     if not pg.enabled():
         return None
-    if not keys:
-        return {}
-    if len(keys) > MAX_WORKER_PROFILE_PAGE or len(set(keys)) != len(keys):
+    if (
+        not 1 <= limit <= MAX_WORKER_PROFILE_PAGE
+        or len(provisioned) > MAX_WORKER_PROFILE_PAGE
+        or len(set(provisioned)) != len(provisioned)
+    ):
         raise ValueError("invalid source worker approval page")
-    rows = await pg.fetch(_PAGE, org, namespace, [key[0] for key in keys], [key[1] for key in keys])
+    rows = await pg.fetch(
+        _PAGE,
+        org,
+        namespace,
+        after[0] if after else None,
+        after[1] if after else None,
+        [key[0] for key in provisioned],
+        [key[1] for key in provisioned],
+        limit + 1,
+    )
     return {(row["worker_id"], row["profile_digest"]): _approval(row) for row in rows}
 
 

@@ -8,6 +8,7 @@ from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
     WorkerApprovalRefused,
     WorkerApprovalStale,
+    WorkerSetupUnavailable,
     apply_worker_approval,
 )
 from server.knowledge.app.mcp_worker_runtime import current_routes
@@ -20,16 +21,17 @@ async def handle_worker_approve(input: WorkerApproveInput) -> WorkerApproveOutpu
     expected = int(input.expected_generation)
     if expected > _MAX_GENERATION:
         raise ValidationError("expected_generation is beyond any approval generation")
-    routes = current_routes()
-    if routes is None:
-        return WorkerApproveOutput(status="unavailable")
     modes = 0
     for mode in input.modes:
         modes |= approvals.MODE_BITS[mode]
     key = approvals.ApprovalKey(input.org, input.namespace, input.worker_id, input.profile_digest)
     change = ApprovalChange(key, expected, modes, input.team_access)
     try:
-        saved = await apply_worker_approval(change, routes=routes, not_erasing=_not_erasing)
+        saved = await apply_worker_approval(
+            change, routes=current_routes(), not_erasing=_not_erasing
+        )
+    except WorkerSetupUnavailable:
+        return WorkerApproveOutput(status="unavailable")
     except WorkerApprovalStale:
         return WorkerApproveOutput(status="stale")
     except WorkerApprovalRefused:
