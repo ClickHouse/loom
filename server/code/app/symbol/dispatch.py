@@ -10,6 +10,7 @@ from typing import Any
 from server.code.app.candidates import overrides_of
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
+from server.core.ch import shared_work
 from server.core.errors import caller_text
 from server.observability import degradations
 
@@ -95,12 +96,14 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
     edges at all? Fail-closed to False so a query error keeps the heuristics; that
     answer is kept only `PROBE_ERROR_TTL_S`, so one transient error does not hold the
     namespace on the slow heuristics for the hour, and is named in `degraded` on every
-    answer that serves it."""
+    answer that serves it. The probe is every request's, so it runs outside a best-effort
+    block."""
     hit = _OVR_CACHE.get((org, ns))
     if hit is None:
         ttl: float | None = None
         try:
-            hit = (await repo.has_live_scip_override_edges(org, ns), "")
+            with shared_work():
+                hit = (await repo.has_live_scip_override_edges(org, ns), "")
         except Exception as e:  # noqa: BLE001 — fail closed to False: the heuristics stay on
             hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
         _OVR_CACHE.put((org, ns), hit, ttl_s=ttl)
