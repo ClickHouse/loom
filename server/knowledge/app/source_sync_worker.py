@@ -20,11 +20,11 @@ owner's authority, read again, still holds, so the others stay vouched for. Any 
 refusal keeps every copy, ends the turn and records no listing; a stored copy whose request
 keeps ending turns keeps every copy of the source unserved until it answers or the source
 is removed, which fails closed. A resource left without a copy is tried again after a wait:
-its refresh interval or, for a snapshot, half the stale window after a denial or an
-`unsupported` answer, and half the stale window after a timeout or any other refusal that
-ended the turn. The listing the mirror read gate needs records the oldest confirmation of
-every stored copy, so a copy whose access was not confirmed within the stale window stops
-every copy of the source being served until it is confirmed or retired.
+its refresh interval or, for a snapshot, half the stale window after the upstream's denial
+or an `unsupported` answer, and half the stale window after a timeout or any other refusal
+that ended the turn. The listing the mirror read gate needs records the oldest confirmation
+of every stored copy, so a copy whose access was not confirmed within the stale window
+stops every copy of the source being served until it is confirmed or retired.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -252,7 +252,7 @@ class _Turn:
         self.directory = directory
         self.run = run
         self.result = result
-        self.config, self.selected = decode_worker_source(src)
+        self.config, _ = decode_worker_source(src)
         # Stored copies whose resource answered `unsupported` as their confirmation was
         # about to lapse.
         self.lapsing: list[_Copy] = []
@@ -392,7 +392,8 @@ class _Turn:
                 # reaches the others; a stored copy ends each turn it is checked in, and the
                 # source's copies stay unserved until it answers or the source is removed.
                 if not copy.stored:
-                    copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+                    # Not the resource's word, so the short wait of any turn-ending refusal.
+                    copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
                 result.fail("denied", "denied")
                 return False
             if copy.stored and await sync.retire(self.src, copy.uri):
@@ -488,6 +489,10 @@ async def _sync_copies(
     held = await authority(src, directory)
     if held == "gone":
         await _end_registration(src, directory)
+    if held == "unserved":
+        # This process's routes file does not provision the profile: an operator's matter.
+        result.fail("unavailable", "unavailable")
+        return
     if held != "current" or not await owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return

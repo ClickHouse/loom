@@ -403,6 +403,17 @@ sources have used up the bound, and only its due copies wait for a pass with roo
 copy's address is fixed by its source ID and its resource, and a registration's
 selection never changes, so every stored copy belongs to a selected resource.
 
+Capacity: a process sends its copies and checks one at a time, within the mirrored phase
+of each `knowledge_source_sync` pass, which native mirrored sources share. Every stored
+copy needs a check every half of `knowledge_source_acl_stale_seconds`, so the copies one
+deployment keeps served are bounded by the mirrored phase time in that window divided by
+one check's time (Loom's authority reads and the worker's upstream session). Past that
+bound the oldest listings lapse and those copies stop being served, which fails closed;
+the source's sync state reads `pass bound reached`. A `selected_refresh` copy is read
+again at most once a pass and spends the mirror document bound even when its digest is
+unchanged, so `interval_seconds` is the least time between copies, not a schedule. This
+feature is experimental and off by default.
+
 Of the worker's answers, only its report that the upstream refused the account retires a
 copy at once: a `403` whose body is exactly
 `{"status": "denied", "reason": "upstream_access"}`, read whole within 256 bytes, which
@@ -431,9 +442,9 @@ another copy was confirmed after its own check fell due, which shows the failure
 resource's, and with the registration and the owner's authority read again and still
 holding, in a turn no other refusal ended. Removal, namespace retirement, owner erasure
 and the end of a registration (below) also retire every copy of the source. A resource
-left without a copy, denied or unsupported, is read again only after its refresh
-interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one that
-timed out, or whose refusal ended the turn, after half of
+left without a copy, denied by the upstream or unsupported, is read again only after its
+refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one
+that timed out, or whose refusal ended the turn, after half of
 `knowledge_source_acl_stale_seconds`. The mirror read gate needs a listing no older than
 `knowledge_source_acl_stale_seconds`, and the turn records the listing at the oldest
 confirmation among the stored copies, so a copy whose access was not confirmed in that

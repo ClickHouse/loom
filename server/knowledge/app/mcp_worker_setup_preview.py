@@ -49,8 +49,8 @@ _DISCLOSURES = {
         " reads it."
     ),
     "selected_refresh": (
-        "Loom reads each resource through the owner's account and replaces its copy every"
-        " interval; the copy is indexed and shown to the owner alone, while the worker"
+        "Loom reads each resource through the owner's account and replaces its copy at most"
+        " every interval; the copy is indexed and shown to the owner alone, while the worker"
         " confirms the account still reads it."
     ),
 }

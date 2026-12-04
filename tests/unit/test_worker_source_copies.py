@@ -400,8 +400,23 @@ async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lo
     else:
         world.permitted = False  # this process's routes file does not provision the profile
     result, _ = await world.turn(_detail(old))
-    assert result.status in ("unavailable", "owner_unavailable") and not result.complete
+    # A missing directory or an unprovisioned profile is the operator's; a lost grant the owner's.
+    expected = "owner_unavailable" if lost == "writer" else "unavailable"
+    assert result.status == expected and not result.complete
     assert not world.worker.calls and not world.retired and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_plain_denial_of_an_uncopied_resource_waits_half_the_window(world) -> None:
+    # A refused grant or a skewed clock is not the resource's word: a short wait, even for a
+    # day-long refresh interval.
+    world.src = _source(mode="selected_refresh", interval_seconds=86400)
+    world.worker.refusals["doc:one"] = "denied"
+    world.worker.upstream["doc:one"] = False
+    result, _ = await world.turn()
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
+    assert timedelta(seconds=1700) < retry <= timedelta(seconds=1800)
 
 
 @pytest.fixture
