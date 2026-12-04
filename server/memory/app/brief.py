@@ -37,7 +37,7 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
     out = await handle_memory_ask(ask)
 
     cited = set(out.memory_keys or [])
-    hits = [h for h in out.results if h.memory_key in cited] or list(out.results)
+    hits = ([h for h in out.results if h.memory_key in cited] or list(out.results))[: input.top_k]
     evidence = [
         BriefEvidence(
             memory_key=h.memory_key,
@@ -48,7 +48,7 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
             session_id=getattr(h, "session_id", "") or "",
             excerpt=(getattr(h, "content_excerpt", "") or "")[:_EXCERPT_CAP],
         )
-        for h in hits[: input.top_k]
+        for h in hits
     ]
 
     unknowns = [out.abstain_reason] if out.abstain and out.abstain_reason else []
@@ -58,7 +58,7 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
         + [f"search: {u}" for u in unknowns[:3]]
     )
 
-    return MemoryBriefOutput(
+    brief = MemoryBriefOutput(
         query=input.query,
         answer=out.answer,
         abstained=bool(out.abstain),
@@ -67,3 +67,5 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
         unknowns=unknowns,
         next_reads=next_reads,
     )
+    brief._evidence_hits = hits
+    return brief

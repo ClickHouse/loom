@@ -1138,13 +1138,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_mcp_worker_setup_register.py` checks N's writer, and the mixed-version
     gate does not check this rule.
 
-75. **Worker copies** (`knowledge_source_worker_copies_enabled`, no migration): with
-    the setting on, N registers owner-only `snapshot` and `selected_refresh` worker
-    sources, syncs their copies into the collection's mirror, serves those copies to the
-    owner and queues their retirement on `knowledge.source.remove`, namespace retirement
-    and owner erasure. N-1 registers no such source, its sync worker and mirror reads
-    skip every worker row, its `knowledge.source.live` refuses a non-live registration,
-    and its removal paths and retirement worker queue and delete no worker copy. So the
+75. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
+    erasure saga has no step for the table. So while any live replica's schema version is
+    below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
+    under rule 48; reads answer as before. Before a rollback, turn
+    `read_receipts_enabled` off with `loom settings set` and truncate the table, then
+    truncate it again after the first N-1 replica serves
+    ([read receipts](read-receipts.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
+
+76. **Worker copies** (`knowledge_source_worker_copies_enabled`, no migration): with the
+    setting on, N registers owner-only `snapshot` and `selected_refresh` worker sources,
+    syncs their copies into the collection's mirror, serves those copies to the owner
+    and queues their retirement on `knowledge.source.remove`, namespace retirement and
+    owner erasure. N-1 registers no such source, its sync worker and mirror reads skip
+    every worker row, its `knowledge.source.live` refuses a non-live registration, and
+    its removal paths and retirement worker queue and delete no worker copy. So the
     operator turns the setting on only once every replica runs N; it is off by default,
     so the rollout itself writes no copy. Whatever the setting, N's
     `knowledge.source.remove` and namespace retirement queue a worker source's copies
@@ -1156,9 +1166,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     of them: before rolling back, remove every snapshot and selected-refresh worker
     source with N and let the `knowledge_source_retire` worker drain. A source worker
     build older than N's names no reason on its `403`, so N never retires a copy on its
-    answer, and an N-1 Loom ignores the reason N's worker adds: a refused resource's
-    copy is kept and its source's copies stop being served after the stale window,
-    until a worker that names the reason answers. No gate holds the rollout.
+    denial, and an N-1 Loom ignores the reason N's worker adds: a refused resource's
+    copy is kept and its source's copies stop being served after the stale window, until
+    a worker that names the reason answers. A copy answering `unsupported` follows the
+    [lapsing rule](mcp-source-worker-boundary.md#stored-copies-and-refresh) with either
+    worker build. No gate holds the rollout.
     `tests/unit/test_worker_source_copies.py` checks N's side, and the mixed-version
     gate does not check this rule.
 
