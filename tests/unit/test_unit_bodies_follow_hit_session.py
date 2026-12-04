@@ -368,56 +368,57 @@ def _shared_hits(*keys: str) -> list[_MemorySearchHit]:
 
 
 @pytest.mark.asyncio
-async def test_a_copy_is_scanned_only_when_a_run_counts_it_and_a_high_one_takes_no_room(
+async def test_a_copy_is_scanned_only_where_a_fill_places_it_and_a_high_one_takes_its_room(
     monkeypatch,
 ):
     from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS
     from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 
-    secret = json.dumps({"notes": "x" * 80_000, "password": "hunter2xyz"})
+    secret = json.dumps({"notes": "x" * 40_000, "password": "hunter2xyz"})  # 10,009 tokens
     scanned = _scanned_copies(
         monkeypatch,
         {
             "huge": json.dumps("h" * (MAX_BODY_BUDGET_TOKENS * 4 + 4000)),
             "secret": secret,
-            "clean": json.dumps("c" * 80_000),
+            "clean": json.dumps("c" * 40_000),
+            "late": json.dumps("l" * 60_000),
         },
     )
-    huge, high, clean = _shared_hits("huge", "secret", "clean")
-    counts = await _expand_unit_bodies([huge, high, clean], _input(body_budget_tokens=200))
-    # no budget serves the huge copy, so it is never scanned; the high copy holds no room at
-    # the largest budget, so the clean one after it still fits there
-    assert sorted(scanned) == sorted([len(secret), 80_000])
-    assert [(h.content_excerpt, h.body_truncated, h.next) for h in (huge, high, clean)] == [
-        (CLIP, True, ""),
-        (CLIP, True, ""),
-        (CLIP, True, LARGER_BUDGET_NEXT),
-    ]
-    assert counts == (0, 3, 0)
+    hits = _shared_hits("huge", "secret", "clean", "late")
+    counts = await _expand_unit_bodies(hits, _input(body_budget_tokens=200))
+    # At the largest budget the huge copy is never placed, so never scanned; the high copy
+    # takes its 10,009 tokens, the clean one 10,000, and the 15,000-token late copy no
+    # longer fits, so it is not scanned either.
+    assert scanned == [len(secret), 40_000]
+    assert [h.next for h in hits] == ["", "", LARGER_BUDGET_NEXT, ""]
+    assert all((h.content_excerpt, h.body_truncated) == (CLIP, True) for h in hits)
+    assert counts == (0, 4, 0)
 
 
 @pytest.mark.asyncio
-async def test_a_copy_past_the_scan_bound_is_not_served_whole(monkeypatch):
-    # Three 25,000-token high copies take no room, so the scan, not the budget, bounds them:
-    # past 256,000 characters a copy is left unscanned and its clip, the clean one too.
-    from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS
+async def test_a_high_copy_takes_its_room_in_the_budget(monkeypatch):
+    # The high copy is placed, scanned and left its clip; the clean copy after it no longer
+    # fits the 4,000 tokens it left, and the largest budget serves it.
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 
-    secret = json.dumps({"notes": "x" * 100_000, "password": "hunter2xyz"})
-    scanned = _scanned_copies(
-        monkeypatch,
-        {"s1": secret, "s2": secret, "s3": secret, "clean": json.dumps("c" * 40_000)},
+    secret = json.dumps({"notes": "x" * 8_000, "password": "hunter2xyz"})  # 2,009 tokens
+    scanned = _scanned_copies(monkeypatch, {"secret": secret, "clean": json.dumps("c" * 12_000)})
+    high, clean = _shared_hits("secret", "clean")
+    counts = await _expand_unit_bodies([high, clean], _input())
+    assert scanned == [len(secret), 12_000]
+    assert (high.content_excerpt, high.body_truncated, high.next) == (CLIP, True, "")
+    assert (clean.content_excerpt, clean.body_truncated, clean.next) == (
+        CLIP,
+        True,
+        LARGER_BUDGET_NEXT,
     )
-    hits = _shared_hits("s1", "s2", "s3", "clean")
-    counts = await _expand_unit_bodies(hits, _input(body_budget_tokens=MAX_BODY_BUDGET_TOKENS))
-    assert scanned == [len(secret), len(secret)]
-    assert [(h.content_excerpt, h.body_truncated, h.next) for h in hits] == [(CLIP, True, "")] * 4
-    assert counts == (0, 4, 0)
+    assert counts == (0, 2, 0)
 
 
 @pytest.mark.asyncio
 async def test_the_scan_that_names_next_never_costs_a_copy_its_body(monkeypatch):
     # At 4,000 tokens no high copy fits, so the spend scans only the clean copy and serves
-    # it; the run that names `next` then scans the high copies to the bound.
+    # it; the run that names `next` then scans only the high copy it places.
     secret = json.dumps({"notes": "x" * 100_000, "password": "hunter2xyz"})
     scanned = _scanned_copies(
         monkeypatch,
@@ -425,7 +426,7 @@ async def test_the_scan_that_names_next_never_costs_a_copy_its_body(monkeypatch)
     )
     *highs, clean = _shared_hits("s1", "s2", "s3", "clean")
     counts = await _expand_unit_bodies([*highs, clean], _input())
-    assert scanned == [10_000, len(secret), len(secret)]
+    assert scanned == [10_000, len(secret)]
     assert (clean.content_excerpt, clean.body_truncated) == ("c" * 10_000, False)
     assert [(h.content_excerpt, h.body_truncated, h.next) for h in highs] == [(CLIP, True, "")] * 3
     assert counts == (1, 3, 2_500)

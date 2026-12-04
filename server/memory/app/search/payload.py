@@ -330,7 +330,7 @@ async def _expand_unit_bodies(
     keeps the text its leg read from its own row, as a chunk / summary / code hit keeps its
     excerpt. A hit no read answers for keeps its excerpt, marked body_truncated when it is
     as long as the write-time clip; so does a shared copy whose text reads as high, judged
-    by its text alone, or that comes past the search's scan bound. One bulk read per
+    by its text alone, which still takes its room in the budget. One bulk read per
     distinct (namespace, identity), and one per namespace of shared rows. Fail-open: a read
     error leaves each hit its clip, marked as one no read returned. A pass merged into its
     parent (the iterative retry) reads none: the parent reads every row it serves, and
@@ -364,10 +364,10 @@ async def _expand_unit_bodies(
             return (_ns(h), *who)
         return (_ns(h), str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
 
-    rows = [h for h in hits if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory")]
+    valued = [h for h in hits if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory")]
     by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
     copies_by_ns: dict[str, set[str]] = {}
-    for h in rows:
+    for h in valued:
         if getattr(h, "governed", None):
             continue  # the term leg read its whole value
         if is_shared_row(h):
@@ -428,7 +428,6 @@ async def _expand_unit_bodies(
         return None if row is None else _value_text(row.value)
 
     returned = elided = tokens = 0
-    spent = 0
     # When the query names entities, the budget buys one whole
     # body per cited entity before it buys a second body for any of them — a
     # constraint that cites three earlier steps needs all three, not the top
@@ -445,34 +444,37 @@ async def _expand_unit_bodies(
                     first.append(h)
                     break
         order = first + [h for h in hits if h not in first]
-    row_ids = {id(h) for h in rows}
+    row_ids = {id(h) for h in valued}
     bodied: list[tuple[Any, str | None, int]] = []
     for h in order:
         if id(h) in row_ids:
             text = _whole_text(h)
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4)))
 
-    # loom.shared holds no label, and the sweep that labels a source row never reaches its
-    # copy, so a copy is judged by its text, as a passage is. The scan reads about a second
-    # a megabyte: a copy is scanned once, when the spend or the run after it would count
-    # it, and past `scan_left` characters in one search a copy is not served whole (fail
-    # closed). The spend scans first, so the run that only names `next` never costs a body.
-    high: dict[int, bool] = {}
-    scan_left = 2 * MAX_BODY_BUDGET_TOKENS * 4
+    def _fills(cap: int) -> set[int]:
+        # The rows the spend fills at `cap`: in order, each that fits takes its room.
+        room, filled = cap, set()
+        for h, text, cost in bodied:
+            if text is not None and cost <= room:
+                room -= cost
+                filled.add(id(h))
+        return filled
 
-    def _high(h: Any, text: str) -> bool:
-        nonlocal scan_left
+    async def _reads_high(h: Any, text: str) -> bool:
+        # loom.shared holds no label, and the sweep that labels a source row never reaches
+        # its copy, so a copy is judged by its text, as a passage is. Only a copy a fill
+        # placed is read, so a fill reads at most its budget's characters; the scan runs
+        # about a second a megabyte, and the loop gets a turn before each copy.
         if getattr(h, "governed", None) or not is_shared_row(h):
             return False
-        if id(h) not in high:
-            high[id(h)] = len(text) > scan_left or reads_high(text)
-            scan_left -= min(len(text), scan_left)
-        return high[id(h)]
+        await asyncio.sleep(0)
+        return reads_high(text)
 
-    pending: list[Any] = []  # shared rows the budget cut: their `next` waits on the run below
+    served = _fills(budget)
+    pending: list[tuple[Any, str]] = []  # shared rows the budget cut, with their copy
     for h, text, cost in bodied:
-        if text is not None and spent + cost <= budget and _high(h, text):
-            text = None  # served as a copy no read returned
+        if text is not None and id(h) in served and await _reads_high(h, text):
+            text = None  # served as a copy no read returned; it keeps the room it took
         if text is None:
             # No read returned the body: say so. A clip that claims to be the whole body is an
             # invisible failure; body_truncated + next make it visible and give the caller the
@@ -482,10 +484,9 @@ async def _expand_unit_bodies(
                 h.next = _get_call(h, input)
                 elided += 1
             continue
-        if spent + cost <= budget:
+        if id(h) in served:
             h.content_excerpt = text
             h.body_truncated = False
-            spent += cost
             returned += 1
             tokens += cost
             continue
@@ -494,20 +495,16 @@ async def _expand_unit_bodies(
         if getattr(h, "governed", None):
             h.content_excerpt = build_excerpt(h.content_excerpt)  # it carried its whole value
         if is_shared_row(h):
-            pending.append(h)
+            pending.append((h, text))
         else:
             h.next = _get_call(h, input)
     if pending:
-        # The rows the same spend fills at the largest budget: a shared row cut above is
-        # named a larger budget only when that call reaches it.
-        room = MAX_BODY_BUDGET_TOKENS
-        reach: set[int] = set()
-        for h, text, cost in bodied:
-            if text is not None and cost <= room and not _high(h, text):
-                room -= cost
-                reach.add(id(h))
-        for h in pending:
-            h.next = LARGER_BUDGET_NEXT if id(h) in reach else ""
+        # A shared row cut here is named a larger budget only when the same spend at the
+        # largest budget serves it whole.
+        reach = _fills(MAX_BODY_BUDGET_TOKENS)
+        for h, text in pending:
+            whole = id(h) in reach and not await _reads_high(h, text)
+            h.next = LARGER_BUDGET_NEXT if whole else ""
     return (returned, elided, tokens)
 
 
