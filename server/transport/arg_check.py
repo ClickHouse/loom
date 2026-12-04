@@ -104,6 +104,10 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
     return size if size <= budget else None
 
 
+# The ", " between echoed names, counted for each name.
+_NAME_SEPARATOR_BYTES = 2
+
+
 def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
     """Bound the unknown names echoed in a private op's response by their escaped JSON
     size. A name's `did_you_mean` copy and its percent-encoded header form can each add
@@ -111,10 +115,10 @@ def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> 
     bytes."""
     budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
     for name in unknown_args(model, args):
-        size = bounded_json_string_size(name, budget - 2)
+        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
         if size is None:
             return False
-        budget -= size + 2
+        budget -= size + _NAME_SEPARATOR_BYTES
     return True
 
 

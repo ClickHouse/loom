@@ -1,4 +1,4 @@
-"""Own connections to deployment provisioned source workers, never their upstreams."""
+"""Own connections to operator-provisioned source workers, never their upstreams."""
 
 from __future__ import annotations
 
