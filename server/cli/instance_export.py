@@ -21,9 +21,6 @@ from typing import Any
 
 from server.cli.instance_bundle import BundleWriter
 
-# A namespace name of these forms is not the organization's to move: a mirror's or a code
-# store's (the index rebuilds them), a collection (moved with its owner's account).
-_NOT_EXPORTED_PREFIXES = ("acl-", "crs-", "col-")
 # SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
 _SCIM = "\\0scim:"
 _STREAM_SETTINGS = {
@@ -105,13 +102,17 @@ async def refuse_unpublished_documents(selected: dict[str, list[str]]) -> None:
 
 
 def exported_namespace(row: dict[str, Any]) -> bool:
-    """A memory namespace the organization holds: not a code index's, a benchmark's, a
-    mirror's, a code store's or a collection, and not soft-deleted."""
+    """A memory namespace the organization holds: not a code index's or a benchmark's,
+    not a mirror's or a code store's (the index rebuilds them), not a collection (which does
+    not move), and not soft-deleted."""
+    from server.auth.sharing import is_collection
+    from server.core.naming import is_reserved_name
+
     name = str(row["namespace"])
     return (
         row.get("kind", "memory") == "memory"
         and bool(row.get("active", True))
-        and not name.startswith(_NOT_EXPORTED_PREFIXES)
+        and not (is_reserved_name(name) or is_collection(name))
     )
 
 
@@ -411,6 +412,7 @@ async def export(
             "exported_at": datetime.now(UTC).isoformat(),
             "orgs": orgs,
             "namespaces": selected,
+            "content": content,  # the namespaces whose content moves; the rest are rows only
             "counts": counts,
             "left_behind": await _left_behind(ch, orgs, None if namespaces is None else content),
         }

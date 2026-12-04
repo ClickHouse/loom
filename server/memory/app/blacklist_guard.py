@@ -391,6 +391,13 @@ def _first_match(
     )
 
 
+def match_value(patterns: list[BlacklistPattern], value: str) -> BlacklistPattern | None:
+    """The first of `patterns` that matches `value`, as a write is checked, for a caller
+    holding patterns that are not the cache's (an import's source refusals); no request
+    budget or matcher turn."""
+    return _first_match(patterns, value, value.encode("utf-8", "replace"))
+
+
 def _over_budget(
     org: str, namespace: str, scope: str, size: int, program: int, *, alone: bool
 ) -> BlacklistPattern:

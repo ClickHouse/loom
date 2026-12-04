@@ -40,8 +40,9 @@ Memories reach vector search once the embedding worker's next full pass embeds t
    ```
 
    With `--namespace`, the bundle carries that namespace's content, and the account rows
-   its grants and owner name, so the plan can place them. An org or namespace with
-   nothing to export refuses the export. The bundle holds password hashes: it is written
+   its grants and owner name, so the plan can place them. Those accounts' own content
+   moves with a later export that selects them, which the target reads as the same
+   landing. An org or namespace with nothing to export refuses the export. The bundle holds password hashes: it is written
    readable by its owner only, and is copied to the target whole, the way a database
    dump is.
 
@@ -52,8 +53,8 @@ Memories reach vector search once the embedding worker's next full pass embeds t
    loom instance import --bundle ./acme-bundle --map map.yaml
    ```
 
-   Each problem names the map entry that settles it, and the run prints those entries as
-   YAML to copy into the map.
+   Each problem says what settles it. Where a map entry does, the run prints the entries
+   as YAML to copy into the map.
 
 5. Apply the plan it printed. `--expect-plan` refuses to apply a plan that changed since
    the dry run, because the target or the map changed:
@@ -109,7 +110,7 @@ subjects: # "<org>/<subject>": rule
   `sso_same_issuer: true` when both deployments use the same identity provider, which
   also carries its links. An account the source revoked, by an operator or by SCIM,
   lands with no password, email or links, and its grants stay behind: nobody signs in
-  to it.
+  to it, so the plan checks none of its emails.
 - **Subjects.** A grant to an email stays a grant to that email: it admits whoever proves
   the address at sign-in on the target. A `user:` subject is kept in a target org only
   the import lands in. In one that serves others, or that two source orgs land in, it may

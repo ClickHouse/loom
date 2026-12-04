@@ -76,13 +76,20 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _print_plan(bundle: Any, p: Any) -> None:
+    from server.cli.instance_import import carried
     from server.cli.instance_plan import proposal_yaml
 
+    content = carried(bundle)
     for d in p.namespaces:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
         joins = " (self-join needs approval: the target org serves others)" if d.approval else ""
-        print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}")
+        rows = (
+            " (its row only: a bundle that selects it brings its content)"
+            if d.action != "skip" and (d.source_org, d.source) not in content
+            else ""
+        )
+        print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{rows}")
     for s in p.subjects:
         to = f" → {s.target}" if s.action in ("map", "claim") else ""
         note = f"  [{s.note}]" if s.note else ""
@@ -122,6 +129,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.cli.instance_bundle import Bundle, BundleError
     from server.cli.instance_import import apply, build_plan, check, load_target
     from server.cli.instance_plan import MapError, parse_map
+    from server.core.ch import sequential_reads
 
     try:
         bundle = Bundle.open(args.bundle)
@@ -131,6 +139,12 @@ def _cmd_import(args: argparse.Namespace) -> int:
     target_orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["orgs"]})
 
     async def _run(ch: Any) -> int:
+        # Every read sees the target's latest writes, on whichever replica it lands: what a
+        # rerun must not write again is decided by them.
+        with sequential_reads():
+            return await _plan_and_apply(ch)
+
+    async def _plan_and_apply(ch: Any) -> int:
         targets, signs_in = await load_target(ch, target_orgs)
         p = build_plan(bundle, rules, targets, signs_in)
         await check(ch, bundle, p, targets)

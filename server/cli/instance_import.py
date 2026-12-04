@@ -23,7 +23,7 @@ import base64
 import json
 import time
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -53,11 +53,17 @@ _CLEARED: dict[str, Any] = {
 }
 # A row in any other state is history, not a fact a merge states again.
 _MERGED_STATUS = "active"
-_SEQUENTIAL = " SETTINGS select_sequential_consistency = 1"
 
 
 def source_key(bundle: Bundle, org: str, name: str) -> str:
     return f"{bundle.manifest['source']['deployment_id']}/{org}/{name}"
+
+
+def carried(bundle: Bundle) -> set[tuple[str, str]]:
+    """The (org, namespace) pairs whose content the bundle holds. An account a
+    `--namespace` export brought for its grants or ownership is a row only: its landing
+    stays unfinished, so a later bundle that selects it brings its content."""
+    return {(o, n) for o, names in bundle.manifest["content"].items() for n in names}
 
 
 async def load_target(
@@ -80,7 +86,7 @@ async def load_target(
     landings = await ch.query_all(
         "SELECT DISTINCT event_type, org, JSONExtractString(subject, 'name') AS name, "
         "JSONExtractString(subject, 'source') AS source FROM loom.audit_log "
-        "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}" + _SEQUENTIAL,
+        "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
     out: dict[str, TargetOrg] = {}
@@ -166,10 +172,10 @@ def _revoked(bundle: Bundle) -> set[str]:
 
 async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> None:
     """What the plan cannot see without reading the target: an account handle that
-    already holds access there (a setting empowers it, or it holds a grant, a namespace,
-    a token or a task, as self-signup refuses it), a refusal this deployment cannot compile,
-    a created namespace whose refusals would pass the regex budget, an original missing
-    from the bundle. Each is added as a problem."""
+    already holds access there (a setting such as `LOOM_PLATFORM_ADMINS` names it, or it
+    holds a grant, a namespace, a token or a task, as self-signup refuses it), a refusal
+    this deployment cannot compile, a created namespace whose refusals would pass the regex
+    budget, an original missing from the bundle. Each is added as a problem."""
     from fastapi import HTTPException
 
     from server.auth.self_signup import refuse_empowered
@@ -261,23 +267,26 @@ async def _stored(ch: Any, ids: list[str]) -> set[str]:
     return {str(r["id"]) for r in rows}
 
 
-def _refusals(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list[tuple[Any, str]]:
-    """The source refusals that reach a merged namespace, as the guard runs them: a merge
-    applies them to the rows it brings and stores none, since the target namespace is not
-    the source's to refuse for."""
-    from server.memory.app.blacklist_guard import compile_regex
+def refusals(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list[Any]:
+    """The source refusals that reach a merged namespace, for the guard's `match_value`: a
+    merge applies them to the rows it brings and stores none, since the target namespace
+    is not the source's to refuse for."""
+    from server.memory.app.blacklist_guard import BlacklistPattern, compile_regex
 
     return [
-        (compile_regex(b["pattern"]) if b["pattern_type"] == "regex" else None, b["pattern"])
+        BlacklistPattern(
+            pattern_id=str(b["pattern_id"]),
+            org=str(b["org"]),
+            namespace=str(b["namespace"]),
+            pattern=str(b["pattern"]),
+            pattern_type=str(b["pattern_type"]),
+            scope=str(b.get("scope") or ""),
+            reason=str(b.get("reason") or ""),
+            compiled=compile_regex(b["pattern"]) if b["pattern_type"] == "regex" else None,
+        )
         for b in patterns
         if _reaches(b, d)
     ]
-
-
-def _refused(refusals: list[tuple[Any, str]], value: str) -> bool:
-    """Whether a refusal matches `value`: a regex in its UTF-8, a substring in the text."""
-    data = value.encode("utf-8", "replace")
-    return any(r.search(data) if r is not None else s in value for r, s in refusals)
 
 
 async def _typed(ch: Any, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -319,7 +328,7 @@ class _Run:
         self.digests = {"bundle": bundle.digest, "plan": p.digest}
         self.counts: dict[str, dict[str, int]] = {}
         # Per merge: the source refusals, and the keys its target namespace holds.
-        self.refusals: dict[tuple[str, str], list[tuple[Any, str]]] = {}
+        self.refusals: dict[tuple[str, str], list[Any]] = {}
         self.held: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
 
     def next_version(self) -> int:
@@ -439,7 +448,7 @@ async def _carry(run: _Run, d: NsDecision) -> None:
     for table, key in _CARRIED.items():
         have = await run.ch.query_all(
             f"SELECT DISTINCT toString({key}) AS k FROM loom.{table} "
-            "WHERE org = {org:String} AND namespace = {ns:String}" + _SEQUENTIAL,
+            "WHERE org = {org:String} AND namespace = {ns:String}",
             params={"org": d.target_org, "ns": d.target},
         )
         held = {str(r["k"]) for r in have}
@@ -498,7 +507,7 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
     by_source = {(d.source_org, d.source): d for d in decisions}
     held = await run.ch.query_all(
         "SELECT org, namespace, subject, role, revoked_at IS NOT NULL AS revoked "
-        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}" + _SEQUENTIAL,
+        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
         params={"orgs": sorted({d.target_org for d in decisions})},
     )
     have = {
@@ -538,7 +547,7 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
         return
     held_links = await run.ch.query_all(
         "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
-        "WHERE org IN {orgs:Array(String)}" + _SEQUENTIAL,
+        "WHERE org IN {orgs:Array(String)}",
         params={"orgs": sorted({d.target_org for d in decisions})},
     )
     linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
@@ -565,7 +574,7 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
 async def _seen(ch: Any, column: str, org: str, namespace: str) -> set[str]:
     """Every memory id or document source_uri the namespace has held, deleted ones too."""
     table = "memory" if column == "memory_id" else "documents"
-    return {
+    seen = {
         str(r["v"])
         async for r in stream_rows(
             ch,
@@ -574,6 +583,25 @@ async def _seen(ch: Any, column: str, org: str, namespace: str) -> set[str]:
             {"org": org, "ns": namespace},
         )
     }
+    if column == "memory_id":
+        seen.update([str(r["memory_id"]) async for r in _authority_heads(org, namespace)])
+    return seen
+
+
+async def _authority_heads(org: str, namespace: str) -> AsyncIterator[dict[str, Any]]:
+    """Under the Postgres authority, every head of the namespace, deleted ones included: a
+    head committed since its last publication to ClickHouse is there only."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    if not pg.enabled():
+        return
+    after = None
+    while page := await pg_memory.held_in(org, namespace, after=after):
+        for r in page:
+            yield r
+        last = page[-1]
+        after = (last["agent"], last["user_id"], last["session_id"], last["memory_key"])
 
 
 async def _memories(run: _Run, decisions: list[NsDecision]) -> None:
@@ -618,7 +646,7 @@ async def _write_memories(run: _Run, d: NsDecision, raw: list[dict[str, Any]]) -
         )
         if await blacklist_guard.find_match(
             org=d.target_org, namespace=d.target, value=row.value
-        ) or _refused(run.refusals.get((d.source_org, d.source), []), row.value):
+        ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), row.value):
             run.count(d, "memories_refused")
         else:
             kept.append(row)
@@ -648,8 +676,6 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
     """Every (agent, user, session, key) the namespace holds or has held, a deleted one
     included: a merge only adds keys, so it never revises the target's own fact, nor
     brings back one its owners deleted."""
-    from server.cli.instance_export import memory_heads
-    from server.core import pg
 
     def ident(r: Mapping[str, Any]) -> tuple[str, str, str, str]:
         return (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
@@ -663,8 +689,7 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
             {"org": org, "ns": namespace},
         )
     }
-    if pg.enabled():  # a head committed since its last publication is in the authority only
-        held.update([ident(r) async for r in memory_heads(ch, org, namespace)])
+    held.update([ident(r) async for r in _authority_heads(org, namespace)])
     return held
 
 
@@ -809,12 +834,14 @@ async def apply(
                 await _carry(run, d)
                 await _blacklist(run, d, patterns)
             else:
-                run.refusals[(d.source_org, d.source)] = _refusals(patterns, d)
+                run.refusals[(d.source_org, d.source)] = refusals(patterns, d)
     await _grants(run, todo, rules.sso_same_issuer)
     await _memories(run, todo)
     await _documents(run, todo)
-    for d in todo:
-        await run.audit(DONE, d.target_org, d.target, d.target, run.key(d.source_org, d.source))
+    content = carried(bundle)
+    for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
+        if (d.source_org, d.source) in content:
+            await run.audit(DONE, d.target_org, d.target, d.target, run.key(d.source_org, d.source))
     return {
         **run.digests,
         "counts": run.counts,

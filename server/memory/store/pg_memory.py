@@ -2087,6 +2087,32 @@ async def live_heads_in(
     return [decode_row(r["row"]) for r in rows]
 
 
+async def held_in(
+    org: str,
+    namespace: str,
+    *,
+    after: tuple[str, str, str, str] | None = None,
+    limit: int = 5000,
+) -> list[dict[str, Any]]:
+    """A page of every head of a namespace, deleted ones included, as its memory id and
+    (agent, user_id, session_id, memory_key), in key order after `after`: what the
+    namespace holds or has held, its publication to ClickHouse owed or not."""
+    if pg.unstorable((org, namespace)):
+        return []
+    args: list[Any] = [org, namespace, limit]
+    where = "org = $1 AND namespace = $2"
+    if after is not None:
+        args += list(after)
+        where += " AND (agent, user_id, session_id, memory_key) > ($4, $5, $6, $7)"
+    rows = await pg.fetch(
+        "SELECT memory_id::text AS memory_id, agent, user_id, session_id, memory_key "
+        f"FROM loom.memory_current WHERE {where} "
+        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
+        *args,
+    )
+    return [dict(r) for r in rows]
+
+
 async def unpublished_keepers(
     org: str, namespace: str, agent: str, user_id: str, shas: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:

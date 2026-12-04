@@ -7,8 +7,8 @@ on someone else's: a namespace the target already has, an account handle or emai
 target already gives to an account, a subject the bundle cannot place, an end user
 (`user:`) that may name other people in a target org that already serves others, or a
 group, agent or `everyone`, which hold grants on collections only, and collections do not
-move. Each problem names the map entry that settles
-it. The map file (YAML):
+move. Each problem says what settles it, and names the map entry where one does. The map
+file (YAML):
 
     orgs:                                  # source org: target org (default: same name)
       acme: acme
@@ -267,6 +267,7 @@ class _Org:
     plan: Plan
     taken: dict[str, str]  # target name → source it lands from, across the target org
     shared: bool  # the target org serves others, or another source org lands in it
+    revoked: set[str]  # the source subjects revoked outright, lower-cased
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
         self.plan.problems.append(f"{self.org}: {text}")
@@ -312,7 +313,9 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     target account, or left out with its namespace."""
     key = f"{o.org}/{name}"
     rule = o.rules.subjects.get(key)
-    email = str(row.get("contact_email") or "").strip().lower()
+    # Revoked on the source: it lands with no password, email or link, so none is checked.
+    revoked = name.lower() in o.revoked
+    email = "" if revoked else str(row.get("contact_email") or "").strip().lower()
     sso = not row.get("password_hash")
     if rule is not None and rule.action == "drop":
         o.subject(SubjectDecision(o.org, name, "drop", note="account and namespace left out"))
@@ -336,7 +339,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         o.problem(f"namespaces.{key}: an account's namespace follows its subjects entry")
     # Its links land too when the source used this identity provider: each email counts.
     emails = {email} - {""}
-    if o.rules.sso_same_issuer:
+    if o.rules.sso_same_issuer and not revoked:
         emails |= {e.strip().lower() for e in o.links.get(name, [])}
     if holder := _signs_in_elsewhere(o, name, sorted(emails)):
         org, _, account = holder.partition("/")
@@ -348,7 +351,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             account if org == o.target_org else "drop",
         )
         return
-    if sso and not o.rules.sso_same_issuer:
+    if sso and not o.rules.sso_same_issuer and not revoked:
         o.problem(
             f"account {name!r} signs in with single sign-on and has no password to prove it "
             "on the target: map it to the person's target account, or set "
@@ -374,7 +377,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         return
     if not o.claim_name(handle, name):
         return
-    o.subject(SubjectDecision(o.org, name, "claim", handle, note=email))
+    note = "revoked on the source: lands with no way to sign in" if revoked else email
+    o.subject(SubjectDecision(o.org, name, "claim", handle, note=note))
     o.plan.namespaces.append(
         NsDecision(
             o.org,
@@ -579,6 +583,7 @@ def plan(
             plan=p,
             taken=taken.setdefault(target_org, {}),
             shared=len(landing[target_org]) > 1 or bool(set(target.namespaces) - ours),
+            revoked=revoked,
         )
         rows = o.rows
         accounts = {n for n in o.selected if is_account(rows[n])}

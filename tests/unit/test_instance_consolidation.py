@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import stat
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,10 @@ import pytest
 
 from server.cli.instance_bundle import Bundle, BundleError, BundleWriter
 from server.cli.instance_export import select_namespaces
-from server.cli.instance_import import _refusals, _refused
+from server.cli.instance_import import refusals
 from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
+from server.core.naming import new_mirror_name
+from server.memory.app.blacklist_guard import match_value
 
 SOURCE = "dep-1"
 EMPTY = TargetOrg({}, frozenset())
@@ -46,6 +49,7 @@ def _plan(
     targets: dict[str, TargetOrg] | None = None,
     rules: Any = None,
     signs_in: dict[str, list[str]] | None = None,
+    revoked: set[str] | None = None,
     links: dict[str, dict[str, list[str]]] | None = None,
     bundle: str = "b1",
 ) -> Any:
@@ -58,7 +62,7 @@ def _plan(
         selected={o: sorted(r["namespace"] for r in rows if r["org"] == o) for o in orgs},
         grant_subjects=subjects if isinstance(subjects, dict) else {"acme": subjects or set()},
         links=links or {},
-        revoked=set(),
+        revoked=revoked or set(),
         targets=targets or {"acme": target or EMPTY},
         signs_in=signs_in or {},
     )
@@ -278,11 +282,31 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
         _account("acme", "bob", "b@x"),
         _account("acme", "carol", "c@x"),
         _ns("acme", "team", "alice"),
-        _ns("acme", "acl-mirror", "alice"),
+        _ns("acme", "acl-reviews", "alice"),  # only a mirror's own form is reserved
+        _ns("acme", new_mirror_name(), "alice"),
+        _ns("acme", "col-shared", "alice"),
     ]
     grants = [{"org": "acme", "namespace": "team", "subject": "bob"}]
     assert select_namespaces(rows, grants, ["team"]) == {"acme": ["alice", "bob", "team"]}
-    assert select_namespaces(rows, grants, None) == {"acme": ["alice", "bob", "carol", "team"]}
+    assert select_namespaces(rows, grants, None) == {
+        "acme": ["acl-reviews", "alice", "bob", "carol", "team"]
+    }
+
+
+def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
+    """Its email never lands, so another account signing in with it is no collision; its
+    content may still move, but never onto a target account by a mapping."""
+    rows = [_account("acme", "carol", "c@x")]
+    p = _plan(rows, signs_in={"c@x": ["acme/carla"]}, revoked={"carol"})
+    assert p.problems == []
+    assert [s.note for s in p.subjects] == ["revoked on the source: lands with no way to sign in"]
+    mapped = _plan(
+        rows,
+        target=TargetOrg({}, frozenset({"carla"})),
+        rules={"subjects": {"acme/carol": "carla"}},
+        revoked={"carol"},
+    )
+    assert any("the source revoked 'carol'" in s for s in mapped.problems)
 
 
 def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
@@ -293,7 +317,7 @@ def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
         {"org": "acme", "namespace": "vault", "pattern": "deploys", "pattern_type": "substring"},
         {"org": "other", "namespace": "*", "pattern": "x", "pattern_type": "substring"},
     ]
-    refusals = _refusals(patterns, d)
-    assert len(refusals) == 2  # its org's and the deployment's; not another namespace's
-    assert _refused(refusals, '"the tok-1234 key"') and _refused(refusals, '"a SECRET"')
-    assert not _refused(refusals, '"a secret on deploys, tok-12"')
+    held = refusals([{**b, "pattern_id": str(uuid.uuid4())} for b in patterns], d)
+    assert len(held) == 2  # its org's and the deployment's; not another namespace's
+    assert match_value(held, '"the tok-1234 key"') and match_value(held, '"a SECRET"')
+    assert match_value(held, '"a secret on deploys, tok-12"') is None

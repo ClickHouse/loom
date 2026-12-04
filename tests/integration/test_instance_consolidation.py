@@ -12,6 +12,7 @@ import base64
 import hashlib
 import os
 import re
+import secrets
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,7 @@ import pytest
 import yaml
 
 from server.auth.login import resolve_identity_for_email
+from server.cli.instance_bundle import Bundle
 from server.core.ch import get_client
 from tests.integration._resources import unique_org
 
@@ -39,6 +41,9 @@ SEQ = " SETTINGS select_sequential_consistency = 1"
 # so a rerun that counted the stored ones twice would refuse.
 TOKENS = [rf"tok{i}-\d{{280}}" for i in range(6)]
 TOKEN = "the deploy token is tok3-" + "7" * 280
+# The account SCIM revokes: a revocation names a subject on the whole deployment, so its
+# handle is this run's own.
+CAROL = f"carol-{secrets.token_hex(4)}"
 
 
 @pytest.fixture(autouse=True)
@@ -105,15 +110,16 @@ def _cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 async def _seed_source(ch: Any, src: _Api) -> None:
-    for name in ("alice", "bob", "carol"):
+    for name in ("alice", "bob", CAROL):
         await _account(ch, src.org, name, f"{name}@src.test")
     # SCIM deprovisioned carol: the account stays, its key is SCIM's and spelled as it was.
     expires = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=30)
     await ch.insert(
-        "loom.revoked_tokens", [{"jti": "\x00scim:Carol", "expires_at": expires, "reason": "scim"}]
+        "loom.revoked_tokens",
+        [{"jti": "\x00scim:" + CAROL.upper(), "expires_at": expires, "reason": "scim"}],
     )
     src.op("namespace.register", namespace="team", owner_email="alice", visibility="public")
-    for subject, role in (("alice", "writer"), ("bob", "viewer"), ("carol", "viewer")):
+    for subject, role in (("alice", "writer"), ("bob", "viewer"), (CAROL, "viewer")):
         src.op("grants.create", namespace="team", subject=subject, role=role)
     for key in KEYS:
         src.set("team", key, f"the team's {key} rule")
@@ -201,7 +207,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     out = _cli("export", "--org", src_org, "--out", str(bundle))
     assert out.returncode == 0, out.stderr
     # A source is another deployment: its accounts do not sign in to this one.
-    for name in ("alice", "bob", "carol"):
+    for name in ("alice", "bob", CAROL):
         await _account(ch, src_org, name, f"{name}@src.test", active=False)
 
     mapping = tmp_path / "map.yaml"
@@ -269,7 +275,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("alice", "alice", "alice@dst.test", HASH, "inherit"),
         ("alice-legacy", "alice-legacy", "alice@src.test", HASH, "inherit"),
         ("bob-legacy", "bob-legacy", "bob@src.test", HASH, "inherit"),
-        ("carol", "carol", "", "", "inherit"),  # revoked: no password, email or link
+        (CAROL, CAROL, "", "", "inherit"),  # revoked: no password, email or link
         ("team", "alice", "", "", "inherit"),
         # Public on the source: in an org that serves others a self-join waits for approval.
         ("team-legacy", "alice-legacy", "", "", "approval"),
@@ -284,9 +290,9 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("team-legacy", "bob-legacy", "viewer"),
     ]
     assert {r["subject"] for r in grants if r["namespace"] == "team"} == {"bob", "test-suite"}
-    assert await resolve_identity_for_email("carol@src.test") is None
+    assert await resolve_identity_for_email(f"{CAROL}@src.test") is None
     state = await _state(ch, dst)
-    created = ("alice-legacy", "bob-legacy", "carol", "team-legacy")
+    created = ("alice-legacy", "bob-legacy", CAROL, "team-legacy")
     # Each on the namespaces the import created that it reaches: the merged team is the
     # target's own.
     assert [b[:3] for b in state["blacklist"]] == sorted(
@@ -321,3 +327,85 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert await _state(ch, dst) == state
     assert [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})] == landed
     dst.set("team", "token", TOKEN)  # the target's owners are not refused by the source
+
+
+async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
+    ch: Any, control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A `--namespace` export brings the accounts its grants name as rows only, and counts
+    what it leaves behind of that namespace only. Their landings stay unfinished, so a
+    later export of the whole org brings their own content."""
+    src_org, dst_org = unique_org("insrc"), unique_org("indst")
+    src = _Api(control_plane_url, mint_test_token(org=src_org, roles=["admin"]), src_org)
+    dst = _Api(control_plane_url, mint_test_token(org=dst_org, roles=["admin"]), dst_org)
+    await _account(ch, src_org, "dana", f"dana@{src_org}.test")
+    src.op("namespace.register", namespace="team", owner_email="dana")
+    src.op("grants.create", namespace="team", subject="dana", role="writer")
+    src.set("team", "deploys", "the team's deploy rule")
+    src.set("dana", "standup", "dana's own standup note")
+    src.op("conversation.set_logging", namespace="dana", enabled=True)
+    src.op(
+        "conversation.append",
+        namespace="dana",
+        agent="a",
+        thread_id="t1",
+        role="user",
+        content="hi",
+    )
+    one, whole = tmp_path / "team-bundle", tmp_path / "org-bundle"
+    for out, only in ((one, ["--namespace", "team"]), (whole, [])):
+        done = _cli("export", "--org", src_org, *only, "--out", str(out))
+        assert done.returncode == 0, done.stderr
+    await _account(ch, src_org, "dana", f"dana@{src_org}.test", active=False)
+    left = [Bundle.open(b).manifest["left_behind"]["rows"] for b in (one, whole)]
+    assert left[0] == [] and [(r["kind"], r["n"]) for r in left[1]] == [("conversations", 1)]
+
+    mapping = tmp_path / "map.yaml"
+    mapping.write_text(
+        yaml.safe_dump({"orgs": {src_org: dst_org}, "subjects": {f"{src_org}/test-suite": "drop"}})
+    )
+    audit = (
+        "SELECT event_type, namespace FROM loom.audit_log WHERE org = {org:String} "
+        "AND event_type LIKE 'instance.import%' ORDER BY event_type, namespace" + SEQ
+    )
+
+    def imported(bundle: Path) -> str:
+        dry = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
+        assert dry.returncode == 0, dry.stdout + dry.stderr
+        digest = re.search(r"^plan (\w+)$", dry.stdout, re.M)
+        assert digest, dry.stdout
+        run = _cli(
+            "import",
+            "--bundle",
+            str(bundle),
+            "--map",
+            str(mapping),
+            "--apply",
+            "--expect-plan",
+            digest[1],
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        return dry.stdout
+
+    plan = imported(one)
+    assert "namespace " + src_org + "/dana → create " + dst_org + "/dana (account, claim) " in plan
+    assert "(its row only" in plan
+    assert dst.get("team", "deploys")["found"] and not dst.get("dana", "standup")["found"]
+    rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
+    assert rows == [
+        ("instance.import", "dana"),
+        ("instance.import", "team"),
+        ("instance.import.done", "team"),
+    ]
+    team = dst.get("team", "deploys")["version"]
+
+    assert "(its row only" not in imported(whole)
+    assert dst.get("dana", "standup")["value"] == "dana's own standup note"
+    assert dst.get("team", "deploys")["version"] == team  # finished: left alone
+    rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
+    assert rows == [
+        ("instance.import", "dana"),
+        ("instance.import", "team"),
+        ("instance.import.done", "dana"),
+        ("instance.import.done", "team"),
+    ]
