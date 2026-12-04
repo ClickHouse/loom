@@ -17,7 +17,7 @@ The run does not exercise the following, and its result lists each under `covera
 - a problem report that Loom holds, and a second report of the same problem
 - a curation pass, its retry after an interruption, a source that changed before the
   approval, and a guard against publishing twice
-- a record of the revision each run was served
+- the read receipt of the revision each run was served
 - a run by a real agent, and the MCP transport
 
 Until the first three are exercised the result reads `qualified: false`, also when
@@ -128,7 +128,7 @@ knowledge: no request of the example holds one of them.
 | A `writer` cannot change an active team row without review  | Not enforced                                                                                | A limit, below                                                              |
 | The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
 | The link from the problem to the correction                 | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
-| The revision a run was served                               | Not recorded for a governed hit                                                             | Prints `not_recorded`                                                       |
+| The revision a run was served                               | Kept as a read receipt, which no op serves ([runs](../features/runs.md#what-a-run-records)) | Prints `not_recorded`: the hit carries no revision                          |
 | An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                | The reviewer's token grades; the audit row shows who called                 |
 | No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                            | One call; one that gets no usable answer is settled by reads                |
 
@@ -221,7 +221,9 @@ A revision is the source row's `version_text` and `content_sha256` from one
 `memory.get`, with `read` saying which. The version is a decimal string: as a number it
 is above 2^53, which a reader holding doubles rounds. A governed hit carries no version
 and no hash, so the two run stages print `revision: "not_recorded"` beside what the
-read did carry.
+read did carry. Loom keeps the revision each labelled read held as a read receipt under
+the run's `run_id`; no op serves a receipt, so the result holds none
+([reading the table](../architecture/read-receipts.md#reading-the-table)).
 
 `returned` reads `not_recorded` unless the server keeps the search trace log
 (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then lists the keys the run's labelled search
@@ -231,14 +233,14 @@ them once the wait is spent. `recalled: -1` on `run.get` means not recorded, not
 
 ## Coverage
 
-| Entry                                                                                            | Exercised | Needs                                  |
-| ------------------------------------------------------------------------------------------------ | --------- | -------------------------------------- |
-| `run_1`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question`       | yes       |                                        |
-| `report`, `repeated_report`                                                                      | no        | Problem reports that Loom holds        |
-| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard` | no        | A curation pass                        |
-| `revision_receipts`                                                                              | no        | A record of the revision a read served |
-| `real_agent_run`                                                                                 | no        | An agent runner; does not gate         |
-| `mcp_path`                                                                                       | no        | An MCP client; does not gate           |
+| Entry                                                                                            | Exercised | Needs                              |
+| ------------------------------------------------------------------------------------------------ | --------- | ---------------------------------- |
+| `run_1`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question`       | yes       |                                    |
+| `report`, `repeated_report`                                                                      | no        | Problem reports that Loom holds    |
+| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard` | no        | A curation pass                    |
+| `revision_receipts`                                                                              | no        | An op that serves a read's receipt |
+| `real_agent_run`                                                                                 | no        | An agent runner; does not gate     |
+| `mcp_path`                                                                                       | no        | An MCP client; does not gate       |
 
 The table is a constant of the example's version. An entry reads exercised only in the
 version that makes its calls and checks them, never at run time.
