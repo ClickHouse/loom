@@ -220,6 +220,9 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `pytest ${FILE} > /tmp/out.txt; ./run_tests.sh`,
     `pytest ${FILE} -q >/dev/null;make test`,
     `pytest ${FILE} -q | tee "$(make test)"`,
+    // Quotes are not read: a `|` or a parenthesis in one ends the run's part there.
+    `pytest ${FILE} -q 2>&1 | grep -E "passed|failed"`,
+    `pytest ${FILE} -k "parse and (empty or nested)" -q`,
     // Run elsewhere, or not run.
     `docker exec app pytest ${FILE}`,
     `echo "pytest ${FILE}"`,

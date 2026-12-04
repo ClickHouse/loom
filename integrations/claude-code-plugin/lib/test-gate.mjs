@@ -1402,7 +1402,9 @@ const counted = (line, kinds) =>
  * that anything follows in the command but `tail`, `head`, `grep` and `echo`
  * (`onlyRuns`), a redirect to a file aside: a runner started after it
  * (`&& make test`, `; tox`) writes the session's result file and prints the
- * last line.
+ * last line. Quotes are not read there or in the run's words (`PYTEST`), so
+ * a run piped into `grep -E "passed|failed"` is none, and neither is one
+ * with `-k "parse and (empty or nested)"`.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run

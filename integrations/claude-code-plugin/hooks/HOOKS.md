@@ -1413,8 +1413,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     private state keeps, for each of eight files, the costliest whole run
     in which no case failed, and the case count and seconds of its last 15
     runs filtered with `-k`. The eight are the file with the costliest
-    whole run, which is what the session's end stores, and the ones run
-    last. A run that skipped more than a tenth of its cases is not kept: it
+    whole run, which is what the session's end stores, and the seven
+    others run last. A run that skipped more than a tenth of its cases is not kept: it
     ran where the cases skip, and took less. The skipped cases are the ones
     pytest's last line counts, where the command's output shows it. The
     report counts an expected failure (`xfail`) as skipped too, and a run
@@ -1435,9 +1435,13 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     command but `tail`, `head`, `grep` and `echo`, a redirect of the run to
     a file aside (`onlyRuns` in lib/test-gate.mjs): a runner started after
     it (`&& make test`, `; tox`) writes the result file and prints the last
-    line. So is a run with no `-k` among its words whose last line counts
-    deselected cases: a selection the words do not show left cases out, one
-    in `PYTEST_ADDOPTS` or the settings file, or one written after `2>&1`,
+    line. Quotes are not read, so a `|`, `;`, `&`, `<`, backquote or
+    parenthesis inside one counts as if unquoted: a run piped into
+    `grep -E "passed|failed"` and one with
+    `-k "parse and (empty or nested)"` are noted as nothing. So is a run
+    with no `-k` among its words whose last line counts deselected cases:
+    a selection the words do not show left cases out, one in
+    `PYTEST_ADDOPTS` or the settings file, or one written after `2>&1`,
     where the words end. A run that outlived its shell call shows no last
     line, and such a run is counted as a whole run with the cases it ran. A
     whole run started with xdist workers (`-n`) counts with the seconds it

@@ -1721,7 +1721,10 @@ session's private state, by the file:
 - a run that anything follows in its command but `tail`, `head`, `grep` and `echo` counts
   as neither (`pytest tests/test_big.py -q && make test`): a runner started after it
   writes the result file and prints the summary line. A redirect of the run to a file
-  may stand before them.
+  may stand before them. Quotes are not read, so a `|`, `;`, `&`, `<`, backquote or
+  parenthesis inside one counts as if unquoted: a run piped into
+  `grep -E "passed|failed"` and one with `-k "parse and (empty or nested)"` count as
+  neither.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
@@ -1794,8 +1797,7 @@ What it does not do:
 - it is one row a repository and names one test file, the costliest one a session ran
   whole;
 - the session's state holds eight test files, the one with the costliest whole run and
-  the ones run last: the runs of any other file are dropped once the session has run
-  eight files after it;
+  the seven others run last: the runs of any other file are dropped;
 - a whole run started with xdist workers (`-n`) counts with the seconds it took, and the
   row does not say how its run was started: a session that runs the file only in
   parallel lowers a row that a serial run made, a row under 60 s prints nothing, and the
