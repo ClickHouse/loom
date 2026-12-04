@@ -665,7 +665,14 @@ def test_a_bootstrap_slice_held_at_a_file_leaves_its_cursor(monkeypatch, error) 
     monkeypatch.setattr(bs, "bootstrap_embedder", lambda: object())
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     bs.reset_embed_breaker()
-    cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/g", path_prefixes=[], label="r")
+    cfg = SimpleNamespace(
+        org="acme",
+        namespace="code-a",
+        git_dir="/g",
+        path_prefixes=[],
+        label="r",
+        embed_reuse_from="",
+    )
     repo = _Repo()
     with pytest.raises(type(error)):  # the leg's held clause skips the repository
         asyncio.run(bs.index_slice(cfg, repo, "sha"))
