@@ -81,8 +81,10 @@ async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -
 
 async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
     """The sign-in subject of anyone who may read the collection, as a live read's reader
-    may: an account they link serves only their own live reads there."""
-    if not auth.can_access(org, namespace):
+    may: an account they link serves only their own live reads there. Linking writes the
+    caller's account row, so a token whose write scope leaves the collection out is
+    refused (`can_write` falls back to the read scope when the token names none)."""
+    if not auth.can_write(org, namespace):
         raise WorkerSetupRefused()
     return await _require_caller(auth, org, namespace, Role.VIEWER)
 

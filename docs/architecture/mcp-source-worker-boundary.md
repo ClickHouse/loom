@@ -244,12 +244,12 @@ approval row. A link answers `ok` with the connection ID and generation only. `d
 covers every refusal of the caller, a statement that does not match, an approval that
 changed meanwhile and a connection ID that another account or collection holds, so it
 shows nothing about them. `overloaded` means the caller's own enrollment of this account
-is still in flight, Loom's two enrollment slots for the worker are taken, or the worker
-answers that it is busy. `timeout` means the worker did not answer in time or the
-enrollment outlasted the 30 seconds its challenge lives. Both may be retried as they
-are. `unavailable`, answered only once the caller check passes, means the deployment has
-no routes file or Postgres authority, the collection does not approve the profile, the
-worker has no enrollment key, or the worker failed to answer.
+is still in flight, this Loom process's two enrollment slots for the worker are taken,
+or the worker answers that it is busy. `timeout` means the worker did not answer in time
+or the enrollment outlasted the 30 seconds its challenge lives. Both may be retried as
+they are. `unavailable`, answered only once the caller check passes, means the
+deployment has no routes file or Postgres authority, the collection does not approve the
+profile, the worker has no enrollment key, or the worker failed to answer.
 
 ## Worker account stores
 

@@ -235,3 +235,17 @@ async def test_another_validation_error_is_not_answered_as_a_refusal(monkeypatch
     monkeypatch.setattr(approval.connected_accounts, "own_subject", AsyncMock(side_effect=error))
     with pytest.raises(ValidationError):
         await approval.require_worker_setup_admin(admin.auth, "org", "team")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_namespaces", [(), ("team",), ("elsewhere",)])
+async def test_a_member_links_only_where_the_token_writes(monkeypatch, write_namespaces) -> None:
+    # A token without a write scope writes where it reads; one that names a write scope
+    # writes nowhere else, so linking an account in another collection is refused.
+    admin = _Admin(monkeypatch)
+    auth = replace(admin.auth, roles=(Role.VIEWER,), write_namespaces=write_namespaces)
+    if write_namespaces == ("elsewhere",):
+        with pytest.raises(WorkerSetupRefused):
+            await approval.require_worker_member(auth, "org", "team")
+    else:
+        assert await approval.require_worker_member(auth, "org", "team") == "alice"

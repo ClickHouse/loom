@@ -83,12 +83,10 @@ async def _authority(
         return None
     key = approvals.ApprovalKey(input.org, input.namespace, input.worker_id, input.profile_digest)
     approved = _enrollable(await approvals.current(key), key, routes)
-    route = (
-        routes.enrollment_route(
-            input.worker_id, input.org, input.namespace, input.profile_digest, approved
-        )
-        if approved is not None
-        else None
+    if approved is None:
+        return None
+    route = routes.enrollment_route(
+        input.worker_id, input.org, input.namespace, input.profile_digest, approved
     )
     if route is None:
         return None
