@@ -1,5 +1,6 @@
 """A collection member links their own worker account; the caller check comes first."""
 
+from dataclasses import replace
 from types import MappingProxyType
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
@@ -330,6 +331,24 @@ async def test_a_member_check_refuses_a_collection_outside_the_token(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("write_namespaces", "links"), [((), True), (("team",), True), (("elsewhere",), False)]
+)
+async def test_a_member_links_only_where_the_token_writes(
+    monkeypatch, write_namespaces, links
+) -> None:
+    # A token without a write scope writes where it reads; one that names a write scope
+    # writes nowhere else, so linking an account in another collection is refused.
+    _Caller(monkeypatch)
+    auth = replace(_auth(), write_namespaces=write_namespaces)
+    if links:
+        assert await require_worker_member(auth, "org", "team") == "alice"
+    else:
+        with pytest.raises(WorkerSetupRefused):
+            await require_worker_member(auth, "org", "team")
+
+
+@pytest.mark.asyncio
 async def test_the_administrator_check_still_asks_for_the_admin_role(monkeypatch) -> None:
     caller = _Caller(monkeypatch)
     admin = AuthInfo(
@@ -345,7 +364,6 @@ async def test_the_administrator_check_still_asks_for_the_admin_role(monkeypatch
 
 
 def test_a_token_bounded_below_the_namespace_is_refused() -> None:
-    from dataclasses import replace
     from types import SimpleNamespace
 
     from server.auth.context import set_current_auth

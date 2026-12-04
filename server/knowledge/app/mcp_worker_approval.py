@@ -74,18 +74,12 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
 
 async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
     """The sign-in subject of a collection administrator whose token writes there."""
-    if not auth.can_write(org, namespace):
-        raise WorkerSetupRefused()
     return await _require_caller(auth, org, namespace, Role.ADMIN)
 
 
 async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
     """The sign-in subject of anyone who may read the collection, as a live read's reader
-    may: an account they link serves only their own live reads there. Linking writes the
-    caller's account row, so a token whose write scope leaves the collection out is
-    refused (`can_write` falls back to the read scope when the token names none)."""
-    if not auth.can_write(org, namespace):
-        raise WorkerSetupRefused()
+    may: an account they link serves only their own live reads there."""
     return await _require_caller(auth, org, namespace, Role.VIEWER)
 
 
@@ -93,8 +87,11 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
     """The caller's subject when they hold `role` in the collection, in a protected session
     under their own sign-in; anyone else is refused the same way, whatever the collection
     holds."""
+    # Both callers write in the collection: a token whose write scope leaves it out is
+    # refused (`can_write` falls back to the read scope when the token names none).
     if (
         auth.org != org
+        or not auth.can_write(org, namespace)
         or auth.impersonated_by
         or is_answer_token(auth)
         or not settings.auth_actually_required()
