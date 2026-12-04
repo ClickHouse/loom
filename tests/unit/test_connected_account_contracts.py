@@ -149,7 +149,9 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
     async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
         return dict.fromkeys(spellings)
 
-    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+    async def erase_subject(
+        org: str, subject: str, *, before: int | None = None, held: set[str] | None = None
+    ) -> int:
         assert before is None
         erased.append((org, subject))
         return 1
@@ -203,7 +205,9 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     async def no_owners(*args: object, **kwargs: object) -> list[tuple[str, str]]:
         return []
 
-    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+    async def erase_subject(
+        org: str, subject: str, *, before: int | None = None, held: set[str] | None = None
+    ) -> int:
         raise RuntimeError("postgres unavailable")
 
     monkeypatch.setattr(store, "owned", owned)
@@ -266,7 +270,9 @@ async def test_owner_deletion_keeps_worker_rows_written_after_the_cutoff(
     async def read_cutoffs(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
         return cutoffs
 
-    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+    async def erase_subject(
+        org: str, subject: str, *, before: int | None = None, held: set[str] | None = None
+    ) -> int:
         erased.append((subject, before))
         return 1
 
@@ -304,7 +310,9 @@ async def test_owner_deletion_reads_an_alias_tied_owners_spellings_once(
     async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
         return dict.fromkeys(spellings)
 
-    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+    async def erase_subject(
+        org: str, subject: str, *, before: int | None = None, held: set[str] | None = None
+    ) -> int:
         return 1
 
     # The tied owner is in both registries; its connected account is gone already.
@@ -581,12 +589,17 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
     async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
         return dict.fromkeys(spellings)
 
-    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+    async def erase_subject(
+        org: str, subject: str, *, before: int | None = None, held: set[str] | None = None
+    ) -> int:
         order.append(("postgres", subject))
+        assert held is not None
+        held.add("team-ns")
         return 1
 
-    async def erase_sources(org: str, owner: str, before: int | None) -> None:
-        order.append(("registry", owner))
+    async def erase_sources(org: str, owner: str, before: int | None, *, held: set[str]) -> None:
+        # The registry erasure gets the namespaces the account delete locked.
+        order.append(("registry", owner, frozenset(held)))
 
     monkeypatch.setattr(store, "owned", nothing)
     monkeypatch.setattr(store, "owner_identities", nothing)
@@ -598,4 +611,4 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
     monkeypatch.setattr(accounts, "_erase_worker_sources", erase_sources)
     monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
-    assert order == [("postgres", "person"), ("registry", "person")]
+    assert order == [("postgres", "person"), ("registry", "person", frozenset({"team-ns"}))]

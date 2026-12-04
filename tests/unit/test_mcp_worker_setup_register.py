@@ -171,6 +171,7 @@ class _Setup:
         self.free = AsyncMock()
         self.inserted: list[dict[str, Any]] = []
         self.knowledge = _SharedLock()
+        self.landing: asyncio.Task[None] | None = None
         self.locked_reads: list[str] = []
         self.leases: list[tuple[str, str]] = []
         self.caller_checks: list[tuple[str, str]] = []
@@ -804,3 +805,85 @@ async def test_a_removed_sources_name_is_refused_as_the_add_refuses_it(setup, re
     # A removed worker source keeps its name.
     assert (await setup.preview(name="retired")).status == "name_taken"
     assert not setup.channel.checked
+
+
+class _InsertLost(Exception):
+    """The registry insert's answer is lost; the server applies the row later."""
+
+
+@pytest.mark.asyncio
+async def test_a_row_landing_after_a_failed_insert_is_still_erased(setup, monkeypatch) -> None:
+    """The fence's transaction ends when the insert raises, but the registration keeps
+    the namespace's source lease until the insert can no longer land; owner erasure
+    takes that lease before it reads the registry, so it finds the late row."""
+    from server.erasure.app import connected_accounts as erasure_accounts
+    from server.knowledge.app import connected_accounts
+
+    previewed = await setup.preview()
+    lease = asyncio.Lock()
+    landed, sent = asyncio.Event(), asyncio.Event()
+    order: list[str] = []
+
+    @asynccontextmanager
+    async def sources_lease(org, namespace, **_):
+        async with lease:
+            try:
+                yield
+            finally:
+                # A write the server has not answered keeps the lease until it lands.
+                if setup.landing is not None:
+                    await setup.landing
+                    setup.landing = None
+
+    write = setup.insert
+
+    async def lost_insert(table, rows):
+        async def later() -> None:
+            for _ in range(20):
+                await asyncio.sleep(0)
+            await write(table, rows)
+            order.append("landed")
+            landed.set()
+
+        setup.landing = asyncio.create_task(later())
+        sent.set()
+        raise _InsertLost()
+
+    async def namespaces(org, owner, *, before):
+        order.append("scan")
+        return sorted({row["namespace"] for row in setup.inserted if row["owner_subject"] == owner})
+
+    async def erase(org, namespace, owner, *, before):
+        setup.inserted = [
+            row
+            for row in setup.inserted
+            if (row["namespace"], row["owner_subject"]) != (namespace, owner)
+        ]
+
+    async def census(org, owner, *, before):
+        if any(row["owner_subject"] == owner for row in setup.inserted):
+            raise OverloadedError("left")
+
+    monkeypatch.setattr(source_ops, "sources_lease", sources_lease)
+    monkeypatch.setattr(setup, "insert", lost_insert)
+    monkeypatch.setattr(connected_accounts.source_store, "worker_owner_namespaces", namespaces)
+    monkeypatch.setattr(connected_accounts.source_store, "erase_worker_owner", erase)
+    monkeypatch.setattr(erasure_accounts, "require_worker_sources_erased", census)
+
+    async def owner_erasure() -> None:
+        # The account delete under the knowledge lock, then the registry, as
+        # `_erase_worker_owners` runs them; the owner had an account in `team`.
+        async with setup.knowledge.exclusive():
+            setup.account = None
+        order.append("account erased")
+        await connected_accounts._erase_worker_sources("org", "alice", None, held={"team"})
+
+    registration = asyncio.create_task(setup.register(previewed))
+    await sent.wait()
+    erasure = asyncio.create_task(owner_erasure())
+    with pytest.raises(_InsertLost):
+        await registration
+    await erasure
+    await landed.wait()
+    assert order == ["account erased", "landed", "scan"]
+    assert not setup.inserted

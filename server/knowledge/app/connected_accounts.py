@@ -615,7 +615,8 @@ async def _erase_worker_owners(
     source registered) at or after the owner's revocation cutoff is kept, and an
     unrevoked owner's are all kept. Each owner's Postgres worker accounts, challenges
     and reader links go first, then its worker source rows: a registration needs a
-    current worker account, so none lands behind the delete."""
+    current worker account, so none starts behind the delete, and one already writing
+    holds its namespace's source lease, which `_erase_worker_sources` waits for."""
     owners = {(account.org, account.subject) for account in accounts}
     if pg.enabled():  # the worker tables live only under the Postgres authority
         owners.update(await worker_accounts.owners(subjects, org=org))
@@ -630,17 +631,31 @@ async def _erase_worker_owners(
             continue
         # An outright revocation ends every row; cutoffs end rows written before the latest.
         before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
+        held: set[str] = set()
         if pg.enabled():
-            await worker_accounts.erase_subject(owner_org, owner, before=before)
-        await _erase_worker_sources(owner_org, owner, before)
+            await worker_accounts.erase_subject(owner_org, owner, before=before, held=held)
+        await _erase_worker_sources(owner_org, owner, before, held=held)
 
 
-async def _erase_worker_sources(org: str, owner: str, before: int | None) -> None:
+async def _erase_worker_sources(
+    org: str, owner: str, before: int | None, *, held: set[str] | frozenset[str] = frozenset()
+) -> None:
     """Delete the owner's worker source rows, active or not, in every namespace, each
-    under its namespace's source lease, then verify none is left anywhere."""
+    under its namespace's source lease, then verify none is left anywhere.
+
+    `held` names the namespaces where the owner had a worker account. A registration
+    there may have passed its account check before the account went and still be
+    writing; it keeps the namespace's source lease until its insert can no longer land,
+    even when the insert failed, so each of them is taken, and with it that write
+    settled, before the registry is read; no registration of the owner starts after it.
+    The leases are taken one at a time, after the account delete's knowledge locks are
+    released, as every source write takes them."""
     from server.erasure.app.connected_accounts import require_worker_sources_erased
     from server.knowledge.app import sources as source_ops
 
+    for namespace in sorted(held):
+        async with source_ops.sources_lease(org, namespace):
+            pass
     for namespace in await source_store.worker_owner_namespaces(org, owner, before=before):
         async with source_ops.sources_lease(org, namespace):
             await source_store.erase_worker_owner(org, namespace, owner, before=before)

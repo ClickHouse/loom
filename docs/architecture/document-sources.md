@@ -1358,10 +1358,12 @@ statements and census keys against these, and its tests pin each one:
   and revokes every account it covers, it takes each owner whose worker rows it covers
   (an owner it names, one whose native account it found, or one a verified alias ties
   to it in that owner's org, including an owner with no native account), deletes the
-  owner's Postgres worker accounts, challenges and reader links, then every raw version
-  of the owner's worker rows, active or not, in each namespace of the org under that
-  namespace's source lease, and counts what is left in every namespace with sequential
-  consistency; a row left answers 503 and a retry runs it again. The native rows go
+  owner's Postgres worker accounts, challenges and reader links, then takes the source
+  lease of each namespace where the owner had a worker account, which a registration
+  still writing there holds until its insert can no longer land, then deletes every raw
+  version of the owner's worker rows, active or not, in each namespace of the org under
+  that namespace's source lease, and counts what is left in every namespace with
+  sequential consistency; a row left answers 503 and a retry runs it again. The native rows go
   last. As for the Postgres rows, a source registered at or after the owner's
   revocation cutoff is kept (its `created_at`, carried to every version, decides), and
   an owner with no revocation keeps every row. A team reader's link to an erased
