@@ -9,7 +9,10 @@ request's `log_comment`, request id and auth context.
 
 `detached_task` is `create_task` with a fresh `contextvars.Context()`, so a
 task started this way belongs to the process, not to the request that
-happened to start it.
+happened to start it. A deferred task keeps the request's context but not
+its ClickHouse best-effort block (`server.core.ch.shared_context`): it
+outlives the block, so it takes neither the block's share of the pool nor
+its deadline.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task
@@ -55,14 +58,22 @@ def create_deferred_task[T](
     coro: Coroutine[Any, Any, T], *, name: str | None = None
 ) -> asyncio.Task[T]:
     """A finite child of a request/pass, visible after its parent returns."""
-    return register_deferred_task(asyncio.create_task(coro, name=name))
+    return register_deferred_task(asyncio.create_task(coro, name=name, context=_outside_lane()))
 
 
 def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
     """Schedule `coro` on the running loop with an empty context: no query
     tag, no request id, no auth, no capture level inherited from the caller.
-    For process-lifetime tasks only; a per-request write keeps `create_task`."""
+    For process-lifetime tasks only; a per-request write is `create_deferred_task` or
+    `TaskSet.spawn`, which keep the request's context outside a best-effort block (a bare
+    `create_task` would keep the block too)."""
     return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
+
+
+def _outside_lane() -> contextvars.Context:
+    from server.core.ch import shared_context  # imported here: ch loads the driver
+
+    return shared_context()
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
@@ -93,7 +104,7 @@ class TaskSet:
         if detached:
             t = detached_task(coro, name=name)
         else:
-            t = asyncio.get_running_loop().create_task(coro, name=name)
+            t = asyncio.get_running_loop().create_task(coro, name=name, context=_outside_lane())
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         # Keep the task visible even if its short-lived TaskSet owner is collected.

@@ -1502,6 +1502,24 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
 
+// KnowledgeSourceWorkerApproveInput is the request to knowledge.source.worker_approve.
+type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
+
+// KnowledgeSourceWorkerApproveOutput is the response from knowledge.source.worker_approve.
+type KnowledgeSourceWorkerApproveOutput = wire.KnowledgeSourceWorkerApproveOutput
+
+// KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
+type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
+
+// KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
+type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
+
+// KnowledgeSourceWorkerProfilesInput is the request to knowledge.source.worker_profiles.
+type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInput
+
+// KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
+type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
 
@@ -3232,6 +3250,33 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WorkerApproveInput is a model used by Loom operations.
+type WorkerApproveInput = wire.WorkerApproveInput
+
+// WorkerApproveOutput is a model used by Loom operations.
+type WorkerApproveOutput = wire.WorkerApproveOutput
+
+// WorkerEnrollInput is a model used by Loom operations.
+type WorkerEnrollInput = wire.WorkerEnrollInput
+
+// WorkerEnrollOutput is a model used by Loom operations.
+type WorkerEnrollOutput = wire.WorkerEnrollOutput
+
+// WorkerMode is a model used by Loom operations.
+type WorkerMode = wire.WorkerMode
+
+// WorkerProfileChoice is a model used by Loom operations.
+type WorkerProfileChoice = wire.WorkerProfileChoice
+
+// WorkerProfileCursor is a model used by Loom operations.
+type WorkerProfileCursor = wire.WorkerProfileCursor
+
+// WorkerProfilesInput is a model used by Loom operations.
+type WorkerProfilesInput = wire.WorkerProfilesInput
+
+// WorkerProfilesOutput is a model used by Loom operations.
+type WorkerProfilesOutput = wire.WorkerProfilesOutput
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput = wire.WorkingMemoryAppendInput
@@ -5890,6 +5935,41 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
+}
+
+// SourceWorkerApprove calls knowledge.source.worker_approve.
+func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeSourceWorkerApproveInput) (*KnowledgeSourceWorkerApproveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerApproveOutput](s.client, ctx, "knowledge.source.worker_approve", in)
+}
+
+// SourceWorkerEnroll calls knowledge.source.worker_enroll.
+func (s KnowledgeService) SourceWorkerEnroll(ctx context.Context, in KnowledgeSourceWorkerEnrollInput) (*KnowledgeSourceWorkerEnrollOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerEnrollOutput](s.client, ctx, "knowledge.source.worker_enroll", in)
+}
+
+// SourceWorkerProfiles calls knowledge.source.worker_profiles.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerProfiles(ctx context.Context, opts ...Option[KnowledgeSourceWorkerProfilesInput]) (*KnowledgeSourceWorkerProfilesOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerProfilesOutput](s.client, ctx, "knowledge.source.worker_profiles", in)
 }
 
 // Synthesize calls knowledge.synthesize.

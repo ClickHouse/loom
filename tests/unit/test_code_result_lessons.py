@@ -1194,13 +1194,17 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("other_file", ["slow", "failing"])
-@pytest.mark.parametrize("bound", ["fixed", "deadline"])
+@pytest.mark.parametrize("bound", ["fixed", "deadline", "lead budget", "lead, fixed bound"])
 async def test_a_file_whose_lessons_are_missing_is_noted_unless_the_deadline_cut_it(
     monkeypatch: pytest.MonkeyPatch, other_file: str, bound: str
 ) -> None:
     """A failed file read is noted; a slow one is noted when the fixed bound cut it (the
-    store answered slowly), not when what was left of the call's deadline did."""
+    store answered slowly), not when what was left of the call's deadline did, or of the
+    `lead` budget of a code.grep priced by its block, which counts as the call's own."""
+    from server.code.app.lead import LEAD_SHAPE
+    from server.core import request_work
     from server.observability import degradations
+    from server.observability.budget_shape import note_budget_shape
 
     async def _nss(org: str, code_ns: str, extra: list[str]) -> list[str]:
         return ["code-repo"]
@@ -1221,17 +1225,31 @@ async def test_a_file_whose_lessons_are_missing_is_noted_unless_the_deadline_cut
     if bound == "fixed":
         monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
         inp = _input(deadline_ms=0)
-    else:
+    elif bound == "deadline":
         monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
         inp, started = _input(deadline_ms=1000), started - 0.9  # about 0.1 s left
+    else:
+        # a code.grep priced by its `lead` block, 1000 ms here; the test's context ends both
+        monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+        monkeypatch.setattr(settings, "latency_budget_overrides", "")
+        note_budget_shape(LEAD_SHAPE)
+        bag = request_work.begin()
+        inp = CodeGrepInput(org="acme", namespace="code-repo", pattern="parse")
+        if bound == "lead budget":
+            monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
+            bag.began -= 0.9  # about 0.1 s left of it
+        else:
+            # the whole budget left, more than the fixed bound
+            monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
     degradations.begin()
 
     found = await result_lessons.lessons_for(inp, ["a.py", "b.py"], started)
 
     assert [row["memory_key"] for row in found.rows] == ["notes/known"]
+    fixed = bound in ("fixed", "lead, fixed bound")
     noted = {
         "failing": ["code_lessons: file_lessons_dropped (RuntimeError)"],
-        "slow": ["code_lessons: file_lessons_dropped (TimeoutError)"] if bound == "fixed" else [],
+        "slow": ["code_lessons: file_lessons_dropped (TimeoutError)"] if fixed else [],
     }[other_file]
     assert degradations.current() == noted
 

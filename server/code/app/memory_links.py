@@ -494,10 +494,18 @@ async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     read. Links live in a repository's trunk namespace, so no other is listed."""
     marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
     checked = marks[_MARK]
+    # One snapshot of the entries for the pass: deriving them costs a parse and a stat
+    # of every entry, and this runs on the event loop.
+    members: dict[tuple[str, str], list[RepoConfig]] = {}
+    for cfg in configured_repos():
+        members.setdefault((cfg.org, cfg.repo), []).append(cfg)
+    trunks = {
+        (org, repo_members(org, repo, group)[0].namespace) for (org, repo), group in members.items()
+    }
     return {
         entry: checked.get(entry, "")
         for entry, head in marks["git_head"].items()
-        if head and head != checked.get(entry, "") and trunk_namespace(*entry) == entry[1]
+        if head and head != checked.get(entry, "") and entry in trunks
     }
 
 

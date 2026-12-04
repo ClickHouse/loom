@@ -342,8 +342,8 @@ in.
   a fork's parent's or the one `code_repo` names. It also looks a checkout
   up whenever its entry has lapsed. With `prompt_pack` off the hook returns
   before it reads the payload. The agent has the code tools either way, and
-  the instruction block says when to search (**loom-session-start, setup
-  line**, below).
+  where prompts get no pointers the instruction block says when to search
+  (**loom-session-start, setup line**, below).
 - **`prompt_context` off is for a session whose prompt already carries
   Loom's answer**: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the prompt and then starts the agent. Set
@@ -353,18 +353,32 @@ in.
   context a tool call gets (a file's memories, the blast radius, the tests
   line) keeps its switches too.
 - **The instruction block follows `prompt_pack` and the checkout's index.**
-  It is the pointers text under `on`, and under `auto` where the last
-  repository lookup found the checkout's own repository in an index (where
-  its prompts get pointers); otherwise the search text. SessionStart saves the setting (the option, or `LOOM_PROMPT_PACK`),
-  for the setup and status scripts, whose shell gets no option. Under `on` and `off` a block
-  with the other text reads as outdated: the setup line and `loom-status`
-  say so, and `loom-setup` replaces it. Under `auto` a current block of
-  either text is left alone by both: the text follows each checkout's index,
-  and the file is one a clone of the repository and a clone of a fork of it
-  share. `prompt_context` off changes
-  neither the saved answer nor the block: the block is a committed file,
-  and a session that silences its prompts leaves it as the repository holds
-  it.
+  Where prompts get pointers there is none: under `on`, and under `auto`
+  where the last repository lookup found the checkout's own repository in
+  an index; under neither where that lookup found an index still being
+  built or stopped on an error, whose searches are incomplete, so that a
+  prompt there may get none. The pointer block
+  of a search answer says of itself that its
+  lines are candidates to check and that a search is for a task none fits,
+  so a block would say it again on every request. A prompt that gets no such
+  block has no line there that names the search: one the hook sends nothing
+  for, and a named definition, callers or impact question, whose answer
+  opens with a line of its own. `loom-setup` writes none there and removes the
+  one the file holds, and then the one in the AGENTS.md Claude Code reads once
+  a CLAUDE.md that held only the block is gone. Where prompts get no pointers
+  it writes the block, and nothing in memory mode, in a checkout a lookup
+  found in no index, or with an invalid endpoint. SessionStart saves
+  the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
+  scripts, whose shell gets no option. Under `on` a block the file holds
+  reads as one to remove: the setup line and `loom-status` say so. Under
+  `auto` both leave a current block alone: the file is one a clone of the
+  repository and a clone of a fork of it share, and the fork's prompts get
+  no pointers. They still name a block from an older plugin or with edits,
+  and a CLAUDE.md that holds only the block beside an AGENTS.md with text of
+  its own. `prompt_context` off changes neither the saved answer nor
+  the block: the block is a committed file, and a session that silences its
+  prompts leaves it as the repository holds it. Such a session has pointers
+  only where its pipeline put them in the prompt.
 
 ## Hooks
 
@@ -475,9 +489,11 @@ in.
   reports a stalled mirror with the scope line it reads with. The helper also
   sends the header `X-Loom-Tool-Loading: on-demand`. Nothing asks every session
   for a Loom call (the instruction block names the search for code the agent's
-  own search misses and for a task that names no file or symbol, or, where
-  loom-prompt-pack brings the index's pointers with the prompt, for a task they
-  miss, and the pre-edit read for two or more definitions the agent can name),
+  own search misses and for a task that names no file or symbol, and the
+  pre-edit read for two or more definitions the agent can name; where
+  loom-prompt-pack brings the index's pointers with the prompt there is no
+  block, and a search answer's pointers ask for a search only when none of
+  them fits),
   so the server marks no tool schema to load up front and its startup
   instructions say nothing about the code tools (in code mode there are none);
   every tool stays listed for the client's tool search, and a Loom call costs
@@ -506,22 +522,28 @@ in.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
   where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
-  lacks the block the `loom-setup` skill writes
-  for what this session's prompts get (the pointers text under `on`, and
-  under `auto` where the index is the checkout's own repository's, whatever
-  `prompt_context` says), or under `on` or `off` holds the other text, one `Loom:` line says so and names the command, at most once a day for
-  each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). Under the same limit the line names a CLAUDE.md that holds
+  lacks the block the `loom-setup` skill writes, or holds one from an older
+  plugin or with edits, one `Loom:` line says so and names the command, at
+  most once a day for each instruction file (a marker among the tmp state
+  files, which the daily sweep removes). Where this session's prompts get
+  pointers (under `on`, and under `auto` where the index is the checkout's
+  own repository's; under neither while the index is being built or after
+  it stopped on an error; whatever `prompt_context` says) setup writes no block:
+  the line says nothing of a file without one, and names a block the file
+  holds as one setup removes; under `auto` only a block that is not the
+  current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of
+  its own. Where prompts get no pointers the line names, under the same
+  daily limit, a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
-  It also names a current block in an AGENTS.md that Claude Code leaves
+  Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
   Where that file, or the path its links resolve to, is Claude Code's own
   CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
-  says so. Setup adds the line that imports AGENTS.md to the root's
-  CLAUDE.md. The block names a code tool, so the line is printed only when
+  says so. Where prompts get no pointers setup adds the line that imports
+  AGENTS.md to the root's CLAUDE.md. The block names a code tool, so the line is printed only when
   this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not

@@ -1660,6 +1660,33 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.update", body, **options),
         )
 
+    async def source_worker_approve(
+        self, body: _ops.KnowledgeSourceWorkerApproveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerApproveOutput:
+        """`knowledge.source.worker_approve`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerApproveOutput",
+            await self._agent.call("knowledge.source.worker_approve", body, **options),
+        )
+
+    async def source_worker_enroll(
+        self, body: _ops.KnowledgeSourceWorkerEnrollBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerEnrollOutput:
+        """`knowledge.source.worker_enroll`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerEnrollOutput",
+            await self._agent.call("knowledge.source.worker_enroll", body, **options),
+        )
+
+    async def source_worker_profiles(
+        self, body: _ops.KnowledgeSourceWorkerProfilesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerProfilesOutput:
+        """`knowledge.source.worker_profiles`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerProfilesOutput",
+            await self._agent.call("knowledge.source.worker_profiles", body, **options),
+        )
+
     async def synthesize(
         self, body: _ops.KnowledgeSynthesizeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSynthesizeOutput:

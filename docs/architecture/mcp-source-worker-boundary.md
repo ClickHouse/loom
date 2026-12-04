@@ -18,13 +18,14 @@ stores opaque worker and connection identifiers, their generations and the appro
 profile digest. The worker resolves the connection within its own credential
 authority. Neither side uses the other side's credential at the upstream endpoint.
 
-This build serves only the live read. No operation writes a collection approval,
-enrolls an account, runs the selection proof, links a team reader or registers a worker
-source. The Postgres tables a live read checks ship with their store writers, and the
-checks the setup operations will use ship uncalled; this page describes what they
-require. A write to an approval, account or team link row locks that row, which the
-frame fence locks shared, so a revocation that commits before a frame's handoff
-withholds that frame.
+This build serves the live read, the collection approval operations described in
+[Collection approvals](#collection-approvals) and the account link described in
+[Account enrollment](#account-enrollment). No operation runs the selection proof, links
+a team reader or registers a worker source. The Postgres tables a live read checks ship
+with their store writers, and the checks the remaining setup operations will use ship
+uncalled; this page describes what they require. A write to an approval, account or team
+link row locks that row, which the frame fence locks shared, so a revocation that
+commits before a frame's handoff withholds that frame.
 
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never
@@ -86,6 +87,39 @@ contains opaque identifiers and generations. The items hold exact selected resou
 identities. No new ClickHouse table or upstream credential is needed. A worker source
 has kind `mcp`, which is not one of the native kinds, and mirrored access; a build
 that serves only shared namespace-access sources skips it.
+
+## Collection approvals
+
+Two experimental operations let a collection administrator approve worker profiles.
+[`knowledge.source.worker_profiles`](../reference/operations/knowledge.md#knowledgesourceworker_profiles)
+pages through the profiles the routes file provisions for the organization, up to 50 at
+a time, ordered by worker and digest. Each entry gives the provisioned modes and team
+access, the modes and team access the collection approves within that provision, whether
+the worker has an enrollment key, whether the stored approval is active even when the
+provision no longer allows any of its modes, and the approval generation as exact
+decimal text, `0` when the collection has none. It returns opaque identifiers only,
+never origins, certificates, keys or upstream credentials. The pages also hold the
+collection's active approvals of profiles the routes file no longer provisions, in the
+same order, with no provisioned or approved modes and their stored generation, so the
+administrator can revoke them. The cursor is the last entry shown, and a next page is
+returned exactly when a provisioned profile or such an approval sorts after it.
+[`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
+sets the approved modes and team access of one profile, or revokes the approval with an
+empty mode list, and names the generation the administrator read. It applies only to
+that generation and answers the new one. When another change landed first it answers
+`stale`, and the caller reads the list again before retrying.
+
+Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
+mode or team access, and a collection that an unfinished namespace erasure may reach, so
+the answer does not show whether another collection or approval exists. Both run the
+administrator check in [Worker provisioning](#worker-provisioning) first; only then does
+`unavailable` say that the deployment has no routes file or no Postgres authority, and
+the list then reads no approvals, so it never makes up a generation `0`. After its read
+the list runs the administrator check again, and answers `unavailable` if the runtime
+stopped meanwhile. Both refuse tokens restricted to one user or session. An approval is
+written in the namespace's scope transaction, which a namespace erasure's delete waits
+for, once Postgres's erasure ledger shows no unfinished erasure that may reach the
+namespace.
 
 ## Binding a live read
 
@@ -195,6 +229,29 @@ accounts separately for the selected source. A statement may attest the account'
 resource realm, which team access requires; the bundled source worker attests none, so
 no team source can be set up with it yet.
 
+The experimental
+[`knowledge.source.worker_enroll`](../reference/operations/knowledge.md#knowledgesourceworker_enroll)
+runs this enrollment for the caller. It names the collection, the worker and profile
+digest the collection approves, and the opaque connection ID and generation the operator
+gave the caller for their worker account; the owner is always the authenticated caller.
+The caller needs the viewer role in the collection, the role a live read needs, since a
+linked account serves only its owner's live reads there, and the same protected session
+under their own sign-in as an approval; it refuses a token whose write scope leaves the
+collection out and tokens restricted to one user or session. The approval must be active
+with at least one mode the routes file still provisions. The caller check runs again
+before the worker request and after its reply. Each write transaction reads the erasure
+ledger, as an approval does, and locks the approval row. A link answers `ok` with the
+connection ID and generation only. `denied` covers every refusal of the caller, a
+statement that does not match, an approval that changed meanwhile and a connection ID
+that another account or collection holds, so it shows nothing about them. `overloaded`
+means the caller's own enrollment of this account is still in flight, this Loom
+process's two enrollment slots for the worker are taken, or the worker answers that it
+is busy. `timeout` means the worker did not answer in time or the enrollment ran past 29
+seconds, a second before the 30 seconds its challenge lives. Both may be retried as they
+are. `unavailable`, answered only once the caller check passes, means the deployment has
+no routes file or Postgres authority, the collection does not approve the profile, the
+worker has no enrollment key, or the worker failed to answer.
+
 ## Worker account stores
 
 The Postgres tables hold collection approvals, worker accounts, their enrollment
@@ -219,7 +276,11 @@ follows that ownership:
   credential live, and a retry finds the same owners. As for connected accounts, a row
   written at or after the owner's revocation cutoff is kept, and an owner with no
   revocation keeps every row. It takes each namespace's document lock in sorted order,
-  which a live frame holds shared until its handoff.
+  which a live frame holds shared until its handoff. The same owners' worker sources in
+  the source registry go next, by the same cutoff on when each was registered, each
+  namespace's under its source lease and Postgres source lock, so a frame whose
+  handoff follows the delete finds no source ([owner
+  erasure](document-sources.md#erasure-and-audit)).
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 

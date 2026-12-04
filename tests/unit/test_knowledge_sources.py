@@ -1087,7 +1087,7 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
 
     monkeypatch.setattr(app, "_source_or_404", load)
     before = dict(fake.rows)
-    with pytest.raises(ValidationError, match="which this build does not manage") as refused:
+    with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
@@ -1112,7 +1112,7 @@ def test_rotate_refuses_a_worker_source(fake, monkeypatch, after_lease):
     body = KnowledgeSourceRotateInput(
         org=ORG, namespace=NS, name="design-decks", credential=SECRET.replace("a@b", "c@d")
     )
-    with pytest.raises(ValidationError, match="which this build does not manage") as refused:
+    with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_rotate(body))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
@@ -1131,7 +1131,7 @@ def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
 
     monkeypatch.setattr(app.authz, "row_in_scope", not_admin)
     body = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")
-    with pytest.raises(ValidationError, match="which this build does not manage") as refused:
+    with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_check(body))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
 

@@ -299,6 +299,9 @@ class Emitter:
             name = self.ref_names.get(key, type_name(key))
             if name in self.active:
                 raise ValueError(f"{hint}: recursive ref {ref}")
+            # A named string alias (`type Mode = Literal[...]`) is an enum, not a model.
+            if "enum" in definition or "const" in definition:
+                return self.enum(definition, name)
             self.model(name, definition, request=self.request)
             return name
         base, nullable = split_nullable(schema)
