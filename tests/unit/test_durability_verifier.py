@@ -737,4 +737,4 @@ async def test_no_procedure_is_mined_from_a_short_session() -> None:
     res = await tn.distill_notes(
         {"org": "o", "namespace": "n", "session_id": "s"}, obs, llm=_NoCall()
     )
-    assert not res.procedure_written and res.llm_calls == 0
+    assert not res.hint_written and res.llm_calls == 0

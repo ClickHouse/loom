@@ -276,6 +276,14 @@ async def _observe_extract(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ox._load_session_context(session, ch=ch)
 
 
+async def _observe_extract_retire(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The stored transition event rows a pass retires, over every org or one namespace."""
+    from server.memory.workers import observe_extract as ox
+
+    scope = {"org_filter": ORG, "namespace_filter": NS} if c["scoped"] else {}
+    await ox._retire_events(ox.ObserveExtractConfig(**scope), ch)
+
+
 async def _resolver_cluster(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A queue row's cluster: its nearest rows, its key's other sessions, their rows."""
     from server.memory.store import conflict_resolver as queue
@@ -561,6 +569,12 @@ def cases() -> list[Case]:
             "server.memory.workers.observe_extract",
             _observe_extract,
             {},
+        ),
+        Case(
+            "workers.observe_extract_retire",
+            "server.memory.workers.observe_extract",
+            _observe_extract_retire,
+            {"scoped": (False, True)},
         ),
         Case(
             "workers.profile_fold",
