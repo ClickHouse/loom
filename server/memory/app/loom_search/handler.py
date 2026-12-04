@@ -75,6 +75,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             query=input.query,
             top_k=input.top_k,
             tags=[t for t in input.tags if t],
+            kinds_first=input.kinds_first,
             namespace_scope=namespace_scope,
             recipe=input.recipe,
             bodies=input.bodies,

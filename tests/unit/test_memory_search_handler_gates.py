@@ -933,6 +933,108 @@ async def test_the_iterative_retry_is_one_level_deep_and_credits_once(
     assert sorted(merged for _q, merged in finished) == [False, True]
 
 
+async def test_the_iterative_retry_merges_a_row_its_pass_served_shaped_once(search_env) -> None:
+    """The retry pass serves its rows shaped (a summary by its head under
+    short_summaries); the same stored row from both passes is served once."""
+    from dataclasses import replace
+
+    summary = replace(
+        _svc_hit("pr/1", sim=0.50, rank=1.0),
+        content_excerpt="PR#1: " + "changes " * 100,
+        tags=["kind:summary"],
+    )
+    search_env.hits = [summary, _svc_hit("other", sim=0.48, rank=0.2)]
+    search_env.judge_result = (False, "a better question")
+    out = await _run(search_env, recipe="quality", bodies="full", short_summaries=True)
+    assert len(search_env.judge_calls) == 1
+    assert [h.memory_key for h in out.results] == ["pr/1", "other"]
+    assert out.results[0].body_truncated is True
+
+
+def test_the_retry_merge_keeps_two_records_of_one_parent_and_session_apart() -> None:
+    """A record hit carries its parent's key and session and names no row of its own: its
+    record id tells two records apart, and the same record from both passes is served once."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.fallbacks import merge_retry_rows
+
+    def record(rid: str, text: str) -> _MemorySearchHit:
+        return _MemorySearchHit(
+            memory_key="parent",
+            memory_type="record",
+            content_excerpt=text,
+            distance=0.3,
+            similarity=0.7,
+            source="record",
+            source_resource_id=rid,
+            session_id="s1",
+            namespace="ns",
+        )
+
+    retry = [record("r1", "r1 as the retry pass shaped it"), record("r2", "another record")]
+    merged = merge_retry_rows([record("r1", "r1 as this pass served it")], retry, "ns")
+    assert [(h.source_resource_id, h.content_excerpt) for h in merged] == [
+        ("r1", "r1 as this pass served it"),
+        ("r2", "another record"),
+    ]
+
+
+async def test_a_summary_only_the_retry_pass_served_is_counted(search_env, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import server.memory.app.retrieval as msearch
+
+    summary = replace(
+        _svc_hit("pr/1", sim=0.50, rank=1.0),
+        content_excerpt="PR#1: " + "changes " * 100,
+        tags=["kind:summary"],
+    )
+
+    async def vector_search(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        if "better question" in q.query_text:
+            return [summary]
+        return [_svc_hit("other", sim=0.50, rank=1.0)]
+
+    monkeypatch.setattr(msearch, "vector_search", vector_search)
+    search_env.judge_result = (False, "a better question")
+    out = await _run(search_env, recipe="quality", bodies="full", short_summaries=True)
+    assert "pr/1" in [h.memory_key for h in out.results]
+    assert out.retrieval_work["summaries_short"] == 1
+
+
+async def test_a_retry_row_the_parent_has_no_unit_budget_for_keeps_its_clip(
+    search_env, monkeypatch
+) -> None:
+    """The retry pass is merged into its parent, which reads every row it serves. A row only
+    the retry served, which the parent's own row leaves no `unit` budget for, is served by
+    its clip with the call that reads it, and the bodies served stay within the budget. A
+    retry pass that read bodies would hand that row over whole, to be marked short."""
+    import server.memory.app.retrieval as msearch
+    import server.memory.store as repo
+
+    async def vector_search(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        if "better question" in q.query_text:
+            return [_svc_hit("retry-row", sim=0.48, rank=0.5)]
+        return [_svc_hit("own-row", sim=0.52, rank=1.0)]
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [
+            SimpleNamespace(memory_key=k, value=f"{k}: " + "word " * 200, sensitivity="")
+            for k in keys
+        ]
+
+    monkeypatch.setattr(msearch, "vector_search", vector_search)
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    search_env.judge_result = (False, "a better question")
+    out = await _run(search_env, recipe="quality", bodies="unit", body_budget_tokens=300)
+    assert len(search_env.judge_calls) == 1
+    own, retry = out.results
+    assert (own.memory_key, own.body_truncated) == ("own-row", False)
+    assert (retry.memory_key, retry.content_excerpt) == ("retry-row", "fact about retry-row")
+    assert retry.body_truncated and retry.next.startswith('memory.get(namespace="ns"')
+    assert out.tokens_returned <= 300
+    assert sum(len(h.content_excerpt) // 4 for h in out.results) <= 300
+
+
 async def test_a_re_entered_pass_never_re_reads(monkeypatch) -> None:
     import server.memory.app.search as pkg
     from server.memory.app.search.budget import SearchBudget

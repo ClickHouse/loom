@@ -4027,6 +4027,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub kinds_first: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub quality_filter: Option<bool>,
     #[serde(
         default,
@@ -4189,6 +4195,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub short_summaries: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub source_span_chars: Option<Integer>,
     #[serde(
         default,
@@ -4346,6 +4358,7 @@ impl MemorySearchInput {
             session_id: None,
             session_ids: None,
             exclude_keys: None,
+            kinds_first: None,
             quality_filter: None,
             read_scope: None,
             entity_filter: None,
@@ -4373,6 +4386,7 @@ impl MemorySearchInput {
             key_axis: None,
             bodies: None,
             body_budget_tokens: None,
+            short_summaries: None,
             source_span_chars: None,
             paging: None,
             page: None,
@@ -4526,6 +4540,10 @@ impl MemorySearchInput {
         exclude_keys: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.exclude_keys = Some(exclude_keys.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds_first(mut self, kinds_first: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds_first = Some(kinds_first.into_iter().map(Into::into).collect());
         self
     }
     pub fn quality_filter(mut self, quality_filter: bool) -> Self {
@@ -4692,6 +4710,10 @@ impl MemorySearchInput {
     }
     pub fn body_budget_tokens(mut self, body_budget_tokens: impl Into<Integer>) -> Self {
         self.body_budget_tokens = Some(body_budget_tokens.into());
+        self
+    }
+    pub fn short_summaries(mut self, short_summaries: bool) -> Self {
+        self.short_summaries = Some(short_summaries);
         self
     }
     pub fn source_span_chars(mut self, source_span_chars: impl Into<Integer>) -> Self {
@@ -41083,6 +41105,12 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub kinds_first: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub quality_filter: Option<bool>,
     #[serde(
         default,
@@ -41245,6 +41273,12 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub short_summaries: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub source_span_chars: Option<Integer>,
     #[serde(
         default,
@@ -41402,6 +41436,7 @@ impl MemorySearchTraceInput {
             session_id: None,
             session_ids: None,
             exclude_keys: None,
+            kinds_first: None,
             quality_filter: None,
             read_scope: None,
             entity_filter: None,
@@ -41429,6 +41464,7 @@ impl MemorySearchTraceInput {
             key_axis: None,
             bodies: None,
             body_budget_tokens: None,
+            short_summaries: None,
             source_span_chars: None,
             paging: None,
             page: None,
@@ -41585,6 +41621,10 @@ impl MemorySearchTraceInput {
         exclude_keys: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.exclude_keys = Some(exclude_keys.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds_first(mut self, kinds_first: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds_first = Some(kinds_first.into_iter().map(Into::into).collect());
         self
     }
     pub fn quality_filter(mut self, quality_filter: bool) -> Self {
@@ -41751,6 +41791,10 @@ impl MemorySearchTraceInput {
     }
     pub fn body_budget_tokens(mut self, body_budget_tokens: impl Into<Integer>) -> Self {
         self.body_budget_tokens = Some(body_budget_tokens.into());
+        self
+    }
+    pub fn short_summaries(mut self, short_summaries: bool) -> Self {
+        self.short_summaries = Some(short_summaries);
         self
     }
     pub fn source_span_chars(mut self, source_span_chars: impl Into<Integer>) -> Self {
@@ -54544,6 +54588,12 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub kinds_first: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub namespace_scope: Option<SearchInputNamespaceScope>,
     #[serde(
         default,
@@ -54585,6 +54635,7 @@ impl SearchInput {
             query: query.into(),
             top_k: None,
             tags: None,
+            kinds_first: None,
             namespace_scope: None,
             recipe: None,
             bodies: None,
@@ -54611,6 +54662,10 @@ impl SearchInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds_first(mut self, kinds_first: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds_first = Some(kinds_first.into_iter().map(Into::into).collect());
         self
     }
     pub fn namespace_scope(mut self, namespace_scope: SearchInputNamespaceScope) -> Self {

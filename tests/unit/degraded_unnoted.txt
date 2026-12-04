@@ -390,11 +390,6 @@ server/memory/app/search/embed.py::_embed_text_and_window::1                    
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
 server/memory/app/search/key_match.py::_run_key_match_pool._rows_for_ns::1             full_answer_fallback
 server/memory/app/search/output.py::_serve_parked_page::1                              telemetry
-server/memory/app/search/payload.py::_apply_bodies::1                                  full_answer_fallback
-server/memory/app/search/payload.py::_expand_source_bodies::2                          full_answer_fallback
-server/memory/app/search/payload.py::_expand_unit_bodies::1                            full_answer_fallback
-server/memory/app/search/payload.py::_expand_unit_bodies::2                            full_answer_fallback
-server/memory/app/search/payload.py::_expand_unit_bodies::3                            full_answer_fallback
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback
