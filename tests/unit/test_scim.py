@@ -3232,3 +3232,73 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
     assert await scim.any_deactivated([]) is False
+
+
+async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import account_lifecycle
+
+    revoked: list[list[str]] = []
+
+    async def fail(*_args: object, **_kw: object) -> None:
+        raise RuntimeError("source_worker_owner_bound")
+
+    async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> None:
+        revoked.append(list(subjects))
+
+    monkeypatch.setattr(account_lifecycle, "stop_connections", fail)
+    monkeypatch.setattr(service_accounts, "revoke_created_by", revoke_created_by)
+    with pytest.raises(RuntimeError, match="source_worker_owner_bound"):
+        await scim._revoke_tokens({"subjects": ["person"], "deleted": 1})
+    assert revoked == [["person"]]
+
+
+async def test_a_repair_leaves_the_stop_and_owner_erasure_their_own_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Stopping and then erasing may together outlast one stop window; the repair bounds
+    # only its directory lookup, so the erasure is not cut off and swallowed.
+    from server.auth import account_lifecycle
+
+    finished: list[list[str]] = []
+
+    async def subjects(email: str) -> dict[str, set[str]]:
+        return {"alias": set()}
+
+    async def stop(subjects: list[str], **kwargs: Any) -> None:
+        await asyncio.sleep(0.25)
+        finished.append(subjects)
+
+    monkeypatch.setattr(scim.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(scim, "_subjects", subjects)
+    monkeypatch.setattr(account_lifecycle, "stop_connections", stop)
+    await scim._repair_failed_connections({"subjects": ["owner"], "email": "e"}, erase_owner=True)
+    assert finished == [["alias", "owner"]]
+
+
+async def test_a_repair_whose_directory_lookup_hangs_ends_in_one_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import account_lifecycle
+
+    stopped: list[list[str]] = []
+
+    async def hanging(email: str) -> dict[str, set[str]]:
+        await asyncio.Event().wait()
+        return {}
+
+    async def stop(subjects: list[str], **kwargs: Any) -> None:
+        stopped.append(subjects)
+
+    monkeypatch.setattr(scim.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(scim, "_subjects", hanging)
+    monkeypatch.setattr(account_lifecycle, "stop_connections", stop)
+    # The repair shields itself from cancellation, so the test waits on it as a task.
+    task = asyncio.create_task(
+        scim._repair_failed_connections({"subjects": ["owner"], "email": "e"}, erase_owner=True)
+    )
+    done, _ = await asyncio.wait({task}, timeout=2)
+    if task not in done:
+        task.cancel()
+    assert task in done and stopped == []

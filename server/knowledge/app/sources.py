@@ -41,7 +41,7 @@ from server.auth.context import current_auth, current_caller
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
 from server.clients._checked_access import Credential
-from server.core import ch, leases, request_work
+from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.diagnostics import private_work
@@ -84,6 +84,7 @@ from server.knowledge.app import source_access, source_probes, source_publicatio
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import pg_source_lock
 from server.knowledge.store import sources as store
 from server.operations.base import Role
 from server.settings import settings
@@ -647,7 +648,9 @@ async def sources_lease(
 ) -> AsyncIterator[None]:
     """Hold the lease that serializes every write of a namespace's sources. Busy
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
-    (LeaseUnavailable), never writes unlocked."""
+    (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
+    never writing unlocked."""
+    end = time.monotonic() + wait_s
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
     async with leases.holding(
@@ -661,7 +664,20 @@ async def sources_lease(
             raise OverloadedError(
                 f"another change to the document sources of {namespace!r} is running; retry"
             )
-        yield
+        if not pg.enabled():
+            yield
+            return
+        # Live source frames hold this lock shared while they hand off a source's bytes.
+        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
+        remaining = max(0.0, end - time.monotonic())
+        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
+            try:
+                yield
+            finally:
+                # The lease outlives a send the server has not answered; so must the
+                # lock, or a frame could pass its reread before that write lands.
+                if rmt_carry.unanswered_claim_writes():
+                    lock.keep_s = rmt_carry.send_bound_s()
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:
