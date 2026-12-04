@@ -144,17 +144,29 @@ class DirectBackend:
         self._store = store
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
 
-    async def _resolve(self, binding: ReadBinding) -> tuple[CredentialRecord, ApprovedProfile]:
-        profile = self._profiles.get(binding.profile_digest)
-        if profile is None or binding.org not in profile.organizations:
+    async def _resolve(
+        self, org: str, profile_digest: str, connection_id: UUID
+    ) -> tuple[CredentialRecord, ApprovedProfile]:
+        profile = self._profiles.get(profile_digest)
+        if profile is None or org not in profile.organizations:
             raise ReadFailure("denied")
-        record = await self._store.get(binding.connection_id)
+        record = await self._store.get(connection_id)
         return record, profile
 
     async def resolve(self, binding: ReadBinding) -> BoundReader:
-        record, profile = await self._resolve(binding)
+        record, profile = await self._resolve(
+            binding.org, binding.profile_digest, binding.connection_id
+        )
         return _MCPReader(record, profile)
 
     async def current(self, binding: ReadBinding) -> ConnectionBinding:
-        record, _ = await self._resolve(binding)
+        record, _ = await self._resolve(binding.org, binding.profile_digest, binding.connection_id)
+        return record.binding
+
+    async def enrollment(
+        self, org: str, profile_digest: str, connection_id: UUID
+    ) -> ConnectionBinding:
+        """The current record's binding, once its credential suits the profile a read uses."""
+        record, profile = await self._resolve(org, profile_digest, connection_id)
+        _MCPReader(record, profile)._bearer()
         return record.binding

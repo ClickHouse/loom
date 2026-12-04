@@ -98,6 +98,19 @@ jobs:
           rendered=$(helm template source-worker "$chart" -f "$values")
           printf '%s\n' "$rendered" | kubeconform -strict -summary -kubernetes-version 1.30.0
           grep -Fq 'ipFamilies: [IPv4]' <<< "$rendered"
+          # The enrollment key is mounted only when its Secret is named.
+          ! grep -Fq 'enrollment-key.pem' <<< "$rendered"
+          enrolled=$(helm template source-worker "$chart" -f "$values" \
+            --set-string inputs.enrollmentKeySecret=source-worker-enrollment-key)
+          printf '%s\n' "$enrolled" | kubeconform -strict -summary -kubernetes-version 1.30.0
+          grep -Fq '{key: enrollment-key.pem, path: enrollment-key.pem}' <<< "$enrolled"
+          grep -Fq '{key: vault-token, path: vault-token}' <<< "$enrolled"
+          if out=$(helm template source-worker "$chart" -f "$values" \
+            --set-string inputs.enrollmentKeySecret=source-worker-proxy-tls-v1 2>&1); then
+            echo "accepted: the proxy TLS Secret as the enrollment key" >&2
+            exit 1
+          fi
+          grep -Fq 'enrollmentKeySecret and proxyTlsSecret must name separate Secrets' <<< "$out"
           # Each value is refused with the schema on and, with it skipped, by the
           # templates themselves, which must name why.
           refused() {
