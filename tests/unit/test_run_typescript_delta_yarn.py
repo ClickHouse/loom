@@ -39,19 +39,26 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _workspace(
-    tmp_path: Path, lockfile: str, *, modern_yarn: bool = True
+    tmp_path: Path, lockfile: str, *, modern_yarn: bool = True, layout: str = ""
 ) -> tuple[Path, str, dict[str, str]]:
-    """A committed yarn workspace, its head commit, and the harness environment over it."""
+    """A committed yarn workspace, its head commit, and the harness environment over it.
+    `layout` "link" commits yarn.lock as a link to the lockfile; "pnpm" adds a
+    pnpm-workspace.yaml."""
     repo = tmp_path / "repo"
-    for rel, text in {
+    files = {
         "package.json": '{"name": "root", "private": true, "workspaces": ["pkgs/*"]}',
-        "yarn.lock": lockfile,
+        "yarn.lock.real" if layout == "link" else "yarn.lock": lockfile,
         "pkgs/a/package.json": '{"name": "a"}',
         "pkgs/a/tsconfig.json": "{}",
         "pkgs/a/index.ts": "export const a = 1;\n",
-    }.items():
+    }
+    if layout == "pnpm":
+        files["pnpm-workspace.yaml"] = "packages:\n  - pkgs/*\n"
+    for rel, text in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text)
+    if layout == "link":
+        (repo / "yarn.lock").symlink_to("yarn.lock.real")
     _git(tmp_path, "init", "-q", str(repo))
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
@@ -68,11 +75,19 @@ def _workspace(
     for name, body in stubs.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
-    # A yarn-modern installed on this machine must not count, so every PATH directory that
-    # holds one is dropped, with whatever else it holds.
-    system = [
-        p for p in os.environ["PATH"].split(os.pathsep) if not shutil.which("yarn-modern", path=p)
-    ]
+    # A yarn-modern installed on this machine must not count: a PATH directory that holds
+    # one is replaced by links to everything else in it.
+    system = []
+    for i, p in enumerate(os.environ["PATH"].split(os.pathsep)):
+        if not shutil.which("yarn-modern", path=p):
+            system.append(p)
+            continue
+        shadow = tmp_path / f"path-{i}"
+        shadow.mkdir()
+        for tool in Path(p).iterdir():
+            if tool.name != "yarn-modern":
+                (shadow / tool.name).symlink_to(tool)
+        system.append(str(shadow))
     env = {
         **os.environ,
         "PATH": os.pathsep.join([str(bin_dir), *system]),
@@ -97,20 +112,29 @@ MODERN = "__metadata:\n  version: 10\n"
 
 
 @pytest.mark.parametrize(
-    ("lockfile", "projects", "modern_yarn", "expected"),
+    ("lockfile", "projects", "modern_yarn", "layout", "expected"),
     [
-        (MODERN, None, True, "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml"),
-        ("# yarn lockfile v1\n", None, True, "yarn=classic ignore_path=1 rc="),
+        (MODERN, None, True, "", "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml"),
+        ("# yarn lockfile v1\n", None, True, "", "yarn=classic ignore_path=1 rc="),
         # A classic lockfile needs no yarn-modern.
-        ("# yarn lockfile v1\n", None, False, "yarn=classic ignore_path=1 rc="),
+        ("# yarn lockfile v1\n", None, False, "", "yarn=classic ignore_path=1 rc="),
+        # A linked yarn.lock is not read as a modern lockfile.
+        (MODERN, None, True, "link", "yarn=classic ignore_path=1 rc="),
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
-        (MODERN, "pkgs/a", True, "yarn=classic ignore_path= rc="),
+        (MODERN, "pkgs/a", True, "", "yarn=classic ignore_path= rc="),
+        # A pnpm workspace is listed with pnpm and gets no Yarn settings.
+        (MODERN, None, True, "pnpm", "yarn=classic ignore_path= rc="),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(
-    tmp_path: Path, lockfile: str, projects: str | None, modern_yarn: bool, expected: str
+    tmp_path: Path,
+    lockfile: str,
+    projects: str | None,
+    modern_yarn: bool,
+    layout: str,
+    expected: str,
 ) -> None:
-    repo, head, env = _workspace(tmp_path, lockfile, modern_yarn=modern_yarn)
+    repo, head, env = _workspace(tmp_path, lockfile, modern_yarn=modern_yarn, layout=layout)
     if projects is not None:
         env["SCIP_TS_PROJECTS"] = projects
     result = _run(repo, "--full", head, env)
