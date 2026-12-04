@@ -439,7 +439,7 @@ code the agent's own search misses and for a task that names no file or
 symbol. Without it the agent rarely searches the index: it
 follows its project's instruction file, not a tool listing. Where prompts get the index's pointers
 (`prompt_pack` at its default where the checkout's own repository is indexed, or `on`) the
-checkout needs no block, since each pointer block says what to do with it:
+checkout needs no block, since the pointer block of a search answer says what to do with it:
 setup writes none there and removes the one it finds. Run setup again after changing the option or once the
 repository is indexed (`prompt_context` does not change
 the block). `/loom:loom-setup --remove`

@@ -352,10 +352,12 @@ in.
 - **The instruction block follows `prompt_pack` and the checkout's index.**
   Where prompts get pointers there is none: under `on`, and under `auto`
   where the last repository lookup found the checkout's own repository in
-  an index. Each pointer block says of itself that its lines are candidates
-  to check and that a search is for a task none fits, so a block would say
-  it again on every request. A prompt the hook sends no pointers for has no
-  line there that names the search. `loom-setup` writes none there and removes the
+  an index. The pointer block of a search answer says of itself that its
+  lines are candidates to check and that a search is for a task none fits,
+  so a block would say it again on every request. A prompt that gets no such
+  block has no line there that names the search: one the hook sends nothing
+  for, and a named definition, callers or impact question, whose answer
+  opens with a line of its own. `loom-setup` writes none there and removes the
   one the file holds, and then the one in the AGENTS.md Claude Code reads once
   a CLAUDE.md that held only the block is gone. Where prompts get no pointers
   it writes the block, and nothing in memory mode or in a checkout a lookup
@@ -482,7 +484,8 @@ in.
   own search misses and for a task that names no file or symbol, and the
   pre-edit read for two or more definitions the agent can name; where
   loom-prompt-pack brings the index's pointers with the prompt there is no
-  block, and the pointers ask for a search only when none of them fits),
+  block, and a search answer's pointers ask for a search only when none of
+  them fits),
   so the server marks no tool schema to load up front and its startup
   instructions say nothing about the code tools (in code mode there are none);
   every tool stays listed for the client's tool search, and a Loom call costs

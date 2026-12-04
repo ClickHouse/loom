@@ -151,7 +151,8 @@ talks to holds the checkout's own repository and sends no prompt text to the cod
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
 `LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
 pointers off. Where prompts get pointers the skill writes no block and removes the one it
-finds: each pointer block says what to do with it. Run the skill again after setting or
+finds: the pointer block of a search answer says what to do with it. Run the skill again
+after setting or
 unsetting the variable or
 once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a

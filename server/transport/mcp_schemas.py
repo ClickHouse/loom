@@ -434,9 +434,10 @@ def names_plugin_profile(schema_profile: str | None) -> bool:
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
 # nothing tells every session to call a Loom tool (its instruction block names the
 # search for code the agent's own search misses and a task that names no file or
-# symbol, and the pre-edit read for two or more definitions the agent can name; its
-# prompt hook's pointers ask for a search only when none fits), so a schema loaded
-# upfront is read on every request of a session that rarely calls it.
+# symbol, and the pre-edit read for two or more definitions the agent can name; the
+# pointers its prompt hook sends for a search answer ask for a search only when none
+# fits), so a schema loaded upfront is read on every request of a session that rarely
+# calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
 

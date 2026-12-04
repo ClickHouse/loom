@@ -13,16 +13,18 @@
 //
 // A checkout whose prompts get the index's pointers (`promptsGetPointers`)
 // holds no block: the prompt hook has searched the index with the prompt
-// before the agent reads it (`lib/prompt-pack.mjs`), and each pointer block
-// says of itself that its lines are candidates to check and that a search is
-// for a task none fits. A block there would say that again on every request.
-// A prompt the hook sends no pointers for has no line there that names the
-// search: among others a self-contained request, a local-only change, a
-// memory question and an answer the index does not rate low-risk, and every
-// prompt of a session with `prompt_context` off unless what started it put
-// the pointers in the prompt. No pointer block names the read of several
-// definitions. Only the tool listing and the `loom-code` skill name them,
-// which an agent rarely acts on alone.
+// before the agent reads it (`lib/prompt-pack.mjs`), and the pointer block of
+// a search answer says of itself that its lines are candidates to check and
+// that a search is for a task none fits. A block there would say that again
+// on every request. A prompt that gets no such block has no line there that
+// names the search. A named definition, callers or impact question is one:
+// its answer opens with a line of its own. So is a prompt the hook sends
+// nothing for: among others a self-contained request, a local-only change, a
+// memory question and a search answer the index does not rate low-risk, and
+// every prompt of a session with `prompt_context` off unless what started it
+// put the pointers in the prompt. Nothing the hook sends names the read of
+// several definitions. Only the tool listing and the `loom-code` skill name
+// them, which an agent rarely acts on alone.
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";

@@ -79,7 +79,8 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 Where the Loom the session talks to holds the checkout's own
 repository (the one at its `origin` remote) in its code index, each prompt is
 searched there and up to three pointers are added to it. Such a checkout
-needs no instruction block: each pointer block says what to do with it.
+needs no instruction block: the pointer block of a search answer says what
+to do with it.
 Anywhere else no prompt text is sent to the code index, and
 `LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
 `loom-setup` skill (`$loom-setup`) once in the repository: it writes a short block into

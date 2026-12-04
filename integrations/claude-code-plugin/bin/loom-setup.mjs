@@ -11,22 +11,24 @@
 // a folder above the checkout, keeps that AGENTS.md unread, the root's
 // CLAUDE.md gets the line that imports it, which every machine reads.
 //
-//   node loom-setup.mjs            write or update the block
+//   node loom-setup.mjs            write or update the block, or remove it
+//                                  where prompts get pointers
 //   node loom-setup.mjs --remove   take the block out again
 //
 // The block names a code tool, so nothing is written for an install in
 // memory mode (the mode the installed MCP endpoint selects, as the last
 // session saved it, else LOOM_MODE) or in a checkout a session found
-// unindexed. Nor is one written where prompts get the index's pointers, which
-// say of themselves what the block would (the `prompt_pack` option as the
-// last session saved it, else LOOM_PROMPT_PACK): under `on`, and under `auto`
-// where the hooks' last lookup found the checkout's own repository in an
-// index of their server. A run there takes out the block the file holds, as
-// `--remove` does, and then the block of the AGENTS.md Claude Code reads once
-// a CLAUDE.md that held only the block is gone. A run after the option or
-// the index changed writes the block or removes it. The `prompt_context`
-// option changes neither. The only request is an agent token's exchange, at
-// the hooks' server, where the saved one expired.
+// unindexed. Nor is one written where prompts get the index's pointers (the
+// `prompt_pack` option as the last session saved it, else LOOM_PROMPT_PACK):
+// under `on`, and under `auto` where the hooks' last lookup found the
+// checkout's own repository in an index of their server. The pointers of a
+// search answer say of themselves what the block would. A run there takes
+// out the block the file holds, as `--remove` does, and then the block of
+// the AGENTS.md Claude Code reads once a CLAUDE.md that held only the block
+// is gone. A run after the option or the index changed writes the block or
+// removes it. The `prompt_context` option changes neither. The only request
+// is an agent token's exchange, at the hooks' server, where the saved one
+// expired.
 import {
   applyInstructions,
   noBlockReason,
@@ -88,8 +90,9 @@ if (args.some((a) => a !== "--remove")) {
     const pointers = !remove && promptsGetPointers(setting, ownIndexed(lastLookup(root, undefined, asked)));
     const apply = () =>
       applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
-    // What setup read, not what a prompt gets: under `on` no lookup is asked
-    // whether an index holds the checkout, and `prompt_context` is not read.
+    // What setup read, not what a prompt gets: under `on` the choice depends
+    // on no lookup (one that found the checkout in no index ended the run
+    // above), and `prompt_context` is not read.
     const own = setting === "auto" ? " and Loom indexes this checkout's own repository" : "";
     const why = pointers ? `\`prompt_pack\` is \`${setting}\`${own}, so setup writes no block: ` : "";
     const say = (done) =>

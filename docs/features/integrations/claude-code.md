@@ -333,11 +333,11 @@ rule was checked on Claude Code 2.1.333; in a session, `/context` lists the inst
 files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one without
 text, setup therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a
 `CLAUDE.md` holding only the block would replace the repository's own instructions in
-every session. Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of
-its own, the session-start line and `/loom:loom-status` say that `AGENTS.md` is not read,
-and the next `/loom:loom-setup` deletes that `CLAUDE.md` and puts the block in
-`AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the rule that it
-replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
+every session. Where prompts get no pointers and a `CLAUDE.md` holds only the block beside
+an `AGENTS.md` with text of its own, the session-start line and `/loom:loom-status` say
+that `AGENTS.md` is not read, and the next `/loom:loom-setup` deletes that `CLAUDE.md` and
+puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the
+rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
 telemetry off, as the default of its **Project instructions** setting in `/config`. An
@@ -376,17 +376,18 @@ only in letter case where the file system ignores it, but none through a linked 
 folder, whether or not you approved imports from outside the checkout. From the root's
 `CLAUDE.local.md` it follows an import of a path inside the checkout through a symbolic
 link there or under another letter case (all checked on Claude Code 2.1.335 on macOS only).
-Setup counts no other import through a symbolic link. Where no file of yours imports
-`AGENTS.md`, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at the root: it creates
-the file where there is none, and a `CLAUDE.md` that held only the block becomes that one
-line. Your sessions then read the repository's `AGENTS.md`, which they did not before.
-Every machine reads the two files, with or without a file of its own above the checkout, so
-commit them together.
+Setup counts no other import through a symbolic link. Where prompts get no pointers and no
+file of yours imports `AGENTS.md`, setup adds the line `@AGENTS.md` to the `CLAUDE.md` at
+the root: it creates the file where there is none, and a `CLAUDE.md` that held only the
+block becomes that one line. Your sessions then read the repository's `AGENTS.md`, which
+they did not before. Every machine reads the two files, with or without a file of its own
+above the checkout, so commit them together.
 
-Where a teammate's setup wrote the block into `AGENTS.md` and your machine has such a file,
-the session-start line and `/loom:loom-status` say that the block is not read and name the
-file that keeps it unread, and `/loom:loom-setup` adds the line. `--remove` takes the block
-out and leaves the import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text
+Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file and
+prompts get no pointers, the session-start line and `/loom:loom-status` say that the block
+is not read and name the file that keeps it unread, and `/loom:loom-setup` adds the line.
+`--remove` takes the block out and leaves the import line. A block in an `AGENTS.md` that
+a later `CLAUDE.md` with text
 does not import is the one Codex reads: setup under Claude Code writes its own into that
 `CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
 `$loom-setup --remove`.
@@ -432,20 +433,22 @@ that held only the block, Claude Code reads the `AGENTS.md` beside it, so a bloc
 that file goes in the same run. A line that imports `AGENTS.md` stays, also where the
 removal deleted that file: it may be your own. The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
-([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). Each pointer block
-says on its first line that its paths and line ranges are candidates to check and that
-a search is for a task none of them fits. A block in the instruction file would say
-that again on every request of every session, and a file setup created for it would
-bring the client's framing of an instruction file with it.
+([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of
+a search answer says on its first line that its paths and line ranges are candidates to
+check and that a search is for a task none of them fits. A block in the instruction file
+would say that again on every request of every session, and a file setup created for it
+would bring the client's framing of an instruction file with it.
 
-Not every prompt there gets a pointer block. The hook sends none, for example, for a
-self-contained request, a local-only change or a memory question, or where the index
-does not rate its answer low-risk ([what a prompt gets](#what-a-prompt-gets) has the
-rest). With `prompt_context` off it sends none for any prompt: the session has pointers
-only where a pipeline put them in the prompt before it started the agent. For a prompt
-without a pointer block no line of the instruction file names the search, and no pointer
-block names `loom_code_edit_context`. The tool listing and the `loom-code` skill name
-both, and the agent rarely acts on those alone.
+Not every prompt there gets that line. The answer to a named definition, callers or
+impact question opens with a line of its own, which names neither the check nor the
+search. The hook sends nothing, for example, for a self-contained request, a local-only
+change or a memory question, or where the index does not rate its search answer low-risk
+([what a prompt gets](#what-a-prompt-gets) has the rest). With `prompt_context` off it
+sends nothing for any prompt: the session has pointers only where a pipeline put them in
+the prompt before it started the agent. For a prompt without that line no line of the
+instruction file names the search, and nothing the hook adds to a prompt names
+`loom_code_edit_context`. The tool listing and the `loom-code` skill name both, and the
+agent rarely acts on those alone.
 
 Setup reads the `prompt_pack` option of the last session that started with the plugin,
 since Claude Code gives a skill's shell no install option. Codex and a hand-wired client
@@ -458,10 +461,12 @@ the SessionStart line and `/loom:loom-status` say so, and `/loom:loom-setup` tak
 out. Under `auto` both leave a current block alone: the block is in a file of the
 repository that a clone of it and a clone of a fork of it share, and the fork's prompts
 get no pointers. They still name a block from an older plugin or with edits, and a
-`CLAUDE.md` that holds only the block beside an `AGENTS.md`. Commit the file as the
-checkouts most of the team works in need it. Setup's line names what it read: the
-`prompt_pack` setting and, under `auto`, that Loom indexes the checkout's own
-repository. Under `on` it asks no lookup whether an index holds the checkout.
+`CLAUDE.md` that holds only the block beside an `AGENTS.md` with text of its own. Commit
+the file as the checkouts most of the team works in need it. Setup's line names what it
+read: the `prompt_pack` setting and, under `auto`, that Loom indexes the checkout's own
+repository. Under `on` the choice between writing the block and removing it depends on
+no lookup; setup still writes and removes nothing in a checkout that a lookup of the
+last ten minutes found in no index.
 
 [`prompt_context`](#what-a-prompt-gets) changes none of this. A session that turns
 its prompt context off reads the file the repository holds, hears at SessionStart what
@@ -492,7 +497,8 @@ What a run of setup does and leaves alone:
   UTF-8, and run setup again.
 - **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
   checkout, and `/loom:loom-status` shows an `instructions` warning; both name the
-  command. Neither appears where setup writes nothing and the file holds no block, and the SessionStart line
+  command. Neither appears in memory mode or in a checkout a lookup found in no index,
+  nor where prompts get pointers and the file holds no block. The SessionStart line
   appears only when that session's own lookup found the checkout in an index: not in a
   checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
   answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
@@ -577,8 +583,8 @@ Nothing tells every session to call a Loom tool:
 [the instruction block](#the-instruction-block) names the search for code the agent's
 own search misses and for a task that names no file or symbol, and the pre-edit
 read for two or more definitions the agent can name; where the prompt hook
-brings the index's pointers with the prompt there is no block, and the pointers ask for
-a search only when none of them fits. Every request of a session
+brings the index's pointers with the prompt there is no block, and a search answer's
+pointers ask for a search only when none of them fits. Every request of a session
 re-reads each schema loaded up front, called or not, so the entry's header helper asks
 the server to load none up front (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed
 for tool search, a Loom call costs one tool-search request first, and

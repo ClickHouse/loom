@@ -33,7 +33,7 @@ Relay its output, then say what applies:
   Both are theirs to commit.
 - **Nothing written:** memory mode, an unindexed checkout (rerun once
   indexed), or an invalid `server_url` (see `/loom:loom-status`).
-- **`prompt_pack` named:** its code pointers say when to search, so setup
+- **`prompt_pack` named:** search pointers say when to search, so setup
   wrote none and removed any it found.
 - **A marker without its pair:** setup left the file alone. The user deletes
   the stray marker line; do not edit their file unasked.
