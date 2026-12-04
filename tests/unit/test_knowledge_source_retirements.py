@@ -217,6 +217,30 @@ def test_removing_a_retired_worker_row_keeps_a_delete_request_already_on_it(
     assert fake.rows[worker_key].pending_delete and not fake.rows[worker_key].active
 
 
+@pytest.mark.parametrize("standing", ["expired", "lost"])
+def test_remove_of_a_worker_row_words_an_owner_standing_refusal_for_the_source(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, standing: str
+) -> None:
+    # An expired sign-in or a lost standing names no connected account a worker source lacks.
+    from server.knowledge.app import connected_accounts
+
+    worker_key, before = _remove_worker(fake, monkeypatch, False, admin=False, caller="owner")
+    refusal = (
+        connected_accounts.unavailable()
+        if standing == "expired"
+        else connected_accounts.OwnerUnavailable()
+    )
+    monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(side_effect=refusal))
+    name = worker_key[2]
+    remove = sources.handle_knowledge_source_remove(
+        KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=name, confirm=name)
+    )
+    with pytest.raises(ValidationError, match="^the source's owner account is unavailable$") as no:
+        asyncio.run(remove)
+    assert no.value.to_detail()["code"] == "CONNECTION_UNAVAILABLE"
+    assert fake.rows == before
+
+
 def test_remove_of_a_worker_row_refuses_a_writer_who_is_not_its_owner(
     fake: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

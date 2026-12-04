@@ -56,7 +56,13 @@ async def require_operator(source: KnowledgeSource) -> None:
         if current_auth() is not auth:
             raise _owner_unavailable(source)
         return
-    org, owner = await accounts.own_subject(auth)
+    try:
+        org, owner = await accounts.own_subject(auth)
+    except ValidationError as error:
+        # An expired sign-in or a lost standing; a worker source names no connected account.
+        if error.to_detail()["code"] != "CONNECTION_UNAVAILABLE":
+            raise
+        raise _owner_unavailable(source) from None
     if (
         org != source.org
         or owner != source.owner_subject

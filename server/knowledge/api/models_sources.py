@@ -107,7 +107,8 @@ class KnowledgeSourceEntry(BaseModel):
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
     # store's recordings; `mcp`: a source worker's registration, which this build lists,
-    # reads live and removes, and refuses for check, update, rotate and sync).
+    # inspects, reads live and removes; its other operations refuse it with
+    # `SOURCE_WORKER_OWNED`).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
