@@ -364,6 +364,15 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         return 3
     if src.suffix.lower() == ".zip":
         return _ingest_export_zip(args, src, token)
+    if getattr(args, "list", False) or any(
+        str(getattr(args, name, "") or "").strip()
+        for name in ("title", "since", "until", "select")
+    ):
+        print(
+            "ERROR: --list, --title, --since, --until and --select require a .zip export.",
+            file=sys.stderr,
+        )
+        return 4
     raw = src.read_text(encoding="utf-8")
 
     turns: list[dict[str, str]] = []
