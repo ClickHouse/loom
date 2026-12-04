@@ -14,7 +14,7 @@ from server.knowledge.app.mcp_worker_approval import (
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 
-_MAX_GENERATION = 2**63 - 1  # the approval table's bigint
+_MAX_GENERATION = 2**63 - 1  # not a setting: the approval table's bigint
 
 
 async def handle_worker_approve(input: WorkerApproveInput) -> WorkerApproveOutput:
