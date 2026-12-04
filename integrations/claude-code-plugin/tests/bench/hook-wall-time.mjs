@@ -125,21 +125,19 @@ function runOne(h, plugin, env, stdin) {
 async function session(o, manifest, server) {
   const box = sandbox();
   const sid = `bench-${process.pid}-${Date.now()}`;
+  const endpoint = new URL("/mcp?toolset=coding&schema_profile=plugin", server.url);
+  if (o.mode) endpoint.searchParams.set("mode", o.mode);
   const env = {
     PATH: process.env.PATH,
     HOME: box.home,
     TMPDIR: box.tmp,
     BENCH_CWD: box.cwd,
     CLAUDE_PLUGIN_ROOT: o.plugin,
-    // The folder the client was started in, which its MCP headers helper reads too.
-    CLAUDE_PROJECT_DIR: box.cwd,
-    CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint.href,
     LOOM_AUTO_SIGNUP: "off",
     NODE_OPTIONS: `--require ${path.join(here, "proclog.cjs")}`,
     LOOM_BENCH_PROCLOG: box.proclog,
     ...(o.settle === "" ? {} : { LOOM_CONV_SETTLE_MS: o.settle }),
-    // The install's `mode` option, as Claude Code hands it to a hook.
-    ...(o.mode ? { CLAUDE_PLUGIN_OPTION_MODE: o.mode } : {}),
   };
   const events = []; // {event, tool, ms, hooks: [{script, ms}]}
   let n = 0;
@@ -191,10 +189,7 @@ async function session(o, manifest, server) {
   // runs: the entry's headers helper starts beside the hook.
   const helper = new Promise((resolve) => {
     const child = spawn(process.execPath, [path.join(o.plugin, "bin", "loom-mcp-headers.mjs")], {
-      env: {
-        ...env,
-        CLAUDE_CODE_MCP_SERVER_URL: `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=${o.mode || "both"}#${box.cwd}`,
-      },
+      env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: endpoint.href },
       cwd: o.plugin,
       stdio: "ignore",
     });

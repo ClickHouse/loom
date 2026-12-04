@@ -2,7 +2,7 @@
 
 A repository keeps what agents read about it beyond its code (its documents
 and its decision memories) in one place: its trunk branch's code namespace
-(`repos.docs_namespaces`). Every branch of the repository reads that one
+(the first of `repos.repo_members`). Every branch of the repository reads that one
 namespace, and it carries the repository's own access, so a restricted
 repository's documents and decisions are as restricted as its code.
 """
@@ -15,8 +15,8 @@ from server.auth.authz import row_reach
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
-    docs_namespaces,
     repo_for_namespace,
+    repo_members,
 )
 from server.code.domain.scope import current_code_scope
 from server.observability import degradations
@@ -31,7 +31,8 @@ def trunk_namespace_of(org: str, code_namespace: str) -> str:
     cfg = repo_for_namespace(org, code_namespace)
     if cfg is None:
         return ""
-    return docs_namespaces().get((org, str(cfg.repo)), "")
+    members = repo_members(org, cfg.repo)
+    return members[0].namespace if members else ""
 
 
 async def readable_repo_namespace(org: str, code_namespace: str) -> str:
@@ -69,8 +70,8 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
     if not entries:
         return "", ""
-    # The entries the trunk is chosen from (`docs_namespaces` keys on the spelling of
-    # `repo`); any of them may be the one that names the remote.
+    # The entries that spell the repository as the first does; any of them may be the one
+    # that names the remote.
     same = [c for c in entries if c.repo == entries[0].repo]
     tag = next((t for c in same if (t := repo_tag(c.git_remote or c.repo))), "")
     return trunk_namespace_of(org, entries[0].namespace), tag

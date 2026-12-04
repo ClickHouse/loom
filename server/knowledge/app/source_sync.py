@@ -103,7 +103,7 @@ from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     configured_repos,
-    docs_namespaces,
+    repo_members,
     require_registry_read,
 )
 from server.core import leases
@@ -1303,7 +1303,10 @@ def _repo_tag(src: KnowledgeSource) -> str:
     """`repo:<id>` for a source on a repository's trunk code namespace, else ""."""
     entries = configured_repos()  # one snapshot for both lookups
     cfg = next((c for c in entries if (c.org, c.namespace) == (src.org, src.namespace)), None)
-    if cfg is None or docs_namespaces(entries).get((cfg.org, cfg.repo)) != src.namespace:
+    if cfg is None:
+        return ""
+    members = repo_members(cfg.org, cfg.repo, entries)
+    if members[0].namespace != src.namespace:
         return ""
     return repo_tag(cfg.git_remote or cfg.repo)
 

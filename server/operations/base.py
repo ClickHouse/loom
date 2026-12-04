@@ -139,6 +139,12 @@ class Operation:
     # response, when the op picks it (a collection created from its title); None
     # files it under the namespace the gate authorized.
     audit_namespace: Callable[[Any, Any], str] | None = None
+    # The op's arguments and answer stay out of every diagnostic, even when the caller
+    # opts into capture; its ledger row keeps only a closed outcome status
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
+    # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
+    # notification: a payload-free op that needs neither rule must not set this.
+    retains_no_payload: bool = False
     # The per-attempt timeout, in seconds, the TypeScript SDK gives this op while its caller
     # set none; 0 leaves the SDK's own default (60 s). Set for an op whose handler can
     # outlast that default (`PUBLISHER_WAIT_TIMEOUT_S`).
