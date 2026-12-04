@@ -563,8 +563,9 @@ Where a prompt gets code pointers from a search, one that reads as a bug report 
 words or more, or the vocabulary of a failure) asks the server's pick model to choose
 them; a named question asks for no pick and keeps the 2.5 s bound, whatever it reads as. The
 model says one word for how sure it is. On `high` (it is confident of its first pick)
-or `medium` (one of its picks probably is the place) at most three of its picks are
-sent, and none when the first is no place to edit: one rule for both words, by choice.
+or `medium` (one of its picks probably is the place) at most its first three results,
+which open with the picks, are sent, and none when the first is no place to edit: one
+rule for both words, by choice.
 Where the index labels such an answer `medium` or `high` risk, its first pick alone is
 sent: the label bands the scores of the search, which ran before the pick model read the
 candidates, and the reply marks no unit after the first as a pick.
@@ -578,7 +579,8 @@ of the first three picks its reply carries and states which definition is at fau
 and why. It reads no fix, so the sentence is a candidate to check, as the pointers
 are. It can name a definition with no pointer above it: the call reads the reply's
 picks, and the block lists only those that pass the place test, one for a range and
-the ranges inside it. The prompt waits for that call too, inside the same bound, and the server skips
+the ranges inside it, and only the first at a `medium` or `high` risk. The prompt waits
+for that call too, inside the same bound, and the server skips
 it when the pick left it under 2.6 s of the search's deadline: the pointers then come
 without it.
 Such a prompt has the bound `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on

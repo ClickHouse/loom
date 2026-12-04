@@ -1343,11 +1343,11 @@ would change first and says one word for how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
 The hook reads that word, `pick_confidence`:
 
-| The reply says   | The hook sends                                                                                                                                             |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `high`, `medium` | at most three of the picks, or the first alone at a `medium` or `high` risk, when the first is a place to edit ([what a prompt gets](#what-a-prompt-gets)) |
-| `low`            | nothing                                                                                                                                                    |
-| no word          | the answer as any other prompt's                                                                                                                           |
+| The reply says   | The hook sends                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `high`, `medium` | at most its first three results, which open with the picks, or the first alone at a `medium` or `high` risk, when the first is a place to edit ([what a prompt gets](#what-a-prompt-gets)) |
+| `low`            | nothing                                                                                                                                                                                    |
+| no word          | the answer as any other prompt's                                                                                                                                                           |
 
 `high` says the first pick is a definition the fix changes, `medium` that one of the
 picks probably is, `low` that probably none is. On `high` or `medium` the first pick

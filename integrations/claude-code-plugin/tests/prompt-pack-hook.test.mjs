@@ -764,7 +764,7 @@ test("a bug report's first pick is sent at a medium or high risk label when the 
       // the reply does not say the second unit is a pick, and the label does not admit it
       assert.doesNotMatch(block, /parser2/, `${word} ${risk}`);
     }
-    // not sure, and no word (no pick model, a pick skipped, cut or failed): the label gates the answer
+    // not sure: nothing at any label; no word (no pick model, a pick skipped, cut or failed): the label gates the answer
     for (const word of ["low", ""]) assert.deepEqual(await asked(risk, word), SILENT, `${word} ${risk}`);
   }
   // at a low label the answer is sent as before, the units after the first included
