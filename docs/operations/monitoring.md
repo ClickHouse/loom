@@ -169,10 +169,10 @@ ClickHouse reads runs at most once every 5 seconds per process (the worker strea
 org (the request counts) or per org and collection reach (the failing sources), however
 many clients poll during an outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A
 person's reach holds their own personal collection, so each person who polls as an org
-admin has a read of the failing sources of their own. A read that failed is named in the
-response's `degraded` while its failure is cached, and the other reads still answer. The caller's
-collection reach, which the failing sources need, comes from the grant cache every call
-uses and is cut at the same bound.
+admin has a read of the failing sources of their own. A read that failed is named in
+the response's `degraded` while its failure is cached, and the other reads still answer.
+The caller's collection reach, which the failing sources need, comes from the grant
+cache every call uses and is cut at the same bound.
 
 Every answer says in `requests` whether the org's call counts were read, since `ok`
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
@@ -187,19 +187,19 @@ status}`), the latest failure first, with `status` `failed`, `rate_limited` or
 never a mirrored or a person's connected one. It is read under the same rule as the
 request counts, and `sources.read` answers in the same words. It leaves out the
 collections the caller holds no grant for, since an org admin reaches a collection only
-through a grant (a platform admin reads every one). A failing document
-source is never an incident and never by itself makes `status` `degraded`: a revoked
-credential is its org's to rotate, and `status` stays Loom's own health. The
-`knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
-row, like any worker. A pass that runs fails when it fails outright (its source list or
-registry unread, or past its deadline), or when one of its legs (the sync turns, the
-mining, the retirement of removed sources) failed for most of the sources, or of the
-documents mined, of most orgs with a source it syncs or that the leg ran for: an outage
-of what most orgs' sources rely on, such as the store, a provider most of them use or
-the model, or a deployment where one org holds every source the pass syncs. A refused
-credential never counts toward it, for or against (an org whose every turn was refused
-counts only in a leg that ran for it), and neither does a pass that runs a mirrored
-source's turn, which leaves the streak as it was (see
+through a grant (a platform admin reads every one). A failing document source is never
+an incident and never by itself makes `status` `degraded`: a revoked credential is its
+org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
+worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A
+pass that runs fails when it fails outright (its source list or registry unread, or past
+its deadline), or when one of its legs (the sync turns, the mining, the retirement of
+removed sources) failed for most of the sources, or of the documents mined, of most orgs
+with a source it syncs or that the leg ran for: an outage of what most orgs' sources
+rely on, such as the store, a provider most of them use or the model, or a deployment
+where one org holds every source the pass syncs. A refused credential never counts
+toward it, for or against (an org whose every turn was refused counts only in a leg that
+ran for it), and neither does a pass that runs a mirrored source's turn, which leaves
+the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test

@@ -699,10 +699,11 @@ another copy holds counts neither way, and a refused credential (`credential_inv
 of a namespace's source never counts: it is its org's to rotate, however many orgs hold
 one. Such a turn is left out of the tally, and an org whose every turn was refused
 counts only in a leg that ran for it, such as mining the documents it stored before, so
-dormant orgs whose credentials lapsed never hide an outage of the active ones. So a refusal every org's credentials share is not counted either,
-such as a provider refusing every token exchange of a host whose clock is off, or stored
-credentials that no longer open after the server's secret changed without its previous
-one; each org's failing sources show it.
+dormant orgs whose credentials lapsed never hide an outage of the active ones. A refusal
+every org's credentials share is not counted either, such as a provider refusing every
+token exchange of a host whose clock is off, or stored credentials that no longer open
+after the server's secret changed without its previous one; each org's failing sources
+show it.
 
 The mining leg counts the documents the pass tried instead of sources: an org has failed
 when most of the documents tried for it failed, and a source whose documents could not
