@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import unicodedata
 from typing import Annotated, Literal
 
@@ -26,6 +27,14 @@ class ResourceIdentity(BaseModel):
 
     type: Literal["resource"]
     id: Annotated[str, Field(min_length=1, max_length=2048), AfterValidator(_identifier)]
+
+
+def selection_sha256(resources: tuple[ResourceIdentity, ...]) -> str:
+    """Hash ordered exact resource IDs without URL or Unicode normalization."""
+    payload = json.dumps(
+        [resource.id for resource in resources], ensure_ascii=False, separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 class MCPIdentityError(ValueError):
