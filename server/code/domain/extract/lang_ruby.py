@@ -721,7 +721,7 @@ def _string_line(bodies: dict[int, Any], node: Any) -> int:
     """The line a string's text runs from: a heredoc's body follows the line before it,
     which for the second heredoc of a call is the end of the first."""
     body = bodies.get(node.start_byte) if node.type == "heredoc_beginning" else None
-    return (body if body is not None else node).start_point[0] + 1
+    return int((body if body is not None else node).start_point[0]) + 1
 
 
 def _heredoc_bodies(root: Any) -> dict[int, Any]:
