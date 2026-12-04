@@ -445,3 +445,40 @@ def test_configuration_read_overlap_does_not_starve_heartbeat_writes(
             await config_task
 
     asyncio.run(_run())
+
+
+def test_stale_publish_config_read_does_not_clobber_newer_live_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older concurrent `read_live` (e.g. from `publish_config`) finishing after a newer
+    heartbeat `read_live` must not replace `_live` with its stale snapshot."""
+    stale_started = asyncio.Event()
+    release_stale = asyncio.Event()
+    calls = 0
+
+    class _RacingCh(_Ch):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                stale_started.set()
+                await release_stale.wait()
+                return []  # stale empty snapshot
+            return [{"instance_id": "fresh", "host": "replica-b", "serving": 1}]
+
+    monkeypatch.setattr(settings, "deployment", False)
+
+    async def _run() -> None:
+        ch = _RacingCh()
+        publish_task = asyncio.create_task(instances.publish_config(ch))
+        await asyncio.wait_for(stale_started.wait(), timeout=2.0)
+        try:
+            await instances.tick(ch, leader=False)
+            assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
+        finally:
+            release_stale.set()
+            await publish_task
+        # Stale empty result from publish_config must not overwrite the newer tick's snapshot.
+        assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
+
+    asyncio.run(_run())

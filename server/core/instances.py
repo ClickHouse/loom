@@ -80,6 +80,8 @@ _on_beat: Callable[[Any], Awaitable[None]] = _no_read
 _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at once
 # (monotonic read time, the live rows of this deployment); None = never read.
 _live: tuple[float, list[dict[str, Any]]] | None = None
+_live_seq = 0
+_live_cached_seq = 0
 
 
 def _this_process() -> tuple[int, str, datetime]:
@@ -235,7 +237,9 @@ async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
     """Newest live beat per process. Ordinary reads cache this process's kind;
     security checks can include every process sharing the database."""
-    global _live
+    global _live, _live_seq, _live_cached_seq
+    _live_seq += 1
+    seq = _live_seq
     rows = await ch.query_all(
         f"""
         SELECT instance_id,
@@ -264,7 +268,8 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
         },
     )
     out = [dict(r) for r in rows]
-    if not all_deployments:
+    if not all_deployments and seq >= _live_cached_seq:
+        _live_cached_seq = seq
         _live = (time.monotonic(), out)
     return out
 
@@ -428,8 +433,10 @@ async def stop(ch: Any) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _live, _pruned_at, _on_beat
+    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat
     _live = None
+    _live_seq = 0
+    _live_cached_seq = 0
     _pruned_at = -math.inf
     _on_beat = _no_read
 
