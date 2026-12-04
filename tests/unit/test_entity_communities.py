@@ -5,6 +5,7 @@ the taxonomy read."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime
 from typing import Any
 from unittest.mock import patch
@@ -171,27 +172,46 @@ class _FailingCH(_StubCH):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fail_at", ["read", "write"])
-async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(fail_at: str) -> None:
-    """The namespaces come in a stable order, so one whose edge read or write raises
-    would end every pass before the namespaces after it. The failure is noted on the
-    pass and the later namespaces are still written."""
+@pytest.mark.parametrize("fail_at", ["read", "partition", "write"])
+async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
+    fail_at: str, monkeypatch
+) -> None:
+    """The namespaces come in a stable order, so one whose edge read, partition or write
+    raises would end every pass before the namespaces after it. The failure is noted on
+    the pass, the later namespaces are still written, and nothing the failed partition
+    recorded (here its truncation) is reported for rows that were never written."""
+    from server.memory.app import entity_communities as ec
     from server.workers import pass_context
 
+    real = ec._partition
+
+    def partition(org, ns, edges, cfg, result, now):
+        out = real(org, ns, edges, cfg, result, now)
+        if fail_at == "partition" and ns == "a":
+            raise RuntimeError("partition failed")
+        return out
+
+    monkeypatch.setattr(ec, "_partition", partition)
     ch = _FailingCH(
         "a",
         fail_at,
         namespaces=[{"org": "o", "namespace": "a"}, {"org": "o", "namespace": "b"}],
         edges={
-            "a": [{"entity_a": "a1", "entity_b": "a2", "w": 1}],
+            "a": [
+                {"entity_a": "a1", "entity_b": "a2", "w": 2},
+                {"entity_a": "a1", "entity_b": "a3", "w": 1},
+            ],
             "b": [{"entity_a": "b1", "entity_b": "b2", "w": 1}],
         },
     )
     ctx = pass_context.begin("entity_communities")
     try:
-        res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+        res = await run_entity_communities(
+            EntityCommunitiesConfig(walked_days=0, max_edges_per_namespace=1), ch=ch
+        )
     finally:
         pass_context.clear()
+    assert res.truncated == {} and res.hubs_dropped == {} and res.giant == []
     assert [(t, sorted(r["entity"] for r in rows)) for t, rows in ch.inserted] == [
         ("loom.entity_communities", ["b1", "b2"])
     ]
@@ -199,6 +219,24 @@ async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(fail_at: s
     assert res.per_namespace == {"o/b": 1}
     assert res.failed == ["o/a"]
     assert ctx.count == 1 and ctx.failures[0][:2] == ("o/a", "RuntimeError")
+
+
+@pytest.mark.asyncio
+async def test_the_worker_outcome_counts_failed_namespaces(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app.entity_communities import EntityCommunitiesResult
+    from server.memory.workers import entity_communities as worker
+
+    rec = SimpleNamespace()
+
+    async def run(cfg):
+        return EntityCommunitiesResult(namespaces=1, failed=["o/a"])
+
+    monkeypatch.setattr(worker, "record_pass", lambda name: contextlib.nullcontext(rec))
+    monkeypatch.setattr(worker, "run_entity_communities", run)
+    await worker.run_pass()
+    assert rec.outcome["namespaces"] == 1 and rec.outcome["failed"] == 1
 
 
 def test_worker_is_registered_default_off() -> None:

@@ -355,7 +355,12 @@ async def run_entity_communities(
             await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
         # PassStopped and a cancel are BaseExceptions: they still end the pass.
         except Exception as e:  # one namespace's failure must not skip the rest
-            result.failed.append(f"{org}/{ns}")
+            key = f"{org}/{ns}"
+            # What its partition recorded describes rows that were never written.
+            for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
+                recorded.pop(key, None)
+            result.giant[:] = [g for g in result.giant if g != key]
+            result.failed.append(key)
             log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
             pass_context.note_failure(e, f"{org}/{ns}")
             continue
