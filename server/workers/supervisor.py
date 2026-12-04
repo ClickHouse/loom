@@ -56,8 +56,9 @@ class _FailureStreaks:
     ordinary: int = 0
     private: int = 0
 
-    def completed(self, ctx: pass_context.PassContext) -> None:
+    def completed(self, ctx: pass_context.PassContext) -> int:
         self.private = (self.private + 1 if ctx.count else 0) if ctx.private_work else 0
+        return self.private if ctx.private_work else self.ordinary
 
     def failed(self, ctx: pass_context.PassContext) -> int:
         if ctx.private_work:
@@ -295,12 +296,18 @@ class WorkerSupervisor:
                 failures.ordinary = _after_pass(
                     spec, acc, ctx, state, started=started, streak=failures.ordinary
                 )
-                failures.completed(ctx)
-                # A clean pass that found nothing sleeps the spec's idle
-                # interval; every other pass, one that noted a failed leg
-                # included, waits the interval.
+                retry_streak = failures.completed(ctx)
+                # A clean pass that found nothing sleeps the
+                # spec's idle interval; a pass that did work keeps the
+                # interval; one that noted a failed leg retries sooner on a
+                # long-interval worker.
                 await self._sleep_or_drain(
-                    next_interval_seconds(spec, ctx, partial=bool(ctx.count))
+                    next_interval_seconds(
+                        spec,
+                        ctx,
+                        partial=bool(ctx.count),
+                        streak=retry_streak,
+                    )
                 )
             except ProcessStopping:
                 return
@@ -400,19 +407,23 @@ def next_interval_seconds(
     ctx: pass_context.PassContext | None,
     *,
     partial: bool = False,
+    streak: int = 1,
 ) -> float:
     """How long a finished pass holds the loop. A clean pass
     that marked itself idle (`pass_context.mark_idle()`: no stub, no orphan,
     no unentitied row) on a spec with an `idle_interval_seconds` waits that
-    long. Every other pass waits the interval, so the poll follows the work
-    instead of running hundreds of empty passes an hour. A pass with a noted
-    failed leg waits it too: most passes redo every unit they own, not only
-    the one that failed, so an early rerun would repeat the work of every unit
-    that succeeded. The next pass retries the failed leg."""
+    long. A pass with a noted failed leg on a worker whose interval is longer
+    than `worker_partial_retry_s` retries after that long, doubled for each
+    further such pass in a row (`streak`), never past the interval. Every other
+    pass waits the interval, so the poll follows the work instead of running
+    hundreds of empty passes an hour."""
     idle = spec.idle_interval_seconds
     if idle is not None and idle > 0 and not partial and ctx is not None and ctx.idle:
         return float(idle)
-    return float(spec.interval_seconds)
+    interval = float(spec.interval_seconds)
+    if partial and interval > settings.worker_partial_retry_s:
+        return min(interval, settings.worker_partial_retry_s * float(2 ** max(streak - 1, 0)))
+    return interval
 
 
 def failure_hold_seconds(spec: WorkerSpec, exc: BaseException, backoff: float) -> float:
@@ -545,8 +556,8 @@ def _after_pass(
 ) -> int:
     """Record a pass that returned and give the new failure streak. A pass
     with a failed leg finished, but counts toward the streak (DEGRADED after
-    three such passes) while the loop keeps its normal interval: the work
-    the pass did complete is still wanted on time. A clean pass resets it."""
+    three such passes); `next_interval_seconds` gives its wait. A clean pass
+    resets it."""
     partial = ctx.count
     if ctx.private_work:
         _finish_pass(

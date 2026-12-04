@@ -393,6 +393,7 @@ _NEVER_ZERO = [
     "storage_frontend_assets_retry_max_s",
     "worker_backoff_base_s",
     "worker_backoff_cap_s",
+    "worker_partial_retry_s",
 ]
 
 

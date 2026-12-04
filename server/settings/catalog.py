@@ -5730,6 +5730,10 @@ class RuntimeSettings(BaseModel):
     # Longest wait, in seconds, between a failing worker's passes (the wait doubles from
     # worker_backoff_base_s).
     worker_backoff_cap_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
+    # A pass with a failed leg on a worker whose interval is longer than this retries
+    # after this long, doubling with each further such pass, up to the interval: a weekly
+    # pass must not leave one namespace's transient failure standing for a week.
+    worker_partial_retry_s: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Seconds one readiness check may take; a slower check fails.
     readiness_check_timeout_s: Annotated[float, LIVE] = Field(default=2.0, gt=0)
 

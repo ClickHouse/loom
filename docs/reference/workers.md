@@ -57,8 +57,14 @@ starts one asyncio task per enabled spec and owns its loop:
   `<worker>: DEGRADED — N consecutive failures` at ERROR and marks the worker
   degraded in the status registry.
 - **Partial passes.** A pass that finishes while one of its legs failed
-  (`pass_context.note_failure`) counts toward the failure streak but keeps its
-  normal interval, because the rest of its work is still wanted on time.
+  (`pass_context.note_failure`) counts toward the failure streak. On a worker
+  whose interval is longer than `LOOM_WORKER_PARTIAL_RETRY_S` (an hour), the
+  next pass runs after that long, doubled for each such pass in a row, up to
+  the interval. A failed leg of such a worker is retried after an hour, and a
+  leg that keeps failing reaches its third failing pass, and DEGRADED, about
+  three hours after the first. The retry is the whole pass, work that
+  succeeded included; the doubling bounds how often it reruns. A worker whose
+  interval is no longer than that setting keeps its interval.
 - **Idle interval.** A clean pass that found nothing to do
   (`pass_context.mark_idle()`) waits the row's idle interval when it has one,
   so a worker whose work arrives in bursts polls often while there is work and
