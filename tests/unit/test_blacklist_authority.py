@@ -406,11 +406,6 @@ def test_a_platform_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
     repo: _Repo, monkeypatch
 ) -> None:
     """Platform authority reaches every standard namespace, whatever the claim names."""
-
-    async def _no_row(org: str, namespace: str) -> bool:
-        return False
-
-    monkeypatch.setattr("server.code.app.index.repo_registry.registered", _no_row)
     repo.rows["pb"] = _row("pb", "namespace", namespace="ns-b")
     swept = _record_sweeps(monkeypatch)
     set_current_auth(_auth("PLATFORM_ADMIN", namespaces=("ns-a",)))

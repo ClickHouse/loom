@@ -39,7 +39,6 @@ def repository(monkeypatch):
     monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
     monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
-    monkeypatch.setattr(repo_registry, "registered", AsyncMock(return_value=False))
     return entries
 
 
@@ -150,6 +149,72 @@ async def test_an_unreadable_registry_covers_no_write_and_the_refusal_is_unverif
     with pytest.raises(PermissionError) as refused:
         await authz.check_authorized(_admin(), Role.ADMIN, ORG, STANDARD)
     assert getattr(refused.value, "unverified", False)
+
+
+async def test_a_write_the_claim_covers_reads_no_registry(repository, monkeypatch):
+    row = AsyncMock(return_value=False)
+    monkeypatch.setattr(repo_registry, "registered", row)
+    await authz.check_authorized(_admin(), Role.ADMIN, ORG, "personal")
+    row.assert_not_awaited()
+
+
+@pytest.mark.registry_rows
+@pytest.mark.parametrize(
+    ("row", "registered"), [({"active": True}, True), ({"active": False}, False), (None, False)]
+)
+async def test_the_registry_read_counts_only_an_active_row(monkeypatch, row, registered):
+    from server.code.store.index import CodeRepo
+
+    read = AsyncMock(return_value=row)
+    monkeypatch.setattr(CodeRepo, "code_repo_row", read)
+    assert await repo_registry.registered(ORG, STANDARD) is registered
+    read.assert_awaited_once_with(ORG, STANDARD)
+
+
+async def test_an_entry_is_a_repository_with_no_read_and_an_unread_registry_is_unavailable(
+    repository, monkeypatch
+):
+    from server.identity.app.directory import IdentityDirectory
+
+    row = AsyncMock(side_effect=OSError("down"))
+    monkeypatch.setattr(repo_registry, "registered", row)
+    assert await IdentityDirectory().is_repository(ORG, NS) is True
+    row.assert_not_awaited()
+    with pytest.raises(ClassificationUnavailable):
+        await IdentityDirectory().is_repository(ORG, STANDARD)
+
+
+@pytest.mark.parametrize(("org", "ran"), [(ORG, [(ORG, "personal")]), ("other", [])])
+async def test_an_mcp_call_naming_another_org_takes_no_default_namespace(
+    repository, monkeypatch, org, ran
+):
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    calls = []
+
+    async def _handler(inp):
+        calls.append((inp.org, inp.namespace))
+        raise RuntimeError("recorded; the handler's answer is not under test")
+
+    async def _defaults(auth, client_name=None):
+        return {"org": ORG, "namespace": "personal", "agent": "a"}
+
+    tool = "loom_memory_get"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, tool, replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler)
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": org, "agent": "a", "memory_key": "k"}
+    answer = await mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_admin())
+    # Another org's call names its namespace: the caller's own default is not one of it.
+    assert calls == ran
+    if not ran:
+        assert "namespace" in str(answer)
 
 
 async def test_an_ns_write_claim_still_bounds_platform_writes(repository):

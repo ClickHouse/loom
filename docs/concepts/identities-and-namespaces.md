@@ -125,7 +125,7 @@ reaches the operation's role, and the token's own subject holds a live direct gr
 An authenticated platform administrator using its own unscoped authority can also read
 registered repositories, including restricted ones, subject to deployment tenancy and
 the restricted serving kill switch. This does not extend to scoped or delegated tokens,
-impersonation, writes or other namespace kinds
+impersonation, writes or restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
 `org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
@@ -137,13 +137,13 @@ caller cannot read, and each admitted request is audited. The step-by-step setup
 Roles are ordered, and a higher role satisfies every check for a lower one. Each
 operation declares the minimum role it needs (`GET /v1/operations` lists it).
 
-| Role             | Grants                                                                                            | How it is held                                                                                                                                                                                |
-| ---------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer`         | Read.                                                                                             | Token claim or namespace grant.                                                                                                                                                               |
-| `writer`         | Read, and write memory, knowledge and the other data planes.                                      | Token claim or namespace grant.                                                                                                                                                               |
-| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer. | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                  |
-| `org_admin`      | Org-wide views (for example cost without a namespace).                                            | A recognised gate with no in-product assignment path.                                                                                                                                         |
-| `platform_admin` | Cross-org operator views.                                                                         | Conferred at login to the handles and verified emails in `LOOM_PLATFORM_ADMINS`, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                | How it is held                                                                                                                                                                                |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`         | Read.                                                                                                                 | Token claim or namespace grant.                                                                                                                                                               |
+| `writer`         | Read, and write memory, knowledge and the other data planes.                                                          | Token claim or namespace grant.                                                                                                                                                               |
+| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                     | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                  |
+| `org_admin`      | Org-wide views (for example cost without a namespace).                                                                | A recognised gate with no in-product assignment path.                                                                                                                                         |
+| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. | Conferred at login to the handles and verified emails in `LOOM_PLATFORM_ADMINS`, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do the tokens Loom mints, but for a
 `platform_admin` one: org-wide power is an operator decision in configuration or at bot
@@ -154,7 +154,9 @@ registration, not something a token can carry away. Code namespaces have readers
 
 A call on `(org, namespace)` is allowed when the namespace is not restricted (or passes
 the restricted checks) and either the token's own role for that namespace reaches the
-operation's role, or a live grant does.
+operation's role, or a live grant does. A platform administrator's own unscoped
+authority reaches every namespace of every org but a restricted one or a repository,
+whatever its token names ([the gate](../architecture/security.md#the-gate), step 8).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A
@@ -175,7 +177,8 @@ operation's role, or a live grant does.
     a revoked or lowered grant (`grants.revoke`, `grants.create` with `replace=true`,
     `namespace.leave`, a released claim, a restore) ends every older token's claim there,
     and a pending or rejected request caps it at no access. A scoped token keeps its own
-    role there, capped at the live grant.
+    role there, capped at the live grant. No grant caps a `*` claim or a platform
+    administrator's own authority.
   - **What is not touched.** A namespace the subject never held a grant on keeps its
     claim; revoke the token to take that away.
   - **When it applies.** The process that changed the grant applies it at once, every other

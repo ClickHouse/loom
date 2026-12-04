@@ -339,13 +339,7 @@ async def _check_authorized_claims(
 
     # A claim on a namespace where the subject holds a grant row is capped at
     # that grant, so a revoked or lowered grant ends every older token's claim.
-    # Platform authority comes from no grant, so none caps it, as none caps `*`.
-    platform = await _platform_covers(auth, required_role, org, namespace)
-    cap = (
-        None
-        if org is None or namespace is None or platform
-        else await claim_cap(auth, org, namespace)
-    )
+    cap = None if org is None or namespace is None else await claim_cap(auth, org, namespace)
     capped = cap is not None
 
     # Scoped token (carries an `ns_roles` map): the per-namespace role is
@@ -366,16 +360,19 @@ async def _check_authorized_claims(
     # writable set, so a token can read an inherited parent namespace
     # without being able to write into it (absent a writer grant below).
     if org is not None and namespace is not None:
-        ns_covered_by_jwt = platform or (
+        covered = (
             auth.can_write(org, namespace)
             if required_role.value >= Role.WRITER.value
             else auth.can_access(org, namespace)
         )
         if cap is not None:
             live = rank_role(cap)
-            ns_covered_by_jwt = ns_covered_by_jwt and live is not None and live >= required_role
+            covered = covered and live is not None and live >= required_role
+        # Platform authority covers what the claim does not: no grant caps it, as none
+        # caps `*`.
+        covered = covered or await _platform_covers(auth, required_role, org, namespace)
     else:
-        ns_covered_by_jwt = False
+        covered = False
 
     # A token acts in its own org unless it is org-wide. This runs before the
     # grant lookup: grants are keyed on (org, namespace, subject), and a subject
@@ -387,7 +384,7 @@ async def _check_authorized_claims(
             f"principal {auth.subject!r} (org {auth.org!r}) cannot act in org {org!r}"
         )
 
-    if auth.has_role(required_role) and (ns_covered_by_jwt or namespace is None):
+    if auth.has_role(required_role) and (covered or namespace is None):
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -409,7 +406,7 @@ async def _check_authorized_claims(
     # Be specific so the failing gate is visible to debug clients.
     if capped:
         raise _refused(_capped_message(org, namespace, required_role), org, namespace)
-    if not ns_covered_by_jwt:
+    if not covered:
         raise _refused(
             f"principal {auth.subject!r} cannot access {org}/{namespace} "
             f"(JWT namespaces + no grant)",
@@ -639,7 +636,7 @@ def _platform_repository_read(
 
 
 async def _platform_covers(
-    auth: AuthorizationClaims, required_role: Role, org: str | None, namespace: str | None
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
     """Whether own platform authority covers (org, namespace), as a `*` claim covers its
     own org's: any namespace of any org but a repository, which keeps the read-only
@@ -649,8 +646,8 @@ async def _platform_covers(
     member write (`member_writes`) stays the grant's; a repository outside them is one
     platform authority reads anyway. A write also leaves out an active registry row read
     now, and an `ns_write` claim still bounds it. A registry that cannot be read covers
-    no write: the claim and grant checks decide, and a refusal is unverified."""
-    if org is None or namespace is None or not is_own_platform_admin(auth):
+    no write: the grant check decides, and a refusal is unverified."""
+    if not is_own_platform_admin(auth):
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)

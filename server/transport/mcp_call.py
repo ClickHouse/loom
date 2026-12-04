@@ -646,8 +646,13 @@ async def _bind_caller_identity(
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
     explicit_agent = bool(arguments.get("agent"))
-    # A blank or "-" namespace names none, as the gates read it.
-    unnamed = not present(arguments.get("namespace"))
+    # A blank or "-" namespace names none, as the gates read it. The default namespace
+    # is one of the caller's own org: a call naming another org gets none, and fails
+    # validation naming `namespace` unless it names one.
+    unnamed = not present(arguments.get("namespace")) and present(arguments.get("org")) in (
+        None,
+        (defaults or {}).get("org"),
+    )
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
@@ -668,7 +673,12 @@ async def _bind_caller_identity(
                 missing = not arguments.get(k)
             if v and k in field_names and missing:
                 arguments[k] = v
-    if defaults and defaults["namespace"] and "lesson_namespaces" in op.input_model.model_fields:
+    if (
+        defaults
+        and defaults["namespace"]
+        and present(arguments.get("org")) in (None, defaults["org"])
+        and "lesson_namespaces" in op.input_model.model_fields
+    ):
         # a code read's lessons include the caller's own memories, from its memory home
         arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and unnamed:
