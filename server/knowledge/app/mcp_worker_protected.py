@@ -132,7 +132,9 @@ class _ProtectedRead:
             start = loop.time()
             end = min(retain_until, start + settings.knowledge_source_worker_frame_timeout_s)
             if start >= end:
-                raise WorkerReadRefused("timeout")
+                # A fence refusal reaches no caller as a status, so it reads as the
+                # directory fence's does.
+                raise WorkerReadRefused("denied")
             # Tagged as this op's fence, not the mirror publication around it.
             async with asyncio.timeout_at(end):
                 with query_tag("knowledge.source.live.fence"):
