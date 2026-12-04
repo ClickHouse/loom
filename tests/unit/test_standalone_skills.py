@@ -178,7 +178,7 @@ def test_the_release_bump_moves_a_bundles_version_as_the_generator_writes_it() -
     for path in sorted({p.path for p in pins}):
         text = (ROOT / path).read_text()
         for pin in [p for p in pins if p.path == path]:
-            start, end = prepare._match(pin, text).span("v")
+            start, end = prepare._matches(pin, text)[0].span("v")
             text = text[:start] + target + text[end:]
         assert text == want[str(Path(path).relative_to(mod.TARGET.relative_to(ROOT)))], path
 

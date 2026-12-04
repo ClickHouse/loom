@@ -362,6 +362,7 @@ OpName = Literal[
     "run.get",
     "run.grade",
     "run.list",
+    "run.retract_credit",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -744,6 +745,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.get",
     "run.grade",
     "run.list",
+    "run.retract_credit",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -4678,6 +4680,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "run.retract_credit": OpSpec(
+        "run.retract_credit",
+        "RunRetractCreditInput",
+        "RunRetractCreditBody",
+        "RunRetractCreditOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        True,
+        False,
     ),
     "search.query": OpSpec(
         "search.query",
@@ -15997,6 +16011,7 @@ class MemorySearchInput(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16024,6 +16039,7 @@ class MemorySearchInput(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -16085,6 +16101,7 @@ class MemorySearchBody(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16112,6 +16129,7 @@ class MemorySearchBody(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -16229,6 +16247,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16256,6 +16275,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -16317,6 +16337,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16344,6 +16365,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -19361,6 +19383,7 @@ class RunCompleteInput(TypedDict, total=False):
     final_response: NotRequired[str]
     confidence: NotRequired[float]
     memories_used: NotRequired[list[str]]
+    memories_delivered: NotRequired[Optional[list[str]]]
     recalled_keys: NotRequired[list[str]]
     outcome: NotRequired[Literal["", "positive", "negative", "none"]]
     weight: NotRequired[int]
@@ -19393,6 +19416,7 @@ class RunCompleteBody(TypedDict, total=False):
     final_response: NotRequired[str]
     confidence: NotRequired[float]
     memories_used: NotRequired[list[str]]
+    memories_delivered: NotRequired[Optional[list[str]]]
     recalled_keys: NotRequired[list[str]]
     outcome: NotRequired[Literal["", "positive", "negative", "none"]]
     weight: NotRequired[int]
@@ -19407,6 +19431,7 @@ class RunCompleteOutput(TypedDict, total=False):
     status: Required[Literal["active", "completed", "failed", "cancelled"]]
     duration_ms: Required[int]
     used_applied: NotRequired[int]
+    undelivered: NotRequired[int]
     evidence_applied: NotRequired[int]
     harm_applied: NotRequired[int]
     memories_written: NotRequired[list[str]]
@@ -19570,6 +19595,38 @@ class RunListOutput(TypedDict, total=False):
     total: NotRequired[Optional[int]]
 
 
+class RunRetractCreditInput(TypedDict, total=False):
+    "Cancel the usage credit of one run, or of the caller's labels over at most 30 days."
+
+    org: Required[str]
+    namespace: Required[str]
+    run_id: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class RunRetractCreditBody(TypedDict, total=False):
+    "Cancel the usage credit of one run, or of the caller's labels over at most 30 days."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    run_id: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class RunRetractCreditOutput(TypedDict, total=False):
+    run_id: NotRequired[str]
+    used_retracted: NotRequired[int]
+    evidence_retracted: NotRequired[int]
+    harm_retracted: NotRequired[int]
+    events_written: NotRequired[int]
+    more: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
 class SearchQueryInput(TypedDict, total=False):
     "Search every plane of the caller's Loom content in one call."
 
@@ -19579,6 +19636,7 @@ class SearchQueryInput(TypedDict, total=False):
     query: Required[str]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
@@ -19598,6 +19656,7 @@ class SearchQueryBody(TypedDict, total=False):
     query: Required[str]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]

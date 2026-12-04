@@ -103,23 +103,25 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 
 ### Filters and scope
 
-| Field                                                          | Effect                                                                                                                                   |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory_type`                                                  | One type. Unset: every searchable type except `reflection`, which only an explicit filter returns.                                       |
-| `tags` / `tags_soft`                                           | OR filter on tags; with `tags_soft`, a boost (`tag_boost`) instead.                                                                      |
-| `category` / `category_soft`                                   | The same for a registered category.                                                                                                      |
-| `demote_tags`                                                  | Sinks matching rows to the bottom without dropping them.                                                                                 |
-| `entity_filter`                                                | Rows naming these entities.                                                                                                              |
-| `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                             |
-| `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                        |
-| `namespace_scope`                                              | `this` (default) or `all_mine` (also the caller's own namespaces, up to the fan-out cap; the rest come back in `namespaces_skipped`).    |
-| `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                               |
-| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                            |
-| `as_of`, `as_of_basis`                                         | Point-in-time replay: `valid_time` (default) or `knowledge_time`. See [validity time](./writing.md#validity-time-valid_at-and-valid_to). |
-| `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                       |
-| `top_k`                                                        | Window size, default 5, at most 500.                                                                                                     |
-| `bodies`, `body_budget_tokens`                                 | How much of each value rides the hit (`full`, `excerpt`, `none`, `unit`, `source`).                                                      |
-| `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                        |
+| Field                                                          | Effect                                                                                                                                            |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_type`                                                  | One type. Unset: every searchable type except `reflection`, which only an explicit filter returns.                                                |
+| `tags` / `tags_soft`                                           | OR filter on tags; with `tags_soft`, a boost (`tag_boost`) instead.                                                                               |
+| `category` / `category_soft`                                   | The same for a registered category.                                                                                                               |
+| `demote_tags`                                                  | Sinks matching rows to the bottom without dropping them.                                                                                          |
+| `entity_filter`                                                | Rows naming these entities.                                                                                                                       |
+| `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                      |
+| `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                 |
+| `namespace_scope`                                              | `this` (default) or `all_mine` (also the caller's own namespaces, up to the fan-out cap; the rest come back in `namespaces_skipped`).             |
+| `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                        |
+| `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
+| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
+| `as_of`, `as_of_basis`                                         | Point-in-time replay: `valid_time` (default) or `knowledge_time`. See [validity time](./writing.md#validity-time-valid_at-and-valid_to).          |
+| `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                |
+| `top_k`                                                        | Window size, default 5, at most 500.                                                                                                              |
+| `bodies`, `body_budget_tokens`                                 | How much of each value rides the hit (`full`, `excerpt`, `none`, `unit`, `source`).                                                               |
+| `short_summaries`                                              | A `kind:summary` row is served by its first 200 characters under `full` too ([kinds](#kinds)). Off by default.                                    |
+| `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                 |
 
 `entity_filter` accepts at most 64 names before deduplication. Canonical aliases
 expand the filter to at most 256 names. A full page of 257 distinct aliases or a
@@ -129,6 +131,57 @@ query handles and query tokens found in the summary vocabulary. The 257th distin
 seed also returns `VECTOR_INPUT_TOO_LARGE`. Narrow the query or filter before retrying.
 This refusal propagates through search retries, `memory.ask` and `loom_search`;
 these paths do not replace the refused read with an empty or partial result.
+
+### Kinds
+
+A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
+`kind:maintainer_preference`, `kind:summary`). `memory_type` names the plane a row is
+retrieved on, so rows of one type differ by kind only in their tags. Two fields read it,
+from the tags the search legs already read with each hit:
+
+- `kinds_first`: on the first page, the served rows of the named kinds come ahead of the
+  others, each group in rank order. A pull-request review that passes
+  `["false_positive", "maintainer_preference"]` reads its lessons before the summaries
+  that outrank them. It orders the rows and picks none: the window, the similarity floor,
+  the abstain and confidence gates and the stale-code move are those of the same search
+  without it, so a lesson ranked past `top_k` stays on a later page, which serves its
+  rows in rank order. Rows placed by something other than their rank (computed evidence
+  and observations, governed definitions, tier and identifier-match rows), rows under the
+  similarity floor or the abstain threshold, and rows the stale-code move applies to
+  (served lower, or left in place for a question about which came first) stay where the
+  search put them. Under `bodies` `unit` and `source`, `memory.search` spends the body
+  budget on the rows in the order they are served; `search.query` spends it in rank order.
+  It orders `results` only: a `reader_block` (`render="reader"`) reads its rows in
+  `memory.ask`'s evidence order, rank order or by date for a question about time, and
+  `loom_search`'s memory section reads the leading home fact first, then rank order (all
+  by date for a question about time). A `tags` filter serves only the named kinds instead.
+- `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
+  request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters when
+  it is longer, under `bodies` `full` and `excerpt`, with `body_truncated: true` and its
+  `memory.get` in `next`. The call names the row's `namespace`, `memory_key` and `agent`,
+  and its `user_id` and `session_id` where they are not `-`, so it reads that row: one key
+  holds a row per writer and session, and a client that follows the call fills a missing
+  namespace with its own default. A shared row carries no tags, so only `bodies` `unit` or
+  `source` serves one short. A shared row other than a governed definition (below) then has
+  no call that reads the rest: its copy is in `loom.shared`, which no read op reads by key,
+  and `memory.get` of its key reads another row. Its `next` is empty. Each value in a call
+  is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029 written as `\uXXXX`, so the
+  text around the call (a block that escapes `<`, a line that ends at a line separator)
+  leaves it whole. Every MCP toolset and profile lists `agent`, `user_id` and `session_id`
+  on `loom_memory_get`, each with its description, so a model passes what the call names.
+  Every other row keeps `bodies`, a decision or constraint is served as stored, and `unit`
+  and `source` serve whole values as asked. The stored row is not changed. `loom_search`
+  and `context.pack` (the coding plugins' per-prompt recall) turn it on; `memory.search`
+  and `memory.ask` leave it off, so a reader that answers from whole bodies keeps them.
+- A row served short, a summary served by its head or a `bodies` `unit` or `source` value
+  over the body budget or whose body no read returned, ends with
+  `[cut here: <its next> reads the whole record]` in its paragraph of `reader_block`
+  (`render="reader"`), its excerpt cut so the two fit the block's 2,000 characters a row,
+  and in its `loom_search` line. For a governed definition over the budget, `next` is the
+  same `memory.search` with a larger `body_budget_tokens`; under `search.query`, which
+  takes neither, it is empty. Any other shared row, and a record (`source: "record"`, a
+  row of `loom.memory_records`, which `memory.get` does not read), has an empty `next`,
+  since no call reads it, and ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance
 
@@ -206,7 +259,9 @@ per writer and session, so a search can serve several rows of one key, each with
 `session_id` and text. `LOOM_MEMORY_SEARCH_PER_KEY_CAP` bounds how many, except for
 aggregational and `temporal_diff` queries; 0 means no bound. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
-handle to pass as `page=`.
+handle to pass as `page=`. A page serves its rows in their parked rank order and applies
+the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads
+it; under `unit` and `source` it expands only governed definitions.
 
 ### Example
 
