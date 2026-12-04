@@ -292,6 +292,7 @@ async def _verified_claims(id_token: str) -> dict[str, Any]:
         algorithms=algorithms,
         audience=settings.oidc_client_id,
         issuer=doc["issuer"],
+        leeway=settings.jwt_leeway_seconds,  # the provider's clock may run ahead of Loom's
         options={"require": ["exp", "iat", "aud", "iss"]},
     )
     return claims

@@ -128,7 +128,7 @@ async def test_verify_id_token_rejects_wrong_audience(_signing_key, monkeypatch)
 async def test_verify_id_token_rejects_expired(_signing_key, monkeypatch) -> None:
     priv, pub = _signing_key
     _inject(monkeypatch, pub)
-    stale = _id_token(priv, exp=int(time.time()) - 10)
+    stale = _id_token(priv, exp=int(time.time()) - settings.jwt_leeway_seconds - 10)
     with pytest.raises(_VERIFY_ERRORS):
         await oidc.verify_id_token(stale, nonce="the-nonce")
 
@@ -150,7 +150,8 @@ async def test_verify_id_token_rejects_wrong_signer(_signing_key, monkeypatch) -
         ({"nonce": None}, True),  # a refresh's ID token may carry no nonce
         ({"nonce": None, "aud": "someone-else"}, False),
         ({"nonce": None, "iss": "https://other.example"}, False),
-        ({"nonce": None, "exp": int(time.time()) - 10}, False),
+        ({"nonce": None, "exp": int(time.time()) - 60}, False),  # past the 30 s leeway
+        ({"nonce": None, "iat": int(time.time()) + 10}, True),  # the provider's clock ahead
     ],
 )
 async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(

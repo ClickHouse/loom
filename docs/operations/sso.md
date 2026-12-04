@@ -163,9 +163,12 @@ custom authorization server, define the groups claim on that server and
 include it in the ID token. Each refresh, at most an hour apart, reads the ID
 token the provider issues with it: the role lasts while those ID tokens list
 the group. A refresh that brings no ID token Loom can verify for the same
-email refreshes without the role. A refresh never adds the role: a person
-added to the group signs in again to get it. The provider grants nothing else:
-namespace roles come from Loom's own grants.
+email refreshes without the role; while the provider's keys or discovery
+cannot be reached, the refresh answers 503 and is retried with the role kept.
+A refresh never adds the role: a person added to the group signs in again to
+get it. The provider grants nothing else: namespace roles come from Loom's own
+grants. Taking someone out of the group leaves the `--platform-admin` bots
+they registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
 

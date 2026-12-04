@@ -253,6 +253,8 @@ Each op declares `required_role`.
   conferred only while the ID token the provider issues with it verifies, names the same
   email and still lists the group (`_still_in_admin_group` in `server/auth/oauth.py`); that
   ID token carries no nonce check, since it answers Loom's own back-channel token request.
+  While the provider's keys or discovery cannot be reached the refresh answers 503 and puts
+  its token back, so an outage ends no role.
   A bot registered `--platform-admin` gets it in every machine token, as a flat token over
   every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
   namespace, tells no agents apart and, as a trust, matches every claim exactly.
