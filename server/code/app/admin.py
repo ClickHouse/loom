@@ -12,8 +12,9 @@ from server.code.api.models_ingest import (
     CodeReindexOutput,
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
+from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
-from server.core.errors import ValidationError
+from server.core.errors import NotFoundError, ValidationError
 from server.core.paths import REPO_ROOT
 
 logger = logging.getLogger(__name__)
@@ -24,11 +25,17 @@ _PROBES_PATH = REPO_ROOT / "bench" / "fixtures" / "code_calibration_probes.jsonl
 async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
     """Operator repair: move the git watermark (e.g. back N commits after a
     bad pass, or to a specific sha). The ingest worker re-walks from there;
-    all writes are idempotent upserts, so re-walking is always safe."""
+    all writes are idempotent upserts, so re-walking is always safe. A
+    namespace no repository entry indexes is refused: no ingest walks it."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     if not input.git_head or len(input.git_head) != 40:
         raise ValidationError("git_head must be a full 40-char commit sha")
+    if repo_for_namespace(org, ns) is None:  # as code.refresh: not configured is a 404
+        raise NotFoundError(
+            f"namespace {org}/{ns} has no repository entry, so no ingest walks it; "
+            "code.repos lists the indexed namespaces"
+        )
     repo = CodeRepo()
     previous = await repo.get_state(org, ns, "git_head")
     await repo.set_state(

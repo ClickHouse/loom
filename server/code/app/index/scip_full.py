@@ -92,19 +92,8 @@ async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig
         timeout_s=settings.code_git_fetch_timeout_s,
         retries=1,
     )
-    await compiler_tier.git(
-        checkout,
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--quiet",
-        network=True,
-        token=cfg.github_token,
-        remote=cfg.git_remote,
-        proxy_identity=cfg.git_proxy_identity,
-        timeout_s=settings.code_git_fetch_timeout_s,
-        retries=1,
+    await compiler_tier.update_submodules(
+        checkout, cfg, timeout_s=settings.code_git_fetch_timeout_s, retries=1
     )
 
 

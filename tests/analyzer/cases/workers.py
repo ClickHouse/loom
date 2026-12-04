@@ -24,7 +24,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
-    from server.memory.workers.usage_fold import ACTED_STATEMENT
+    from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
     from server.observability import grep_replay_probe as gp
 
     scoped = c["scoped"]
@@ -69,6 +69,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
+        IDENTITY_STATEMENT,
         gp.LEDGER_SQL,
         gp.RECOUNT_SQL,
     ):
@@ -205,6 +206,29 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ADMIN_ROWS = rows_by_substring(
     {"system.columns": [{"name": "consumer", "n": 1}], "count()": [{"n": 1}]}
 )
+
+
+async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """run.retract_credit's check for a mutation still rewriting the events, its check
+    that a run has a label at all, and its read of the labels still counting: a run's or
+    a window's, every principal's (an admin on a run) or the caller's own."""
+    from server.memory.store import usage_credit
+
+    await usage_credit.mutation_running(ch)
+    await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
+    at = datetime(2026, 1, 1)
+    by_run = c["form"] == "run"
+    await usage_credit.net_credit(
+        ORG,
+        NS,
+        ts_from=at,
+        run_id="r1" if by_run else None,
+        since=None if by_run else at,
+        until=None if by_run else datetime(2026, 1, 2),
+        actors=["user:a"] if c["own"] else None,
+        limit=10,
+        ch=ch,
+    )
 
 
 async def _first_pass(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -413,6 +437,16 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.write(item, pending=False, ch=ch)
 
 
+def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The scope holds an anchor, which one run of the long passage hits: the check then
+    reads the anchors and the passage behind it."""
+    if "toInt64(units)" in sql:
+        return [{"units": 0}]
+    if "anchors" in params:
+        return [{"units": 12, "anchor": params["anchors"][0]}]
+    return []
+
+
 async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app import extraction_queue as queue
     from server.memory.domain.refusals import inspect
@@ -421,6 +455,9 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, "alice")
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")], erasure_only=True)
+    long = " ".join(f"word{i}" for i in range(12))
+    await refusals._matches_clickhouse(ch, key, [inspect(long)])
+    await refusals._matches_clickhouse(ch, key, [inspect(long)], erasure_only=True)
     await refusals._delete_old_vector(
         ch,
         {
@@ -465,7 +502,11 @@ def cases() -> list[Case]:
             rows=_summary_page_rows,
         ),
         Case(
-            "memory.refusal_publication", "server.memory.store.refusals", _refusal_publication, {}
+            "memory.refusal_publication",
+            "server.memory.store.refusals",
+            _refusal_publication,
+            {},
+            rows=_refusal_rows,
         ),
         Case(
             "workers.source_retirements",
@@ -495,6 +536,12 @@ def cases() -> list[Case]:
             {"held": (False, True)},
         ),
         Case("workers.first_pass", "server.workers.first_pass", _first_pass, {}),
+        Case(
+            "memory.usage_credit",
+            "server.memory.store.usage_credit",
+            _usage_credit,
+            {"form": ("run", "window"), "own": (False, True)},
+        ),
         Case(
             "workers.resolver_cluster",
             "server.memory.store.conflict_resolver",

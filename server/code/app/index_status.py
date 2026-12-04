@@ -522,16 +522,18 @@ def coverage_fields(counts: dict[str, int]) -> dict[str, Any]:
 def _adhoc_repo(org: str, ns: str) -> Any:
     """A RepoConfig-shaped stand-in for a namespace that has index rows but
     no repo entry (e.g. after LOOM_CODE_REPOS_JSON dropped it). Status still
-    renders; lag reads as unknown because there is no clone to compare."""
+    renders; lag reads as unknown because there is no clone to compare. It names
+    no repository or branch: the scalar entry's (`LOOM_CODE_*`) are not this
+    namespace's."""
     from server.code.domain.index.repos import RepoConfig
 
     return RepoConfig(
         org=org,
         namespace=ns,
-        repo=settings.code_repo,
+        repo="",
         git_dir="",
         git_remote="",
-        git_branch=settings.code_git_branch,
+        git_branch="",
         path_prefixes=(),
         github_token="",
     )
@@ -609,7 +611,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
-    cfg = repo_for_namespace(org, ns) or _adhoc_repo(org, ns)
+    entry = repo_for_namespace(org, ns)
+    cfg = entry or _adhoc_repo(org, ns)
 
     # The same 30 s status `code.repos` serves, on
     # a copy — the fields below are this call's, not the cached row's.
@@ -637,7 +640,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
 
-        git_dir, gap = await history_dir(cfg)
+        git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
             git_dir,
             input.commit,
