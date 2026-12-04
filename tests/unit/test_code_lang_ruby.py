@@ -281,8 +281,12 @@ def test_a_built_class_is_named_through_a_rooted_builder_a_chained_call_and_or_a
   Lazy ||= Class.new do
     def l; end
   end
+  Origin = Struct.new(:x) do
+    def o; end
+  end.new(0)
 end
 """
+    # `Origin` holds an instance of the class, which no constant names
     assert [s.qualified_name for s in parse_ruby("geo.rb", src).symbols] == [
         "root.geo::Geo",
         "root.geo::Geo::Rooted#r",

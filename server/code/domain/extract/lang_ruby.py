@@ -91,6 +91,7 @@ _CLASS_BUILDERS = frozenset(
     {("Struct", "new"), ("Class", "new"), ("Module", "new"), ("Data", "define")}
 )
 _ASSIGNMENTS = frozenset({"assignment", "operator_assignment"})
+_RETURNS_SELF = frozenset({"freeze", "tap", "itself"})
 _STRING_NODES = frozenset({"string", "heredoc_beginning"})
 _ESCAPES = {"\\n": "\n", "\\t": "\t", "\\\\": "\\", '\\"': '"', "\\'": "'"}
 _REQUIRE_LINE_RE = re.compile(rb"(?m)^[ \t]*require[ \t]+[\"']([^\"'\n]+)[\"']")
@@ -356,8 +357,11 @@ class _Reader:
         node = call
         while node.parent.type == "call":
             receiver = node.parent.child_by_field_name("receiver")
-            if receiver is None or receiver.id != node.id:
+            method = node.parent.child_by_field_name("method")
+            if receiver is None or receiver.id != node.id or method is None:
                 break
+            if node_text(method, self.source) not in _RETURNS_SELF:
+                return None  # `end.new(0)`: the constant holds something else
             node = node.parent
         parent = node.parent
         left = parent.child_by_field_name("left") if parent.type in _ASSIGNMENTS else None
