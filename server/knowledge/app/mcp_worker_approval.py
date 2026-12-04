@@ -52,9 +52,6 @@ class ApprovalChange:
     team_access: bool
 
 
-# The erasure fence runs in the same authority transaction as the approval write.
-
-
 def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
     """An approval grants only modes and team access the operator's routes file allows for
     this org, worker and profile; removing one needs no provision. `replace_on` refuses
