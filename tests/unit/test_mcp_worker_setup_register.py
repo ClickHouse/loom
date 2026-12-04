@@ -1033,5 +1033,4 @@ def test_the_preview_client_timeout_outlasts_the_largest_proof() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     preview = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
-    assert preview.client_timeout_s is not None
     assert preview.client_timeout_s >= proof_seconds(MAX_SETUP_RESOURCES)

@@ -60,9 +60,7 @@ _EVIDENCE_PURPOSE = "knowledge_sources.worker_setup_evidence"
 # registration checks the caller's role afresh under the source lease instead.
 _UNVERSIONED = 1
 _FIRST_SELECTION = 1  # a new registration's selection generation
-# not a setting: the idle allowance past the last send's end, for the commit to reach
-# Postgres
-_IDLE_MARGIN_S = 10
+_IDLE_MARGIN_S = 10  # not a setting: idle allowance past the last send, for the commit
 
 type SetupStatus = Literal["denied", "name_taken", "overloaded", "unavailable"]
 

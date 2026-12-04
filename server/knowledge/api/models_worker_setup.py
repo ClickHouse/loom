@@ -29,7 +29,7 @@ _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 # The registry's source name rule, already in its stored form.
 _SourceName = Annotated[str, StringConstraints(pattern=f"^{SOURCE_NAME_RE.pattern}$")]
-_MAX_GENERATION = 2**63 - 1  # the approval and account tables' bigint
+_MAX_GENERATION = 2**63 - 1  # not a setting: the approval and account tables' bigint
 
 
 def _bigint(value: str) -> str:
