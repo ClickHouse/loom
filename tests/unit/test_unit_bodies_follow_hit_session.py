@@ -339,6 +339,80 @@ async def test_a_copy_holding_a_high_shape_past_the_clip_is_not_served(monkeypat
     assert counts == (0, 1, 0)
 
 
+def _scanned_copies(monkeypatch, copies: dict[str, str]) -> list[int]:
+    """Serve `copies` (key -> JSON text) from loom.shared and record the length of each
+    text the high-shape scan reads."""
+    import server.memory.app.search.payload as payload
+    from server.memory.store import shared as shared_repo
+
+    scanned: list[int] = []
+    real = payload.reads_high
+
+    def spy(text):
+        scanned.append(len(text))
+        return real(text)
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: copies[k] for k in keys}
+
+    monkeypatch.setattr(payload, "reads_high", spy)
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    return scanned
+
+
+def _shared_hits(*keys: str) -> list[_MemorySearchHit]:
+    hits = [_hit(k, session_id="-") for k in keys]
+    for h in hits:
+        h._row_identity = ("_shared", "-", "-")
+    return hits
+
+
+@pytest.mark.asyncio
+async def test_a_copy_is_scanned_only_when_a_run_counts_it_and_a_high_one_takes_no_room(
+    monkeypatch,
+):
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, MAX_BODY_BUDGET_TOKENS
+
+    secret = json.dumps({"notes": "x" * 80_000, "password": "hunter2xyz"})
+    scanned = _scanned_copies(
+        monkeypatch,
+        {
+            "huge": json.dumps("h" * (MAX_BODY_BUDGET_TOKENS * 4 + 4000)),
+            "secret": secret,
+            "clean": json.dumps("c" * 80_000),
+        },
+    )
+    huge, high, clean = _shared_hits("huge", "secret", "clean")
+    counts = await _expand_unit_bodies([huge, high, clean], _input(body_budget_tokens=200))
+    # no budget serves the huge copy, so it is never scanned; the high copy holds no room at
+    # the largest budget, so the clean one after it still fits there
+    assert sorted(scanned) == sorted([len(secret), 80_000])
+    assert [(h.content_excerpt, h.body_truncated, h.next) for h in (huge, high, clean)] == [
+        (CLIP, True, ""),
+        (CLIP, True, ""),
+        (CLIP, True, LARGER_BUDGET_NEXT),
+    ]
+    assert counts == (0, 3, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_past_the_scan_bound_is_not_served_whole(monkeypatch):
+    # Three 25,000-token high copies take no room, so the scan, not the budget, bounds them:
+    # past 256,000 characters a copy is left unscanned and its clip, the clean one too.
+    from server.memory.domain.cut_mark import MAX_BODY_BUDGET_TOKENS
+
+    secret = json.dumps({"notes": "x" * 100_000, "password": "hunter2xyz"})
+    scanned = _scanned_copies(
+        monkeypatch,
+        {"s1": secret, "s2": secret, "s3": secret, "clean": json.dumps("c" * 40_000)},
+    )
+    hits = _shared_hits("s1", "s2", "s3", "clean")
+    counts = await _expand_unit_bodies(hits, _input(body_budget_tokens=MAX_BODY_BUDGET_TOKENS))
+    assert scanned == [len(secret), len(secret)]
+    assert [(h.content_excerpt, h.body_truncated, h.next) for h in hits] == [(CLIP, True, "")] * 4
+    assert counts == (0, 4, 0)
+
+
 @pytest.mark.asyncio
 async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
     # A body read never fails a search: the other hits keep their bodies.

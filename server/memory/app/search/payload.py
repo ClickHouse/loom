@@ -327,13 +327,13 @@ async def _expand_unit_bodies(
     `LARGER_BUDGET_NEXT` when the same spend at `MAX_BODY_BUDGET_TOKENS` reaches it, and ""
     when it does not: no memory.get reads a copy. A record (a row of loom.memory_records)
     keeps the text its leg read from its own row, as a chunk / summary / code hit keeps its
-    excerpt. A hit no read answers for, a shared copy holding a high shape included, keeps
-    its excerpt, marked body_truncated when it is as long as the write-time clip. One bulk
-    read per distinct
-    (namespace, identity), and one per namespace of shared rows. Fail-open: a read error
-    leaves each hit its clip, marked as one no read returned. A pass merged into its parent
-    (the iterative retry) reads none: the parent reads every row it serves, and spends its
-    budget on them in its own order. Returns (bodies_returned, bodies_elided,
+    excerpt. A hit no read answers for keeps its excerpt, marked body_truncated when it is
+    as long as the write-time clip; so does a shared copy whose text reads as high, judged
+    by its text alone, or that comes past the search's scan bound. One bulk read per
+    distinct (namespace, identity), and one per namespace of shared rows. Fail-open: a read
+    error leaves each hit its clip, marked as one no read returned. A pass merged into its
+    parent (the iterative retry) reads none: the parent reads every row it serves, and
+    spends its budget on them in its own order. Returns (bodies_returned, bodies_elided,
     tokens_returned)."""
     if (
         (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
@@ -397,14 +397,9 @@ async def _expand_unit_bodies(
         out: dict[str, str] = {}
         for key, value in got.items():
             try:
-                text = _value_text(json.loads(value))
+                out[key] = _value_text(json.loads(value))
             except ValueError:  # that copy alone is left its clip
                 log.debug("unit bodies: the copy of %s in %s does not decode", key, ns)
-                continue
-            # loom.shared holds no label, and the sweep that labels the source row never
-            # reaches its copy: a copy holding a high shape is left its clip, as a passage is
-            if not reads_high(text):
-                out[key] = text
         return out
 
     # one read per writer the hits span and per namespace of shared rows, overlapped
@@ -450,20 +445,39 @@ async def _expand_unit_bodies(
                     first.append(h)
                     break
         order = first + [h for h in hits if h not in first]
-    bodied = [
-        (h, _whole_text(h))
-        for h in order
-        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory")
-    ]
+    bodied: list[tuple[Any, str | None, int]] = []
+    for h in order:
+        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory"):
+            text = _whole_text(h)
+            bodied.append((h, text, 0 if text is None else max(1, len(text) // 4)))
+
+    # loom.shared holds no label, and the sweep that labels a source row never reaches its
+    # copy, so a copy is judged by its text, as a passage is. The scan reads about a second
+    # a megabyte: a copy is scanned once, when a run below would count it, and past
+    # `scan_left` characters in one search a copy is not served whole (fail closed).
+    high: dict[int, bool] = {}
+    scan_left = 2 * MAX_BODY_BUDGET_TOKENS * 4
+
+    def _high(h: Any, text: str) -> bool:
+        nonlocal scan_left
+        if getattr(h, "governed", None) or not is_shared_row(h):
+            return False
+        if id(h) not in high:
+            high[id(h)] = len(text) > scan_left or reads_high(text)
+            scan_left -= min(len(text), scan_left)
+        return high[id(h)]
+
     # The rows the same spend fills at the largest budget: a shared row cut here is named a
     # larger budget only when that call reaches it.
     room = MAX_BODY_BUDGET_TOKENS
     reach: set[int] = set()
-    for h, text in bodied:
-        if text is not None and (cost := max(1, len(text) // 4)) <= room:
+    for h, text, cost in bodied:
+        if text is not None and cost <= room and not _high(h, text):
             room -= cost
             reach.add(id(h))
-    for h, text in bodied:
+    for h, text, cost in bodied:
+        if text is not None and spent + cost <= budget and _high(h, text):
+            text = None  # served as a copy no read returned
         if text is None:
             # No read returned the body: say so. A clip that claims to be the whole body is an
             # invisible failure; body_truncated + next make it visible and give the caller the
@@ -473,7 +487,6 @@ async def _expand_unit_bodies(
                 h.next = _get_call(h, input)
                 elided += 1
             continue
-        cost = max(1, len(text) // 4)
         if spent + cost <= budget:
             h.content_excerpt = text
             h.body_truncated = False
