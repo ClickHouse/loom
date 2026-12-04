@@ -79,9 +79,9 @@ target reads that copy alone, so a document that appears at the same address lat
 never taken for it. A first filing answers 409 `PRECONDITION_FAILED` when the document
 found now is not the `target_doc_id` the reporter read, or holds another revision or
 hash than the body names: the reporter read another copy at the address, or an older
-revision, and their words would be bound to this one. Each copy counts revisions from 1, and two copies
-can hold the same text, so neither the revision nor the hash names a copy. Every write of
-a document's text gets a new `doc_id`, so the `doc_id` does.
+revision, and their words would be bound to this one. Each copy counts revisions from 1,
+and two copies can hold the same text, so neither the revision nor the hash names a
+copy. Every write of a document's text gets a new `doc_id`, so the `doc_id` does.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
 (whitespace folded), and for a memory target the found row's identity tuple. A document's
@@ -93,7 +93,11 @@ Idempotency-Key, and two agents whose reads find one row file one report. A repe
 the report as it stands, bound to the copy or row it was filed about, resolved or
 dismissed included: a maintainer reopens it. A repeat after its memory target is gone
 finds the report only when the key was in the row of the body's own tuple, since no read
-then says which row it was.
+then says which row it was. Nor does a repeat find a report filed on another agent's or
+session's row once the caller's own row is written at the key: the read then finds the
+new row, so a repeat that names the version it read answers 409, and one that names
+none files a report on the new row. A retry with the same Idempotency-Key replays the
+first answer either way.
 
 ## Reading reports
 

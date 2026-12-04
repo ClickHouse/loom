@@ -24,7 +24,8 @@ from server.knowledge.app.reports import (
 )
 from server.operations.base import Operation, Role
 
-# Idempotent on (reporter, kind, target, problem): a retry files the same report.
+# A keyed retry replays its answer; without a key the report id finds the filed report, within
+# the bounds docs/architecture/knowledge-reports.md names.
 knowledge_reports_submit = Operation(
     name="knowledge.reports.submit",
     maturity="experimental",
