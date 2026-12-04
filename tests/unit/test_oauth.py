@@ -475,10 +475,10 @@ def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_
     assert [r.name for r in verify_token(tok["access_token"]).roles] == want
 
 
-def test_a_listed_platform_admin_refreshes_without_the_group_check(
+def test_a_listed_platform_admin_refreshes_while_the_providers_keys_are_away(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # LOOM_PLATFORM_ADMINS keeps the role, so the provider's keys are never needed.
+    # LOOM_PLATFORM_ADMINS keeps the role, so the group check, which needs the keys, never runs.
     from server.auth import oidc
     from server.auth.jwt import verify_token
     from server.settings import settings
@@ -489,17 +489,19 @@ def test_a_listed_platform_admin_refreshes_without_the_group_check(
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
         return oidc.Refreshed("idp-next", "idp-id-token")
 
-    async def never(grant: dict[str, Any], id_token: str) -> bool:
-        raise AssertionError("a listed platform admin needs no group check")
+    async def keys_away(token: str) -> dict[str, Any]:
+        raise jwt.PyJWKClientConnectionError("keys")
 
     c = _client()
     rt = _refresh_token(c, roles=["platform_admin"])
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(login, "refreshed_roles", listed)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
-    monkeypatch.setattr(oauth, "_still_in_admin_group", never)
-    tok = _refresh(c, rt).json()
-    assert [r.name for r in verify_token(tok["access_token"]).roles] == ["PLATFORM_ADMIN"]
+    monkeypatch.setattr(oidc, "verify_refreshed_id_token", keys_away)
+    r = _refresh(c, rt)
+    assert r.status_code == 200, r.text
+    assert [x.name for x in verify_token(r.json()["access_token"]).roles] == ["PLATFORM_ADMIN"]
 
 
 def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(

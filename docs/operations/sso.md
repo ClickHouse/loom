@@ -984,6 +984,7 @@ The same settings work with any OIDC provider that serves discovery at
   carry no `groups` claim, so no group confers `platform_admin`.
 - **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. For a
   platform-admin group, add a **Group Membership** mapper to the client with
-  claim name `groups` and **Add to ID token** on. It sends full paths by
-  default (`/loom-platform-admin`): turn **Full group path** off, or set the
-  group to its path.
+  claim name `groups` and **Add to ID token** on. Keep **Full group path** on
+  and set the group to its path (`/loom-platform-admin`): Keycloak keeps names
+  unique only among siblings, so a short name would match a subgroup of that
+  name anywhere in the realm.
