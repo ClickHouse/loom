@@ -544,6 +544,7 @@ def sso(monkeypatch):
             "email_verified": True,
             "iss": "https://idp.example",
             **({"hd": idp["hd"]} if "hd" in idp else {}),
+            **({"groups": idp["groups"]} if "groups" in idp else {}),
         }
 
     async def issuer_ok(iss: str) -> bool:
@@ -738,6 +739,34 @@ def test_declining_another_orgs_account_with_jit_off_is_denied_and_ends_the_gran
     assert _error(_poll(c, grant["device_code"])) == "access_denied"
     denied = [s for n, s in _world["events"] if n == "auth.signin_denied"]
     assert denied and "ask your" not in str(denied[-1])  # the bare reason, not the page's advice
+
+
+@pytest.mark.parametrize("decision", ["link", "not_mine"])
+def test_a_sign_in_finished_on_the_link_page_keeps_the_platform_admin_group(
+    sso, bobs_password_account, monkeypatch, decision: str
+) -> None:
+    # The link page finishes from the stored sign-in, after the ID token is gone.
+    from server.settings import settings
+
+    async def jit_account(email: str) -> Any:
+        return ("u-bob-1a2b3c4d", "corp", ["u-bob-1a2b3c4d"], ["writer"])
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+    monkeypatch.setattr(settings, "oidc_jit_org", "corp")
+    monkeypatch.setattr(jit, "jit_provision_for_email", jit_account)
+    sso["groups"] = ["loom-admins"]
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    if decision == "link":
+        r = _link(c, page.text, "bobpw")
+    else:
+        r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
+    assert r.status_code == 200, r.text
+    _approve(c, grant["user_code"], r.text)
+    tokens = _poll(c, grant["device_code"]).json()
+    claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
+    assert claims["roles"] == ["platform_admin"]
 
 
 def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, monkeypatch) -> None:

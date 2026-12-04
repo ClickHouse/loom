@@ -4,8 +4,9 @@ Loom can hand the human sign-in to an OpenID Connect identity provider. With
 it on, the dashboard shows one **Sign in with SSO** button, `loom login` and
 `loom.login()` approve through the provider, MCP clients that connect with
 OAuth sign in there too, and Loom refuses password sign-in and self-signup.
-Loom still issues its own tokens; the provider only vouches for who the user
-is. Off by default: a fresh install signs in with passwords.
+Loom still issues its own tokens; the provider vouches for who the user is,
+and one of its groups can name the platform admins. Off by default: a fresh
+install signs in with passwords.
 
 ## How sign-in works without SSO
 
@@ -39,7 +40,8 @@ LOOM_OIDC_CLIENT_SECRET=…
 ```
 
 Loom refuses to start when one of these is missing. The org authorization
-server is enough: Loom reads only the ID token's standard claims.
+server is enough: Loom reads the ID token's standard claims, and `groups` when
+a platform-admin group is set.
 
 ### Scopes and claims
 
@@ -154,12 +156,15 @@ group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 ```
 
-Each refresh, at most an hour apart, reads the ID token the provider issues
-with it. A person taken out of the group, or whose refresh brings no ID token
-Loom can verify for the same email, refreshes as a member without the role. A
-refresh never adds the role: a person added to the group signs in again to
-get it. The provider grants nothing else: namespace roles come from Loom's
-own grants.
+With the group set, sign-in asks for the `groups` scope where the provider's
+discovery document lists it (Okta's org authorization server needs it). With a
+custom authorization server, define the groups claim on that server and
+include it in the ID token. Each refresh, at most an hour apart, reads the ID
+token the provider issues with it: the role lasts while those ID tokens list
+the group. A refresh that brings no ID token Loom can verify for the same
+email refreshes without the role. A refresh never adds the role: a person
+added to the group signs in again to get it. The provider grants nothing else:
+namespace roles come from Loom's own grants.
 
 ## Bots and CI
 

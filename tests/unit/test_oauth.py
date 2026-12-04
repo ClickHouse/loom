@@ -16,6 +16,8 @@ import secrets
 import time
 from typing import Any
 
+import httpx
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -507,6 +509,25 @@ async def test_still_in_admin_group_fails_closed(
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
     assert await oauth._still_in_admin_group(grant, id_token) is want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "away", [jwt.PyJWKClientConnectionError("keys"), httpx.ConnectError("provider")]
+)
+async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
+    monkeypatch: pytest.MonkeyPatch, away: Exception
+) -> None:
+    # Re-raised, the refresh answers 503 with its token put back instead of ending the role.
+    from server.auth import oidc
+    from server.settings import settings
+
+    async def verify(token: str) -> dict[str, Any]:
+        raise away
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    with pytest.raises(type(away)):
+        await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
 
 
 class _RowCH:

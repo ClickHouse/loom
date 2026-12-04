@@ -242,18 +242,20 @@ Each op declares `required_role`.
   reservation covers the rows that exist when the sign-up reads them; one written to a
   name while its sign-up runs lands on the new account.
 - `platform_admin` is written into the token at login for entries of
-  `LOOM_PLATFORM_ADMINS` (`platform_roles` in `server/auth/login.py`), and at an OIDC
-  sign-in whose verified ID token lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its `groups`
-  claim (`oidc.in_platform_admin_group`). A refresh keeps a group-conferred role only while
-  the ID token the provider issues with it verifies, names the same email and still lists
-  the group (`_still_in_admin_group` in `server/auth/oauth.py`). A handle matches a
+  `LOOM_PLATFORM_ADMINS` (`platform_roles` in `server/auth/login.py`). A handle matches a
   password account; an email matches only an OIDC-verified sign-in. Self-signup emails are
   unverified and never confer a role, and self-signup refuses a listed handle as a name, so
   a handle promotes only an account that existed before it was listed. An OAuth refresh
-  re-derives the role and never promotes. A bot registered `--platform-admin` gets it in
-  every machine token, as a flat token over every namespace (`_machine_tokens` in
-  `server/auth/oauth.py`); such a bot names no namespace, tells no agents apart and, as a
-  trust, matches every claim exactly.
+  re-derives the role and never promotes.
+  An OIDC sign-in whose verified ID token lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its
+  `groups` claim gets the role too (`oidc.in_platform_admin_group`): whoever manages that
+  group at the provider decides who administers the platform. A refresh keeps a role so
+  conferred only while the ID token the provider issues with it verifies, names the same
+  email and still lists the group (`_still_in_admin_group` in `server/auth/oauth.py`); that
+  ID token carries no nonce check, since it answers Loom's own back-channel token request.
+  A bot registered `--platform-admin` gets it in every machine token, as a flat token over
+  every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
+  namespace, tells no agents apart and, as a trust, matches every claim exactly.
   Only a person signed in as a platform admin, or an operator on the host, registers one:
   `/v1/admin/bots.create` refuses the flag to every service account's token and to a
   third-party client's session, so a token holding the role cannot mint itself a lasting
@@ -588,7 +590,8 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
-emails and nonce-bound id_tokens, sends PKCE to the provider, and refuses a callback whose
+emails and nonce-bound id_tokens (a refresh's ID token, from Loom's own token request,
+is checked without one), sends PKCE to the provider, and refuses a callback whose
 `iss` names another issuer (RFC 9207). With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
 is the only way in: password sign-in and self-signup are refused, since a local password
 would bypass the provider's MFA and outlive a deactivation there.
@@ -658,7 +661,8 @@ common bearer helper. Health remains public but omits denied or unavailable admi
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 
 Loom stays the authorization server for every client (the dashboard, `loom login`, MCP
-clients); the provider only authenticates the person. The OAuth server:
+clients); the provider authenticates the person, and confers nothing but `platform_admin`
+through `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. The OAuth server:
 
 - accepts only https, loopback-http or app-scheme redirect URIs;
 - binds codes to client, redirect and PKCE S256;

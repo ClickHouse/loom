@@ -87,7 +87,7 @@ def _id_token(priv: Any, **overrides: Any) -> str:
         "nonce": "the-nonce",
     }
     claims.update(overrides)
-    return pyjwt.encode(claims, priv, algorithm="RS256")
+    return pyjwt.encode({k: v for k, v in claims.items() if v is not None}, priv, algorithm="RS256")
 
 
 def _inject(monkeypatch: pytest.MonkeyPatch, pub: Any) -> None:
@@ -142,6 +142,56 @@ async def test_verify_id_token_rejects_wrong_signer(_signing_key, monkeypatch) -
         await oidc.verify_id_token(
             _id_token(other), nonce="the-nonce"
         )  # ...token signed by `other`
+
+
+@pytest.mark.parametrize(
+    ("overrides", "accepted"),
+    [
+        ({"nonce": None}, True),  # a refresh's ID token may carry no nonce
+        ({"nonce": None, "aud": "someone-else"}, False),
+        ({"nonce": None, "iss": "https://other.example"}, False),
+        ({"nonce": None, "exp": int(time.time()) - 10}, False),
+    ],
+)
+async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(
+    _signing_key, monkeypatch, overrides: dict[str, Any], accepted: bool
+) -> None:
+    priv, pub = _signing_key
+    _inject(monkeypatch, pub)
+    token = _id_token(priv, **overrides)
+    if accepted:
+        assert (await oidc.verify_refreshed_id_token(token))["email"] == "user@example.com"
+    else:
+        with pytest.raises(pyjwt.PyJWTError):
+            await oidc.verify_refreshed_id_token(token)
+
+
+@pytest.mark.parametrize(
+    ("group", "listed", "asked"),
+    [
+        ("loom-admins", ["openid", "groups"], True),
+        ("loom-admins", ["openid"], False),  # a provider may refuse a scope it does not list
+        ("", ["openid", "groups"], False),
+    ],
+)
+async def test_the_groups_scope_is_asked_only_for_a_group_the_provider_lists(
+    monkeypatch, group: str, listed: list[str], asked: bool
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    async def doc() -> dict[str, Any]:
+        return {"authorization_endpoint": f"{_ISS}/authorize", "scopes_supported": listed}
+
+    monkeypatch.setattr(oidc, "_discover", doc)
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", group)
+    url = await oidc.build_authorize_url(
+        redirect_uri="https://loom.example/oauth/callback",
+        state="s",
+        nonce="n",
+        code_challenge="c",
+        offline=False,
+    )
+    assert ("groups" in parse_qs(urlsplit(url).query)["scope"][0].split()) is asked
 
 
 # ── email → loom identity mapping ──────────────────────────────────────────

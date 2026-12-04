@@ -110,12 +110,17 @@ async def build_authorize_url(
 ) -> str:
     """The IdP authorize URL loom redirects the browser to (auth-code flow).
     `offline` asks for an IdP refresh token, for a sign-in whose Loom session
-    refreshes; some IdPs reject a scope they don't list, so only where the
-    discovery document advertises `offline_access`."""
+    refreshes. With `LOOM_OIDC_PLATFORM_ADMIN_GROUP` set it asks for `groups` too,
+    which a provider may need before it puts the claim in the ID token. Some IdPs
+    reject a scope they don't list, so each only where the discovery document
+    advertises it."""
     doc = await _discover()
+    listed = doc.get("scopes_supported") or []
     scope = "openid email profile"
-    if offline and "offline_access" in (doc.get("scopes_supported") or []):
+    if offline and "offline_access" in listed:
         scope += " offline_access"
+    if settings.oidc_platform_admin_group and "groups" in listed:
+        scope += " groups"
     params = {
         "response_type": "code",
         "client_id": settings.oidc_client_id,
@@ -262,16 +267,21 @@ async def verify_id_token(id_token: str, *, nonce: str) -> dict[str, Any]:
     """Verify the IdP id_token (signature against JWKS with an algorithm the IdP
     lists, iss, aud, exp) and the nonce, returning the claims. Raises on any
     failure."""
-    claims = await verify_refreshed_id_token(id_token)
+    claims = await _verified_claims(id_token)
     if not nonce or not secrets.compare_digest(str(claims.get("nonce") or ""), nonce):
         raise ValueError("id_token nonce mismatch")
     return claims
 
 
 async def verify_refreshed_id_token(id_token: str) -> dict[str, Any]:
-    """`verify_id_token` without the nonce, for the ID token a refresh returns: that one
-    carries the sign-in's nonce or none (OpenID Connect Core 12.2), and this process no
-    longer holds the sign-in's."""
+    """`verify_id_token` without the nonce, for the ID token a refresh returns. That one
+    carries the sign-in's nonce or none (OpenID Connect Core 12.2), and it answers Loom's
+    own back-channel token request, so no browser can replay one into it."""
+    return await _verified_claims(id_token)
+
+
+async def _verified_claims(id_token: str) -> dict[str, Any]:
+    """The claims of an IdP ID token whose signature, issuer, audience and expiry hold."""
     doc = await _discover()
     algorithms = id_token_algorithms(doc)
     key = await asyncio.to_thread(signing_key, doc["jwks_uri"], id_token, sign_in=True)

@@ -6114,7 +6114,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "An identity-provider group whose members sign in as platform_admin: an exact entry of the verified ID token's `groups` claim. Each refresh reads the ID token the provider issues with it, so a person taken out of the group loses the role at their session's next refresh. Empty = no group confers a role."
+          "description": "An IdP group whose members sign in as platform_admin, matched exactly in the verified ID token's `groups` claim at sign-in and every refresh. Empty = no group confers it."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",

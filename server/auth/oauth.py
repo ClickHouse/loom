@@ -4,7 +4,8 @@
 the token and revocation endpoints, the IdP callback and the dashboard's SSO
 sign-in; `connect_router` adds MCP one-click connect when
 `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP only authenticates (oidc.py). State
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py), and
+one group of it may confer platform_admin (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`). State
 lives in oauth_store.py. The flows, sessions and threat model are in
 docs/architecture/security.md ("OIDC and OAuth").
 """
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
+import jwt
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
@@ -1565,12 +1567,14 @@ async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
     if not id_token or not email:
         return False
     try:
-        claims = await oidc.verify_refreshed_id_token(id_token)
+        id_claims = await oidc.verify_refreshed_id_token(id_token)
+    except (jwt.PyJWKClientConnectionError, httpx.HTTPError):
+        raise  # the provider's keys are away: the refresh is retried with its token put back
     except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
         log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
         return False
-    same = scim.normalized(oidc.verified_email(claims)) == email
-    return same and oidc.in_platform_admin_group(claims)
+    same = scim.normalized(oidc.verified_email(id_claims)) == email
+    return same and oidc.in_platform_admin_group(id_claims)
 
 
 def _refused(e: machines.Refused) -> OAuthError:
