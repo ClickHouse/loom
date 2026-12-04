@@ -444,8 +444,9 @@ shows the same namespace.
   Library, where collections are. **Find public namespaces to join** follows your
   namespaces until you have joined one; afterwards, and while you search, it is in the
   footer. **Invite people to this namespace** in the footer opens the members of the
-  namespace in use on the add field; below admin it is unavailable, with the reason. The
-  footer also says in one line what a namespace holds: memories, code or tracker data.
+  namespace in use on the add field; below admin (maintainer on a repository) it is
+  unavailable, with the reason. The footer also says in one line what a namespace holds:
+  memories, code or tracker data.
 
 ### The admin drawer
 

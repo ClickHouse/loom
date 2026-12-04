@@ -17,6 +17,7 @@ import { useStore } from "../lib/state";
 import { holdsAdminGrant } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";
 import { manageLine } from "../lib/callReason";
+import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
@@ -375,7 +376,7 @@ export function MembersDialog({
           through,
           unknownAbove,
           noParents: inherited !== null && inherited.length === 0,
-          collection: isCollectionName(namespace),
+          collection: isCollection,
         }),
         confirmLabel: toEveryone ? "Stop sharing" : "Remove",
         danger: true,
@@ -572,6 +573,9 @@ export function MembersDialog({
                           try {
                             await cancelNamespaceRequest(org, namespace);
                             toast(`Withdrew ${r.requested_role} request`, "ok");
+                            // The shared list_mine read still holds the request, which the
+                            // pending-request notice and the picker show.
+                            invalidateShared("mine:");
                             load();
                           } catch (e) {
                             toastError("Cancel failed", e);

@@ -5,15 +5,16 @@ import { sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { PendingRequestBanner } from "./PendingRequestBanner";
 
-// The stale-chunk reload (lib/staleChunk.ts) resolves a failed import to a module without
-// the notice: the banner then shows nothing, not the error boundary.
+// A notice module without the export renders nothing, not the error boundary. The
+// stale-chunk reload (lib/staleChunk.ts) resolves the import to undefined itself, which
+// `vi.mock` cannot return: the guard's `m?.` covers that, as Vite documents.
 
 vi.mock("../lib/sharedReads", () => ({ sharedMine: vi.fn(), invalidateShared: vi.fn() }));
 vi.mock("./PendingRequestNotice", () => ({ PendingRequestNotice: undefined }));
 
 afterEach(() => cleanup());
 
-it("shows nothing when the notice's chunk resolves to nothing", async () => {
+it("shows nothing when the notice's module has no notice", async () => {
   const pending = { namespace: "alerts", role: "viewer", pending_role: "writer" } as MyNamespaceEntry;
   vi.mocked(sharedMine).mockResolvedValue([pending]);
   useStore.setState({ identity: { org: "dev", namespace: "alerts", agent: "loom-ui" } });

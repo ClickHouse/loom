@@ -25,9 +25,16 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listGrants: vi.fn(),
     createGrant: vi.fn(async () => ({})),
+    cancelNamespaceRequest: vi.fn(async () => ({})),
     isAuthDisabled: vi.fn(() => false),
   };
 });
+
+const invalidateShared = vi.hoisted(() => vi.fn());
+vi.mock("../lib/sharedReads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/sharedReads")>()),
+  invalidateShared,
+}));
 
 const at = "2026-09-17T14:50:28Z";
 const grant = (subject: string) => ({
@@ -407,6 +414,16 @@ describe("MembersDialog paging", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Withdraw" }));
     await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm.mock.calls.at(-1)?.[0].title).toBe("Withdraw your viewer request on Runbooks?");
+  });
+
+  it("drops the shared list_mine read after a Withdraw, which the pending-request notice shows", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: [] } });
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [{ ...grant("alice"), status: "pending" as const }] });
+    confirm.mockResolvedValueOnce(true);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="team" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Withdraw" }));
+    await waitFor(() => expect(invalidateShared).toHaveBeenCalledWith("mine:"));
+    expect(api.cancelNamespaceRequest).toHaveBeenCalledWith("acme", "team");
   });
 
   it("describes a collection's roles by what they do with its documents", async () => {
