@@ -9,8 +9,20 @@ from server.knowledge.domain.mcp_worker_source import (
     WorkerSourceRefused,
     decode_worker_source,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
-from server.knowledge.store.sources import get_source, insert_source
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    WorkerSourceHistory,
+)
+from server.knowledge.store.sources import get_source
+
+ITEMS = [{"type": "resource", "id": "urn:resource:Résumé"}]
+
+
+def _history(config: dict, items: list = ITEMS) -> WorkerSourceHistory:
+    """The raw columns a worker-aware build stores for this registration."""
+    raw = json.dumps({WORKER_REGISTRATION: json.dumps(config)})
+    return WorkerSourceHistory("", "mcp", raw, json.dumps(items), "")
 
 
 class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
@@ -38,8 +50,7 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
             credential_mode="worker",
             owner_subject="alice",
             connection_id=connection,
-            config={WORKER_REGISTRATION: json.dumps(self.config)},
-            items=[{"type": "resource", "id": "urn:resource:Résumé"}],
+            worker_history=_history(self.config),
         )
 
     def test_preserves_exact_selection_and_opaque_worker_connection(self) -> None:
@@ -50,7 +61,8 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
 
     def test_never_interprets_older_or_inactive_authority(self) -> None:
         cases = (
-            {"config": {WORKER_REGISTRATION: json.dumps({**self.config, "version": 2})}},
+            {"worker_history": _history({**self.config, "version": 2})},
+            {"worker_history": None},
             {"kind": "linear"},
             {"credential_mode": "connected"},
             {"credential_enc": "legacy"},
@@ -73,27 +85,35 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
         for fields in cases:
             config = {**self.config, **fields}
             with self.subTest(fields=tuple(fields)), self.assertRaises(WorkerSourceRefused):
-                decode_worker_source(
-                    replace(self.source, config={WORKER_REGISTRATION: json.dumps(config)})
-                )
-        repeated = self.source.items * 2
+                decode_worker_source(replace(self.source, worker_history=_history(config)))
+        repeated = _history(self.config, ITEMS * 2)
         with self.assertRaises(WorkerSourceRefused):
-            decode_worker_source(replace(self.source, items=repeated))
+            decode_worker_source(replace(self.source, worker_history=repeated))
 
-    async def test_existing_store_preserves_worker_rows_but_does_not_advertise_legacy_kind(
-        self,
-    ) -> None:
+    async def test_a_stored_worker_row_decodes_from_its_raw_history(self) -> None:
+        # This build writes no active worker row, so the row is the one a worker-aware
+        # build stores; reading it keeps the raw bytes, and the live read decodes them.
         client = AsyncMock()
-        await insert_source(self.source, ch=client)
-        stored = client.insert.await_args.args[1][0]
-        assert stored["kind"] == ""
-        assert stored["source_kind"] == "mcp"
-        assert stored["credential_enc"] == stored["secret_enc"] == ""
-        client.query_one.return_value = stored
+        client.query_one.return_value = {
+            "org": self.source.org,
+            "namespace": self.source.namespace,
+            "name": self.source.name,
+            "source_id": self.source.source_id,
+            "kind": "",
+            "source_kind": "mcp",
+            "credential_mode": "worker",
+            "access": MIRRORED_ACCESS,
+            "owner_subject": self.source.owner_subject,
+            "connection_id": self.source.connection_id,
+            "config_json": _history(self.config).config_json,
+            "items_json": json.dumps(ITEMS),
+            "active": True,
+            "pending_delete": False,
+        }
         source = await get_source(
             self.source.org, self.source.namespace, self.source.name, ch=client
         )
-        assert source is not None
+        assert source is not None and source.config == {} and source.items == []
         assert decode_worker_source(source) == decode_worker_source(self.source)
         assert client.query_one.await_args.kwargs["params"] == {
             "org": self.source.org,
