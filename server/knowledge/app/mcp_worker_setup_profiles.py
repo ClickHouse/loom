@@ -16,7 +16,7 @@ from server.knowledge.api.models_worker_setup import (
     WorkerProfilesOutput,
 )
 from server.knowledge.app.mcp_worker_approval import (
-    WorkerApprovalRefused,
+    WorkerSetupRefused,
     require_worker_setup_admin,
 )
 from server.knowledge.app.mcp_worker_routes import ProfileKey, WorkerProfile, WorkerRoutes
@@ -46,7 +46,7 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
                 return WorkerProfilesOutput(status="denied")
             if current_routes() is not routes:
                 return WorkerProfilesOutput(status="unavailable")
-        except WorkerApprovalRefused:
+        except WorkerSetupRefused:
             return WorkerProfilesOutput(status="denied")
     return _page(*read, limit=input.limit)
 
