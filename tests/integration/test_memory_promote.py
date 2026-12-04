@@ -10,6 +10,7 @@ Covers the explicit promotion path:
   - audit_log records both events
   - a definition is promoted from its namespace-wide row with the hash memory.get serves
   - a promotion and a demotion move the namespace's memory write mark
+  - memory.definitions.list writes no row
 """
 
 from __future__ import annotations
@@ -492,6 +493,52 @@ async def test_the_definitions_list_says_which_are_governed(
     ) as w:
         with pytest.raises(AuthInsufficient):
             await w.client.memory.definitions_list()
+
+
+@pytest.mark.asyncio
+async def test_the_definitions_list_changes_no_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Through the server: listing a namespace's shared definitions writes no version of
+    a memory row or of a shared row."""
+    from loom import Agent
+
+    from tests.integration._eventually import eventually
+    from tests.integration._resources import unique_org
+
+    org, ns = unique_org("definition-list-read"), f"def-{uuid.uuid4().hex[:8]}"
+    tok = mint_test_token(org=org, namespaces=["*"], roles=["admin", "writer"], subject="lead")
+    key, value = "definition/arr", {"term": "ARR", "body": "Annual recurring revenue."}
+
+    def versions() -> list[tuple[int, int]]:
+        # No FINAL: a version written and not merged yet counts.
+        return [
+            ch_client.query(
+                f"SELECT count(), max(version) FROM loom.{table}"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                parameters={"org": org, "ns": ns},
+            ).result_rows[0]
+            for table in ("memory", "shared")
+        ]
+
+    async def one_of_each() -> list[tuple[int, int]] | None:
+        # The rows the list would have had to write. Under the Postgres authority a first
+        # write answers before ClickHouse holds its row.
+        found = versions()
+        return found if [count for count, _ in found] == [1, 1] else None
+
+    async with Agent(
+        org=org, namespace=ns, agent="detector", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await a.memory.set(key, value, "definition", agent_id="-")
+        got = await a.memory.get(key, agent_id="-")
+        await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
+        before = await eventually(one_of_each, description="the definition's rows in ClickHouse")
+        listed = await a.client.memory.definitions_list()
+        after = versions()
+    (entry,) = listed["definitions"]
+    assert (entry["memory_key"], entry["verdict"]) == (key, "governed")
+    assert after == before
 
 
 @pytest.mark.asyncio
