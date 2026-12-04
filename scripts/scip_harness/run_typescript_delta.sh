@@ -209,22 +209,26 @@ JSONEOF
   #
   # A member whose indexer fails leaves the others: the files it would have given
   # the merge go to the converter as failed, so the server keeps their rows and
-  # marks them stale. A shared project of the closures is not one member's to
-  # lose, so its failure fails the pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a
-  # member killed by a signal, or a pass whose every member failed, the pass
-  # fails too.
-  local plan kind run own arg i runs=() owns=() parts=() merge_args=() known_args=() t rc
+  # marks them stale. A member whose tsconfig references a sibling is no
+  # exception: its run drops that reference into a generated config, so it reads
+  # no sibling's document and the sibling's delta does not need its output. A
+  # shared project of the closures — one no member owns, or one more than one
+  # member's merge reads — is not one member's to lose, so its failure fails the
+  # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
+  # pass whose every member failed, the pass fails too.
+  local plan kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
   done
   plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
-  while IFS=$'\t' read -r kind run arg own; do
+  while IFS=$'\t' read -r kind run arg own excl; do
     case "$kind" in
       config) on_exit "rm -f $(printf %q "$run")" ;;
       index)
         runs[run]=$arg
         owns[run]=$own
+        exclusive[run]=$excl
         ;;
       merge)
         # One merge input per (run, member) pair: the merge keeps the documents
@@ -245,15 +249,18 @@ JSONEOF
       continue
     fi
     # A referenced project that matches no file was harmless inside a member's
-    # process; alone it is an empty part, which the merge reads as empty.
-    if [[ "${owns[run]}" == 0 ]]; then
-      if indexed_no_file "$run" "$rc"; then
-        echo ">> ${runs[run]} indexed no file — read as empty" >&2
-        run_ok[run]=1
-        continue
-      fi
-      # An internal project of the closures: its documents are the input of more
-      # than one member's merge, so a failure here is not one member's to lose.
+    # process; alone it is an empty part, which the merge reads as empty. Which
+    # members use the run says nothing about this: a member's own run that drops
+    # its references can be empty the same way.
+    if [[ "${owns[run]}" == 0 ]] && indexed_no_file "$run" "$rc"; then
+      echo ">> ${runs[run]} indexed no file — read as empty" >&2
+      run_ok[run]=1
+      continue
+    fi
+    # A project no member owns, or one more than one member's merge reads: its
+    # documents are another member's input too, so its failure is not one
+    # member's to lose.
+    if [[ "${exclusive[run]}" == 0 ]]; then
       echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
       exit "$rc"
     fi

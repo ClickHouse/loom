@@ -1222,6 +1222,75 @@ def test_a_referenced_project_whose_tsconfig_fails_to_load_fails_the_pass(
     assert "convert" not in (tmp_path / "calls").read_text()
 
 
+def _sibling_repo(tmp_path: Path) -> Path:
+    """`lib` references `app`, the sibling the umbrella also names. `lib`'s run
+    drops that reference, so its process reads no document of `app`'s."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps(
+            {"include": ["src"], "references": [{"path": "../app"}]}
+        ),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def test_a_members_run_that_drops_a_sibling_reference_keeps_its_own_failure(
+    tmp_path: Path,
+) -> None:
+    """`lib` references `app`, and its generated config drops that reference: the
+    process reads `lib`'s documents alone, so no other member's delta needs them.
+    Its config fails to load and the run exits 1 — `lib`'s failure, not the pass's:
+    `app`'s index is merged and converted, and `lib`'s files go to the converter as
+    failed, so the server keeps their rows and marks them stale."""
+    repo = _sibling_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    vendor = _SCRIPT.parent / "vendor"
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    indexed = tmp_path / "indexed"
+    merged = tmp_path / "merged.scip"
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        scip=_FAKE_SCIP_INDEXING,
+        extra_env={
+            "BROKEN_PROJECT": "packages/lib",
+            "INDEXED": str(indexed),
+            "MERGED": str(merged),
+            "SCIP_VENDOR": str(vendor),
+            "SCIP_WRITER": str(writer),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert indexed.read_text().splitlines() == ["packages/app/tsconfig.json"]
+    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert "--full" in _convert_args(log)
+    import sys
+
+    sys.path.insert(0, str(vendor))
+    import scip_pb2
+
+    index = scip_pb2.Index()
+    index.ParseFromString(merged.read_bytes())
+    assert {doc.relative_path for doc in index.documents} == {"packages/app/indexed.ts"}
+    assert _git(repo, "status", "--porcelain", "--ignored") == ""
+
+
 def test_a_tracked_file_with_the_generated_config_name_is_left_as_it_is(
     tmp_path: Path,
 ) -> None:

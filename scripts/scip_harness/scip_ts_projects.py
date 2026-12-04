@@ -211,12 +211,18 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
 class ProjectRun(NamedTuple):
     """One scip-typescript process over the project of `config`, named by
     `target`. With `drop_references` the process gets instead a generated config
-    that extends `config` without its references, which `write_plan` creates."""
+    that extends `config` without its references, which `write_plan` creates.
+
+    `own` says the member ran alone in a single process before, so an empty run
+    is still a failure; it is one question. `exclusive` says the run is a
+    member's own project that no other member's merge reads, so a failure takes
+    only that member's rows: another question, asked of the merge's pairs."""
 
     target: str
     config: Path
     drop_references: bool = False
     own: bool = False
+    exclusive: bool = False
 
 
 def _indexer_config(checkout: Path, root: str) -> Path:
@@ -334,6 +340,11 @@ def plan_project_runs(
     left with no pair does not run. `known` is the full member set the merge
     assigns ownership over (default: the targets).
 
+    A run is `exclusive` when it is a member's own project and the pairs name
+    that member alone. A member whose tsconfig references a sibling still runs
+    alone: the generated config drops the reference, and the sibling's documents
+    belong to the sibling's own run, so a failure here is that member's.
+
     `references` is the one tsconfig field `extends` does not inherit, so the
     generated config indexes the same files with the same options. A project
     outside the checkout, or a jsconfig.json (scip-typescript adds compiler
@@ -343,6 +354,7 @@ def plan_project_runs(
     known = targets if known is None else known
     member_of = {_indexer_config(checkout, target): target for target in targets}
     runs: list[ProjectRun] = []
+    own_config: list[bool] = []
     run_of: dict[Path, int] = {}
     merge: list[tuple[int, str]] = []
     for target in targets:
@@ -356,7 +368,16 @@ def plan_project_runs(
                 run = _project_run(checkout, target_of_run, config, has_references)
                 # Only a member without references ran alone before: an empty one failed then too.
                 runs.append(run._replace(own=config in member_of and not run.drop_references))
+                own_config.append(config in member_of)
             merge.append((run_of[config], target))
+    readers: dict[int, set[str]] = {}
+    for index, member in merge:
+        readers.setdefault(index, set()).add(member)
+    # A member's own project read by its own merge alone is nobody else's to lose.
+    for index, own_project in enumerate(own_config):
+        runs[index] = runs[index]._replace(
+            exclusive=own_project and len(readers.get(index, ())) == 1
+        )
     return runs, merge
 
 
@@ -396,9 +417,11 @@ def _write_without_references(config: Path) -> Path:
 
 def write_plan(checkout: Path, targets: list[str], known: list[str] | None = None) -> list[str]:
     """Write the generated configs and return the plan as tab-separated lines:
-    `config <path>` for each file written, `index <run> <target> <own>` for each run
-    (own is 1 for a member that ran alone before, whose empty run still fails the
-    pass) and `merge <run> <member>` in merge order."""
+    `config <path>` for each file written, `index <run> <target> <own> <exclusive>`
+    for each run (own is 1 for a member that ran alone before, whose empty run still
+    fails the pass; exclusive is 1 for a member's own project no other member's merge
+    reads, whose failure is that member's alone) and `merge <run> <member>` in merge
+    order."""
     checkout = Path(os.path.abspath(checkout))
     runs, merge = plan_project_runs(checkout, targets, known)
     lines: list[str] = []
@@ -412,7 +435,7 @@ def write_plan(checkout: Path, targets: list[str], known: list[str] | None = Non
                 written.append(generated)
                 lines.append(f"config\t{generated}")
                 target = str(generated.relative_to(checkout))
-            index.append(f"index\t{i}\t{target}\t{int(run.own)}")
+            index.append(f"index\t{i}\t{target}\t{int(run.own)}\t{int(run.exclusive)}")
     except BaseException:
         # The caller learns of a config only from the returned plan: remove those written so far.
         for path in written:

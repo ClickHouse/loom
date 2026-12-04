@@ -352,13 +352,42 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
     assert merge == [(0, "packages/app"), (1, "packages/app"), (2, "packages/app")]
 
 
+def test_plan_keeps_a_members_run_alone_when_its_tsconfig_references_a_sibling(
+    tmp_path: Path,
+) -> None:
+    """`lib` references `app`, the sibling member the umbrella also names. `lib`'s
+    run drops that reference and indexes `lib`'s documents alone, so no other
+    member's merge reads it: its failure is `lib`'s, though its empty part is still
+    the empty of a run that did not run alone (`own` 0)."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(
+        tmp_path,
+        "packages/lib/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": "../app"}]}),
+    )
+    targets = ["packages/app", "packages/lib"]
+    runs, merge = plan_project_runs(tmp_path, targets)
+    assert [(run.drop_references, run.own, run.exclusive) for run in runs] == [
+        (False, True, True),
+        (True, False, True),
+    ]
+    assert merge == [(0, "packages/app"), (1, "packages/lib")]
+
+
 def test_plan_without_references_runs_the_members_as_they_are(tmp_path: Path) -> None:
     for name in ("app", "lib"):
         _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src"]}))
     targets = ["packages/app", "packages/lib"]
     assert write_plan(tmp_path, targets) == [
-        "index\t0\tpackages/app\t1",
-        "index\t1\tpackages/lib\t1",
+        "index\t0\tpackages/app\t1\t1",
+        "index\t1\tpackages/lib\t1\t1",
         "merge\t0\tpackages/app",
         "merge\t1\tpackages/lib",
     ]
@@ -377,7 +406,9 @@ def test_plan_writes_a_config_that_extends_the_project_without_its_references(
     build = next(path for path in generated if path.name.endswith(".tsconfig.build.json"))
     assert build.parent == tmp_path / "packages/a"
     assert json.loads(build.read_text()) == {"extends": "./tsconfig.build.json"}
-    assert f"index\t0\t{build.relative_to(tmp_path)}\t0" in lines
+    # `a`'s build config is read by both of `a`'s members' merges, so neither
+    # member's failure may take it.
+    assert f"index\t0\t{build.relative_to(tmp_path)}\t0\t0" in lines
     assert len(generated) == 2  # a's build and spec configs; b has no references
 
 
