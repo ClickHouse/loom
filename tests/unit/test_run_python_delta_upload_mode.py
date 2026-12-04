@@ -209,6 +209,8 @@ def _ident_snippet() -> str:
         (["go.mod", "pyproject.toml"], "", (), ("python",), True, "excluded"),
         (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), True, "excluded"),
         (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), False, "excluded"),
+        # naming the tier beats excluding it
+        (["CMakeLists.txt"], "clang", ("python",), ("python",), False, "manual"),
     ],
 )
 def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(

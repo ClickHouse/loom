@@ -67,7 +67,7 @@ from server.settings import settings
 async def m():
     c = get_client(); await c.connect()
     from server.code.store.index import CodeRepo
-    from server.code.app.index.producer_inference import dropped, worker_owns
+    from server.code.app.index.producer_inference import worker_owns
     from server.code.domain.index.repos import configured_repos
     from server.code.app.index.repo_registry import read_registry_or_exit
     await read_registry_or_exit("run_python_delta")
@@ -79,14 +79,14 @@ async def m():
     cfg = next((r for r in configured_repos() if r.org == org and r.namespace == ns), None)
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
-    if cfg and settings.code_scip_py_delta_enabled and await worker_owns(repo, cfg, "python"):
+    owns = cfg is not None and await worker_owns(repo, cfg, "python")
+    if owns and settings.code_scip_py_delta_enabled:
         owner = "worker"
     elif producer in ("go", "typescript"):
         owner = producer  # its in-process worker moves this checkout
-    elif cfg and "python" in dropped(cfg):
-        owner = "excluded"
-    elif cfg and not await worker_owns(repo, cfg, "python"):
-        owner = "none"  # neither the entry nor its tree calls for a Python tier
+    elif cfg and not owns:
+        # the entry excludes the tier, or neither it nor its tree calls for one
+        owner = "excluded" if "python" in cfg.scip_excluded_producers else "none"
     else:
         owner = "manual"
     print(org, ns, wm or "-", head or "-", bare or "-", owner)
