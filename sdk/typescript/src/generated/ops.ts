@@ -4935,7 +4935,7 @@ export interface KnowledgeSourceWorkerPreviewInput {
   connection_id: string;
   /** `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. */
   mode: "live" | "snapshot" | "selected_refresh";
-  /** Let other members read through their own accounts; `true` answers `unavailable`, since no worker serves team reads yet. */
+  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
@@ -5025,7 +5025,7 @@ export interface KnowledgeSourceWorkerRegisterInput {
   connection_id: string;
   /** `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. */
   mode: "live" | "snapshot" | "selected_refresh";
-  /** Let other members read through their own accounts; `true` answers `unavailable`, since no worker serves team reads yet. */
+  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];

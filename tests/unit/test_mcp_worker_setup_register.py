@@ -465,7 +465,7 @@ async def test_a_caller_who_loses_the_collection_mid_proof_is_denied(setup, monk
 async def test_a_changed_preview_answers_stale(setup) -> None:
     previewed = await setup.preview()
     assert (await setup.register(previewed, fingerprint="0" * 64)).status == "stale"
-    # Another selection or mode than the one previewed is another registration.
+    # Another selection than the one previewed is another registration.
     reordered = list(reversed(_SELECTION))
     assert (await setup.register(previewed, selection=reordered)).status == "stale"
     assert not setup.inserted

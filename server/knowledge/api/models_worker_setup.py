@@ -192,7 +192,7 @@ class WorkerSourceSetup(BaseModel):
     team_access: bool = Field(
         default=False,
         description="Let other members read through their own accounts; `true` answers"
-        " `unavailable`, since no worker serves team reads yet.",
+        " `unavailable`, since no operation links a team reader.",
     )
     selection: list[ResourceIdentity] = Field(
         min_length=1,
