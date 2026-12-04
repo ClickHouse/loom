@@ -548,7 +548,8 @@ when that colour has no workers container does the rolled-forward one keep runni
 
 A new Loom process pointed at the same ClickHouse (and Postgres, under
 `LOOM_STORAGE_AUTHORITY=postgres`), or at a moved or restored one, gets back every
-feature. Under the Postgres authority, stop the source before copying either store;
+feature. To land some orgs in another deployment that keeps serving its own, see
+[moving orgs into another deployment](consolidation.md). Under the Postgres authority, stop the source before copying either store;
 restoring one store from a backup taken at another time is a
 [one-store restore](#restoring-one-store). Carry these:
 

@@ -1,0 +1,136 @@
+"""`loom instance export` and `loom instance import`: move orgs from one deployment into
+another (`docs/operations/consolidation.md`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from server.cli._apply import add_apply_flags
+
+
+def register_instance_cli(sub: Any) -> None:
+    p = sub.add_parser(
+        "instance",
+        help="Move orgs between deployments: export a bundle on the source, import it on the "
+        "target by a reviewed plan.",
+    )
+    isub = p.add_subparsers(dest="instance_cmd", required=True)
+    e = isub.add_parser(
+        "export",
+        help="Write the selected orgs' namespaces, accounts, grants, memories and documents "
+        "into a new bundle directory. Reads only.",
+    )
+    e.add_argument(
+        "--org", dest="orgs", action="append", required=True, help="An org to export (repeat)"
+    )
+    e.add_argument(
+        "--namespace",
+        dest="namespaces",
+        action="append",
+        default=None,
+        help="Export only this namespace, with the accounts its grants name (repeat; "
+        "default: every memory namespace of the orgs)",
+    )
+    e.add_argument("--out", required=True, type=Path, help="A new or empty directory")
+    e.set_defaults(func=_cmd_export)
+    i = isub.add_parser(
+        "import",
+        help="Plan a bundle's import against this deployment and print it; with --apply and "
+        "the plan's digest, write it.",
+    )
+    i.add_argument("--bundle", required=True, type=Path, help="The bundle directory")
+    i.add_argument(
+        "--map", type=Path, default=None, help="The YAML map of orgs, namespaces and subjects"
+    )
+    i.add_argument(
+        "--expect-plan",
+        default="",
+        help="The digest the dry run printed: --apply refuses a plan that changed since",
+    )
+    add_apply_flags(i, writes="write the plan")
+    i.set_defaults(func=_cmd_import)
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    from server.cli._ch import reads, run_connected
+    from server.cli.instance_bundle import BundleError
+    from server.cli.instance_export import export
+
+    async def _run(ch: Any) -> dict[str, Any]:
+        return await export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+
+    try:
+        m = run_connected(_run, org_free=reads("exports the selected orgs' rows"))
+    except BundleError as e:
+        raise SystemExit(str(e)) from None
+    for org, names in m["namespaces"].items():
+        print(f"{org}: {len(names)} namespace(s)")
+    for name, s in m["sections"].items():
+        print(f"  {name}: {s['rows']} row(s)")
+    print(f"  originals: {m['originals']}")
+    print(f"wrote {args.out}")
+    return 0
+
+
+def _print_plan(bundle: Any, p: Any) -> None:
+    from server.cli.instance_plan import proposal_yaml
+
+    for d in p.namespaces:
+        land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
+        account = f" (account, {d.account})" if d.account else ""
+        print(f"  namespace {d.source_org}/{d.source} → {land}{account}")
+    for s in p.subjects:
+        to = f" → {s.target}" if s.action in ("map", "claim") else ""
+        note = f"  [{s.note}]" if s.note else ""
+        print(f"  subject {s.source_org}/{s.subject}: {s.action}{to}{note}")
+    for section in ("service_accounts", "bots", "connected_accounts"):
+        if n := bundle.rows(section):
+            print(f"  {section}: {n} to set up again on the target (listed by --apply)")
+    for kind, rows in (bundle.manifest.get("left_behind") or {}).items():
+        if rows:
+            print(f"  left behind: {kind}: {len(rows)} row(s)")
+    if p.problems:
+        print(f"{len(p.problems)} problem(s): the plan is refused")
+        for problem in p.problems:
+            print(f"  ✗ {problem}")
+        if p.proposals:
+            print("map entries that settle them (edit, add to --map, plan again):")
+            print(proposal_yaml(p))
+        return
+    print(f"plan {p.digest}")
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    import yaml
+
+    from server.cli._ch import run_connected
+    from server.cli.instance_bundle import Bundle, BundleError
+    from server.cli.instance_import import apply, build_plan, load_target
+    from server.cli.instance_plan import MapError, parse_map
+
+    try:
+        bundle = Bundle.open(args.bundle)
+        rules = parse_map(yaml.safe_load(args.map.read_text()) if args.map else None)
+    except (BundleError, MapError, OSError, yaml.YAMLError) as e:
+        raise SystemExit(str(e)) from None
+    target_orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["orgs"]})
+
+    async def _run(ch: Any) -> int:
+        targets, signs_in = await load_target(ch, target_orgs)
+        p = build_plan(bundle, rules, targets, signs_in)
+        _print_plan(bundle, p)
+        if p.problems:
+            return 1
+        if args.dry_run:
+            return 0
+        if args.expect_plan != p.digest:
+            print(f"--expect-plan {args.expect_plan!r} is not this plan ({p.digest}): review it")
+            return 2
+        receipt = await apply(ch, bundle, p, rules, targets)
+        print(json.dumps(receipt, indent=2, default=str))
+        return 0
+
+    return run_connected(_run, orgs=() if args.dry_run else target_orgs)

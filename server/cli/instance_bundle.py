@@ -1,0 +1,203 @@
+"""A consolidation bundle: one deployment's rows for a set of orgs, read back on another.
+
+A bundle is a directory: one gzip JSONL file per section (`memories`, `grants`, ...), the
+document originals as raw files named by their SHA-256 under `originals/`, and
+`manifest.json`, written last. Each section file is written under a `.part` name and
+renamed when it is closed, and the manifest records every section's row count, byte size
+and SHA-256, so a reader refuses a bundle whose export was cut off or whose files changed.
+A checksum proves the files are the ones the export wrote, not that their content may be
+trusted: the importer authorizes and admits every row as it would any other write.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+FORMAT = "loom-instance-bundle"
+VERSION = 1
+MANIFEST = "manifest.json"
+ORIGINALS = "originals"
+_CHUNK = 1 << 20
+
+
+class BundleError(ValueError):
+    """The bundle cannot be read as a complete export: missing, altered or of another
+    format. The message names the file."""
+
+
+def _default(v: Any) -> Any:
+    if isinstance(v, datetime | date):
+        return v.isoformat()
+    if isinstance(v, UUID | Decimal):
+        return str(v)
+    if isinstance(v, bytes):
+        return v.decode("utf-8", errors="replace")
+    if isinstance(v, set | frozenset | tuple):
+        return list(v)
+    raise TypeError(f"cannot write {type(v).__name__} to a bundle")
+
+
+def encode(record: Mapping[str, Any]) -> bytes:
+    """One JSONL line: compact, UTF-8 kept as is."""
+    return (
+        json.dumps(record, default=_default, ensure_ascii=False, separators=(",", ":")) + "\n"
+    ).encode()
+
+
+def _sha256_file(path: Path) -> tuple[str, int]:
+    h, size = hashlib.sha256(), 0
+    with path.open("rb") as fh:
+        while chunk := fh.read(_CHUNK):
+            h.update(chunk)
+            size += len(chunk)
+    return h.hexdigest(), size
+
+
+@dataclass
+class _Section:
+    file: str
+    rows: int = 0
+
+
+@dataclass
+class BundleWriter:
+    """Writes one bundle into `out`, an absent or empty directory."""
+
+    out: Path
+    _sections: dict[str, _Section] = field(default_factory=dict)
+    _originals: int = 0
+
+    def __post_init__(self) -> None:
+        if self.out.exists() and any(self.out.iterdir()):
+            raise BundleError(f"{self.out} is not empty: write each bundle into a new directory")
+        (self.out / ORIGINALS).mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def section(self, name: str) -> Iterator[_SectionSink]:
+        """A sink for `name`'s records; the file is renamed into place when the block
+        ends without an error, so a failed export leaves no section and no manifest."""
+        if name in self._sections:
+            raise BundleError(f"section {name!r} written twice")
+        final = self.out / f"{name}.jsonl.gz"
+        part = final.with_name(final.name + ".part")
+        with gzip.open(part, "wb", compresslevel=6) as fh:
+            sink = _SectionSink(fh)
+            yield sink
+        part.rename(final)
+        self._sections[name] = _Section(final.name, sink.rows)
+
+    def original(self, data: bytes) -> str:
+        """Store a document original under its SHA-256 (once), and return the digest."""
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.out / ORIGINALS / digest
+        if not path.exists():
+            part = path.with_name(digest + ".part")
+            part.write_bytes(data)
+            part.rename(path)
+            self._originals += 1
+        return digest
+
+    def finish(self, meta: Mapping[str, Any]) -> dict[str, Any]:
+        """Write the manifest, which marks the bundle complete, and return it."""
+        sections = {}
+        for name, s in sorted(self._sections.items()):
+            sha, size = _sha256_file(self.out / s.file)
+            sections[name] = {"file": s.file, "rows": s.rows, "bytes": size, "sha256": sha}
+        manifest = {
+            "format": FORMAT,
+            "version": VERSION,
+            **meta,
+            "sections": sections,
+            "originals": self._originals,
+        }
+        part = self.out / (MANIFEST + ".part")
+        part.write_text(json.dumps(manifest, indent=2, default=_default) + "\n")
+        os.replace(part, self.out / MANIFEST)
+        return manifest
+
+
+class _SectionSink:
+    def __init__(self, fh: gzip.GzipFile) -> None:
+        self._fh = fh
+        self.rows = 0
+
+    def write(self, record: Mapping[str, Any]) -> None:
+        self._fh.write(encode(record))
+        self.rows += 1
+
+
+@dataclass(frozen=True)
+class Bundle:
+    """A complete bundle, its files checked against the manifest when opened."""
+
+    path: Path
+    manifest: dict[str, Any]
+
+    @classmethod
+    def open(cls, path: Path) -> Bundle:
+        try:
+            manifest = json.loads((path / MANIFEST).read_text())
+        except FileNotFoundError:
+            raise BundleError(
+                f"{path} has no {MANIFEST}: the export did not finish, or this is not a bundle"
+            ) from None
+        except json.JSONDecodeError as e:
+            raise BundleError(f"{path / MANIFEST} is not JSON: {e}") from None
+        if manifest.get("format") != FORMAT:
+            raise BundleError(f"{path} is not a {FORMAT}")
+        if manifest.get("version") != VERSION:
+            raise BundleError(
+                f"{path} is bundle version {manifest.get('version')}; this build reads {VERSION}"
+            )
+        for name, s in manifest.get("sections", {}).items():
+            file = Path(s["file"])
+            if file.name != s["file"] or file.suffixes[-2:] != [".jsonl", ".gz"]:
+                raise BundleError(f"section {name!r} names a file outside the bundle")
+            try:
+                sha, size = _sha256_file(path / file)
+            except FileNotFoundError:
+                raise BundleError(f"{path / file} is missing") from None
+            if (sha, size) != (s["sha256"], s["bytes"]):
+                raise BundleError(f"{path / file} differs from the manifest")
+        return cls(path, manifest)
+
+    @property
+    def digest(self) -> str:
+        """The manifest's SHA-256: names this bundle in a plan and a receipt."""
+        return hashlib.sha256((self.path / MANIFEST).read_bytes()).hexdigest()
+
+    def rows(self, name: str) -> int:
+        return int(self.manifest["sections"].get(name, {}).get("rows", 0))
+
+    def records(self, name: str) -> Iterator[dict[str, Any]]:
+        """The section's records in written order; none when the bundle has no such
+        section (an export that selected none)."""
+        s = self.manifest["sections"].get(name)
+        if s is None:
+            return
+        with gzip.open(self.path / s["file"], "rb") as fh:
+            for line in fh:
+                yield json.loads(line)
+
+    def original(self, digest: str) -> bytes:
+        """A document original's bytes, refused when they do not hash to `digest`."""
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise BundleError(f"{digest!r} is not a SHA-256")
+        try:
+            data = (self.path / ORIGINALS / digest).read_bytes()
+        except FileNotFoundError:
+            raise BundleError(f"original {digest} is missing from the bundle") from None
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise BundleError(f"original {digest} differs from its name")
+        return data
