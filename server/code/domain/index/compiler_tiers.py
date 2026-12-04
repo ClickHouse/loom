@@ -11,6 +11,7 @@ it; the status handler and the UI's Health tab read it.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any, NamedTuple
 
 from server.code.domain.index.state import IndexState
@@ -103,14 +104,15 @@ def normalize_producer(producer: str) -> str:
     return low
 
 
-def primary_producer(entry_producer: str, state: IndexState) -> str:
+def primary_producer(entry_producer: str, state: IndexState, dropped: Collection[str] = ()) -> str:
     """The tier the entry is configured for; an entry without one (a registry
-    row) is the tier whose watermark is set, in TIERS order; '' when none."""
+    row) is the tier whose watermark is set, in TIERS order, unless the entry
+    drops it; '' when none."""
     p = normalize_producer(entry_producer)
     if p:
         return p
     for t in TIERS:
-        if _value(state, t.watermark_key):
+        if t.producer not in dropped and _value(state, t.watermark_key):
             return t.producer
     return ""
 
@@ -119,15 +121,17 @@ def compiler_tiers(
     entry_producer: str,
     state: IndexState,
     lags: dict[str, int],
+    dropped: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """The cards: the primary tier always (its watermark may be unset — a
     repository whose first compiler run has not happened yet), then every
-    other tier whose watermark is set. `lags` is keyed by watermark key."""
-    primary = primary_producer(entry_producer, state)
+    other tier whose watermark is set and that the entry does not drop
+    (`producer_inference.dropped`). `lags` is keyed by watermark key."""
+    primary = primary_producer(entry_producer, state, dropped)
     out: list[dict[str, Any]] = []
     for t in TIERS:
         commit = _value(state, t.watermark_key)
-        if t.producer != primary and not commit:
+        if t.producer != primary and (not commit or t.producer in dropped):
             continue
         row = state.get(t.watermark_key) or {}
         out.append(

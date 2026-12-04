@@ -80,6 +80,12 @@ def runnable_producers(cfg: RepoConfig) -> tuple[str, ...]:
     return (*named, *rest)
 
 
+def dropped(cfg: RepoConfig) -> tuple[str, ...]:
+    """The tiers the entry excludes and does not name. They never run, so a watermark one
+    left before the exclusion is no tier of the entry's and holds no commit back."""
+    return tuple(p for p in cfg.scip_excluded_producers if not selected_by(cfg, p, ()))
+
+
 async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
     """The producers the namespace's live tree calls for: the manifests at the
     repository root (one membership read) plus any `go.mod` below it (a Go monorepo has
@@ -112,6 +118,7 @@ __all__ = [
     "EXCLUDED",
     "MARKERS",
     "PRODUCERS",
+    "dropped",
     "infer_producers",
     "runnable_producers",
     "selected_by",

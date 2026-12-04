@@ -494,7 +494,9 @@ when it is also excluded.
 `code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
 names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
 `scip_extra_producers`, `tree` (the build file is in the tree and the entry does not
-exclude it) or `scip_excluded_producers` (the tier does not run). When a tree gains a
+exclude it) or `scip_excluded_producers` (the tier does not run). A tier excluded after
+it ran keeps its watermark. `compiler_tiers` shows no card for it, and neither
+`commit_coverage` nor a coverage watch waits for it. When a tree gains a
 build file, the tier starts on the next pass with no watermark and indexes its modules
 in full, as a first run does. That costs build time and memory, about 4 GB for each Go
 module job (`LOOM_CODE_SCIP_GO_JOBS`). Each tier works in its own tree: the named

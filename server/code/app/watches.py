@@ -41,9 +41,10 @@ async def coverage_for(cfg: Any, commit: str, state: IndexState) -> dict[str, An
     against the heads in `state` (the namespace's `code_index_state` rows)."""
     from server.code.app.index.commit_coverage import commit_coverage
     from server.code.app.index.mirrors import history_dir
+    from server.code.app.index.producer_inference import dropped
     from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
 
-    tiers = compiler_tiers(cfg.scip_producer, state, {})
+    tiers = compiler_tiers(cfg.scip_producer, state, {}, dropped(cfg))
     git_dir, gap = await history_dir(cfg)
     head = state_value(state, "git_head")
     return await commit_coverage(git_dir, commit, head, tiers, gap=gap)

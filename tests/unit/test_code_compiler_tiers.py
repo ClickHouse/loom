@@ -81,6 +81,13 @@ def test_registry_row_without_a_producer_takes_the_tier_whose_watermark_is_set()
     assert compiler_tiers("", {}, {}) == []
 
 
+def test_a_dropped_tier_is_neither_a_card_nor_the_primary() -> None:
+    """Go ran before the entry dropped it: its watermark stays and is skipped."""
+    state = _state(scip_commit_go=("a" * 40, "x"), scip_commit_py=("b" * 40, "x"))
+    assert primary_producer("", state, ("go",)) == "python"
+    assert [t["producer"] for t in compiler_tiers("", state, {}, ("go",))] == ["python"]
+
+
 # --- the status handler ------------------------------------------------------
 
 

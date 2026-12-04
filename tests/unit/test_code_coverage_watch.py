@@ -142,7 +142,14 @@ def fake(history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch) -> Fak
             return {p: f.state for p in pairs}
 
     monkeypatch.setattr(code_repo, "CodeRepo", _State)
-    cfg = SimpleNamespace(org=ORG, namespace=NS, git_dir=f.git_dir, scip_producer="clang")
+    cfg = SimpleNamespace(
+        org=ORG,
+        namespace=NS,
+        git_dir=f.git_dir,
+        scip_producer="clang",
+        scip_extra_producers=(),
+        scip_excluded_producers=(),
+    )
     monkeypatch.setattr(
         repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (ORG, NS) else None
     )
@@ -191,6 +198,26 @@ async def test_watch_then_the_pass_once_covered_emits_one_event(
     # a second pass has nothing pending and emits nothing
     got = await code_coverage_notify.run_pass()
     assert (got.pending, got.emitted) == (0, 0) and len(fake.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_tier_excluded_after_it_ran_holds_back_no_watch(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """Go indexed up to A before the entry excluded it, and its watermark never moves
+    again: a commit the fast and C++ tiers cover is delivered."""
+    from server.code.domain.index import repos
+
+    _, (a, b, c) = history
+    repos.repo_for_namespace(ORG, NS).scip_excluded_producers = ("go",)
+    fake.state = {
+        "git_head": {"value": c},
+        "scip_commit": {"value": b},
+        "scip_commit_go": {"value": a},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == []
+    assert out.ready and out.emitted and len(fake.events) == 1
 
 
 @pytest.mark.asyncio
@@ -319,7 +346,14 @@ async def test_a_commit_the_index_has_not_reached_is_watched_by_its_full_sha(
     assert [t.covered for t in coverage.tiers] == [None]
     assert coverage.waiting_on == ["commit not in the index's mirror yet"]
     unknown = await svc.coverage_for(
-        SimpleNamespace(git_dir=fake.git_dir, scip_producer="clang"), "f" * 40, fake.state
+        SimpleNamespace(
+            git_dir=fake.git_dir,
+            scip_producer="clang",
+            scip_extra_producers=(),
+            scip_excluded_producers=(),
+        ),
+        "f" * 40,
+        fake.state,
     )
     assert coverage.model_dump() == {**unknown, "commit": c}
 

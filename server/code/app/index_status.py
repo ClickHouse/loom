@@ -300,6 +300,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     code.index_status (one repo, full detail) and code.repos (every readable repo, summary).
     `state`: the namespace's state when the caller read every namespace's in one statement; the
     shared counts row rides in it."""
+    from server.code.app.index.producer_inference import dropped
     from server.code.domain.index.compiler_tiers import WATERMARK_KEYS, compiler_tiers
 
     org, ns = cfg.org, cfg.namespace
@@ -344,9 +345,9 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
-    # The entry's own tier is the headline; every tier with a watermark is
-    # listed. An entry naming no producer defers to whichever watermark is set.
-    tiers = compiler_tiers(cfg.scip_producer, state, lags)
+    # The entry's own tier is the headline; every tier with a watermark is listed but
+    # one the entry drops. An entry naming no producer defers to whichever is set.
+    tiers = compiler_tiers(cfg.scip_producer, state, lags, dropped(cfg))
     primary = next((t for t in tiers if t["primary"]), None)
     scip_commit = str(primary["commit"]) if primary else ""
     scip_lag = int(primary["lag"]) if primary else -1
