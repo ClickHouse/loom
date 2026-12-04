@@ -1000,7 +1000,7 @@ test("a picked answer is sent by the model's word: high and medium its first thr
   assert.deepEqual(sent(null).pointers, []);
 });
 
-test("a pick worded high or medium is sent whatever the risk label says; low, no word and an abstention are not", () => {
+test("a pick worded high or medium is sent at a medium or high risk label, as its first unit alone; low, no word and an abstention are not", () => {
   const report = "why does the upload crash on an empty bucket name";
   const body = searchBody({ org: "o", namespace: "code-x" }, report, { topK: 4, token: "" });
   const results = [1, 2, 3, 4].map((n) => ({
@@ -1021,9 +1021,10 @@ test("a pick worded high or medium is sent whatever the risk label says; low, no
   const sent = (res, minConfidence = null) => pointerBlock(body, res, report, { topK: 4, minConfidence }).pointers;
   for (const risk of ["medium", "high"]) {
     // The label bands the scores of the search, which ran before the pick model read the
-    // candidates: its word about them is the later reading, and its picks are sent as at low risk.
+    // candidates: its word about them is the later reading. Past the label only that word
+    // stands behind the answer, and the reply proves one unit to be the model's: the first.
     for (const word of ["high", "medium"])
-      assert.deepEqual(sent(answer(word, risk)), results.slice(0, 3), `${word} ${risk}`);
+      assert.deepEqual(sent(answer(word, risk)), results.slice(0, 1), `${word} ${risk}`);
     // the model says probably none of its picks is the place
     assert.deepEqual(sent(answer("low", risk)), [], risk);
     // No word, or a value that is none of the three: no model read the answer, and the label gates it.
@@ -1035,10 +1036,41 @@ test("a pick worded high or medium is sent whatever the risk label says; low, no
   assert.deepEqual(sent({ ...answer("high", "abstain"), abstain: true }), []);
   // a confidence the caller names is a floor under every answer, a picked one included
   assert.deepEqual(sent(answer("high", "medium"), 0.6), []);
+  // an answer the caller's confidence admits is sent as one the label admits: its first three
   assert.deepEqual(sent(answer("high", "medium"), 0.5), results.slice(0, 3));
   assert.deepEqual(sent(answer("", "medium"), 0.5), results);
   // and it does not send an answer the pick worded low
   assert.deepEqual(sent(answer("low", "medium"), 0.5), []);
+});
+
+test("a picked page can hold units the model did not pick: past the label none of them is sent", () => {
+  const report = "why does the upload crash on an empty bucket name";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { topK: 4, token: "" });
+  const unit = (name) => ({ path: `src/${name}.py`, start_line: 10, end_line: 14, symbol: name, kind: "function" });
+  // The server serves the picks first and the rest of its ranking after them, and the reply
+  // does not say how many picks there are. Here the model chose one unit.
+  const pick = unit("chosen");
+  const ranking = ["ranked2", "ranked3", "ranked4"].map(unit);
+  const answer = (word, risk) => ({
+    abstain: false,
+    retrieval_confidence: 0.5,
+    retrieval_risk: risk,
+    results: [pick, ...ranking],
+    pick_confidence: word,
+  });
+  for (const word of ["high", "medium"]) {
+    for (const risk of ["medium", "high"]) {
+      const block = pointerBlock(body, answer(word, risk), report, { topK: 4 });
+      assert.deepEqual(block.pointers, [pick], `${word} ${risk}`);
+      assert.doesNotMatch(block.text, /ranked/, `${word} ${risk}`);
+    }
+    // Where the label admits the answer, or a confidence the caller names does, the units
+    // after the first are sent on that gate, as they are with no pick.
+    const low = pointerBlock(body, answer(word, "low"), report, { topK: 4 });
+    assert.deepEqual(low.pointers, [pick, ...ranking.slice(0, 2)], word);
+    const named = pointerBlock(body, answer(word, "medium"), report, { topK: 4, minConfidence: 0.5 });
+    assert.deepEqual(named.pointers, [pick, ...ranking.slice(0, 2)], word);
+  }
 });
 
 test("the cause sentence is the last line of a block built from a high pick, and of no other", () => {
@@ -1085,8 +1117,10 @@ test("the cause sentence is the last line of a block built from a high pick, and
   for (const word of ["medium", "", undefined])
     assert.equal(text(answer(word, cause)), text(answer(word)), String(word));
   assert.equal(text(answer("low", cause)), "");
-  // the sentence goes with the block at any risk label: a high pick is sent at a medium one
-  assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), `${sure}\n${LABEL} ${cause}`);
+  // the sentence goes with the block of a high pick at a medium label too, under its one pointer
+  const first = text({ ...answer("high"), retrieval_risk: "medium" });
+  assert.equal(first.split("\n").length, 2);
+  assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), `${first}\n${LABEL} ${cause}`);
   // no block, no sentence: a first pick that is no place to edit, an answer that abstains
   const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
   assert.equal(text(answer("high", cause, misplaced)), "");
