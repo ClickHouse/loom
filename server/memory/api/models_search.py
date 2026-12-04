@@ -769,8 +769,8 @@ class MemorySearchOutput(BaseModel):
     # where under "source" a hit counted here can still be served a passage whole. A shared
     # copy that reads as high counts as no body read.
     bodies_elided: int = 0
-    # Estimated tokens (chars / 4) the whole values the unit step of bodies "unit" and
-    # "source" served added, where under "source" a value counted here can then be replaced
+    # Estimated tokens (chars / 4) added by the whole values the unit step of bodies "unit"
+    # and "source" served, where under "source" a value counted here can then be replaced
     # by its passage.
     tokens_returned: int = 0
     # The namespaces in this search's scope: the addressed one first, then the
