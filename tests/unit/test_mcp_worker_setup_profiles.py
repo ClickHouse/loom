@@ -74,7 +74,7 @@ async def test_admin_read_does_not_expose_routes_or_unprovisioned_approval(monke
 async def test_denied_admin_cannot_resolve_provision(monkeypatch):
     monkeypatch.setattr(setup, "current_auth", object)
     monkeypatch.setattr(
-        setup, "require_worker_setup_admin", AsyncMock(side_effect=setup.WorkerApprovalRefused)
+        setup, "require_worker_setup_admin", AsyncMock(side_effect=setup.WorkerSetupRefused)
     )
     routes = Mock(side_effect=AssertionError("unauthorized lookup"))
     monkeypatch.setattr(setup, "current_routes", routes)
@@ -108,7 +108,7 @@ async def test_without_worker_routes_the_read_is_unavailable(monkeypatch):
 async def test_a_revocation_during_the_read_answers_denied(monkeypatch):
     route = _route()
     monkeypatch.setattr(setup, "current_auth", object)
-    authorize = AsyncMock(side_effect=["alice", setup.WorkerApprovalRefused()])
+    authorize = AsyncMock(side_effect=["alice", setup.WorkerSetupRefused()])
     monkeypatch.setattr(setup, "require_worker_setup_admin", authorize)
     monkeypatch.setattr(setup.approvals, "page_after", AsyncMock(return_value={}))
     async with open_worker_routes((route,)) as routes:

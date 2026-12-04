@@ -66,6 +66,7 @@ async def symbol_presence(
                 "include_examples": False,
                 "include_lessons": False,
                 "uses": False,
+                "lead": False,
             }
         )
 
@@ -98,6 +99,7 @@ async def grep_presence(
                 "namespaces": [],
                 "mode": "files",
                 "limit": 1,
+                "lead": False,
             }
         )
 

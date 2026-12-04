@@ -27,8 +27,9 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
-`loom.memory_exposures`, `loom.code_search_trace` and `loom.code_search_outcome` 180 days;
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
+days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
+`loom.code_search_outcome` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
@@ -149,6 +150,26 @@ A `user_id` erasure removes the verbatim chunks stamped with the user, and the c
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
 those as the writer's too. Chunks stamped with another user stay.
+
+A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
+erasure those of the namespace's items
+([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
+the table's 190-day TTL:
+
+- another reader's receipt of a row the user wrote, with the row's key, version and
+  content hash (no hash is stored for a row that was labelled high-sensitivity when it
+  was read);
+- a receipt that lands after the erasure's census: one is written within about half a
+  second of its answer, and later when its process stalls or the store is slow.
+  The erasure reports `completed`, and the next erasure of the same scope deletes the
+  receipt;
+- after a `namespace` erasure, receipts of reads its agents made of other namespaces'
+  items: a receipt is filed under the namespace that holds the item.
+
+A user who keeps reading after asking to be erased writes new receipts. The erasure
+deletes the receipts it finds, and its census counts those stamped up to the second the
+erasure was requested in, so reads after that second do not fail it; their receipts
+expire with the table or leave with the user's next erasure.
 
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them

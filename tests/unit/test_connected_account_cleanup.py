@@ -8,7 +8,8 @@ from uuid import UUID
 
 import pytest
 
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import OverloadedError, ValidationError
+from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as connections
 from server.knowledge.app import source_push, sources
@@ -200,48 +201,87 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     assert not any(event[1] == worker.source_id for event in world.events)
 
 
-def _held(monkeypatch, owners: set[tuple[str, str]], *, late: bool = False) -> list[str | None]:
-    asked: list[str | None] = []
+class _WorkerRows:
+    """Raw worker rows of the source registry, as (org, namespace, owner, created_at)."""
 
-    async def worker_history_owners(*, org=None, ch=None):
-        asked.append(org)
-        return sorted(owners)
+    def __init__(self, monkeypatch, world: _World, rows: list[tuple[str, str, str, int]]):
+        self.world = world
+        self.rows = list(rows)
+        self.listed: list[str | None] = []
+        self.erased: list[tuple[str, str, str, int | None]] = []
+        self.late: list[tuple[str, str, str, int]] = []  # written once the namespaces are read
+        monkeypatch.setattr(connections.source_store, "worker_history_owners", self.owners)
+        monkeypatch.setattr(connections.source_store, "connected_owner_namespaces", self.none)
+        monkeypatch.setattr(connections.source_store, "worker_owner_namespaces", self.namespaces)
+        monkeypatch.setattr(connections.source_store, "erase_worker_owner", self.erase)
+        monkeypatch.setattr(erasure_accounts, "worker_source_residue", self.residue)
+        monkeypatch.setattr(connections.aliases, "verified_spellings", self.own_spelling)
+        monkeypatch.setattr(connections.revocation, "cutoffs", self.outright)
 
-    async def no_namespaces(*_args, **_kw):
+    async def owners(self, *, org=None, ch=None):
+        self.listed.append(org)
+        return sorted({(o, s) for o, _, s, _ in self.rows if org is None or o == org})
+
+    async def none(self, *_args, **_kw):
         return []
 
-    async def late_history(*, owner=None, ch=None):
-        return late
+    def _matching(self, org, owner, before):
+        return [
+            r
+            for r in self.rows
+            if r[0] == org and r[2] == owner and (before is None or r[3] < before)
+        ]
 
-    async def own_spelling(_org, subject):
+    async def namespaces(self, org, owner, *, before):
+        found = sorted({r[1] for r in self._matching(org, owner, before)})
+        self.rows += self.late
+        self.late = []
+        return found
+
+    async def erase(self, org, namespace, owner, *, before):
+        assert self.world.depth > 0, "a worker row was erased outside its source lease"
+        gone = [r for r in self._matching(org, owner, before) if r[1] == namespace]
+        self.rows = [r for r in self.rows if r not in gone]
+        self.erased.append((org, namespace, owner, before))
+        self.world.events.append(("worker", namespace))
+
+    async def residue(self, org, owner, *, before, ch=None):
+        return len(self._matching(org, owner, before))
+
+    async def own_spelling(self, _org, subject):
         return [subject]
 
-    monkeypatch.setattr(connections.source_store, "worker_history_owners", worker_history_owners)
-    monkeypatch.setattr(connections.source_store, "connected_owner_namespaces", no_namespaces)
-    monkeypatch.setattr(connections.source_store, "worker_history_exists", late_history)
-    monkeypatch.setattr(connections.aliases, "verified_spellings", own_spelling)
-    return asked
+    async def outright(self, spellings):
+        return dict.fromkeys(spellings)
 
 
 @pytest.mark.asyncio
-async def test_owner_erasure_stops_and_revokes_but_holds_worker_history(monkeypatch):
+async def test_owner_erasure_erases_worker_rows_after_the_revocations(monkeypatch):
     world = _World(monkeypatch)
-    asked = _held(monkeypatch, {("team", "person")})
-    with pytest.raises(PreconditionFailedError, match="worker source history"):
-        await connections.stop_subjects(["person"], org="team", erase_owner=True)
-    assert asked == ["team"]
-    # Stopped and revoked, with only its credential-free marker kept: not erased.
-    account = world.accounts["team", "person", "gdrive"]
-    assert not account.active and not account.credential_enc
-    assert ("provider", "gdrive") in world.events
+    rows = [
+        ("team", "shared-space", "person", 1),
+        ("team", "elsewhere", "person", 2),
+        ("team", "shared-space", "someone-else", 3),
+    ]
+    worker = _WorkerRows(monkeypatch, world, rows)
+    await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert worker.listed == ["team"]
+    assert worker.rows == [("team", "shared-space", "someone-else", 3)]
+    assert ("team", "person", "gdrive") not in world.accounts
+    # Stop and revoke first, then the worker rows, then the native rows.
+    provider = world.events.index(("provider", "gdrive"))
+    first_worker = world.events.index(("worker", "elsewhere"))
+    last_erase = max(i for i, event in enumerate(world.events) if event == ("erase", "gdrive"))
+    assert provider < first_worker < last_erase
 
 
 @pytest.mark.asyncio
 async def test_owner_erasure_of_a_native_only_owner_completes(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, set())
+    worker = _WorkerRows(monkeypatch, world, [])
     await connections.stop_subjects(["person"], org="team", erase_owner=True)
     assert ("team", "person", "gdrive") not in world.accounts
+    assert worker.erased == []
     # Erased only after the provider revocation: the last erase follows it.
     last_erase = max(i for i, event in enumerate(world.events) if event == ("erase", "gdrive"))
     assert world.events.index(("provider", "gdrive")) < last_erase
@@ -250,7 +290,7 @@ async def test_owner_erasure_of_a_native_only_owner_completes(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_account_a_retry_already_erased_is_skipped(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, set())
+    _WorkerRows(monkeypatch, world, [])
 
     async def erased_meanwhile(account, **_kw):
         world.events.append(("provider", account.kind))
@@ -264,7 +304,7 @@ async def test_an_account_a_retry_already_erased_is_skipped(monkeypatch):
 @pytest.mark.asyncio
 async def test_erasure_follows_a_retry_that_stopped_the_account_again(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, set())
+    _WorkerRows(monkeypatch, world, [])
     key = ("team", "person", "gdrive")
 
     async def restopped_meanwhile(account, **_kw):
@@ -285,7 +325,7 @@ async def test_erasure_follows_a_retry_that_stopped_the_account_again(monkeypatc
 @pytest.mark.asyncio
 async def test_an_account_active_again_before_erasure_is_refused(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, set())
+    _WorkerRows(monkeypatch, world, [])
     key = ("team", "person", "gdrive")
 
     async def reconnected_meanwhile(account, **_kw):
@@ -300,7 +340,7 @@ async def test_an_account_active_again_before_erasure_is_refused(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_account_active_again_still_lets_the_other_accounts_be_erased(monkeypatch):
     world = _World(monkeypatch, kinds=("gdrive", "notion"))
-    _held(monkeypatch, set())
+    _WorkerRows(monkeypatch, world, [])
     revoke = connections._revoke
 
     async def gdrive_reconnected_after_the_last_revocation(account, **kw):
@@ -317,52 +357,69 @@ async def test_an_account_active_again_still_lets_the_other_accounts_be_erased(m
 
 
 @pytest.mark.asyncio
-async def test_owner_erasure_refuses_an_owner_with_only_worker_history(monkeypatch):
+async def test_owner_erasure_erases_an_owner_with_only_worker_rows(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, {("team", "worker-only")})
-    with pytest.raises(PreconditionFailedError, match="worker source history"):
-        await connections.stop_subjects(["worker-only"], org="team", erase_owner=True)
+    worker = _WorkerRows(monkeypatch, world, [("team", "shared-space", "worker-only", 1)])
+    await connections.stop_subjects(["worker-only"], org="team", erase_owner=True)
+    assert worker.rows == []
     assert world.accounts["team", "person", "gdrive"].active
 
 
 @pytest.mark.asyncio
 async def test_owner_erasure_finds_a_worker_owner_through_a_verified_alias(monkeypatch):
-    _World(monkeypatch)
-    _held(monkeypatch, {("team", "alice")})
+    world = _World(monkeypatch)
+    worker = _WorkerRows(monkeypatch, world, [("team", "shared-space", "alice", 1)])
 
     async def spellings(_org, subject):
         return [subject, "alice@example.test"] if subject == "alice" else [subject]
 
     monkeypatch.setattr(connections.aliases, "verified_spellings", spellings)
-    with pytest.raises(PreconditionFailedError, match="worker source history"):
-        await connections.stop_subjects(["alice@example.test"], erase_owner=True)
+    await connections.stop_subjects(["alice@example.test"], erase_owner=True)
+    assert worker.rows == []
 
 
 @pytest.mark.asyncio
-async def test_deployment_wide_erasure_refuses_worker_history_in_another_org(monkeypatch):
+async def test_deployment_wide_erasure_erases_worker_rows_in_another_org(monkeypatch):
     world = _World(monkeypatch)
-    asked = _held(monkeypatch, {("elsewhere", "person")})
-    with pytest.raises(PreconditionFailedError, match="worker source history"):
-        await connections.stop_subjects(["person"], erase_owner=True)
-    assert asked == [None]
-    # The native account in this org is still erased; only the other org's owner is held.
+    worker = _WorkerRows(monkeypatch, world, [("elsewhere", "shared-space", "person", 1)])
+    await connections.stop_subjects(["person"], erase_owner=True)
+    assert worker.listed == [None]
+    assert worker.rows == []
     assert ("team", "person", "gdrive") not in world.accounts
 
 
 @pytest.mark.asyncio
-async def test_a_worker_row_written_after_the_listing_still_holds_erasure(monkeypatch):
+async def test_a_worker_row_written_after_the_listing_refuses_until_a_retry(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, set(), late=True)
-    with pytest.raises(PreconditionFailedError, match="worker source history"):
+    worker = _WorkerRows(monkeypatch, world, [("team", "shared-space", "person", 1)])
+    worker.late = [("team", "unlisted", "person", 2)]
+    with pytest.raises(OverloadedError, match="worker-source cleanup is incomplete"):
         await connections.stop_subjects(["person"], org="team", erase_owner=True)
-    assert ("provider", "gdrive") in world.events
-    assert ("team", "person", "gdrive") in world.accounts
+    # The native erasure still ran; the retry erases what the listing missed.
+    assert ("team", "person", "gdrive") not in world.accounts
+    await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert worker.rows == []
+
+
+@pytest.mark.asyncio
+async def test_worker_rows_registered_since_the_cutoff_are_kept(monkeypatch):
+    world = _World(monkeypatch)
+    rows = [("team", "shared-space", "person", 299), ("team", "shared-space", "person", 300)]
+    worker = _WorkerRows(monkeypatch, world, rows)
+
+    async def cutoffs(_spellings):
+        return {"person": 300}
+
+    monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
+    await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert worker.erased == [("team", "shared-space", "person", 300)]
+    assert worker.rows == [("team", "shared-space", "person", 300)]
 
 
 @pytest.mark.asyncio
 async def test_an_unread_worker_listing_still_stops_and_revokes(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, set())
+    _WorkerRows(monkeypatch, world, [])
 
     async def unreadable(*, org=None, ch=None):
         raise RuntimeError("worker_source_owner_bound")
@@ -370,15 +427,15 @@ async def test_an_unread_worker_listing_still_stops_and_revokes(monkeypatch):
     monkeypatch.setattr(connections.source_store, "worker_history_owners", unreadable)
     with pytest.raises(RuntimeError, match="worker_source_owner_bound"):
         await connections.stop_subjects(["person"], org="team", erase_owner=True)
-    account = world.accounts["team", "person", "gdrive"]
-    assert not account.active and not account.credential_enc
+    # The native erasure still runs; the listing's error is the one answered.
+    assert ("team", "person", "gdrive") not in world.accounts
     assert ("provider", "gdrive") in world.events
 
 
 @pytest.mark.asyncio
-async def test_an_owner_the_cutoff_leaves_untouched_does_not_refuse(monkeypatch):
+async def test_an_owner_the_cutoff_leaves_untouched_is_not_erased(monkeypatch):
     world = _World(monkeypatch)
-    _held(monkeypatch, {("team", "person")})
+    worker = _WorkerRows(monkeypatch, world, [("team", "shared-space", "person", 1)])
 
     async def no_owners(*, org=None):
         return []
@@ -390,23 +447,7 @@ async def test_an_owner_the_cutoff_leaves_untouched_does_not_refuse(monkeypatch)
     monkeypatch.setattr(connections.revocation, "cutoffs", no_cutoffs)
     await connections.stop_subjects(["person"], org="team", erase_owner=True, respect_cutoff=True)
     assert world.accounts["team", "person", "gdrive"].active
-
-
-@pytest.mark.asyncio
-async def test_erase_refuses_worker_history_in_any_namespace(monkeypatch):
-    world = _World(monkeypatch)
-    account = replace(world.accounts["team", "person", "gdrive"], active=False, credential_enc="")
-
-    async def fence(_client, _key):
-        return account.connection_id
-
-    async def worker_history(*, owner=None, ch=None):
-        return owner == ("team", "person")
-
-    monkeypatch.setattr(connections.claims, "get", fence)
-    monkeypatch.setattr(connections.source_store, "worker_history_exists", worker_history)
-    with pytest.raises(PreconditionFailedError, match="worker source history"):
-        await connections._erase_locked(account, keep_marker=False)
+    assert worker.rows == [("team", "shared-space", "person", 1)]
 
 
 @pytest.mark.asyncio

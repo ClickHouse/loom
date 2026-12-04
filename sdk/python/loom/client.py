@@ -1677,6 +1677,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_approve", body, **options),
         )
 
+    async def source_worker_enroll(
+        self, body: _ops.KnowledgeSourceWorkerEnrollBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerEnrollOutput:
+        """`knowledge.source.worker_enroll`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerEnrollOutput",
+            await self._agent.call("knowledge.source.worker_enroll", body, **options),
+        )
+
+    async def source_worker_preview(
+        self, body: _ops.KnowledgeSourceWorkerPreviewBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPreviewOutput:
+        """`knowledge.source.worker_preview`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPreviewOutput",
+            await self._agent.call("knowledge.source.worker_preview", body, **options),
+        )
+
     async def source_worker_profiles(
         self, body: _ops.KnowledgeSourceWorkerProfilesBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerProfilesOutput:
@@ -1684,6 +1702,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerProfilesOutput",
             await self._agent.call("knowledge.source.worker_profiles", body, **options),
+        )
+
+    async def source_worker_register(
+        self, body: _ops.KnowledgeSourceWorkerRegisterBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerRegisterOutput:
+        """`knowledge.source.worker_register`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerRegisterOutput",
+            await self._agent.call("knowledge.source.worker_register", body, **options),
         )
 
     async def synthesize(

@@ -126,9 +126,9 @@ settings:
   # pooled connection meanwhile. [live]
   # ch_batched_insert_wait_max_ms: 50
 
-  # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the
-  # write-mark timer's flush, which no request waits on, except run.retract_credit while
-  # a tick is already sending. [live]
+  # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
+  # write-mark timer's flush and the read-receipt sender's inserts, which no request
+  # waits on, except run.retract_credit while a tick is already sending. [live]
   # ch_batched_insert_background_wait_max_ms: 200
 
   # Max wait, ms, for a pool slot before failing fast with 503 OVERLOADED. 0 = no slot
@@ -363,8 +363,10 @@ settings:
 
   # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
   # issue-shaped query it reads one line for each of the first 100 ranked units and
-  # names the definitions a fix changes, with how sure it is. The provider's smallest
-  # model is the one measured. The coding-agent plugins ask for it on every issue-shaped
+  # names the definitions a fix changes, with how sure it is. After a pick it is sure
+  # of, a second call of the model reads the report and the text of the first three
+  # picks and states the cause in one sentence. The provider's smallest model is the one
+  # the pick was measured on. The coding-agent plugins ask for it on every issue-shaped
   # prompt they search. "" = off: such a request keeps the plain ranking. [restart]
   # code_search_pick_model: ""
 
@@ -2463,7 +2465,9 @@ settings:
   # [live]
   # code_egress_connect_timeout_s: 15.0
 
-  # Seconds one enrichment of a code result may take before it is left empty. [live]
+  # Seconds one enrichment of a code result may take before it is left empty. A
+  # code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value
+  # near that serves such a call no `lead` block. [live]
   # code_enrich_timeout_s: 0.5
 
   # Incoming call sites read before ranking usage examples. The coverage lookup accepts
@@ -3170,14 +3174,16 @@ settings:
   # replies are refused before parsing. [restart]
   # knowledge_connected_oauth_response_max_bytes: 65536
 
-  # Active document sources (knowledge.source.add) one namespace may register; an add
-  # past it is refused with SOURCE_QUOTA. [live]
+  # Active shared and crawl document sources (knowledge.source.add) one namespace may
+  # register; an add past it is refused with SOURCE_QUOTA. [live]
   # knowledge_sources_max_per_namespace: 8
 
-  # Active connected sources per namespace, separate from the shared/crawl quota. [live]
+  # Active connected and worker sources per namespace, separate from the shared/crawl
+  # quota. [live]
   # knowledge_connected_sources_max_per_namespace: 64
 
-  # Active connected sources one canonical person may register in one namespace. [live]
+  # Active connected and worker sources one canonical person may register in one
+  # namespace. [live]
   # knowledge_connected_sources_max_per_person: 8
 
   # Seconds a document source's probe (add, update, check, rotate) or tracker short-id
@@ -4712,6 +4718,12 @@ settings:
   # Carries no user content. [live]
   # memory_exposure_ledger_enabled: true
 
+  # Read receipts in loom.read_receipts: one row per memory row or document chunk a
+  # read's answer carried, with the revision the read held (version and hash, never
+  # content or query text). Off stops new rows; stored ones expire by the table's TTL.
+  # [live]
+  # read_receipts_enabled: true
+
   # Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The
   # backstop when rerank is bypassed or fails. [restart]
   # memory_search_min_similarity: 0.22
@@ -5536,8 +5548,9 @@ settings:
   # worker_backoff_cap_s: 60.0
 
   # A pass with a failed leg on a worker whose interval is longer than this retries
-  # after this long, doubling with each further such pass, up to the interval: a weekly
-  # pass must not leave one namespace's transient failure standing for a week. [live]
+  # after this long, doubling with each further failing pass in a row, up to the
+  # interval: a weekly pass must not leave one namespace's transient failure standing
+  # for a week. [live]
   # worker_partial_retry_s: 3600.0
 
   # Seconds one readiness check may take; a slower check fails. [live]
