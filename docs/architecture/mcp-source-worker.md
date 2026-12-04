@@ -13,9 +13,10 @@ contract between the two. Running the worker is in its
   enrollment key.
 - `source_worker/loom_source_worker/protocol.py` (`verify_read_grant`) checks a grant
   against the pinned issuer and the worker's own identity.
-- `source_worker/loom_source_worker/enrollment.py` (`EnrollmentService.statement`)
-  checks an enrollment grant against the pinned issuer and the connection record and
-  signs the statement with the worker's enrollment key.
+- `source_worker/loom_source_worker/enrollment.py` (`EnrollmentService.admitted`)
+  checks an enrollment grant against the pinned issuer before it takes an enrollment
+  slot; `EnrollmentService.statement` checks the connection record and signs the
+  statement with the worker's enrollment key.
 - `source_worker/loom_source_worker/read_service.py` (`ReadService.admitted_read`)
   holds a read slot, checks the connection record and runs the read.
 - `source_worker/loom_source_worker/credential_store.py` (`VaultCredentialStore.get`)

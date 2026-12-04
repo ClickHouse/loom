@@ -21,12 +21,14 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from loom_source_worker import main
 from loom_source_worker.enrollment import (
+    ENROLLMENT_CONCURRENT,
     MAX_ENROLLMENT_TOKEN_BYTES,
     enrollment_audience,
     verify_enrollment_grant,
 )
 from loom_source_worker.main import StartupError, _application, _parse_settings
 from loom_source_worker.protocol import ConnectionBinding, ReadGrantRefused
+from starlette.applications import Starlette
 
 _ISSUER = "source-grants"
 
@@ -195,13 +197,14 @@ def test_the_enrollment_switch_is_a_strict_boolean(deployment: dict[str, Any], v
         _parse_settings(json.dumps(deployment["config"]).encode())
 
 
-def test_listener_capacity_covers_enrollment_slots(deployment: dict[str, Any]) -> None:
-    from loom_source_worker.enrollment import ENROLLMENT_CONCURRENT
-    from starlette.applications import Starlette
-
+@pytest.mark.parametrize("enrollment", [False, True])
+def test_listener_capacity_covers_enrollment_slots_only_when_served(
+    deployment: dict[str, Any], enrollment: bool
+) -> None:
     settings = _parse_settings(json.dumps(deployment["config"]).encode())
-    config = main._server_config(Starlette(), settings.read_limits)
-    assert config.limit_concurrency == 2 + ENROLLMENT_CONCURRENT + main._BACKLOG
+    config = main._server_config(Starlette(), settings.read_limits, enrollment=enrollment)
+    enrolling = ENROLLMENT_CONCURRENT if enrollment else 0
+    assert config.limit_concurrency == 2 + enrolling + main._BACKLOG
 
 
 def test_the_connection_binding_is_what_the_statement_attests() -> None:

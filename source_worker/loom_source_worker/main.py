@@ -303,7 +303,9 @@ def _listen(path: Path) -> Iterator[socket.socket]:
         os.close(directory)
 
 
-def _server_config(app: Starlette, limits: ReadLimits) -> uvicorn.Config:
+def _server_config(app: Starlette, limits: ReadLimits, *, enrollment: bool) -> uvicorn.Config:
+    # The enrollment slots count only when the route is served.
+    enrolling = ENROLLMENT_CONCURRENT if enrollment else 0
     return uvicorn.Config(
         app,
         loop="asyncio",
@@ -316,7 +318,7 @@ def _server_config(app: Starlette, limits: ReadLimits) -> uvicorn.Config:
         forwarded_allow_ips="",
         server_header=False,
         backlog=_BACKLOG,
-        limit_concurrency=limits.concurrent + ENROLLMENT_CONCURRENT + _BACKLOG,
+        limit_concurrency=limits.concurrent + enrolling + _BACKLOG,
         h11_max_incomplete_event_size=32_768,
         timeout_keep_alive=1,
         timeout_graceful_shutdown=30,
@@ -338,7 +340,9 @@ def main() -> None:
         settings = _parse_settings(raw)
         app = _application(settings)
         with _listen(_SOCKET) as listener:
-            server = uvicorn.Server(_server_config(app, settings.read_limits))
+            server = uvicorn.Server(
+                _server_config(app, settings.read_limits, enrollment=settings.enrollment)
+            )
             server.run(sockets=[listener])
             if not server.started:
                 raise StartupError("worker listener did not start")
