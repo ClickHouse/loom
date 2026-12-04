@@ -9,9 +9,9 @@ whose last sync failed (their sync states), which are the org's to fix and never
 the answer `degraded`. Nothing names another org: a provider or worker incident carries
 an error's kind, never its text, and the request counts and the sources are those of the
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
-no namespace or user; a source names its namespace). Each of its ClickHouse reads (the
-worker streaks, the org's request counts) runs at most once per `_READ_TTL_S` per
-process (per org), and the failing sources once per `_SOURCES_TTL_S` (per org and
+no namespace or user; a source names its namespace). In each process, each of its
+ClickHouse reads runs at most once per `_READ_TTL_S` (the worker streaks, and per org the
+request counts), and the failing sources once per `_SOURCES_TTL_S` (per org and
 collection reach), so clients polling during an outage do not add load. Each read is
 cut at a readiness check's bound (`readiness_check_timeout_s`) on both sides, and one
 that does not answer within it is named in the answer's `degraded` as long as that
@@ -61,8 +61,8 @@ _SOURCES_TTL_S = 60.0
 _CACHE_MAX = 1024
 
 # (read, key) -> (read at, what it read, the read's failure or ""), and the lock its
-# polls share while one reads; the key is the org, for the sources the org and the
-# caller's collection reach
+# polls share while one reads; the key is the org (`""` for the worker streaks), for the
+# sources the org and the caller's collection reach
 _cache: dict[tuple[str, str], tuple[float, Any, str]] = {}
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
 
