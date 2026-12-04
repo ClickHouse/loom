@@ -242,7 +242,6 @@ class _Always:
 
 
 async def test_a_distilled_session_writes_no_transition_events(monkeypatch) -> None:
-    import server.memory.app.procedure as proc
     from server.memory.app import write as write_mod
     from server.memory.workers import observe_extract as w
     from server.settings import settings
@@ -254,13 +253,9 @@ async def test_a_distilled_session_writes_no_transition_events(monkeypatch) -> N
         written.append(inp)
         return SimpleNamespace(memory_key=inp.memory_key)
 
-    async def fake_add(inp):
-        return SimpleNamespace(memory_key="procedure:x")
-
     llm = _Always('{"title": "t", "transition": "x", "hint": {"title": "h", "content": "- c"}}')
     monkeypatch.setattr(write_mod, "handle_memory_set", fake_set)
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", write_mod.handle_memory_set)
-    monkeypatch.setattr(proc, "handle_procedure_add", fake_add)
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: llm)
     res = await w._distill_extras(SESSION, ROWS)
     assert [i.tags for i in written if "event" in i.tags] == []
