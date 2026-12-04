@@ -19,8 +19,10 @@ from server.knowledge.app.mcp_worker_enrollment import (
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
 log = logging.getLogger(__name__)
+# not a setting: how long an issued challenge stays live; the store refuses over 120
+_CHALLENGE_SECONDS = 30
 # A best-effort cleanup past the caller's deadline; an unspent challenge still expires
-# on its own within 30 seconds.
+# after `_CHALLENGE_SECONDS`.
 _SPEND_SECONDS = 1.0  # not a setting: bounds a cleanup, not a tunable wait
 
 if TYPE_CHECKING:
@@ -104,7 +106,7 @@ def _challenge(
         connection_id,
     )
     now = int(time.time())
-    challenge = enrollment.Challenge(account, generation, uuid4(), now, now + 30)
+    challenge = enrollment.Challenge(account, generation, uuid4(), now, now + _CHALLENGE_SECONDS)
     wire = EnrollmentChallenge(
         org=account.org,
         requester=account.requester,
@@ -140,15 +142,15 @@ async def _link(
             ):
                 raise EnrollmentRefused()
 
-    # From before the issue: a cancellation at its commit can still leave the challenge
-    # committed. A spend matches only this link's own nonce, so a refused issue, which
-    # inserted nothing, spends nothing.
+    # Set before the issue commits, so a cancellation at the commit is still spent.
+    issued = False
     try:
         async with enrollment.owner_transaction(account) as conn:
             if not await authority.is_current(conn) or not await enrollment.issue_challenge(
                 conn, challenge, authority.origin
             ):
                 raise EnrollmentRefused()
+            issued = True
         return await enroll_worker_connection(
             wire,
             issuer=route.issuer,
@@ -159,15 +161,14 @@ async def _link(
             consume=consume,
         )
     except BaseException:
-        # A refusal, timeout or cancellation can leave the issued challenge live, which
-        # would refuse the owner's retry until it expired.
-        await _spend(challenge)
+        # An issued challenge left live would refuse the owner's retry until it expired.
+        if issued:
+            await _spend(challenge)
         raise
 
 
 async def _spend(challenge: enrollment.Challenge) -> None:
     try:
-        # Bounded: it runs after the link's own deadline may have passed.
         async with asyncio.timeout(_SPEND_SECONDS):
             async with enrollment.owner_transaction(challenge.account) as conn:
                 await enrollment.spend_challenge(conn, challenge)

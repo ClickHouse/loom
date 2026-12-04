@@ -430,8 +430,17 @@ async def test_a_spent_challenge_frees_its_connection_and_cannot_be_consumed(
             async with accounts.owner_transaction(account) as conn:
                 assert await accounts.issue_challenge(conn, first, origin)
             async with accounts.owner_transaction(account) as conn:
-                # A live challenge refuses the next issue until it is spent.
+                # A live challenge refuses the next issue until it is spent, and spending the
+                # refused retry's nonce, never inserted, matches nothing.
                 assert not await accounts.issue_challenge(conn, retry, origin)
+                assert not await accounts.spend_challenge(conn, retry)
+                live = await conn.fetchval(
+                    "SELECT NOT consumed FROM loom.mcp_worker_enrollment_challenges"
+                    " WHERE org = $1 AND nonce = $2",
+                    org,
+                    first.nonce,
+                )
+                assert live is True
                 assert await accounts.spend_challenge(conn, first)
                 assert not await accounts.spend_challenge(conn, first)
                 assert not await accounts.consume_challenge(conn, first, resource_space=None)

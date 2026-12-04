@@ -287,13 +287,15 @@ async def test_a_cancellation_at_the_issue_commit_still_spends(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_refused_issue_spends_no_other_links_challenge(monkeypatch) -> None:
+async def test_a_refused_issue_makes_no_spend(monkeypatch) -> None:
     flow = _Flow(monkeypatch)
-    other = UUID(int=99)
-    flow.live.add(other)  # another link's live challenge on this connection
+    spends = AsyncMock()
+    monkeypatch.setattr(enrollment, "spend_challenge", spends)
+    flow.live.add(UUID(int=99))  # another link's live challenge on this connection
     with pytest.raises(EnrollmentRefused):
         await flow.link()
-    assert flow.issued == [] and flow.live == {other} and flow.spent == []
+    assert flow.issued == []
+    spends.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -306,3 +308,40 @@ async def test_a_hanging_spend_is_bounded_and_keeps_the_refusal(monkeypatch) -> 
         with pytest.raises(EnrollmentRefused):
             await flow.link()
     assert flow.spent == []
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_spend_after_the_deadline_keeps_the_refusal(monkeypatch) -> None:
+    monkeypatch.setattr(flow_module, "_SPEND_SECONDS", 0.05)
+    flow = _Flow(monkeypatch)
+    flow.spend_hangs = True
+
+    async def silent(worker_id: UUID, grant: str) -> bytearray:
+        await asyncio.Future[None]()
+        raise AssertionError("the deadline did not cancel the request")
+
+    flow.authority.route.channel.request_enrollment = silent
+    async with asyncio.timeout(5):  # bounds the test if the spend were not bounded
+        with pytest.raises(EnrollmentRefused):
+            await flow.link(seconds=0.05)
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_spend_after_a_cancellation_stays_cancelled(monkeypatch) -> None:
+    monkeypatch.setattr(flow_module, "_SPEND_SECONDS", 0.05)
+    flow = _Flow(monkeypatch)
+    flow.spend_hangs = True
+    asked = asyncio.Event()
+
+    async def waiting(worker_id: UUID, grant: str) -> bytearray:
+        asked.set()
+        await asyncio.Future[None]()
+        raise AssertionError("the cancellation did not reach the request")
+
+    flow.authority.route.channel.request_enrollment = waiting
+    task = asyncio.create_task(flow.link())
+    async with asyncio.timeout(5):
+        await asked.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
