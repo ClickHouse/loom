@@ -33,7 +33,8 @@ const CreateNamespaceDialog = lazy(() =>
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 
 /** What the panel's footer opens once the panel has closed: the create dialog, or the
- *  members dialog on a namespace's add field (with its kind from the rows the panel shows). */
+ *  members dialog on a namespace's add field (with its kind from the panel's read, else from
+ *  the stored rows). */
 export type PickerDialogOpen = { create: true } | { invite: string; kind?: MyNamespaceEntry["kind"] };
 
 /** The footer's dialog, drawn by the picker: the panel unmounts as it closes. */
@@ -145,7 +146,7 @@ export function NamespacePickerList({
   const current = identity?.namespace || "—";
   const known = rows ?? stored;
   // A failed read leaves `rows` empty: the stored rows still say what the namespace is.
-  const currentRow = known?.find((r) => r.namespace === current) ?? stored?.find((r) => r.namespace === current);
+  const currentRow = rows?.find((r) => r.namespace === current) ?? stored?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
   // still loads. Only from where the open left it (the trigger, or nothing): someone who
@@ -524,8 +525,8 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** Why Invite is unavailable on `namespace` (its row in `known`, if any), as its members dialog
- *  says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and
+/** Why Invite is unavailable on `namespace` (`row`: its row from the panel's read, else from the
+ *  stored rows, if any), as its members dialog says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and
  *  the stored rows predate the namespace (one just created), so its role is not known yet. */
 function inviteReason(
   whoami: WhoAmI | null,

@@ -13,7 +13,7 @@ import {
   type BrowseEntry,
   type MyNamespaceEntry,
 } from "../api";
-import { sharedMine } from "../lib/sharedReads";
+import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { pendingKey } from "../lib/pendingKey";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
@@ -192,6 +192,7 @@ export function Browse() {
     setJoining(ns);
     try {
       const r = await joinNamespace(identity.org, ns, { role });
+      invalidateShared("mine:");
       const isPending = r.status === "pending";
       if (isPending) {
         const admins = (r.pending_admins || []).slice(0, 3).join(", ") || "an admin";
@@ -355,6 +356,7 @@ export function Browse() {
     try {
       await cancelNamespaceRequest(identity.org, ns);
       toast(`Withdrew request on ${ns}`, "ok");
+      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Cancel failed", e);
@@ -373,6 +375,7 @@ export function Browse() {
     try {
       await leaveNamespace(identity.org, ns);
       toast(`Left ${ns}`, "ok");
+      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Leave failed", e);
@@ -1110,6 +1113,7 @@ function RequestAccessCard({
     setError(null);
     try {
       const r = await joinNamespace(org, typedName, { role });
+      invalidateShared("mine:");
       if (r.status === "pending") {
         const admins =
           (r.pending_admins || []).slice(0, 3).join(", ") + ((r.pending_admins?.length || 0) > 3 ? ", …" : "");

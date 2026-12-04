@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { MembersDialog } from "./MembersDialog";
 import { useStore } from "../lib/state";
+import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import * as api from "../api";
 
 const confirm = vi.hoisted(() => vi.fn(async (_opts: { title: string; message: string }) => false));
@@ -26,15 +27,10 @@ vi.mock("../api", async (importOriginal) => {
     listGrants: vi.fn(),
     createGrant: vi.fn(async () => ({})),
     cancelNamespaceRequest: vi.fn(async () => ({})),
+    listMine: vi.fn(async () => []),
     isAuthDisabled: vi.fn(() => false),
   };
 });
-
-const invalidateShared = vi.hoisted(() => vi.fn());
-vi.mock("../lib/sharedReads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/sharedReads")>()),
-  invalidateShared,
-}));
 
 const at = "2026-09-17T14:50:28Z";
 const grant = (subject: string) => ({
@@ -420,10 +416,17 @@ describe("MembersDialog paging", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: [] } });
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [{ ...grant("alice"), status: "pending" as const }] });
     confirm.mockResolvedValueOnce(true);
+    invalidateShared();
+    vi.mocked(api.listMine).mockClear();
+    await sharedMine("acme");
     render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="team" />);
     fireEvent.click(await screen.findByRole("button", { name: "Withdraw" }));
-    await waitFor(() => expect(invalidateShared).toHaveBeenCalledWith("mine:"));
-    expect(api.cancelNamespaceRequest).toHaveBeenCalledWith("acme", "team");
+    await waitFor(() => expect(api.cancelNamespaceRequest).toHaveBeenCalledWith("acme", "team"));
+    // The next reader within the shared read's 30 s asks the server again.
+    await waitFor(async () => {
+      await sharedMine("acme");
+      expect(api.listMine).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("describes a collection's roles by what they do with its documents", async () => {

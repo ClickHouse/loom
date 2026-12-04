@@ -314,6 +314,7 @@ function useJoinActions(onChanged: () => void) {
       failed && `${failed} failed`,
     ].filter((x): x is string => typeof x === "string");
     toast(parts.join(" · ") + (joined || requested ? " · read-only" : ""), failed ? "error" : "ok");
+    invalidateShared("mine:");
     setBusy(null);
     onChanged();
   };

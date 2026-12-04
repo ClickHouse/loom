@@ -83,6 +83,7 @@ vi.mock("../api", async (importOriginal) => {
 const mineRead = vi.hoisted(() => ({ fails: false }));
 vi.mock("../lib/sharedReads", () => ({
   sharedMine: () => (mineRead.fails ? Promise.reject(new Error("down")) : Promise.resolve(mine)),
+  invalidateShared: () => {},
 }));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", () => ({ toast: vi.fn() }));

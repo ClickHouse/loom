@@ -1,17 +1,18 @@
 import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelNamespaceRequest, type MyNamespaceEntry } from "../api";
+import { cancelNamespaceRequest, listMine, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { confirmAction } from "./ConfirmDialog";
-import { PendingRequestBanner } from "./PendingRequestBanner";
+import { loadNotice, PendingRequestBanner } from "./PendingRequestBanner";
 
-// The banner reads list_mine at boot; the notice's code loads only for a request that waits.
+// The banner reads list_mine at boot, through the shared read; the notice's code loads only
+// for a request that waits.
 
-vi.mock("../lib/sharedReads", () => ({ sharedMine: vi.fn(), invalidateShared: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  listMine: vi.fn(),
   cancelNamespaceRequest: vi.fn(),
 }));
 vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn() }));
@@ -23,54 +24,72 @@ const withdraw = () => screen.queryByRole("button", { name: "Withdraw request" }
  *  has landed too: an empty banner is then a decision, not a pending load. */
 async function settle(): Promise<void> {
   await act(async () => {
-    await vi.mocked(sharedMine).mock.results.at(-1)?.value;
+    await vi.mocked(listMine).mock.results.at(-1)?.value;
   });
   await act(() => vi.dynamicImportSettled());
 }
 
 beforeEach(() => {
-  vi.mocked(sharedMine).mockReset();
-  vi.mocked(invalidateShared).mockReset();
+  invalidateShared();
+  vi.mocked(listMine).mockReset();
   useStore.setState({ identity: { org: "dev", namespace: "alerts", agent: "loom-ui" } });
 });
 afterEach(() => cleanup());
 
 describe("PendingRequestBanner", () => {
   it("shows the request waiting on the namespace in use, until dismissed", async () => {
-    vi.mocked(sharedMine).mockResolvedValue([pending]);
+    vi.mocked(listMine).mockResolvedValue([pending]);
     const user = userEvent.setup();
     render(<PendingRequestBanner />);
-    await screen.findByRole("button", { name: "Withdraw request" });
+    await settle();
+    expect(withdraw()).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(withdraw()).toBeNull();
   });
 
   it("keeps a dismiss for its namespace only", async () => {
-    vi.mocked(sharedMine).mockResolvedValue([pending, { ...pending, namespace: "ops" }]);
+    vi.mocked(listMine).mockResolvedValue([pending, { ...pending, namespace: "ops" }]);
     const user = userEvent.setup();
     render(<PendingRequestBanner />);
-    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await settle();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
     act(() => useStore.setState({ identity: { org: "dev", namespace: "ops", agent: "loom-ui" } }));
     expect(await screen.findByText(/request on/)).toHaveTextContent("request on ops");
   });
 
   it("withdraws the request, clears the notice and drops the shared list_mine read", async () => {
-    vi.mocked(sharedMine).mockResolvedValue([pending]);
+    vi.mocked(listMine).mockResolvedValue([pending]);
     vi.mocked(confirmAction).mockResolvedValue(true);
     vi.mocked(cancelNamespaceRequest).mockResolvedValue({} as never);
     const user = userEvent.setup();
     render(<PendingRequestBanner />);
-    await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
+    await settle();
+    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
     await waitFor(() => expect(withdraw()).toBeNull());
     expect(cancelNamespaceRequest).toHaveBeenCalledWith("dev", "alerts");
-    expect(invalidateShared).toHaveBeenCalledWith("mine:");
+    // The next reader within the shared read's 30 s asks the server again.
+    await sharedMine("dev");
+    expect(listMine).toHaveBeenCalledTimes(2);
   });
 
   it("shows nothing without a request on the namespace in use", async () => {
-    vi.mocked(sharedMine).mockResolvedValue([{ ...pending, namespace: "other" }]);
+    vi.mocked(listMine).mockResolvedValue([{ ...pending, namespace: "other" }]);
     const { container } = render(<PendingRequestBanner />);
     await settle();
-    expect(sharedMine).toHaveBeenCalledWith("dev");
+    expect(listMine).toHaveBeenCalledWith("dev");
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("loadNotice", () => {
+  // A render error would unmount the whole tree, the page beside the notice with it.
+  it.each([
+    ["the stale-chunk reload resolves the import to nothing", () => Promise.resolve(undefined)],
+    ["the module has no notice", () => Promise.resolve({})],
+    ["the chunk cannot load", () => Promise.reject(new Error("chunk"))],
+  ])("renders nothing when %s", async (_, load) => {
+    const { default: Notice } = await loadNotice(load);
+    const { container } = render(<Notice org="dev" entry={pending} onWithdrawn={() => {}} />);
     expect(container).toBeEmptyDOMElement();
   });
 });
