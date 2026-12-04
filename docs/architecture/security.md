@@ -1386,7 +1386,7 @@ Other raw text is served to readers of the namespace, or sent to a model, as it 
 caller-labelled `high` value that shares a chunk with a plain row (a chunk is held back by
 its own text, not by the rows it holds), a shared row's clip (the excerpt of its value
 that `memory.promote` wrote, served in every `bodies` mode but `none` and cut further under
-`excerpt` unless it is a decision or a constraint, and kept by a copy that reads as high),
+`excerpt` unless it is typed `decision`, and kept by a copy that reads as high),
 a shared row's copy that `bodies: "unit"`, and `"source"` where no linked passage is
 served, serve whole when its source row is labelled `high` after the promotion and the
 copy's text holds no high shape (a copy holds no label of its own, and only a definition

@@ -181,7 +181,7 @@ from the tags the search legs already read with each hit:
   governed definition carries its whole value already. Over the budget, a shared row's
   `next` is the same `memory.search` with a larger `body_budget_tokens`, when the same
   search at the largest budget, 32,000 tokens, serves it whole; under `search.query`,
-  which takes neither, `next` is empty. `memory.ask` returns its search's hits in `results`
+  which takes no `body_budget_tokens`, `next` is empty. `memory.ask` returns its search's hits in `results`
   with that `next`; there the call to repeat is the ask, with a larger `body_budget_tokens`.
   A shared row whose copy no read returned, such as one demoted since, whose copy reads as
   high (a credential, card number, SSN or stated PIN), or that the same search at the

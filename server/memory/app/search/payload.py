@@ -515,8 +515,6 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
         else:
             h.next = _get_call(h, input)
     if pending:
-        # A shared row cut here is named a larger budget only when the same spend at the
-        # largest budget serves it whole, and never for a caller that takes no budget.
         no_budget = getattr(input, "_no_larger_budget", False)
         reach = set() if no_budget else _fills(bodied, SEARCH_BODY_BUDGET_MAX)
         for h, text in pending:
