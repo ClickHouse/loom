@@ -8,7 +8,7 @@ import * as api from "../api";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})) };
+  return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})), createGrant: vi.fn() };
 });
 
 const PENDING = {
@@ -86,6 +86,18 @@ describe("MembersDialog opened on the add field", () => {
     render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" startAdding />);
     expect(await screen.findByText(/^No members yet\.$/)).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /member to add/ })).toHaveFocus();
+  });
+
+  it("describes the field by a refused add's error, then the help", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    vi.mocked(api.createGrant).mockRejectedValueOnce(new Error("That subject is not allowed here"));
+    render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" startAdding />);
+    const field = await screen.findByRole("textbox", { name: /member to add/ });
+    fireEvent.change(field, { target: { value: "pat" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(field).toHaveAccessibleDescription(/^That subject is not allowed here.*A login handle is the name/),
+    );
   });
 
   it("names the Add button when it opens on the list", async () => {

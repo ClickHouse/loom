@@ -14,7 +14,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, cancelNamespaceRequest, type MyNamespaceEntry } from "../api";
+import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
@@ -22,6 +22,7 @@ import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";
+import { holdsDirectRow, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { Loading, Tip, Unavailable } from "./ui";
@@ -119,6 +120,8 @@ export function NamespacePickerList({
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
+  // list_mine failed: rows is empty, and no role on the namespace in use is known.
+  const [unread, setUnread] = useState(false);
   // Keyed by group: "code", "tracker" or a name prefix ("team-").
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
@@ -137,8 +140,14 @@ export function NamespacePickerList({
   useEffect(() => {
     if (!identity) return;
     sharedMine(identity.org)
-      .then(setRows)
-      .catch(() => setRows([]));
+      .then((r) => {
+        setRows(r);
+        setUnread(false);
+      })
+      .catch(() => {
+        setRows([]);
+        setUnread(true);
+      });
   }, [identity?.org]);
 
   const current = identity?.namespace || "—";
@@ -475,9 +484,7 @@ export function NamespacePickerList({
         {/* Inviting is offered where the namespace is picked, for the one in use; the name is
           in the trigger above, so the label stays one line whatever its length. */}
         {known != null && current !== "—" && (
-          <Unavailable
-            reason={isNamespaceAdmin(whoami, known, current) ? null : needsRole("admin", current)}
-          >
+          <Unavailable reason={inviteReason(whoami, known, current, unread)}>
             <Button
               type="empty"
               htmlType="button"
@@ -523,6 +530,22 @@ const GROUP_CAP = 8;
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart
  *  before this by its reserved `col-` prefix. */
+/** Why Invite is unavailable on `namespace`, said as its members dialog says it; null for
+ *  an admin of it. */
+function inviteReason(
+  whoami: WhoAmI | null,
+  known: MyNamespaceEntry[],
+  namespace: string,
+  unread: boolean,
+): string | null {
+  if (isNamespaceAdmin(whoami, known, namespace)) return null;
+  if (unread) return unreadLine(false, namespace);
+  if (scopedUnseen(whoami, holdsDirectRow(known, namespace))) return serverDecides(namespace);
+  return known.find((r) => r.namespace === namespace)?.kind === "code"
+    ? needsMaintainer(namespace)
+    : needsRole("admin", namespace);
+}
+
 function kindGroup(r: MyNamespaceEntry | undefined): KindGroup | null {
   if (r?.kind === "code") return "code";
   if (r?.kind === "qa" || r?.kind === "tracker") return "tracker";

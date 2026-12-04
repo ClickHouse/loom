@@ -7,9 +7,10 @@ description: Share persistent project memory across Claude Code, Codex and Curso
 
 Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
 tools connected to the same self-hosted server. Invite each teammate to the team's
-namespace (**Invite** in the dashboard's namespace picker), and each makes their own token
-so their agents can find the facts others save; on a server without sign-in an operator
-mints one per person. Install the plugin or MCP entry below; the next session can recall
+namespace (**Invite people to this namespace** in the namespace picker, with that namespace
+picked, or **Invite** on Namespaces in your org), and each makes their own token so their
+agents can find the facts others save; a teammate without a dashboard account gets a token
+from an operator (`loom mint-token`). Install the plugin or MCP entry below; the next session can recall
 what an agent saved. What the Claude Code and Codex
 plugins send to Loom is in [data
 handling](../features/integrations/claude-code.md#data-handling). Conversation recording
@@ -179,8 +180,8 @@ ALPHA_READER=$(loom mint-token --subject sa:team-reader --org acme \
 
 These are distinct authenticated principals because the token subjects differ. The
 writer may save and read memory; the viewer may only read. Both tokens are scoped to
-`team-alpha`. For ordinary plugin use, give each teammate their own scoped **writer**
-token and follow the client setup above; the viewer here tests read-only access. Deliver
+`team-alpha`. For ordinary plugin use, invite each teammate and let each make their own
+writer token (above); the viewer here tests read-only access. Deliver
 each token privately to its intended client, never in a shared repository or transcript.
 
 With `curl` and `jq` installed, set the server URL and select the test row. Run the write

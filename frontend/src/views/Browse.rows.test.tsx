@@ -92,7 +92,9 @@ vi.mock("../flows/NamespaceSettingsDialog", () => ({
 }));
 vi.mock("../flows/MembersDialog", () => ({
   MembersDialog: ({ open, namespace, startAdding }: { open: boolean; namespace: string; startAdding?: boolean }) =>
-    open ? <div role="dialog" aria-label={`Members of ${namespace}`} data-start-adding={String(!!startAdding)} /> : null,
+    open ? (
+      <div role="dialog" aria-label={`Members of ${namespace}`} data-start-adding={String(!!startAdding)} />
+    ) : null,
 }));
 
 beforeEach(() => {

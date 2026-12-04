@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
+import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
 import { NamespacePicker } from "./NamespacePicker";
@@ -23,7 +23,12 @@ const row = (
   is_new: false,
   kind,
 });
-const rows = [row("alerts", "admin"), row("team", "viewer"), row("repo-main", "admin", "code")];
+const rows = [
+  row("alerts", "admin"),
+  row("team", "viewer"),
+  row("repo-main", "admin", "code"),
+  row("repo-docs", "viewer", "code"),
+];
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -46,10 +51,10 @@ const whoami: WhoAmI = {
   namespaces: ["alerts", "team", "repo-main"],
 };
 
-function showPicker(namespace: string, stored: MyNamespaceEntry[] | null = rows) {
+function showPicker(namespace: string, stored: MyNamespaceEntry[] | null = rows, who: WhoAmI = whoami) {
   useStore.setState({
     authed: true,
-    whoami,
+    whoami: who,
     myNamespaces: stored,
     identity: { org: "dev", namespace, agent: "loom-ui" },
   });
@@ -99,6 +104,27 @@ describe("NamespacePicker invite", () => {
     expect(invite).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
     await user.click(invite);
     expect(screen.queryByRole("dialog", { name: /Members of team/ })).toBeNull();
+  });
+
+  it("names a repository's maintainer as who can grant it", async () => {
+    const user = userEvent.setup();
+    showPicker("repo-docs");
+    await user.click(screen.getByRole("button", { name: /Namespace: repo-docs/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAccessibleDescription("Needs maintainer on repo-docs. A maintainer of it can grant that.");
+  });
+
+  it("leaves a token scoped per namespace to the server, as the members dialog does", async () => {
+    const user = userEvent.setup();
+    // No flat role, and list_mine answers only the claim for team.
+    const claimOnly = [row("team", "jwt")];
+    vi.mocked(listMine).mockResolvedValueOnce(claimOnly);
+    showPicker("team", claimOnly, { ...whoami, roles: [] });
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAccessibleDescription(
+      "The server decides this token's access to team; it does not show here.",
+    );
   });
 
   it("gives the focus back to the picker as the create dialog closes", async () => {

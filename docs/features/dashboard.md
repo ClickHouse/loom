@@ -121,8 +121,8 @@ show offers **Request access**, which is how a private namespace is asked for by
 repository's or collection's name points to Repositories or the Library instead. **Invite**
 on a namespace you manage opens its members on the add field, which takes a person's
 login handle (their account menu shows it under **Signed in as**; it may be an email) or
-an email. Any other email reaches them only once they sign in with it through single
-sign-on, or an operator links it to their account; until then the grant is kept as typed
+a service account `sa:<name>`; any other email reaches them only once they sign in with it
+through single sign-on, or an operator links it to their account; until then the grant is kept as typed
 and reaches nobody. With sign-in on, the Tokens page links here for giving a person
 access: a token is for a tool, agent or script.
 
@@ -441,8 +441,8 @@ shows the same namespace.
   targets: it is known by its reserved `col-` name, and the picker's footer links to the
   Library, where collections are. **Find public namespaces to join** follows your
   namespaces until you have joined one; afterwards, and while you search, it is in the
-  footer. For an admin of the namespace in use, **Invite people to this namespace** in the
-  footer opens its members on the add field. The footer also says in one line what a
+  footer. **Invite people to this namespace** in the footer opens the members of the
+  namespace in use on the add field; below admin it is unavailable, with the reason. The footer also says in one line what a
   namespace holds: memories, code or tracker data.
 
 ### The admin drawer
