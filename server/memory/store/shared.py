@@ -393,10 +393,10 @@ async def shared_definitions(
     )
 
 
-async def definition_values(
+async def shared_values(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, tuple[str, int]]:
-    """The stored `value` and the version of each live shared definition under `keys`."""
+    """The stored `value` (JSON text) and the version of each live shared row under `keys`."""
     if not keys:
         return {}
     ch = ch or _default_client()

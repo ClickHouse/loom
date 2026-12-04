@@ -136,6 +136,13 @@ def test_prompt_pack_sends_a_deadline_the_search_takes():
         CodeSearchInput(query="upload fails", deadline_ms=-1)
 
 
+def test_prompt_pack_prints_a_cause_sentence_no_longer_than_the_search_serves():
+    """The hook drops a cause sentence over the length the search serves one at. The
+    fixture holds the figure to the search here, and the plugin's tests hold the hook to
+    the fixture."""
+    assert _intent()["cause_max_chars"] == rerank._CAUSE_MAX_CHARS
+
+
 def test_prompt_pack_texts_name_what_the_search_starts_a_pick_with():
     """The hook's header, its notes and the integration page say how much of the deadline
     the search needs left to start a pick, which is how low the pick's bound can be set.

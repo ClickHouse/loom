@@ -101,7 +101,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
                     ]
                 )
             _record_gap_miss(input, payload, repo_namespace or "")
-            served = payload.pop(SERVED_MEMORY_HITS, [])
+            served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
             out = SearchOutput.model_validate(payload)
             out._memory_hits = served
             return out

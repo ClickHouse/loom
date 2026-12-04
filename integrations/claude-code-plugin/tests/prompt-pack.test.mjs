@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  CAUSE_MAX_CHARS,
   DEADLINE_MARGIN_MS,
   DEADLINE_MAX_MS,
   DEADLINE_MIN_MS,
@@ -993,4 +994,61 @@ test("a picked answer is sent by the model's word: high and medium its first thr
   // the index's own label still gates every answer, whatever the model said
   assert.deepEqual(sent({ ...answer("high"), retrieval_risk: "medium" }).pointers, []);
   assert.deepEqual(sent(null).pointers, []);
+});
+
+test("the cause sentence is the last line of a block built from a high pick, and of no other", () => {
+  const report = "why does the upload crash on an empty bucket name";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { topK: 4, token: "" });
+  const results = [1, 2, 3, 4].map((n) => ({
+    path: `src/upload${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `send${n}`,
+    kind: "function",
+  }));
+  const cause = "send1 reads the first character of the bucket name unchecked, so an empty name crashes the upload.";
+  const answer = (word, sentence, units = results) => ({
+    abstain: false,
+    retrieval_risk: "low",
+    results: units,
+    ...(word === undefined ? {} : { pick_confidence: word }),
+    ...(sentence === undefined ? {} : { pick_cause: sentence }),
+  });
+  const text = (res) => pointerBlock(body, res, report, { topK: 4 }).text;
+  const sure = text(answer("high"));
+  // the line says what the sentence is: a model wrote it and nothing checked it
+  const LABEL = "Cause (a candidate a model wrote from the indexed code, not checked):";
+  // under the three pointers, and the lines above it are the block without it, byte for byte
+  assert.equal(text(answer("high", cause)), `${sure}\n${LABEL} ${cause}`);
+  assert.equal(sure.split("\n").length, 4);
+  // one line, whatever the reply's field holds
+  assert.equal(text(answer("high", `  ${cause.replace(", so", ",\n so")} \n`)), `${sure}\n${LABEL} ${cause}`);
+  // the server's cap is the hook's: a sentence at it is printed, a longer one is dropped, never cut
+  assert.equal(CAUSE_MAX_CHARS, INTENT.cause_max_chars);
+  const long = `${cause} ${"x".repeat(CAUSE_MAX_CHARS)}`.slice(0, CAUSE_MAX_CHARS);
+  assert.equal(text(answer("high", long)), `${sure}\n${LABEL} ${long}`);
+  assert.equal(text(answer("high", `${long}x`)), sure);
+  assert.equal(text(answer("high", `  ${long} \n`)), `${sure}\n${LABEL} ${long}`);
+  // counted in characters as the server counts them: one outside the Basic Multilingual Plane is one
+  const astral = `${long.slice(0, -1)}\u{1F512}`;
+  assert.equal(astral.length, CAUSE_MAX_CHARS + 1);
+  assert.equal(text(answer("high", astral)), `${sure}\n${LABEL} ${astral}`);
+  assert.equal(text(answer("high", `${astral}x`)), sure);
+  // no sentence (the model could not tell, the call was skipped, cut or lost, a server that sends none)
+  for (const none of ["", " \n", undefined, null, 7]) assert.equal(text(answer("high", none)), sure, String(none));
+  // any other word, and no word: the block as it is
+  for (const word of ["medium", "", undefined])
+    assert.equal(text(answer(word, cause)), text(answer(word)), String(word));
+  assert.equal(text(answer("low", cause)), "");
+  // no block, no sentence: a first pick that is no place to edit, an answer the index does not stand behind
+  const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
+  assert.equal(text(answer("high", cause, misplaced)), "");
+  assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), "");
+  // The server writes the sentence from the reply's picks and the block lists those that are places:
+  // a later pick that is none (a test the prompt does not ask for) gets no pointer, and the sentence stays.
+  const tested = [results[0], { ...results[1], path: "tests/test_upload2.py" }, ...results.slice(2)];
+  const block = pointerBlock(body, answer("high", cause, tested), report, { topK: 4 });
+  assert.deepEqual(block.pointers, [results[0], results[2]]);
+  assert.equal(block.text, `${text(answer("high", undefined, tested))}\n${LABEL} ${cause}`);
+  assert.doesNotMatch(block.text, /test_upload2/);
 });
