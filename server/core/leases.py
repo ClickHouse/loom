@@ -79,7 +79,12 @@ LOCK_RELEASE = (
 
 
 class LeaseBusy(Exception):
-    """Another holder keeps the lease."""
+    """Another holder keeps the lease. `holder`: who held it when the last attempt read
+    the key (`take(raise_busy=True)`), None when it read none or the raiser does not say."""
+
+    def __init__(self, name: str, holder: str | None = None) -> None:
+        super().__init__(name)
+        self.holder = holder
 
 
 class LeaseLost(Exception):
@@ -131,6 +136,8 @@ class Lease:
         self.may_take_over = may_take_over
         self.expect_free = expect_free
         self.lost = False
+        # Who held the key when the last attempt that failed read it.
+        self.blocker: str | None = None
         # When the last attempt or renewal that landed was sent (monotonic).
         self._renewed = 0.0
         # Whether a statement that may have written my key was sent.
@@ -268,10 +275,12 @@ class Lease:
                 self._sent = False
             row = await self._holder_row()
             if row is None:  # released between the insert and the read
+                self.blocker = None
                 return False
         holder, stale = row
         if holder == self.holder:  # an insert that landed, or renewals that lapsed
             return await self._keeper_renew()
+        self.blocker = holder
         if not stale or (self.may_take_over is not None and not await self.may_take_over(holder)):
             return False
         self._sent = True
@@ -280,7 +289,10 @@ class Lease:
         except Exception as e:
             if not lost_race(e):
                 raise
-        won = await self._holder_row() == (self.holder, False)
+        after = await self._holder_row()
+        won = after == (self.holder, False)
+        if not won:  # another take won the race
+            self.blocker = None if after is None else after[0]
         self._sent = won
         if won:
             log.info(
@@ -307,10 +319,11 @@ async def take(
     holder: str | None = None,
     may_take_over: Callable[[str], Awaitable[bool]] | None = None,
     expect_free: bool = False,
+    raise_busy: bool = False,
 ) -> Lease | None:
-    """The lease on `name`, or None while another holder keeps it past `wait_s`.
-    `renew` keeps it renewed until `release`. Raises LeaseUnavailable when the store
-    cannot answer."""
+    """The lease on `name`, or None while another holder keeps it past `wait_s`
+    (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
+    renewed until `release`. Raises LeaseUnavailable when the store cannot answer."""
     until = time.monotonic() + wait_s
     lease: Lease | None = None
     try:
@@ -340,6 +353,8 @@ async def take(
         raise
     if not won:
         await lease.release()  # a key my attempt may have written
+        if raise_busy:
+            raise LeaseBusy(name, lease.blocker)
         return None
     if renew:
         lease.keep_renewed()
@@ -348,10 +363,14 @@ async def take(
 
 @asynccontextmanager
 async def cluster_lease(name: str, *, ttl_s: float, **options: Any) -> AsyncIterator[Lease]:
-    """Hold `name` for the block, renewed (`options` as for `take`). LeaseBusy when
-    another holder keeps it past `wait_s`, LeaseUnavailable when the store cannot
-    answer; once the lease is lost the block is cancelled and LeaseLost raised."""
-    lease = await take(name, ttl_s=ttl_s, **options)
+    """Hold `name` for the block, renewed (`options` as for `take`). LeaseBusy, naming
+    the holder the last attempt read, when another holder keeps it past `wait_s`,
+    LeaseUnavailable when the store cannot answer; once the lease is lost the block is
+    cancelled and LeaseLost raised."""
+    lease = await take(name, ttl_s=ttl_s, raise_busy=True, **options)
+    # Never taken: with raise_busy, take raises LeaseBusy instead of answering None. The
+    # check narrows the type; an overload pair on `take` would repeat its eleven keyword
+    # parameters twice to save these two lines.
     if lease is None:
         raise LeaseBusy(name)
     async with lease.renewed():

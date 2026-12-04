@@ -485,10 +485,14 @@ function pointerOf(unit: PointerUnit): string {
 }
 
 /**
- * The pointers a search answer sends: the units that pass the place test, in rank order,
- * at most `cap`, and no range inside another. `query` is the text the search was asked
- * with (it says whether tests or documentation were asked for) and `text` the whole
- * prompt (it says what is named).
+ * The pointers a search answer sends: the units that pass the place test, at most `cap`,
+ * and no range inside another. `query` is the text the search was asked with (it says
+ * whether tests or documentation were asked for) and `text` the whole prompt (it says
+ * what is named).
+ *
+ * The first-ranked result's file leads: the highest-ranked of the pointers in that file
+ * is listed first, also when the unit sent for it ranks below another file's. The others
+ * keep rank order, as all do when that file has no pointer.
  *
  * A range and the ranges inside it (a class and its own methods) send one pointer: each
  * innermost definition inside the range that `text` names; else the range when `text`
@@ -528,7 +532,9 @@ function places(results: PointerUnit[], query: string, text: string, cap: number
   // No range inside another: two ranges that overlap without one holding the other can
   // each choose a unit inside both.
   const apart = (unit: PointerUnit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const chosen = ranked.filter((unit) => sent.has(unit) && apart(unit));
+  const lead = chosen.find((unit) => unit.path === results[0].path);
+  return (lead ? [lead, ...chosen.filter((unit) => unit !== lead)] : chosen).slice(0, cap);
 }
 
 // ---- the block ---------------------------------------------------------------
