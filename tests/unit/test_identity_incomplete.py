@@ -80,6 +80,8 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
     # namespace.
     # Collections are listed and made by grant, not by a namespace the call
     # names; a scoped token reaches them no further than its claim.
+    # The deployment's incidents name no namespace; the handler reads the org's
+    # request counts only for a token over every namespace of its org.
     assert scoped == [
         "code.repos",
         "collection.create",
@@ -91,6 +93,7 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
         "namespace.browse",
         "namespace.list_mine",
         "ops.capabilities",
+        "ops.incidents",
         "tracker.contract",
         "tracker.source.check",
         "tracker.source.list",

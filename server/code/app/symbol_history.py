@@ -27,6 +27,7 @@ from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import symbol_history as sh
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.tracker.domain import bisect as bi
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ async def _tracker_side(
             )
             issues = [*incidents, *issues]
     except TrackerUnavailable as e:
+        degradations.partial("tracker", "symbol_facts_unread", e)  # beside tracker_unavailable
         logger.info("symbol_history: qa unavailable on %s (%s)", tracker_ns, e)
         return {}, [], [], tracker_ns, False
     return facts, edges, issues, tracker_ns, True
@@ -139,16 +141,21 @@ async def handle_code_symbol_history(input: Any) -> Any:
             _tracker_side(org, ns, pr_numbers, frames, path),
             return_exceptions=True,
         )
-    issue_facts = (
-        cast(dict[int, dict[str, Any]], gathered[0])
-        if not isinstance(gathered[0], BaseException)
-        else {}
-    )
+    issue_facts: dict[int, dict[str, Any]] = {}
+    if isinstance(gathered[0], BaseException):
+        degradations.partial("code_index", "issue_facts_unread", gathered[0])
+        logger.info("symbol_history: linked issues read failed (open): %s", gathered[0])
+    else:
+        issue_facts = cast(dict[int, dict[str, Any]], gathered[0])
     if isinstance(gathered[1], BaseException):
+        degradations.partial("tracker", "symbol_facts_unread", gathered[1])
         logger.info("symbol_history: qa side failed (open): %s", gathered[1])
         tracker_facts, tracker_edges, open_issues, tracker_ns, qa_ok = {}, [], [], "", False
+        # a side that raised did not say which namespace it read: unavailable all the same
+        tracker_unavailable = True
     else:
         tracker_facts, tracker_edges, open_issues, tracker_ns, qa_ok = gathered[1]
+        tracker_unavailable = bool(tracker_ns) and not qa_ok
     rows = sh.build_rows(
         prs,
         issue_facts={k: _issue_view(v) for k, v in issue_facts.items()},
@@ -161,7 +168,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
     )
     summary = sh.summarize(rows, window_prs=_PR_WINDOW, open_issues=len(open_issues), qa_ok=qa_ok)
     verdict, causes = sh.verdict_of(rows, resolved=True)
-    if tracker_ns and not qa_ok:
+    if tracker_unavailable:
         causes = [*causes, "tracker_unavailable"]
     span_comments = [
         {
@@ -213,7 +220,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
         open_issues_naming=[_open_issue_view(r) for r in open_issues[:5]],
         summary=summary,
         tracker_namespace=tracker_ns,
-        tracker_unavailable=bool(tracker_ns) and not qa_ok,
+        tracker_unavailable=tracker_unavailable,
         trace_run_id=trace_run_id,
     )
 

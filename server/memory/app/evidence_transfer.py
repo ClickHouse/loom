@@ -37,6 +37,7 @@ from server.memory.app.sensitive_passages import embed_plain
 from server.memory.domain.okf_evidence import evidence_is_high, evidence_keys
 from server.memory.domain.sensitivity import joined_overlaps_high
 from server.observability import audit as _audit
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +54,8 @@ def _decode_cursor(cursor: str) -> tuple[str, int] | None:
         pad = "=" * (-len(cursor) % 4)
         sid, idx = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
         return str(sid), int(idx)
-    except Exception:  # noqa: BLE001 — a bad cursor restarts the page, not the request
+    except Exception as exc:  # noqa: BLE001 — a bad cursor restarts the page, not the request
+        degradations.partial("memory.export_evidence", "cursor_reset", exc)
         return None
 
 
@@ -86,7 +88,8 @@ def _decode_edge_cursor(cursor: str) -> tuple[str, str, str] | None:
         pad = "=" * (-len(cursor) % 4)
         a, b, c = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
         return str(a), str(b), str(c)
-    except Exception:  # noqa: BLE001 — a bad cursor restarts the page, not the request
+    except Exception as exc:  # noqa: BLE001 — a bad cursor restarts the page, not the request
+        degradations.partial("memory.export_evidence", "cursor_reset", exc)
         return None
 
 

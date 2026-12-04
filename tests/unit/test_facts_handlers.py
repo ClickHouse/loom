@@ -782,6 +782,9 @@ async def test_traverse_hub_lookup_fails_open(monkeypatch: pytest.MonkeyPatch) -
     were off; the graph step never blocks an answer."""
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
+    from server.observability import degradations
+
+    degradations.begin()
 
     class _Broken(_HopCH):
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
@@ -802,6 +805,9 @@ async def test_traverse_hub_lookup_fails_open(monkeypatch: pytest.MonkeyPatch) -
         )
     )
     assert "weather" in {n.entity for n in out.nodes} and out.hubs == []
+    # The walk says the policy was off, and the memo does not keep it for the next caller.
+    assert degradations.current() == ["facts.traverse: hub_policy_off (RuntimeError)"]
+    assert facts_handlers._memo.cache == {}
 
 
 def test_is_hub_rules_compose_and_ignore_unknown_degrees() -> None:

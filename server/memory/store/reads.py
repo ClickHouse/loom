@@ -43,6 +43,7 @@ from server.memory.store.sql import (
     _is_full_row,
     read_your_writes_enabled,
 )
+from server.observability import degradations
 
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
@@ -1521,7 +1522,9 @@ async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
     """Overlay append-only usage counters when the totals table has data.
 
     Hot paths write `memory_usage_events`; the SummingMergeTree totals
-    become authoritative over the row's own counters once non-zero.
+    become authoritative over the row's own counters once non-zero. A failed read
+    keeps the row's own counters and is noted (`memory: usage_totals_unread`): every
+    caller answers a read (`memory.get`, `memory.get_by_id`, `memory.list`, the bulk get).
     """
     try:
         totals = await ch.query_one(
@@ -1542,7 +1545,8 @@ async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
                 "mid": row.memory_id,
             },
         )
-    except Exception:  # noqa: BLE001 — usage totals are optional; keep the row
+    except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the row
+        degradations.partial("memory", "usage_totals_unread", e)
         return row
     return _with_usage(row, totals)
 
@@ -1575,7 +1579,8 @@ async def overlay_usage_totals_many(
                 "mids": [str(r.memory_id) for r in rows],
             },
         )
-    except Exception:  # noqa: BLE001 — usage totals are optional; keep the rows
+    except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
+        degradations.partial("memory", "usage_totals_unread", e)
         return rows
     by_id = {str(t["memory_id"]): t for t in totals}
     return [_with_usage(r, by_id.get(str(r.memory_id))) for r in rows]

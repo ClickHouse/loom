@@ -26,6 +26,7 @@ from server.core import llm_free
 from server.core.errors import (
     LoomServerError,
     SessionProtectionRequiredError,
+    UnknownBranchError,
     WrongCellError,
     unverified_class,
 )
@@ -52,7 +53,12 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import IDENTITY_KEYS
+from server.transport.arg_check import (
+    IDENTITY_KEYS,
+    PRIVATE_ARGUMENT_NAME_ERROR,
+    named_argument_error,
+    private_argument_names_fit,
+)
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import lean_result, search_reply_is_places
@@ -239,6 +245,13 @@ def _forbidden_result(
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
 
+async def _capture_level(op: Operation, identity: dict[str, Any]) -> str:
+    """The namespace's consent, or "off" for an op that retains no payload."""
+    if op.retains_no_payload:
+        return "off"
+    return await capture_consent.resolve_or_off(identity["org"], identity["namespace"])
+
+
 async def _call_tool(
     req_id: Any,
     params: dict[str, Any],
@@ -286,10 +299,11 @@ async def _call_tool(
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = _validated_input(
+    validated = await _named_input(
         req_id,
         op,
-        gates.with_resolved_org(op, arguments, auth),
+        arguments,
+        auth,
         request_id,
         toolset=toolset,
         include_example=not explicit_identity,
@@ -348,10 +362,7 @@ async def _call_tool(
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
     if span_identity is not None:
-        capture_level = await capture_consent.resolve_or_off(
-            span_identity["org"], span_identity["namespace"]
-        )
-        genai.set_capture_level(capture_level)
+        genai.set_capture_level(await _capture_level(op, span_identity))
 
     with required_call_exit(
         op_name=op.name,
@@ -769,6 +780,47 @@ async def _idempotency_gate(
     return None, replay.scope, replay.body_hash
 
 
+async def _named_input(
+    req_id: Any,
+    op: Operation,
+    arguments: dict[str, Any],
+    auth: Any,
+    request_id: str,
+    *,
+    toolset: str | None = None,
+    include_example: bool = True,
+) -> BaseModel | dict[str, Any]:
+    """Phase 4 of `_call_tool` with a `<repository>@<branch>` namespace resolved to
+    its branch's (`gates.with_branch_name`, as HTTP does), on the arguments as the gate
+    reads them (`gates.with_resolved_org`). The resolved name is written into
+    `arguments`, as the screen writes it, so the ledger and admission rows name the
+    namespace the call runs on. Returns the input model, or the refusal response:
+    UNKNOWN_BRANCH for a branch the caller cannot read, the gate's refusal
+    (`_authorize_call`) when a read check could not run, else `_validated_input`'s."""
+    try:
+        named = await gates.with_branch_name(op, arguments, auth)
+    except UnknownBranchError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return _ok(req_id, refusal_result(e))
+    except PermissionError as e:
+        _emit_refused(
+            op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
+        )
+        org = gates.resolve_org(op, arguments.get("org"), auth)
+        ns = str(arguments.get("namespace") or "")
+        return _ok(req_id, _forbidden_result(op, e, auth, org, ns))
+    if named is not arguments:
+        arguments["namespace"] = named["namespace"]
+    return _validated_input(
+        req_id,
+        op,
+        gates.with_resolved_org(op, arguments, auth),
+        request_id,
+        toolset=toolset,
+        include_example=include_example,
+    )
+
+
 def _validated_input(
     req_id: Any,
     op: Operation,
@@ -781,8 +833,12 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here."""
-    from server.transport.arg_check import named_argument_error
-
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, arguments):
+        _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
+        return _ok(
+            req_id,
+            tool_error(PRIVATE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
+        )
     refused = named_argument_error(op, arguments)
     if refused is not None:
         _emit_refused(

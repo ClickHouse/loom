@@ -41,7 +41,7 @@ from server.auth.context import current_auth, current_caller
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
 from server.clients._checked_access import Credential
-from server.core import ch, leases, request_work
+from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.diagnostics import private_work
@@ -84,6 +84,7 @@ from server.knowledge.app import source_access, source_probes, source_publicatio
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import pg_source_lock
 from server.knowledge.store import sources as store
 from server.operations.base import Role
 from server.settings import settings
@@ -387,6 +388,20 @@ def _require_served(src: KnowledgeSource) -> None:
         )
 
 
+def _wire_kind(src: KnowledgeSource) -> str:
+    # Any worker marker reads as `mcp`, so a client can tell every worker row apart.
+    return "mcp" if domain.is_worker_source(src) else src.kind
+
+
+def _require_native(src: KnowledgeSource) -> None:
+    if domain.is_worker_source(src):
+        raise ValidationError(
+            f"source {src.name!r} is a worker source, which this build does not manage; "
+            "retrying does not change that",
+            code="SOURCE_WORKER_OWNED",
+        )
+
+
 @contextlib.contextmanager
 def _store_refusals(suffix: str = "", about: Container[str] | None = None) -> Iterator[None]:
     """A probe's or a lookup's refusal, as the op answers it; one about an item (of
@@ -439,7 +454,10 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     """(owned, details) for the caller. `owned`: the caller is a connected source's canonical
     owner. `details`: its private details may be shown, which also needs the account's
     standing; a shared source's details are the namespace's, and a crawl source's a
-    current operator's (`crawl_sources.require_operator`); a crawl source is never owned."""
+    current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
+    A worker source shows none of its private details."""
+    if domain.is_worker_source(src):
+        return False, False
     if src.credential_mode == "shared":
         return False, True
     if src.credential_mode == "crawl":
@@ -483,7 +501,7 @@ async def handle_knowledge_source_list(
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
-                kind=s.kind,
+                kind=_wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
                 owner_subject=s.owner_subject if details else "",
@@ -511,11 +529,11 @@ async def handle_knowledge_source_inspect(
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
-        states = await store.read_states(src.org, src.namespace, [src.name])
         owned, details = await _source_access(src, _Caller())
+        states = await store.read_states(src.org, src.namespace, [src.name]) if details else {}
         output = KnowledgeSourceInspectOutput(
             name=src.name,
-            kind=src.kind,
+            kind=_wire_kind(src),
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=src.owner_subject if details else "",
@@ -647,7 +665,9 @@ async def sources_lease(
 ) -> AsyncIterator[None]:
     """Hold the lease that serializes every write of a namespace's sources. Busy
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
-    (LeaseUnavailable), never writes unlocked."""
+    (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
+    never writing unlocked."""
+    end = time.monotonic() + wait_s
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
     async with leases.holding(
@@ -661,7 +681,20 @@ async def sources_lease(
             raise OverloadedError(
                 f"another change to the document sources of {namespace!r} is running; retry"
             )
-        yield
+        if not pg.enabled():
+            yield
+            return
+        # Live source frames hold this lock shared while they hand off a source's bytes.
+        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
+        remaining = max(0.0, end - time.monotonic())
+        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
+            try:
+                yield
+            finally:
+                # The lease outlives a send the server has not answered; so must the
+                # lock, or a frame could pass its reread before that write lands.
+                if rmt_carry.unanswered_claim_writes():
+                    lock.keep_s = rmt_carry.send_bound_s()
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:
@@ -695,6 +728,10 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
             )
         documents = await store.count_documents(org, namespace, domain.source_tag(name))
         earlier = await store.latest_source(org, namespace, name)
+    # A removed worker source keeps its name here; SOURCE_NOT_SERVED would wrongly tell
+    # the caller an upgrade frees it.
+    if earlier is not None:
+        _require_native(earlier)
     # A new row under the name would orphan a removed mirrored source's documents and
     # any delete request for them, which only the build that serves mirrored sources
     # (their ops and their delete requests) acts on.
@@ -734,6 +771,7 @@ async def handle_knowledge_source_check(
     input: KnowledgeSourceCheckInput,
 ) -> KnowledgeSourceCheckOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import check
 
@@ -789,6 +827,7 @@ async def handle_knowledge_source_rotate(
 ) -> KnowledgeSourceRotateOutput:
     _require_self_service()
     src = await _source_or_404(input.org, input.namespace, input.name)
+    _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import rotate
 
@@ -816,6 +855,7 @@ async def handle_knowledge_source_rotate(
                 f"source {src.name!r} was removed and added again while its new credential "
                 "was probed; rotate the current source"
             )
+        _require_native(fresh)
         if _moved(fresh, src):
             # Another write changed what this credential was probed against.
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
@@ -832,6 +872,7 @@ async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import update
 
@@ -869,6 +910,7 @@ async def handle_knowledge_source_update(
                 f"source {src.name!r} was removed and added again while its new items were "
                 "probed; update the current source"
             )
+        _require_native(fresh)
         if _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         change = _updated(fresh, plan.added, plan.removed, plan.include)
@@ -1100,6 +1142,8 @@ async def handle_knowledge_source_remove(
                     f"no document source {domain.shown(name)} in {input.namespace!r}",
                     code="SOURCE_NOT_FOUND",
                 )
+            # Refused before authorization, as check, update, rotate and sync_now do.
+            _require_native(src)
             if src.credential_mode == "connected":
                 from server.knowledge.app.connected_sources import require_operator
 
@@ -1132,10 +1176,8 @@ async def handle_knowledge_source_remove(
     return KnowledgeSourceRemoveOutput(name=src.name, documents_pending=pending)
 
 
-async def handle_knowledge_source_sync_now(
-    input: KnowledgeSourceSyncNowInput,
-) -> KnowledgeSourceSyncNowOutput:
-    src = await _source_or_404(input.org, input.namespace, input.name)
+async def _require_syncable(src: KnowledgeSource) -> None:
+    _require_native(src)
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import require_operator
 
@@ -1145,9 +1187,16 @@ async def handle_knowledge_source_sync_now(
 
         await crawl_operator(src)
     else:
-        if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
+        if not await authz.row_in_scope(src.org, src.namespace, Role.ADMIN):
             raise AuthInsufficientError("a namespace administrator is required for a shared source")
         _require_served(src)
+
+
+async def handle_knowledge_source_sync_now(
+    input: KnowledgeSourceSyncNowInput,
+) -> KnowledgeSourceSyncNowOutput:
+    src = await _source_or_404(input.org, input.namespace, input.name)
+    await _require_syncable(src)
     _require_supported_recording_provider(src)
     await _require_source_namespace(input.org, input.namespace)
     async with sources_lease(input.org, input.namespace):
@@ -1160,10 +1209,7 @@ async def handle_knowledge_source_sync_now(
                 f"source {src.name!r} was removed and added again; call "
                 "knowledge.source.sync_now again for the current source"
             )
-        if fresh.credential_mode == "connected":
-            await require_operator(fresh)
-        elif fresh.credential_mode == "crawl":
-            await crawl_operator(fresh)
+        await _require_syncable(fresh)
         state = await _read_state(fresh)
         # A full request waiting (an update's) already asks for more: a plain sync now
         # leaves it as it is, neither narrowed nor started over.
@@ -1176,15 +1222,28 @@ async def handle_knowledge_source_sync_now(
     )
 
 
+async def current_native_source(src: KnowledgeSource) -> KnowledgeSource | None:
+    """Read the active native registration before writing for a source read earlier."""
+    fresh = await store.get_source(src.org, src.namespace, src.name)
+    if fresh is None or fresh.source_id != src.source_id or domain.is_worker_source(fresh):
+        return None
+    return fresh
+
+
 async def request_full_sync(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
     one is already waiting: `loom knowledge sync --full` run again while a turn
-    has not finished the request goes on with it rather than starting over."""
+    has not finished the request goes on with it rather than starting over. It
+    records nothing when the source is gone, replaced or a worker source."""
     async with sources_lease(src.org, src.namespace):
-        state = await _read_state(src)
+        with sequential_reads():
+            fresh = await current_native_source(src)
+        if fresh is None:
+            return
+        state = await _read_state(fresh)
         if _full_request_waiting(state):
             return
-        await _update_state(src, state, {"requested_at": _now_iso(), "full": True})
+        await _update_state(fresh, state, {"requested_at": _now_iso(), "full": True})
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:
@@ -1219,14 +1278,19 @@ async def _update_state(
 async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     """Retire every active source of a namespace that is going away (its repository
     removed, the namespace deleted or erased): an inactive row with the credential
-    cleared, so nothing reads or opens it again. The caller holds `sources_lease`.
-    The names retired."""
+    cleared, so nothing reads or opens it again. A worker source goes inactive with its
+    config and items unchanged, its credentials cleared (and a crawl row's selected
+    addresses, approval and registrant), and nothing queued, since this build has no
+    worker cleanup. The caller holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
 
     for src in found:
-        pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False
+        # A worker row queues no mirror cleanup; its push setup, which holds no worker
+        # payload, is retired like any other.
+        mirrored = src.access == domain.MIRRORED_ACCESS and not domain.is_worker_source(src)
+        pending = await _queue_retirement(src) if mirrored else False
         await retire(src)
         await store.insert_source(_retired(src, pending or src.pending_delete))
     return sorted(src.name for src in found)

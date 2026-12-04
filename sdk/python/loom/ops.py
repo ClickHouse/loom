@@ -199,6 +199,7 @@ OpName = Literal[
     "knowledge.source.check",
     "knowledge.source.inspect",
     "knowledge.source.list",
+    "knowledge.source.live",
     "knowledge.source.parse_links",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
@@ -330,6 +331,7 @@ OpName = Literal[
     "observe.record",
     "ops.capabilities",
     "ops.health",
+    "ops.incidents",
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
@@ -582,6 +584,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.check",
     "knowledge.source.inspect",
     "knowledge.source.list",
+    "knowledge.source.live",
     "knowledge.source.parse_links",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
@@ -713,6 +716,7 @@ OP_NAMES: tuple[str, ...] = (
     "observe.record",
     "ops.capabilities",
     "ops.health",
+    "ops.incidents",
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
@@ -2725,6 +2729,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "knowledge.source.live": OpSpec(
+        "knowledge.source.live",
+        "KnowledgeSourceLiveInput",
+        "KnowledgeSourceLiveBody",
+        "KnowledgeSourceLiveOutput",
+        True,
+        "viewer",
+        "experimental",
+        8000,
+        False,
+        True,
+    ),
     "knowledge.source.parse_links": OpSpec(
         "knowledge.source.parse_links",
         "KnowledgeSourceParseLinksInput",
@@ -4296,6 +4312,18 @@ OPS: dict[str, OpSpec] = {
         500,
         False,
         False,
+    ),
+    "ops.incidents": OpSpec(
+        "ops.incidents",
+        "OpsIncidentsInput",
+        "OpsIncidentsBody",
+        "OpsIncidentsOutput",
+        True,
+        "viewer",
+        "experimental",
+        250,
+        False,
+        True,
     ),
     "ops.projection_failures.list": OpSpec(
         "ops.projection_failures.list",
@@ -6903,6 +6931,7 @@ class CodeImpactInput(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -6929,6 +6958,7 @@ class CodeImpactBody(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -7781,6 +7811,10 @@ class CodeReviewBriefBody(TypedDict, total=False):
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
+    verdict: NotRequired[
+        Literal["", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"]
+    ]
+    verdict_causes: NotRequired[list[str]]
     pr_number: NotRequired[int]
     merge_sha: NotRequired[str]
     source: NotRequired[Literal["precomputed", "built", "built_from_mirror", "missing"]]
@@ -12215,6 +12249,44 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     created_by: NotRequired[str]
     created_at: NotRequired[str]
     sync: NotRequired["KnowledgeSourceSync"]
+
+
+class KnowledgeSourceLiveInput(TypedDict, total=False):
+    "Read one selected resource through the caller's current worker connection."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    resource_id: Required[str]
+
+
+class KnowledgeSourceLiveBody(TypedDict, total=False):
+    "Read one selected resource through the caller's current worker connection."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    resource_id: Required[str]
+
+
+class KnowledgeSourceLiveOutput(TypedDict, total=False):
+    status: Required[
+        Literal["ok", "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"]
+    ]
+    document: NotRequired[Optional["KnowledgeSourceLiveDocument"]]
+
+
+class KnowledgeSourceLiveDocument(TypedDict, total=False):
+    "The current selected document. It is not written to the index."
+
+    source_id: Required[str]
+    resource_id: Required[str]
+    uri: Required[str]
+    source_link: Required[Optional[str]]
+    fetched_at: Required[int]
+    title: Required[str]
+    text: Required[str]
+    mime_type: Required[str]
 
 
 class KnowledgeSourceParseLinksInput(TypedDict, total=False):
@@ -18480,6 +18552,35 @@ class OpsHealthCheck(TypedDict, total=False):
     detail: NotRequired[str]
     data: NotRequired[dict[str, Any]]
     repair: NotRequired[str]
+
+
+class OpsIncidentsInput(TypedDict, total=False):
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
+
+    org: NotRequired[str]
+
+
+class OpsIncidentsBody(TypedDict, total=False):
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
+
+    org: NotRequired[str]
+
+
+class OpsIncidentsOutput(TypedDict, total=False):
+    "The deployment's current incidents, as the server that answers sees them. A"
+
+    status: Required[Literal["ok", "degraded"]]
+    incidents: NotRequired[list["OpsIncident"]]
+    window_minutes: Required[int]
+    requests: Required[Literal["read", "not_permitted", "unread"]]
+
+
+class OpsIncident(TypedDict, total=False):
+    kind: Required[Literal["readiness", "provider", "worker", "requests"]]
+    subject: Required[str]
+    severity: Required[Literal["warn", "error"]]
+    detail: Required[str]
+    age_s: NotRequired[Optional[float]]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):
