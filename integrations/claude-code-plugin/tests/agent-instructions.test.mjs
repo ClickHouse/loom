@@ -223,6 +223,7 @@ test("where prompts get pointers a checkout holds no block: none is not missing,
   assert.deepEqual(applyInstructions(beside, { client: "claude-code", remove: true }), {
     file: alone,
     action: "removed",
+    deleted: alone,
   });
   assert.equal(fs.existsSync(alone), false);
   assert.equal(fs.readFileSync(path.join(beside, "AGENTS.md"), "utf8"), rules);
@@ -353,7 +354,7 @@ test("applyInstructions creates, leaves, updates and removes; a file it emptied 
   fs.writeFileSync(file, `${OLD}\n`);
   assert.equal(applyInstructions(root, opts).action, "updated");
   assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
-  assert.equal(applyInstructions(root, { ...opts, remove: true }).action, "removed");
+  assert.deepEqual(applyInstructions(root, { ...opts, remove: true }), { file, action: "removed", deleted: file });
   assert.equal(fs.existsSync(file), false);
   assert.equal(applyInstructions(root, { ...opts, remove: true }).action, "absent");
 
@@ -609,7 +610,13 @@ test("one committed tree gets one answer on a machine with a CLAUDE.md above the
       assert.deepEqual(tree(root), settled, layout);
       // Removal finds the block on either machine.
       on(first);
-      assert.deepEqual(applyInstructions(root, { ...opts, remove: true }), { file, action: "removed" }, layout);
+      // The file setup created for the block in an empty tree goes with it, and the removal says so.
+      const created = Object.keys(committed).length ? {} : { deleted: file };
+      assert.deepEqual(
+        applyInstructions(root, { ...opts, remove: true }),
+        { file, action: "removed", ...created },
+        layout,
+      );
     }
   }
 });
@@ -674,6 +681,7 @@ test("a CLAUDE.md that holds only the block beside AGENTS.md: the checks say AGE
   assert.deepEqual(applyInstructions(root, { client: "claude-code", remove: true }), {
     file: claude,
     action: "removed",
+    deleted: claude,
   });
   assert.deepEqual(tree(root), { "AGENTS.md": RULES });
 
@@ -875,6 +883,10 @@ function setup(cwd, args = [], env = {}, home = scratch()) {
   });
 }
 
+/** What setup says it did where the removal left the file empty: it deleted the file. */
+const deleted = (file) => `deleted ${file}, which held only the Loom block\n`;
+const DELETED = /deleted .*, which held only the Loom block\n$/;
+
 test("loom-setup: writes at the checkout's root, is idempotent, updates and removes", () => {
   const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
@@ -893,7 +905,7 @@ test("loom-setup: writes at the checkout's root, is idempotent, updates and remo
   assert.match(setup(root).stdout, /updated the Loom block in/);
   assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
 
-  assert.match(setup(root, ["--remove"]).stdout, /removed the Loom block from/);
+  assert.match(setup(root, ["--remove"]).stdout, DELETED);
   assert.equal(fs.existsSync(file), false);
   assert.match(setup(root, ["--remove"]).stdout, /no Loom block in/);
 
@@ -1181,7 +1193,7 @@ test("loom-setup writes nothing where no code index answers, and still removes t
   assert.equal(fs.existsSync(file), false);
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("code") }, { tmp: home });
   assert.match(setup(root, [], { LOOM_MODE: "memory" }, home).stdout, /wrote the Loom block to/);
-  assert.match(setup(root, ["--remove"], { LOOM_MODE: "memory" }).stdout, /removed the Loom block from/);
+  assert.match(setup(root, ["--remove"], { LOOM_MODE: "memory" }).stdout, DELETED);
 
   // A checkout a session looked up and found in no index.
   const bare = lookedUp(false);
@@ -1240,10 +1252,7 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   assert.deepEqual(fs.readdirSync(held.root), [".git"]);
   // A block an earlier setup wrote goes, and the file with it when the block was all it held.
   fs.writeFileSync(file(held), `${POINTED}\n`);
-  assert.equal(
-    setup(held.root, [], {}, held.tmp).stdout,
-    `${POINTERS_SAID}removed the Loom block from ${file(held)}\n`,
-  );
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}${deleted(file(held))}`);
   assert.deepEqual(fs.readdirSync(held.root), [".git"]);
   // The team's own lines stay byte for byte.
   const rules = "# House rules\n\nUse tabs.\n";
@@ -1260,7 +1269,7 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   for (const other of [{ LOOM_BASE_URL: "http://other.example" }, { LOOM_API_KEY: "another" }]) {
     assert.match(setup(held.root, [], other, held.tmp).stdout, /^loom: wrote the Loom block to/);
     assert.equal(text(held), `${BLOCK}\n`);
-    assert.match(setup(held.root, [], {}, held.tmp).stdout, /removed the Loom block from/);
+    assert.match(setup(held.root, [], {}, held.tmp).stdout, DELETED);
     assert.equal(fs.existsSync(file(held)), false);
   }
   // An index matched through another remote, a fork's parent or the configured
@@ -1269,11 +1278,11 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /^loom: wrote the Loom block to/);
   assert.equal(text(held), `${BLOCK}\n`);
   writeCache(held.root, { ts: Date.now(), indexed: true, own: true }, held.tmp, ASKED);
-  assert.match(setup(held.root, [], {}, held.tmp).stdout, /removed the Loom block from/);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, DELETED);
   // The same checkout with the pointers off, then on, whatever the index says.
   assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /^loom: wrote the Loom block to/);
   assert.equal(text(held), `${BLOCK}\n`);
-  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, /removed the Loom block from/);
+  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, DELETED);
   assert.equal(fs.existsSync(file(held)), false);
 
   // Not known to be indexed (no lookup, or one the server did not answer): the
@@ -1286,7 +1295,7 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /already current/);
   // Once a lookup finds it, the next run removes the block.
   writeCache(unknown.root, { ts: Date.now(), indexed: true, own: true }, unknown.tmp, ASKED);
-  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /removed the Loom block from/);
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, DELETED);
   assert.equal(fs.existsSync(file(unknown)), false);
   // The session that saved the option decides, as for the mode.
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, { tmp: unknown.tmp });
@@ -1313,7 +1322,7 @@ test("where prompts get pointers, setup stops at a file it cannot change safely 
   assert.equal(fs.readFileSync(file, "utf8"), "@AGENTS.md\n");
   // An AGENTS.md that held only the block goes with it; the line stays, and a second run changes nothing.
   fs.writeFileSync(agents, `${BLOCK}\n`);
-  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}removed the Loom block from ${agents}\n`);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}${deleted(agents)}`);
   assert.equal(fs.existsSync(agents), false);
   assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}no Loom block in ${agents}\n`);
   assert.equal(fs.readFileSync(file, "utf8"), "@AGENTS.md\n");
@@ -1324,19 +1333,20 @@ test("where prompts get pointers, one run of setup leaves no block in a file Cla
   const claude = path.join(held.root, "CLAUDE.md");
   const agents = path.join(held.root, "AGENTS.md");
   const removed = (file) => `${POINTERS_SAID}removed the Loom block from ${file}\n`;
+  const gone = (file) => POINTERS_SAID + deleted(file);
   // Each plugin's setup wrote a file that holds only the block. With the CLAUDE.md gone Claude Code reads the
   // AGENTS.md, so its block goes in the same run.
   fs.writeFileSync(claude, `${BLOCK}\n`);
   fs.writeFileSync(agents, `${POINTED}\n`);
   const both = setup(held.root, [], {}, held.tmp);
   assert.equal(both.status, 0, both.stderr);
-  assert.equal(both.stdout, removed(claude) + removed(agents));
+  assert.equal(both.stdout, gone(claude) + gone(agents));
   assert.deepEqual(fs.readdirSync(held.root), [".git"]);
   assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}no Loom block in ${claude}\n`);
   // The team's lines in that AGENTS.md stay byte for byte.
   fs.writeFileSync(claude, `${BLOCK}\n`);
   fs.writeFileSync(agents, `# Rules\n\n${BLOCK}\n`);
-  assert.equal(setup(held.root, [], {}, held.tmp).stdout, removed(claude) + removed(agents));
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, gone(claude) + removed(agents));
   assert.equal(fs.existsSync(claude), false);
   assert.equal(fs.readFileSync(agents, "utf8"), "# Rules\n");
   // An AGENTS.md setup cannot change safely stops the run after the first removal, which it has reported.
@@ -1345,13 +1355,13 @@ test("where prompts get pointers, one run of setup leaves no block in a file Cla
   fs.writeFileSync(agents, two);
   const stopped = setup(held.root, [], {}, held.tmp);
   assert.equal(stopped.status, 1);
-  assert.equal(stopped.stdout, removed(claude));
+  assert.equal(stopped.stdout, gone(claude));
   assert.match(stopped.stderr, /AGENTS\.md holds 2 Loom blocks/);
   assert.equal(fs.readFileSync(agents, "utf8"), two);
   // `--remove` takes out one block, the one in the file Claude Code reads, and leaves the AGENTS.md beside it.
   fs.writeFileSync(claude, `${BLOCK}\n`);
   fs.writeFileSync(agents, `${BLOCK}\n`);
-  assert.equal(setup(held.root, ["--remove"], {}, held.tmp).stdout, `loom: removed the Loom block from ${claude}\n`);
+  assert.equal(setup(held.root, ["--remove"], {}, held.tmp).stdout, `loom: ${deleted(claude)}`);
   assert.equal(fs.readFileSync(agents, "utf8"), `${BLOCK}\n`);
 });
 
@@ -1383,7 +1393,7 @@ test("loom-setup reads the prompt's pointers as the last session saved them, els
   assert.equal(written(), `${BLOCK}\n`);
   // A wiring with no install option (Codex, a hand-wired client): the environment's
   // pointers switch, and LOOM_PROMPT_CONTEXT changes nothing.
-  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }).stdout, /removed the Loom block from/);
+  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }).stdout, DELETED);
   assert.equal(fs.existsSync(file), false);
   assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }).stdout, /no Loom block in/);
   assert.match(setup(root, [], { LOOM_PROMPT_CONTEXT: "off" }).stdout, /^loom: wrote the Loom block to/);

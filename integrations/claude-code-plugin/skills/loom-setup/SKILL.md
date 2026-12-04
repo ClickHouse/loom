@@ -24,10 +24,10 @@ LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/nul
 
 Relay its output, then say what applies:
 
-- **Written, updated or removed:** which file changed, and that committing
+- **Written, updated, removed or deleted:** which file, and that committing
   it is their call: teammates get the change only from a committed file. Do
   not commit it unasked. It applies from the next session.
-- **A CLAUDE.md deleted or added:** AGENTS.md holds the block. The deleted
+- **A CLAUDE.md deleted or added, the block in AGENTS.md:** the deleted
   file held only the block and kept AGENTS.md unread. The added one imports
   AGENTS.md, which the file named in setup's line kept unread.
   Both are theirs to commit.

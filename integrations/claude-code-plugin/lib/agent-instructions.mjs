@@ -355,14 +355,15 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
 
 /** Write the block, or remove it: {file, action}, with action
  *  "written", "updated", "unchanged", "moved", "imported", "removed" or
- *  "absent". A file left empty by the removal is deleted. "moved": the
- *  AGENTS.md holds the block and the CLAUDE.md that held only the block
- *  beside it is deleted, so Claude Code reads the repository's instructions
- *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  (`importer`) ends with the line that imports it (`line`, and `because` and
- *  `spelled`, see `missingImport`), in a new file or after the comments the
- *  file held; `deleted` is the other CLAUDE.md that held only the block, when
- *  there was one. A removal leaves that line: a person may have written it.
+ *  "absent". A removal deletes a file it leaves empty and names it in
+ *  `deleted`. "moved": the AGENTS.md holds the block and the CLAUDE.md that
+ *  held only the block beside it is deleted, so Claude Code reads the
+ *  repository's instructions again. "imported": the AGENTS.md holds the
+ *  block and the root's CLAUDE.md (`importer`) ends with the line that
+ *  imports it (`line`, and `because` and `spelled`, see `missingImport`), in
+ *  a new file or after the comments the file held; `deleted` is the other
+ *  CLAUDE.md that held only the block, when there was one. A removal leaves
+ *  that line: a person may have written it.
  *  Throws, with the files untouched, when the block's file holds a marker
  *  outside a whole block (a start marker whose end was lost, or the reverse)
  *  or more than one block: where the block ends, and which one stays, is the
@@ -385,9 +386,12 @@ export function applyInstructions(root, { client, remove = false }) {
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
-    if (rest.trim()) writeFileSync(file, rest);
-    else rmSync(file);
-    return { file, action: "removed" };
+    if (rest.trim()) {
+      writeFileSync(file, rest);
+      return { file, action: "removed" };
+    }
+    rmSync(file);
+    return { file, action: "removed", deleted: file };
   }
   if (state !== "current") writeFileSync(file, withBlock(text, instructionBlock()));
   if (alone) rmSync(alone);

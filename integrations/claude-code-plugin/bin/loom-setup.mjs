@@ -64,6 +64,13 @@ const imported = (done) => {
   );
 };
 
+/** What a run did, for its line: a removal that left the file empty deleted it. */
+const said = (done) => {
+  if (done.action === "imported") return imported(done);
+  if (done.deleted) return `deleted ${done.deleted}, which held only the Loom block`;
+  return `${SAID[done.action]} ${done.file}`;
+};
+
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");
 const root = gitToplevel(process.cwd()) || process.cwd();
@@ -98,10 +105,7 @@ if (args.some((a) => a !== "--remove")) {
         (setting === "auto" ? " and Loom indexes this checkout's own repository" : "") +
         ", so setup writes no block: "
       : "";
-    const say = (done) =>
-      process.stdout.write(
-        `loom: ${why}${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
-      );
+    const say = (done) => process.stdout.write(`loom: ${why}${said(done)}\n`);
     let done = apply();
     say(done);
     // A removal that deleted a CLAUDE.md leaves Claude Code reading the

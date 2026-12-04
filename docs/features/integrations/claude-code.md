@@ -428,11 +428,13 @@ The block is the same for the `code` and `both` [modes](#modes) and names code t
 only. Memory needs no line: the hooks put the session primer and the first prompt's
 recall into the session, and a line asking for `loom_context_pack` would fetch the same
 context again. Besides a checkout whose prompts get pointers, setup writes nothing, and
-says why, in two cases:
+says why, in three cases:
 
 - **`memory` mode**, which leaves the code index out: its MCP entry lists no code tool.
 - **A checkout that a session looked up and found in no index**, where the search has
   nothing to answer. Run setup again after the repository is indexed.
+- **An invalid `server_url`**, which selects no mode. The SessionStart hook reports it
+  ([install](#install)).
 
 What a run of setup does and leaves alone:
 
@@ -440,7 +442,7 @@ What a run of setup does and leaves alone:
   wording the same command replaces the block in place; after the `prompt_pack` option
   changes, or the repository becomes indexed, it writes the block or removes it.
 - **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
-  leaves empty.
+  leaves empty, which its line then names as deleted.
 - **A file it cannot change safely stops it.** Setup names the file, exits with an
   error and leaves the file as it is in four cases: a start marker with no end marker
   after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,
