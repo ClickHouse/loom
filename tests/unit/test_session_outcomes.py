@@ -337,6 +337,25 @@ async def test_the_judge_reads_the_goal_and_final_response_of_the_sessions_run()
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("qualified_sessions")
+async def test_the_run_text_is_judged_under_the_required_stop_rules_and_stamped_judged_v2() -> None:
+    stop = "Fixed. Not merged: the user approves every merge."
+    ch = RunLedgerCH([_ledger_run("cc", "r1", "Fix the parser and merge it", stop, 9)])
+    ch.all_returns.append([{**_unlabelled("s1"), "run_id": "r1"}])
+    llm = FakeLLM(['{"outcome":"unclear","confidence":0,"reason":"r"}'])
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult())
+    ((system, user),) = llm.calls
+    # every stop rule stays, and the run text joins the digest those rules judge
+    assert system == so._JUDGE_SYSTEM + so._JUDGE_RUN_NOTE
+    assert "Judge only from the digest" in system and "part of the digest" in system
+    assert user.index(stop) < user.index("## Session digest")
+    assert [(r["source"], r["run_id"]) for r in ch.inserted[0][1]] == [(so.JUDGED_SOURCE, "r1")]
+    # a label the earlier judge wrote still counts: the session is not judged twice
+    anti_join = ch.calls[0][1].split("LEFT ANTI JOIN")[1].split(" AS o ")[0]
+    assert "source" not in anti_join
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
 async def test_the_judge_gets_trimmed_run_text_and_never_a_credential() -> None:
     ch = RunLedgerCH(
         [
