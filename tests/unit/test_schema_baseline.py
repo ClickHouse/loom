@@ -174,7 +174,7 @@ def test_the_journal_files() -> None:
         "117_code_term_df_unchanged_refresh.sql",
         "118_store_names_reserved.sql",
         "119_workspace_crawl.sql",
-        "120_code_repo_base_namespace.sql",
+        "121_code_repo_base_namespace.sql",
     ]
 
 
