@@ -33,7 +33,11 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 class GitError(RuntimeError):
-    pass
+    """A git call that failed; `returncode` is git's exit status when git exited."""
+
+    def __init__(self, message: str, returncode: int | None = None) -> None:
+        super().__init__(message)
+        self.returncode = returncode
 
 
 class ArgumentsTooLong(GitError):
@@ -296,7 +300,8 @@ async def _git(
     if returncode != 0:
         raise GitError(
             f"git {' '.join(args[:3])} rc={returncode}: "
-            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}"
+            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}",
+            returncode,
         )
     return out.decode("utf-8", "replace")
 
@@ -981,6 +986,26 @@ async def commit_count_between(git_dir: str, since_sha: str, until_sha: str) -> 
         f"{since_sha}..{until_sha}",
     )
     return int(out.strip() or "0")
+
+
+async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None) -> bool:
+    """Whether the mirror holds commit `sha`. False when git read the mirror and found no
+    such commit (exit 1), a miss; GitError when git cannot read the mirror (exit 128) or
+    `sha` is no object id."""
+    try:
+        await _git(
+            git_dir,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{_object_id(sha)}^{{commit}}",
+            timeout_s=timeout_s,
+        )
+    except GitError as e:
+        if e.returncode == 1:
+            return False
+        raise
+    return True
 
 
 @dataclass(frozen=True)

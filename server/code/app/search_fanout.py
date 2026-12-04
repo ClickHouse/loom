@@ -121,13 +121,15 @@ async def readable_subset(
     """The namespaces the principal may read, and the rest as `{namespace, reason:
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
-    fails closed."""
-    from server.auth.authz import row_in_scope
+    fails closed. One whose grant could not be read is skipped too and noted
+    (`identity: fanout_unverified`), naming no namespace."""
+    from server.auth.authz import row_reach
+    from server.observability import degradations
     from server.operations.base import Role
 
-    verdicts = await asyncio.gather(
-        *(row_in_scope(org, ns, Role.VIEWER, hides_answer=False) for ns in namespaces)
-    )
+    verdicts = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in namespaces))
+    if None in verdicts:
+        degradations.partial("identity", "fanout_unverified")
     readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
     skipped = [
         {"namespace": ns, "reason": "not_readable"}

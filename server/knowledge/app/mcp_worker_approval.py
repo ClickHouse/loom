@@ -1,0 +1,142 @@
+"""Apply an administrator's approval within the deployment's worker provision."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from server.auth import authz
+from server.auth.answer_tokens import is_answer_token
+from server.auth.context import current_auth
+from server.auth.session_protection import protected_for
+from server.core.diagnostics import private_work
+from server.core.errors import (
+    AuthInsufficientError,
+    SessionProtectionRequiredError,
+    ValidationError,
+)
+from server.knowledge.app import connected_accounts, session_admission
+from server.knowledge.store import pg_mcp_worker_approvals as approvals
+from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.provenance import source_class_for
+from server.operations.base import Role
+from server.settings import settings
+
+if TYPE_CHECKING:
+    from asyncpg import Connection
+
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app.mcp_worker_routes import WorkerRoutes
+
+
+class WorkerApprovalRefused(ValueError):
+    def __init__(self) -> None:
+        super().__init__("source worker approval unavailable")
+
+
+class WorkerApprovalStale(WorkerApprovalRefused):
+    """The approval changed after the administrator read its generation: read it again."""
+
+
+class WorkerSetupUnavailable(Exception):
+    """The deployment provisions no source workers; answered only to an administrator."""
+
+
+@dataclass(frozen=True, repr=False)
+class ApprovalChange:
+    key: approvals.ApprovalKey
+    expected_generation: int
+    modes: int
+    team_access: bool
+
+
+# The erasure fence runs in the same authority transaction as the approval write.
+type CheckErasure = Callable[[str, str, str, Connection], Awaitable[bool]]
+
+
+def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
+    """An approval grants only modes and team access the operator's routes file allows for
+    this org, worker and profile; removing one needs no provision. `replace_on` refuses
+    any bit outside the known modes. Removing needs an approval to remove, so every other
+    refusal `replace_on` can answer is a stale generation."""
+    if change.modes == 0:
+        return not change.team_access and change.expected_generation > 0
+    key = change.key
+    return all(
+        routes.permits(key.worker_id, key.org, key.profile_digest, mode, change.team_access)
+        for mode, bit in approvals.MODE_BITS.items()
+        if change.modes & bit
+    )
+
+
+async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of a collection administrator in a protected session under
+    their own sign-in; anyone else is refused the same way, whatever the collection holds."""
+    if (
+        auth.org != org
+        or auth.impersonated_by
+        or is_answer_token(auth)
+        or not auth.can_write(org, namespace)
+        or not settings.auth_actually_required()
+        or not settings.knowledge_mirrored_sources_enabled
+        or not protected_for(auth)
+    ):
+        raise WorkerApprovalRefused()
+    try:
+        await session_admission.require(auth)
+        if not await authz.row_in_scope(org, namespace, Role.ADMIN):
+            raise WorkerApprovalRefused()
+        owner_org, subject = await connected_accounts.own_subject(auth)
+    except (SessionProtectionRequiredError, AuthInsufficientError):
+        raise WorkerApprovalRefused() from None
+    except ValidationError as error:
+        # An expired sign-in or a lost standing; any other refusal is not the caller's.
+        if error.to_detail()["code"] != "CONNECTION_UNAVAILABLE":
+            raise
+        raise WorkerApprovalRefused() from None
+    if owner_org != org:
+        raise WorkerApprovalRefused()
+    return subject
+
+
+async def apply_worker_approval(
+    change: ApprovalChange, *, routes: WorkerRoutes | None, not_erasing: CheckErasure
+) -> approvals.WorkerApproval:
+    """Refuses the caller first, so only an administrator learns that the deployment
+    provisions no workers (`WorkerSetupUnavailable`, for `routes` None)."""
+    with private_work():
+        auth = current_auth()
+        if auth is None:
+            raise WorkerApprovalRefused()
+        # The admin checks read stores the scope lock does not fence, and some borrow a
+        # pooled connection, so they run once before it. The erasure fence, which the
+        # lock does fence, runs on the transaction's own connection.
+        subject = await require_worker_setup_admin(auth, change.key.org, change.key.namespace)
+        if routes is None:
+            raise WorkerSetupUnavailable()
+        # The routes file is in memory, so an unprovisioned change never takes the lock.
+        if not _can_approve(change, routes):
+            raise WorkerApprovalRefused()
+        async with approvals.scope_transaction(change.key) as conn:
+            if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
+                raise WorkerApprovalRefused()
+            # The approving admin is the row's writer; the approval is the collection's.
+            origin = WriteOrigin(
+                auth.agent_principal.removeprefix("agent:") or "-",
+                auth.session_id or "-",
+                writer_actor(),
+                source_class_for(default="asserted"),
+            )
+            saved = await approvals.replace_on(
+                conn,
+                change.key,
+                expected_generation=change.expected_generation,
+                modes=change.modes,
+                team_access=change.team_access,
+                origin=origin,
+            )
+            if saved is None:
+                raise WorkerApprovalStale()
+            return saved

@@ -223,10 +223,10 @@ def world(monkeypatch: pytest.MonkeyPatch):
     fake = FakeRepo(files, symbols)
     readable = {TRUNK, FEATURE, OTHER, THIRD}
 
-    async def row_in_scope(org, ns, role, *, hides_answer=True) -> bool:
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
         return ns in readable
 
-    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(branch_diff, "CodeRepo", lambda: fake)
     entries = [
         RepoConfig(
@@ -925,8 +925,8 @@ async def test_provenance_names_only_the_pinned_head(world) -> None:
     def block(commit: str) -> dict[str, Any]:
         return {"commit": commit, "branch": "", "lag_commits": 0, "stale": False}
 
-    common._AS_OF_CACHE.put((ORG, FEATURE), block("9" * 40))
-    common._AS_OF_CACHE.put((ORG, TRUNK), block(H[TRUNK]))
+    common._AS_OF_CACHE.put((ORG, FEATURE), (block("9" * 40), ""))
+    common._AS_OF_CACHE.put((ORG, TRUNK), (block(H[TRUNK]), ""))
     try:
         out = await branch_diff.handle_code_branch_diff(call())
     finally:

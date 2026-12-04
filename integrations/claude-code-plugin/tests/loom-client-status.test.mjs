@@ -137,7 +137,7 @@ test("the source line sits between token and auth, names the lookup, and warns w
   assert.match(line.detail, /names https:\/\/elsewhere; this check uses https:\/\/loom\.test/);
   assert.ok(line.detail.includes(loomConfigPath()));
   assert.equal(warn.ok, true); // a WARN never fails the check
-  assert.equal((await run("config", `${serverUrl}/`)).checks[2].grade, "PASS");
+  assert.equal((await run("config", serverUrl)).checks[2].grade, "PASS");
   // the helper sends the config's token whatever lookup supplied this one
   assert.deepEqual((await run("env", "https://elsewhere")).checks[2], {
     name: "source",
@@ -151,6 +151,31 @@ test("the source line sits between token and auth, names the lookup, and warns w
     none.checks.some((c) => c.name === "source"),
     false,
   );
+});
+
+test("the source line names the saved base without its trailing slash, and a trailing slash is no other server", async () => {
+  for (const [configUrl, serverUrl, warns] of [
+    ["https://loom.test/proxy/", "https://loom.test/proxy", false],
+    ["https://loom.test/proxy", "https://loom.test/proxy/", false],
+    ["https://loom.test/", "https://loom.test", false],
+    ["https://loom.test/proxy/", "https://loom.test/other", true],
+  ]) {
+    const result = await clientStatus({
+      serverUrl,
+      token: token(),
+      scope,
+      now,
+      fetchImpl: responses().fetchImpl,
+      tokenKind: "config",
+      configUrl,
+    });
+    const line = result.checks.find((c) => c.name === "source");
+    assert.equal(line.grade, warns ? "WARN" : "PASS", `${configUrl} ${serverUrl}`);
+    if (warns) {
+      assert.ok(line.detail.includes(`names ${configUrl.replace(/\/+$/, "")};`), line.detail);
+      assert.ok(line.detail.includes(`uses ${serverUrl}`), line.detail);
+    }
+  }
 });
 
 test("the source line warns when the MCP header helper sends another token than the one checked, or none", async () => {
@@ -186,7 +211,8 @@ async function statusProcess(plugin, config, env, hookEnv = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-proc-")));
   fs.mkdirSync(path.join(home, ".loom"));
   fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify(config));
-  saveInstall(hookEnv, { tmp: home });
+  // The hooks start in the environment the status script runs in.
+  saveInstall({ LOOM_BASE_URL: "http://127.0.0.1:9", ...hookEnv }, { tmp: home });
   try {
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, [script], {
@@ -253,7 +279,16 @@ test("status names a prompt-recall value that names no mode, from the variable o
   assert.equal(await recall({ LOOM_PROMPT_RECALL: "first" }, saved), undefined);
   assert.match((await recall({ LOOM_PROMPT_RECALL: "evry" }, plugin)).detail, /set to "evry"/);
   // Code mode has no recall, so nothing is off that the setting could turn on.
-  assert.equal(await recall({}, { ...saved, CLAUDE_PLUGIN_OPTION_MODE: "code" }), undefined);
+  assert.equal(
+    await recall(
+      {},
+      {
+        ...saved,
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin&mode=code",
+      },
+    ),
+    undefined,
+  );
   assert.equal(await recall({ LOOM_MODE: "code", LOOM_PROMPT_RECALL: "evry" }, {}), undefined);
 });
 
@@ -657,7 +692,14 @@ test("as a process the pointers check reads the setting and prompt_context the l
     { mode: "off", option: "auto", prompt_context: false },
   ]);
   assert.deepEqual(
-    await pointers({}, { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_MODE: "memory" }),
+    await pointers(
+      {},
+      {
+        ...plugin,
+        CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin&mode=memory",
+      },
+    ),
     [
       "off: this install runs in memory mode, which leaves the code index out",
       { mode: "off", option: "on", prompt_context: true },
@@ -674,3 +716,28 @@ test("as a process the pointers check reads the setting and prompt_context the l
     prompt_context: false,
   });
 });
+
+for (const [kind, configUrl, secret] of [
+  ["userinfo", "https://client:saved-status-password@loom.test", "saved-status-password"],
+  ["query", "https://loom.test?access_token=saved-status-token", "saved-status-token"],
+  ["other query", "https://loom.test?auth=opaque-status-credential", "opaque-status-credential"],
+  ["long userinfo", `https://client:${"p".repeat(300)}@loom.test`, "p".repeat(300)],
+]) {
+  test(`the status source warning withholds invalid saved URL ${kind}`, async () => {
+    const result = await clientStatus({
+      serverUrl,
+      token: token(),
+      scope,
+      now,
+      fetchImpl: responses().fetchImpl,
+      tokenKind: "config",
+      configUrl,
+    });
+    const source = result.checks.find((c) => c.name === "source");
+    assert.equal(source.grade, "WARN");
+    assert.equal(JSON.stringify(result).includes(secret), false);
+    assert.equal(JSON.stringify(result).includes(configUrl), false);
+    assert.ok(source.detail.includes("invalid server URL"), source.detail);
+    assert.equal(result.ok, true);
+  });
+}

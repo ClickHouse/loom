@@ -1198,6 +1198,7 @@ export interface CodeImpactInput {
   per_hop_limit?: number;
   offset?: number;
   pr_number?: number;
+  new_side_sha?: string;
 }
 
 export interface CodeImpactOutput {
@@ -1760,6 +1761,8 @@ export interface CodeReviewBriefInput {
 }
 
 export interface CodeReviewBriefOutput {
+  verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
+  verdict_causes?: string[];
   pr_number?: number;
   merge_sha?: string;
   source?: "precomputed" | "built" | "built_from_mirror" | "missing";
@@ -2198,7 +2201,7 @@ export interface CollectionDeleteOutput {
   deleted: boolean;
   /** The erasure of what the collection held; `erasure.status` follows it. */
   erasure_id?: string;
-  /** That erasure's outcome: `completed`, or `failed` while the recovery worker retries it. */
+  /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. */
   erasure_status?: string;
 }
 
@@ -4733,6 +4736,43 @@ export interface KnowledgeSourceListOutput {
   self_service?: boolean;
 }
 
+export interface KnowledgeSourceLiveInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection that owns the source. */
+  namespace: string;
+  /** Name of the registered source in the collection. */
+  name: string;
+  /** Exact selected resource identifier returned by source setup. */
+  resource_id: string;
+}
+
+export interface KnowledgeSourceLiveDocument {
+  /** Registered source that served the read. */
+  source_id: string;
+  /** The selected resource identifier. */
+  resource_id: string;
+  /** Stable source URI to cite; never fetched. */
+  uri: string;
+  /** Upstream display link, when the worker supplied one. */
+  source_link: string | null;
+  /** Unix seconds when the worker read the document. */
+  fetched_at: number;
+  /** Document title. */
+  title: string;
+  /** Current document text, up to 4,000,000 bytes. */
+  text: string;
+  /** Media type of the text. */
+  mime_type: string;
+}
+
+export interface KnowledgeSourceLiveOutput {
+  /** `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. */
+  status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
+  /** The document when `status` is `ok`. */
+  document?: KnowledgeSourceLiveDocument | null;
+}
+
 export interface KnowledgeSourceParseLinksInput {
   /** The org. */
   org: string;
@@ -4891,6 +4931,80 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   probe?: KnowledgeSourceProbe;
+}
+
+export type WorkerMode = "live" | "snapshot" | "selected_refresh";
+
+export interface KnowledgeSourceWorkerApproveInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the approval belongs to. */
+  namespace: string;
+  /** Worker of the profile, as the profile list names it. */
+  worker_id: string;
+  /** Digest of the profile. */
+  profile_digest: string;
+  /** Modes to approve; an empty list revokes the approval. */
+  modes: WorkerMode[];
+  /** Approve team reads; needs at least one mode. */
+  team_access?: boolean;
+  /** The `approval_generation` last read; 0 creates the first approval. */
+  expected_generation: string;
+}
+
+export interface KnowledgeSourceWorkerApproveOutput {
+  /** `ok` carries the new generation; `stale`: the approval changed since it was read, so read it again and retry; `denied`: the caller cannot make this change; `una */
+  status: "ok" | "denied" | "stale" | "unavailable";
+  /** The approval's new generation when `status` is `ok`. */
+  approval_generation?: string | null;
+}
+
+export interface WorkerProfileCursor {
+  /** Worker of the last profile on the previous page. */
+  worker_id: string;
+  /** Digest of that profile. */
+  profile_digest: string;
+}
+
+export interface KnowledgeSourceWorkerProfilesInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection whose approvals are read. */
+  namespace: string;
+  /** Profiles per page, 1 to 50; 20 by default. */
+  limit?: number;
+  /** The previous page's `next_page`; omit for the first page. */
+  after?: WorkerProfileCursor | null;
+}
+
+export interface WorkerProfileChoice {
+  /** Opaque worker identifier. */
+  worker_id: string;
+  /** Opaque profile digest. */
+  profile_digest: string;
+  /** Modes the operator allows; empty for an approval of a removed profile. */
+  provisioned_modes: WorkerMode[];
+  /** Modes the collection approves. */
+  approved_modes: WorkerMode[];
+  /** Whether the operator allows team reads. */
+  provisioned_team_access: boolean;
+  /** Whether the collection approves team reads. */
+  approved_team_access: boolean;
+  /** Whether the worker can enroll accounts. */
+  enrollment_configured: boolean;
+  /** Whether a stored approval is active, even if the provision allows none of it. */
+  approval_active: boolean;
+  /** Exact decimal approval generation to send when changing it; 0 is none. */
+  approval_generation: string;
+}
+
+export interface KnowledgeSourceWorkerProfilesOutput {
+  /** `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. */
+  status: "ok" | "denied" | "unavailable";
+  /** Provisioned profiles and approvals of removed ones, by worker and digest. */
+  profiles?: WorkerProfileChoice[];
+  /** Cursor of the next page; none on the last. */
+  next_page?: WorkerProfileCursor | null;
 }
 
 export interface KnowledgeSynthesizeInput {
@@ -7339,6 +7453,7 @@ export interface MemorySearchInput {
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
+  kinds_first?: string[];
   quality_filter?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
@@ -7370,6 +7485,7 @@ export interface MemorySearchInput {
   key_axis?: boolean | null;
   bodies?: "full" | "excerpt" | "none" | "unit" | "source";
   body_budget_tokens?: number;
+  short_summaries?: boolean;
   source_span_chars?: number;
   paging?: boolean | null;
   page?: string;
@@ -7468,6 +7584,7 @@ export interface MemorySearchTraceInput {
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
+  kinds_first?: string[];
   quality_filter?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
@@ -7499,6 +7616,7 @@ export interface MemorySearchTraceInput {
   key_axis?: boolean | null;
   bodies?: "full" | "excerpt" | "none" | "unit" | "source";
   body_budget_tokens?: number;
+  short_summaries?: boolean;
   source_span_chars?: number;
   paging?: boolean | null;
   page?: string;
@@ -8988,6 +9106,25 @@ export interface OpsHealthOutput {
   overall: "ok" | "warn" | "fail";
 }
 
+export interface OpsIncidentsInput {
+  org?: string;
+}
+
+export interface OpsIncident {
+  kind: "readiness" | "provider" | "worker" | "requests";
+  subject: string;
+  severity: "warn" | "error";
+  detail: string;
+  age_s?: number | null;
+}
+
+export interface OpsIncidentsOutput {
+  status: "ok" | "degraded";
+  incidents?: OpsIncident[];
+  window_minutes: number;
+  requests: "read" | "not_permitted" | "unread";
+}
+
 export interface OpsProjectionFailuresListInput {
   org: string;
   namespace?: string | null;
@@ -9593,6 +9730,7 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  memories_delivered?: string[] | null;
   recalled_keys?: string[];
   outcome?: "" | "positive" | "negative" | "none";
   weight?: number;
@@ -9607,6 +9745,7 @@ export interface RunCompleteOutput {
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
   used_applied?: number;
+  undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
   memories_written?: string[];
@@ -9716,6 +9855,25 @@ export interface RunListOutput {
   total?: number | null;
 }
 
+export interface RunRetractCreditInput {
+  org: string;
+  namespace: string;
+  run_id?: string;
+  since?: string | null;
+  until?: string | null;
+  dry_run?: boolean;
+}
+
+export interface RunRetractCreditOutput {
+  run_id?: string;
+  used_retracted?: number;
+  evidence_retracted?: number;
+  harm_retracted?: number;
+  events_written?: number;
+  more?: boolean;
+  dry_run?: boolean;
+}
+
 export interface SearchQueryInput {
   org: string;
   namespace: string;
@@ -9723,6 +9881,7 @@ export interface SearchQueryInput {
   query: string;
   top_k?: number;
   tags?: string[];
+  kinds_first?: string[];
   namespace_scope?: "this" | "all_mine";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   bodies?: "full" | "excerpt" | "none" | "unit";
@@ -11011,6 +11170,7 @@ export type OpName =
   | "knowledge.source.check"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
+  | "knowledge.source.live"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
@@ -11019,6 +11179,8 @@ export type OpName =
   | "knowledge.source.rotate"
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
+  | "knowledge.source.worker_approve"
+  | "knowledge.source.worker_profiles"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
@@ -11142,6 +11304,7 @@ export type OpName =
   | "observe.record"
   | "ops.capabilities"
   | "ops.health"
+  | "ops.incidents"
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
@@ -11174,6 +11337,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
   | "session.brief_get"
@@ -11394,6 +11558,7 @@ export interface OpMap {
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
+  "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
@@ -11402,6 +11567,8 @@ export interface OpMap {
   "knowledge.source.rotate": { input: KnowledgeSourceRotateInput; output: KnowledgeSourceRotateOutput };
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
+  "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
+  "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
@@ -11525,6 +11692,7 @@ export interface OpMap {
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
   "ops.health": { input: OpsHealthInput; output: OpsHealthOutput };
+  "ops.incidents": { input: OpsIncidentsInput; output: OpsIncidentsOutput };
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
@@ -11557,6 +11725,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
@@ -11777,6 +11946,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -11785,6 +11955,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -11908,6 +12080,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
+  { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -11940,6 +12113,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -12002,4 +12176,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 380;
+export const GENERATED_OP_COUNT = 385;

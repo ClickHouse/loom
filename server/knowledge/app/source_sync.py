@@ -103,7 +103,7 @@ from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     configured_repos,
-    docs_namespaces,
+    repo_members,
     require_registry_read,
 )
 from server.core import leases
@@ -122,6 +122,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
     include_in,
+    is_worker_source,
     json_object,
     mirror_synced,
     mirror_uri,
@@ -1263,11 +1264,10 @@ def ours(src: KnowledgeSource, doc: documents.DocumentRow) -> bool:
 
 
 async def require_current(src: KnowledgeSource) -> None:
-    """SourceGone unless the source is still active as the registration this turn
-    started with: a remove during the turn stops it before its next write."""
+    """Raise SourceGone before a write if the native registration is no longer active."""
     with sequential_reads():
-        fresh = await store.get_source(src.org, src.namespace, src.name)
-    if fresh is None or not fresh.active or fresh.source_id != src.source_id:
+        fresh = await source_ops.current_native_source(src)
+    if fresh is None:
         raise SourceGone(_cursor_of(src))
     if src.credential_mode == "connected":
         from server.knowledge.app import connected_accounts
@@ -1303,7 +1303,10 @@ def _repo_tag(src: KnowledgeSource) -> str:
     """`repo:<id>` for a source on a repository's trunk code namespace, else ""."""
     entries = configured_repos()  # one snapshot for both lookups
     cfg = next((c for c in entries if (c.org, c.namespace) == (src.org, src.namespace)), None)
-    if cfg is None or docs_namespaces(entries).get((cfg.org, cfg.repo)) != src.namespace:
+    if cfg is None:
+        return ""
+    members = repo_members(cfg.org, cfg.repo, entries)
+    if members[0].namespace != src.namespace:
         return ""
     return repo_tag(cfg.git_remote or cfg.repo)
 
@@ -1412,11 +1415,10 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`)."""
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
-            fresh = await store.get_source(src.org, src.namespace, src.name)
+            if await source_ops.current_native_source(src) is None:
+                return
             states = await store.read_states(src.org, src.namespace, [src.name])
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
-        if fresh is None or fresh.source_id != src.source_id:
-            return
         current = states.get(src.name) or {}
         if mirror_synced(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row)
@@ -1524,6 +1526,10 @@ async def _retire_removed_sources(
 
 
 async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> None:
+    with sequential_reads():
+        latest = await store.latest_source(src.org, src.namespace, src.name)
+    if latest is not None and latest.source_id == src.source_id and is_worker_source(latest):
+        return
     docs = await store.source_documents(src.org, *home(src))
     for doc in docs:
         if run.spent():
@@ -1541,7 +1547,12 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
                 latest = await store.latest_source(src.org, src.namespace, src.name)
             # Only the request this pass acted on: a source added again under the
             # name since is another registration.
-            if latest is not None and latest.source_id == src.source_id and latest.pending_delete:
+            if (
+                latest is not None
+                and latest.source_id == src.source_id
+                and latest.pending_delete
+                and not is_worker_source(latest)
+            ):
                 await store.insert_source(dataclasses.replace(latest, pending_delete=False))
     except OverloadedError:
         return  # the next pass clears it
@@ -1927,10 +1938,9 @@ async def _write_mined(
     as `extract_error`. Nothing is written when none of it changed."""
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
-            fresh = await store.get_source(src.org, src.namespace, src.name)
+            if await source_ops.current_native_source(src) is None:
+                return
             states = await store.read_states(src.org, src.namespace, [src.name])
-        if fresh is None or fresh.source_id != src.source_id:
-            return
         current = states.get(src.name) or {}
         detail = json_object(current.get("detail", ""))
         before = dict(detail)

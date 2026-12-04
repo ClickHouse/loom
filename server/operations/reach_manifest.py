@@ -386,10 +386,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.share_agent": ("sdk_method",),
     "grants.unshare_agent": ("sdk_method",),
-    "help.get": (
-        "sdk_method",
-        "dashboard",
-    ),
+    "help.get": ("sdk_method",),
     "help.search": ("sdk_method",),
     "inbox.list": (
         "sdk_method",
@@ -533,6 +530,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.live": ("sdk_method",),
     "knowledge.source.parse_links": (
         "sdk_method",
         "dashboard",
@@ -565,6 +563,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.worker_approve": ("sdk_method",),
+    "knowledge.source.worker_profiles": ("sdk_method",),
     "knowledge.synthesize": ("sdk_method",),
     "knowledge.update_metadata": (
         "sdk_method",
@@ -975,6 +975,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "ops.incidents": ("sdk_method",),
     "ops.projection_failures.list": (
         "sdk_method",
         "dashboard",
@@ -1070,6 +1071,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "run.retract_credit": ("sdk_method",),
     "search.query": ("sdk_method",),
     "session.brief_delete": (
         "sdk_method",

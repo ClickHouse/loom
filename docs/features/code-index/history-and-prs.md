@@ -200,6 +200,176 @@ so.
 every changed file, the touched functions with their callers and fan-in, the tests that
 cover them, and what reviewers said.
 
+The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
+holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
+other than `gaps` or `unsettled` says that every check it rests on ran in full. The
+values are tried in this order:
+
+- `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
+  coverage claim of a touched function or setting says `uncovered`),
+  `symbol_with_regressions` (a fix PR or revert names a touched function),
+  `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
+- `unsettled`, when what the brief is of was not read in full:
+  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
+    past the 200,000 characters of the diff impact reads), `paths:not_read:<n>` (source
+    paths past the 50 files impact reads);
+  - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
+    `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
+    for another read the section rests on that raised (`file_rows_for_paths`,
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`, and
+    `detect_lang` for a file read by its text whose language rule's parse could not run);
+  - `symbols:unmapped_changes` for a changed source line in no function that is not
+    blank, and `symbols:new_side_unread` for a changed source file whose new side impact
+    did not read to place the lines the diff adds (below), with
+    `symbols:code.impact:new_side_failed` when that read failed and a later read may
+    succeed;
+  - `symbols:drifted:<n>` for changed source files that differ between the diff's old
+    side and the commit the index rows are at;
+  - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
+    the ingest reads for its symbols and does not refuse;
+  - `symbols:index_error:<n>` for changed source files, or files in no language, whose
+    file row records an index error (a file over the size cap, a failed chunking or
+    parse), whose symbol rows are an older commit's or none;
+  - `symbols:not_read:<n>` for touched functions past the first 30;
+  - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
+    `overlay:partial` for one that did not read every changed file (its parse time was
+    spent, or a parse could not run here), whose parse of a file raised or ran past its
+    limits, or that parsed another head than the one the brief's diff is read at (a push
+    between the two reads, `head moved` in `overlay_note`);
+  - `brief:v<n>` for a brief stored at an older payload version.
+- `no_source_change`: every changed path is a test, a document, configuration, a file
+  the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
+  index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
+  CMake, a Kubernetes manifest and the rest) is source.
+- `unsettled`, when a check did not run in full or did not decide: a read that raised
+  (`tests:coverage_claim:TimeoutError`, named in the section's `failed` too), a cap or a
+  request an op refuses (`tests:not_claimed:<n>`, `history:not_read:<n>`,
+  `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`,
+  `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read
+  (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
+  (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+  `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
+  `rationale:unread`, or a section verdict such as `tests:partly_covered`.
+- `nothing_to_check`: the PR's source changes are blank lines in no function
+  (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
+  in a language the call graph is not built for: `symbols:no_indexed_paths`) is
+  `unsettled`.
+- `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
+  file-level, every setting is known and the rationale `clear` or `none`.
+- `""`: no brief was found (`source` is `missing`).
+
+The brief caps its fan-out: coverage claims for the first six touched functions and four
+settings, regression records for the first six functions, facts for the first eight
+settings, and the first 30 touched functions. Each cap that leaves a subject out is a
+cause of its section, so the verdict stays `unsettled`; so is a subject an op refuses to
+read, such as a compiler-tier name past a field's 300 characters, since every build
+refuses it the same way. The paths section stores its first 200 changed paths as rows;
+its `rows_total`, verdict and causes count every changed path. The `rationale` section
+is never stored, so a read that does not serve it (the trivial tier, or `sections`
+without it) answers `gaps`, `unsettled` with `rationale:unread`, or `no_source_change`.
+A brief one of whose reads raised is served and not stored, and the next read builds it
+again (the test home is advice: a read of it that raised or was refused decides no
+verdict, though one that raised still keeps the brief unstored); so is an open PR's
+brief built without its diff, or from an overlay that was off (`overlay:error` when git
+could not read its diff), left a changed file unreached when its parse time was spent
+or its parse could not run here, or parsed another head. A parse of a file that
+raised or ran past its limits does the same on every build of that file, at an open
+PR's head and at a merged PR's parent alike, so that brief is stored, `unsettled`:
+`code.impact` names `new_side_unread` for the file, and an open PR's `overlay_note`
+counts it. A stored brief is served as it was built: one of an older payload version
+(`v` in the payload) records no cap or failed read, so its verdict is `gaps` or
+`unsettled`.
+
+`code.impact` maps a diff on its old side onto the index rows, which are at the indexed
+head (at the merge commit when the ingest builds a merged PR's brief, before it moves the
+head). A merged PR's brief sends it the diff reversed, whose old side is the merge
+commit, so its lines fall on the functions the PR changed or added there; an open PR's
+brief sends the diff as written, whose old side is its base. A changed source file that
+differs between that old side and the commit the rows are at is `drifted`: its line
+numbers land on other code, so the brief reads the file as unread and translates no
+line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
+brief unstored. A function the PR changes in a test file is not listed: it is no
+coverage obligation.
+
+A source file is one a lane parser reads for its symbols, by the language its file row
+records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
+template and an extensionless script are source. A file the diff adds or deletes whole
+and the rows do not hold (one an open PR adds, one a merged PR deletes) is read by its
+text in the diff, off the request's event loop: an extensionless file in a script
+directory is shell when bash parses it, and when that parse could not run here the file
+is unread and the read failed, so the brief is not stored. The ingest records such a
+file as shell with its parse failed, not as a file in no language. A changed file the
+index holds no row of is read by its path and the repository's denylist: the ingest
+refused it, or reads no symbols of it, unless a lane parser reads a file of that path.
+
+Impact places each changed line on its own side of the diff. A line the diff removes is
+in the innermost function of the index rows at the old side that spans it. A line it
+adds is in a function only where the diff's new side holds one that spans it: an open
+PR's head, from its overlay's parse, where a function the PR adds holds its own lines;
+or the parent of a merged PR, whose reversed diff adds the lines the PR removed, parsed
+from the mirror as the ingest parses it, one file at a time on the overlay's parse pool
+and none started after `LOOM_CODE_PR_OVERLAY_PARSE_WINDOW_S`. A function of the new side
+is matched to the index's parser-tier rows of the file by the name the same parser gives
+it, so a function the compiler tier names otherwise (a C++ function in an anonymous
+namespace) is found under either name. A name the file holds as often on both sides
+pairs in line order. A name held a different number of times (an overload added or
+deleted), or one the index does not hold in the file (code a merged PR deleted), pairs
+none of its functions, and their lines are in no function. A Python definition starts at
+its `def` or `class`, and the decorators the diff adds or removes directly above it are
+its lines too. A changed source file whose new side impact did not read is
+`new_side_unread`: the overlay did not parse it, the file is absent at the parent or
+past the ingest's size cap, or its parse raised or ran past its limits, as every build
+of it leaves it. A read that failed and a later read may make (a git call that raised, a
+mirror not ready, a parse that did not run in the window or could not run here: no
+answer within its wall bound, a process killed twice or ended by a signal sent from
+outside, one that did not start or failed outside its parse, tree-sitter or a grammar
+loaded from outside the interpreter's site-packages) is `new_side_failed` too, a
+failed read, so the brief is served and not stored. Every line the diff adds there is in
+no function, and so is each line of a hunk sent with its header alone that replaces
+lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
+changed line is a line in no function, and so is every line of a source file an open PR
+deletes.
+
+A changed source line in no function, outside every function or in a class body, is
+`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A
+comment is not: the compiler reads some (a Go build constraint, a cgo preamble, a
+TypeScript reference), and a prototype or a call in a class body can change what the
+class holds. A registration above a changed signature, or a member below a function's
+closing line, is in no function at the side that holds it. The rule reads one line at a
+time, so a blank line inside a multi-line string or a heredoc reads as one.
+
+The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
+The fold is how the section shows them: their coverage claims and regression records
+are read all the same. The kinds follow the index's
+own name rules: `registration` (C++'s registry convention: `REGISTER_FUNCTION`,
+`registerStorageMergeTree`), `factory` (`create`), `constructor` (`A::A`, `__init__`)
+and `one_line` (a definition the parser holds as one line, such as a trivial override).
+A touched function is collapsed only when its whole parser extent is lines the diff adds
+in a block that deletes none, so wiring the PR changes keeps its row, and its call sites
+were counted for it alone (one definition of its name in the file). A function only the
+compiler tier holds (a file the parser does not read, a function a macro expands to)
+has no parser extent, so it keeps its row. Call sites are counted in both tiers,
+under each tier's id of the definition, and a site both record counts once. Then a
+registration function of at most eight lines is collapsed when it has at most one call
+site and that one is a registration (a registry method such as `registerFunction` is
+called by every registration; a `registerStorageFoo` whose creator lambda checks the
+engine's arguments keeps its row). A one-line definition, a
+factory or a constructor is collapsed only as a member of a class the PR adds in the same
+file (one the PR inserts into an existing class changes that class, so it keeps its
+row): a one-line definition when no call site is outside a registration; a factory or a
+constructor of at most eight lines when no call site is outside a registration or, with
+at most eight sites, outside the methods of its own class (the
+`std::make_shared<FunctionX>` in `FunctionX::create`). An open PR's diff is
+its head's, which the index rows are not at, so its brief collapses nothing. The
+section's `note` gives both counts.
+
+Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
+`strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
+by repository path, and `tests_at_tier`, how many tests of that tier the claim listed (it
+lists at most five). The weaker tiers' tests are left out: a short name's grep can reach
+thousands of files.
+
 At the `standard` and `full` tiers the brief also has a `rationale` section: the design
 decisions and constraints (rows typed `decision`, or tagged `decision` or `constraint`,
 active or conflicted as the pre-edit block shows them) in the repository's trunk code

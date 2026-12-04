@@ -320,8 +320,10 @@ class _Repo:
     async def symbols_by_ids(self, org, ns, ids):
         return [s for s in self.symbols.values() if s["symbol_id"] in ids]
 
-    async def functions_for_paths(self, org, ns, paths, *, limit=400, **kw):
-        return [r for r in self.functions if r["path"] in paths]
+    async def functions_for_paths(self, org, ns, paths, *, limit=400, source_only=False, **kw):
+        rows = [r for r in self.functions if r["path"] in paths]
+        # the parser tier names each function as the compiler does, under the same id
+        return [{**r, "tier": "treesitter"} for r in rows] if source_only else rows
 
     async def edges_for_symbols(
         self,
@@ -398,6 +400,7 @@ OVERLAY = po.PrOverlay(
         # a site the index already carries: counted once, the index's tier winning
         po.OverlayEdge("calls", "sX", "sOld", "DB::X::x", "DB::A::old", "src/X.cpp", 5, 1.0),
     ],
+    parsed=["src/A.cpp"],
 )
 
 
@@ -489,6 +492,136 @@ async def test_impact_added_function_alone_is_a_seed_the_index_lacks(intel) -> N
         ("DB::X::x", "scip", 2),
     ]
     assert out.overlay and out.overlay_added == 1
+
+
+async def test_impact_places_a_run_the_pr_inserts_on_the_functions_its_overlay_parsed(
+    intel,
+) -> None:
+    """`fresh` is new at the PR's head, lines 50-60, below every function of the base: the
+    run the diff inserts there is `fresh`'s, no change in no function. A run outside the
+    extent stays `unmapped_changes`, and so does every run of a file the overlay did not
+    parse, whose new side is named unread."""
+    from server.code.api.models_symbol import CodeImpactInput
+
+    head = "diff --git a/src/A.cpp b/src/A.cpp\n--- a/src/A.cpp\n+++ b/src/A.cpp\n"
+    body = "".join(f"+  line{i};\n" for i in range(11))
+    for hunk, parsed, causes in (
+        (f"@@ -45,0 +50,11 @@\n{body}", ["src/A.cpp"], []),
+        (
+            f"@@ -45,0 +50,11 @@\n{body}@@ -60,0 +72 @@\n+int counter = 0;\n",
+            ["src/A.cpp"],
+            ["unmapped_changes"],
+        ),
+        (f"@@ -45,0 +50,11 @@\n{body}", [], ["new_side_unread", "unmapped_changes"]),
+    ):
+        ov = po.PrOverlay(
+            pr_number=77,
+            head_sha=HEAD,
+            base_sha=BASE,
+            changed_paths=["src/A.cpp"],
+            diff=head + hunk,
+            hunks={"src/A.cpp": [(50, 60)]},
+            symbols=[FRESH],
+            edges=[],
+            parsed=parsed,
+        )
+        with patch.object(intel, "CodeRepo", return_value=_Repo()), _patch_overlay(intel, ov):
+            out = await intel.handle_code_impact(
+                CodeImpactInput(org=ORG, namespace=NS, pr_number=77)
+            )
+        assert [t.get("via") for t in out.touched_symbols] == ["added"]
+        assert [c for c in out.causes if c in ("new_side_unread", "unmapped_changes")] == causes
+
+
+async def test_impact_places_a_decorator_the_pr_adds_on_the_function_below_it(intel) -> None:
+    """The PR decorates `f`. At its head `f` starts at its `def`, the line below the
+    decorator, and the decorator is `f`'s line all the same, as code.test_gate reads it:
+    `f` is touched and no line is in no function."""
+    from server.code.api.models_symbol import CodeImpactInput
+
+    repo = _Repo()
+    repo.functions = [_sym("src.m::f", "sF", path="src/m.py", start=4, end=5)]
+    ov = po.PrOverlay(
+        pr_number=77,
+        head_sha=HEAD,
+        base_sha=BASE,
+        changed_paths=["src/m.py"],
+        diff="diff --git a/src/m.py b/src/m.py\n--- a/src/m.py\n+++ b/src/m.py\n"
+        "@@ -3,0 +4 @@\n+@functools.cache\n",
+        hunks={"src/m.py": [(4, 4)]},
+        symbols=[
+            po.OverlaySymbol("sF", "src.m::f", "f", "function", "()", "src/m.py", 5, 6, "modified")
+        ],
+        parsed=["src/m.py"],
+    )
+    with patch.object(intel, "CodeRepo", return_value=repo), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert [(t["qualified_name"], t["via"]) for t in out.touched_symbols] == [("src.m::f", "hunk")]
+    assert "unmapped_changes" not in out.causes
+
+
+async def test_impact_places_a_decorator_a_merged_pr_adds_on_the_function_below_it(intel) -> None:
+    """The same PR merged, as its brief reads it: the diff reversed, its old side the merge
+    commit, where the index holds `f` from its `def`. The decorator is a line the reversed
+    diff removes directly above that `def`, and `f`'s line all the same: `f` is touched
+    and no line is in no function, as the open PR's brief reads it."""
+    from server.code.api.models_symbol import CodeImpactInput
+
+    repo = _Repo()
+    repo.functions = [_sym("src.m::f", "sF", path="src/m.py", start=5, end=6)]
+    diff = (
+        "diff --git a/src/m.py b/src/m.py\n--- a/src/m.py\n+++ b/src/m.py\n"
+        "@@ -4 +3,0 @@\n-@functools.cache\n"
+    )
+    with patch.object(intel, "CodeRepo", return_value=repo):
+        out = await intel.handle_code_impact(
+            CodeImpactInput(org=ORG, namespace=NS, diff=diff, new_side_sha=BASE)
+        )
+    assert [(t["qualified_name"], t["via"]) for t in out.touched_symbols] == [("src.m::f", "hunk")]
+    assert "unmapped_changes" not in out.causes
+
+
+async def test_impacted_tests_keep_the_class_a_member_the_pr_adds_sits_in(intel) -> None:
+    """An open PR adds a data member to class `C`. At its head the line is in no function,
+    and the class `inserted_in` names on the old side holds it, as code.test_gate reads it:
+    `C` is a touched definition of the gate's rows, so `impacted_tests` names the test that
+    calls `C`, as code.test_gate does. The line stays a change in no function."""
+    from server.code.api.models_symbol import CodeImpactInput
+    from server.code.app.symbol.diff import _parse_unified_diff_full, _touched_rows_for_diff
+
+    repo = _Repo()
+    cls = {**_sym("src.m::C", "sC", path="src/m.py", start=1, end=5), "kind": "class"}
+    repo.functions = [cls, _sym("src.m::C::m", "sM", path="src/m.py", start=4, end=5)]
+    repo.callers = {
+        "sC": [
+            _edge("sT", "sC", "tests.test_m::test_c", "src.m::C", path="tests/test_m.py", line=3)
+        ]
+    }
+    diff = (
+        "diff --git a/src/m.py b/src/m.py\n--- a/src/m.py\n+++ b/src/m.py\n"
+        "@@ -2,0 +3 @@\n+    y: int = 0\n"
+    )
+    ov = po.PrOverlay(
+        pr_number=77,
+        head_sha=HEAD,
+        base_sha=BASE,
+        changed_paths=["src/m.py"],
+        diff=diff,
+        hunks={"src/m.py": [(3, 3)]},
+        symbols=[
+            po.OverlaySymbol(
+                "sM", "src.m::C::m", "m", "function", "(self)", "src/m.py", 5, 6, "unchanged"
+            )
+        ],
+        parsed=["src/m.py"],
+    )
+    # code.test_gate's mapping, which reads no new side, touches the class
+    gate_rows, _, _ = _touched_rows_for_diff(repo.functions, _parse_unified_diff_full(diff)[2])
+    assert [r["qualified_name"] for r in gate_rows] == ["src.m::C"]
+    with patch.object(intel, "CodeRepo", return_value=repo), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert out.touched_symbols == [] and "unmapped_changes" in out.causes
+    assert [t["test_path"] for t in out.impacted_tests] == ["tests/test_m.py"]
 
 
 async def test_impact_without_pr_number_is_byte_for_byte_what_it_was(intel) -> None:
@@ -776,8 +909,18 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
         "causes": [],
         "by_hop_counts": {},
     }
-    sec = asyncio.run(
-        review_brief_build._symbols_section(impact, impact["touched_symbols"], inp, None)
+    sec, _ = asyncio.run(
+        review_brief_build._symbols_section(
+            impact,
+            impact["touched_symbols"],
+            inp,
+            None,
+            [],
+            facts=rb.DiffFacts(),
+            diff="",
+            failed=[],
+            kinds={},
+        )
     )
     rows = {r["qualified_name"]: r for r in sec["rows"]}
     assert "via" not in rows["a"] and rows["b"]["via"] == "added"

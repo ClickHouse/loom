@@ -33,8 +33,10 @@ from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
+from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_sources as knowledge_sources
+from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
 from server.memory.api import ops_calibration as calibration
@@ -67,6 +69,8 @@ _OPERATION_MODULES = (
     memory_records,
     knowledge,
     knowledge_sources,
+    knowledge_source_live,
+    knowledge_worker_setup,
     connections,
     knowledge_source_push,
     knowledge_gaps,
@@ -138,4 +142,11 @@ ALL_OPERATIONS: list[Operation] = [op for mod in _OPERATION_MODULES for op in mo
 OPERATIONS_BY_NAME: dict[str, Operation] = index_by_name(ALL_OPERATIONS)
 
 
-__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name"]
+def retains_no_payload(name: str) -> bool:
+    """`Operation.retains_no_payload` for a caller holding only the op's name; False for
+    a name no op has."""
+    op = OPERATIONS_BY_NAME.get(name)
+    return op is not None and op.retains_no_payload
+
+
+__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name", "retains_no_payload"]

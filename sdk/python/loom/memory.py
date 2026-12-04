@@ -476,7 +476,10 @@ class MemorySearchHit:
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
-    # bodies="unit": the whole value did not fit; `next` fetches it.
+    # True on a row served short: a bodies "unit" or "source" value over the body budget
+    # or one no read returned, or a summary served by its head (`short_summaries`).
+    # `next` is the call that reads the rest, empty for a shared row other than a governed
+    # definition (whose `next` is the `memory.search` hint) or for a record.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when
@@ -515,8 +518,9 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``pending_extraction`` — deferred ``set_from_messages`` batches not yet
         extracted in the searched scope; above 0, an empty or thin result is
         not evidence of absence.
-      • ``degraded`` — providers that fell back on this read and what the
-        response did instead (``rerank: input_order_kept (ReadTimeout)``).
+      • ``degraded`` — what this read fell back on or left out (a provider, a
+        store read or a gate), each ``source: effect (kind)``, such as
+        ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
     """
 

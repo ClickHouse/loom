@@ -1587,6 +1587,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.list", body, **options),
         )
 
+    async def source_live(
+        self, body: _ops.KnowledgeSourceLiveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLiveOutput:
+        """`knowledge.source.live`."""
+        return cast(
+            "_ops.KnowledgeSourceLiveOutput",
+            await self._agent.call("knowledge.source.live", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:
@@ -1657,6 +1666,24 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceUpdateOutput",
             await self._agent.call("knowledge.source.update", body, **options),
+        )
+
+    async def source_worker_approve(
+        self, body: _ops.KnowledgeSourceWorkerApproveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerApproveOutput:
+        """`knowledge.source.worker_approve`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerApproveOutput",
+            await self._agent.call("knowledge.source.worker_approve", body, **options),
+        )
+
+    async def source_worker_profiles(
+        self, body: _ops.KnowledgeSourceWorkerProfilesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerProfilesOutput:
+        """`knowledge.source.worker_profiles`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerProfilesOutput",
+            await self._agent.call("knowledge.source.worker_profiles", body, **options),
         )
 
     async def synthesize(
@@ -2761,6 +2788,14 @@ class OpsOps:
         """`ops.health`."""
         return cast("_ops.OpsHealthOutput", await self._agent.call("ops.health", body, **options))
 
+    async def incidents(
+        self, body: _ops.OpsIncidentsBody | None = None, /, **options: Any
+    ) -> _ops.OpsIncidentsOutput:
+        """`ops.incidents`."""
+        return cast(
+            "_ops.OpsIncidentsOutput", await self._agent.call("ops.incidents", body, **options)
+        )
+
     async def projection_failures_list(
         self, body: _ops.OpsProjectionFailuresListBody | None = None, /, **options: Any
     ) -> _ops.OpsProjectionFailuresListOutput:
@@ -3078,6 +3113,15 @@ class RunOps:
     ) -> _ops.RunListOutput:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
+
+    async def retract_credit(
+        self, body: _ops.RunRetractCreditBody | None = None, /, **options: Any
+    ) -> _ops.RunRetractCreditOutput:
+        """`run.retract_credit`."""
+        return cast(
+            "_ops.RunRetractCreditOutput",
+            await self._agent.call("run.retract_credit", body, **options),
+        )
 
 
 class SearchOps:

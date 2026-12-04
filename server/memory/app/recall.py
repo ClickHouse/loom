@@ -13,6 +13,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.naming import named
 from server.memory.api.models_temporal import MemoryRecallInput, MemoryRecallOutput, _RecallTurn
 from server.memory.domain import recall as svc
+from server.observability import degradations
 
 
 def _session_read(thread: str, scoped: MemoryRecallInput) -> str | None:
@@ -116,7 +117,8 @@ async def handle_memory_recall(input: MemoryRecallInput) -> MemoryRecallOutput:
 
                 ts = datetime.fromisoformat(str(last.get("observed"))[:19])
                 next_cursor = encode_cursor(ts, str(last.get("eid") or ""))
-            except Exception:  # noqa: BLE001 — the last page has no cursor
+            except Exception as exc:  # noqa: BLE001 — the last page has no cursor
+                degradations.partial("memory.recall", "next_cursor_dropped", exc)
                 next_cursor = ""
         else:
             next_offset = int(input.offset) + len(page)

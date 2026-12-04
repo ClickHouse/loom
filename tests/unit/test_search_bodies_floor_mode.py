@@ -202,7 +202,7 @@ def test_unit_bodies_fill_by_rank_then_escalate(monkeypatch):
     returned, elided, tokens = asyncio.run(ms._expand_unit_bodies(hits, inp))
     assert hits[0].content_excerpt == long_a and hits[0].body_truncated is False
     assert hits[1].content_excerpt == "clip b" and hits[1].body_truncated is True
-    assert hits[1].next == 'memory.get(memory_key="b")', (
+    assert hits[1].next == 'memory.get(namespace="n", memory_key="b")', (
         "over budget: clip stays, one-call escalation"
     )
     assert hits[2].content_excerpt == '{"x": 1}' and hits[2].body_truncated is False, (
