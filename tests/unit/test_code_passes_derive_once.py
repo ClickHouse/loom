@@ -183,10 +183,10 @@ async def test_a_hits_memory_carries_the_links_made_from_it_as_it_is_now(
 async def test_the_memories_of_search_hits_derive_the_configured_entries_once(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whether a repository is indexed is one derivation; then each linked hit's memory
-    is asked for the trunk its tag names."""
+    """Whether a repository is indexed, then each linked hit's memory is asked for the
+    trunk its tag names."""
     await _hit_memories(monkeypatch)
-    assert derivations == [2], f"one read derived the operator's entries {derivations[0]} times"
+    assert derivations == [1], f"one read derived the operator's entries {derivations[0]} times"
 
 
 def _directory_row(namespace: str, kind: str, visibility: str) -> dict[str, Any]:
@@ -241,10 +241,10 @@ async def test_a_directory_row_of_a_repository_names_it_and_its_branch(
 async def test_the_directory_derives_the_configured_entries_once_for_its_rows(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The restricted names are one derivation; then each code row is asked for the
-    entry it is a branch of."""
+    """The restricted names, then each code row is asked for the entry it is a branch
+    of."""
     await _browsed(monkeypatch)
-    assert derivations == [2], f"one page derived the operator's entries {derivations[0]} times"
+    assert derivations == [1], f"one page derived the operator's entries {derivations[0]} times"
 
 
 async def _current(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
@@ -763,7 +763,7 @@ async def test_the_failing_tiers_derive_the_configured_entries_once_a_read(
     entry whether it is restricted. The health problem asks each one the snapshot holds
     as standard again."""
     await _failing_tiers()
-    assert derivations == [2], f"one refresh derived the operator's entries {derivations[0]} times"
+    assert derivations == [1], f"one refresh derived the operator's entries {derivations[0]} times"
     derivations[0] = 0
     _problems()
     assert derivations == [1], f"one health read derived the entries {derivations[0]} times"
