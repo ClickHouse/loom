@@ -225,13 +225,15 @@ answer to the user (the entity graph, conversation reads, exports, admin ops) is
 namespace above what the token carries. Grants add; where the subject holds one, a
 token's claim goes no further than it.
 
-| Op                      | Role   | Does                                                                                                                     |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `grants.create`         | admin  | Give `subject` a `role`. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`. |
-| `grants.revoke`         | admin  | Remove it; on a restricted namespace the grants of tokens the subject minted there go too.                               |
-| `grants.list`           | viewer | The namespace's grants.                                                                                                  |
-| `grants.approve`        | admin  | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.  |
-| `grants.pending_for_me` | viewer | Requests waiting on the caller's approval.                                                                               |
+| Op                      | Role               | Does                                                                                                                                                                                                      |
+| ----------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grants.create`         | admin              | Give `subject` a `role`. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`.                                                                                  |
+| `grants.invite`         | admin              | Give a person a `role` by login handle or email: an account's handle or verified email is granted at once, any other email gets a single-use invitation link. A handle no account holds is refused (404). |
+| `grants.accept_invite`  | a signed-in person | Accept an invitation link; its role goes to the account the caller signs in as.                                                                                                                           |
+| `grants.revoke`         | admin              | Remove it; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                |
+| `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                   |
+| `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                   |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval.                                                                                                                                                                |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -253,7 +255,7 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   owner proving the password from an SSO sign-in). A self-signup email is not: whoever
   typed the address first does not hold the grants written under it, which still cap
   that account's claims. Grant a self-signup account under its login handle, the namespace
-  it signed up with. A `grants.revoke` of an address no verified account holds, and that
+  it signed up with, or invite its email with `grants.invite`, whose link the person accepts signed in ([invitations](../features/namespaces-and-sharing.md#membership-and-grants)). A `grants.revoke` of an address no verified account holds, and that
   never held a row of its own on the namespace, takes the rows stored under each
   unverified account naming it, and the grants there of the tokens those accounts made.
   When the address held a row of its own there, its revoke also takes the grants of the
