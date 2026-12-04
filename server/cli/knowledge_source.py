@@ -62,10 +62,6 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_worker_setup(ssub)
 
 
-# Every worker setup op serves only a client that declares session protection, which the
-# CLI does not yet do.
-_REFUSED = "; experimental, answered denied until the CLI declares session protection)."
-
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
 # A test holds the two equal: importing the op here would load its handlers.
 PREVIEW_TIMEOUT_S = PUBLISHER_WAIT_TIMEOUT_S
@@ -74,8 +70,12 @@ _COLLECTION = "The collection (namespace)"
 
 
 def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
-    # The same text heads the command's own help, so `-h` says it is refused too.
-    text = summary + _REFUSED
+    # Every worker setup op serves only a client that declares session protection, which
+    # the CLI does not yet do. The note sits in the first sentence, which the CLI reference
+    # keeps, and heads the command's own help too.
+    op = "knowledge.source." + name.replace("-", "_")
+    refused = "experimental, answered denied until the CLI declares session protection"
+    text = f"{summary} ({op}; {refused})."
     parser: argparse.ArgumentParser = ssub.add_parser(name, help=text, description=text)
     return parser
 
@@ -84,8 +84,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_profiles = _worker_parser(
         ssub,
         "worker-profiles",
-        "List the provisioned source worker profiles and the collection's approval of "
-        "each (knowledge.source.worker_profiles",
+        "List the provisioned source worker profiles and the collection's approval of each",
     )
     _common(p_profiles, _COLLECTION)
     p_profiles.add_argument("--limit", type=int, default=None, help="Profiles per page, 1-50")
@@ -96,8 +95,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_approve = _worker_parser(
         ssub,
         "worker-approve",
-        "Set or revoke the collection's approval of one worker profile "
-        "(knowledge.source.worker_approve",
+        "Set or revoke the collection's approval of one worker profile",
     )
     _common(p_approve, _COLLECTION)
     _profile(p_approve)
@@ -116,7 +114,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_enroll = _worker_parser(
         ssub,
         "worker-enroll",
-        "Link your own worker account to an approved profile (knowledge.source.worker_enroll",
+        "Link your own worker account to an approved profile",
     )
     _common(p_enroll, _COLLECTION)
     _profile(p_enroll)
@@ -128,15 +126,14 @@ def _register_worker_setup(ssub: Any) -> None:
     p_preview = _worker_parser(
         ssub,
         "worker-preview",
-        "Check a worker source's selection through your linked account; nothing is "
-        "written (knowledge.source.worker_preview",
+        "Check a worker source's selection through your linked account; nothing is written",
     )
     _worker_source(p_preview)
     p_preview.set_defaults(func=_cmd_worker_preview)
     p_register = _worker_parser(
         ssub,
         "worker-register",
-        "Register the worker source a preview showed (knowledge.source.worker_register",
+        "Register the worker source a preview showed",
     )
     _worker_source(p_register)
     p_register.add_argument(
