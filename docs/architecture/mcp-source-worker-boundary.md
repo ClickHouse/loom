@@ -36,13 +36,16 @@ the request. A selection holds at most 240 identities, so a proof's deadline, on
 seconds. The resulting setup grant is as old as its oldest check and expires when that
 check is 300 seconds old, the age setup accepts, which leaves at least 56 seconds to
 preview and confirm the largest selection. A worker that needs longer for one identity
-makes the proof answer `timeout`. A proof reserves two request slots of its own on
-Loom's side of the worker for its whole run, so proofs on one worker run one at a time
-on each server process: a second is refused `overloaded` before it sends any check, and
-a proof never fails partway for capacity. Stored-copy confirmations have two slots that
-proofs never take, and live reads keep `max_live_requests`, so none of the three refuses
-another in Loom. The bundled worker admits live reads and access checks through one read
-limit, so there they share its slots.
+makes the proof answer `timeout`. The preview runs the proof inline: the TypeScript SDK
+waits up to 300 seconds for it, and a Python, Go, Ruby or Rust SDK caller or an MCP
+client needs a timeout above 242 seconds for a full selection. A proof reserves two
+request slots of its own on Loom's side of the worker for its whole run, so proofs on
+one worker run one at a time on each server process: a second is refused `overloaded`
+before it sends any check, and a proof never fails partway for capacity. Stored-copy
+confirmations have two slots that proofs never take, and live reads keep
+`max_live_requests`, so none of the three refuses another in Loom. The bundled worker
+admits live reads and access checks through one read limit, so there they share its
+slots.
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by

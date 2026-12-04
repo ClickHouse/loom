@@ -19,7 +19,7 @@ from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
 from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
 from server.knowledge.app.mcp_worker_setup_profiles import handle_worker_profiles
 from server.knowledge.app.mcp_worker_setup_register import handle_worker_register
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 knowledge_source_worker_profiles = Operation(
     name="knowledge.source.worker_profiles",
@@ -72,6 +72,7 @@ knowledge_source_worker_preview = Operation(
     required_role=Role.WRITER,
     audit=False,
     maturity="experimental",
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # the proof runs inline, up to proof_seconds
 )
 
 # Not idempotent: a retry after a lost answer reads `name_taken`, since the first call

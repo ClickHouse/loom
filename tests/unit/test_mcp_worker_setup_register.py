@@ -1025,3 +1025,13 @@ def test_an_unanswered_insert_under_a_real_claim_holds_past_its_timeout(monkeypa
     assert readers == [1, -1]
     idle.assert_awaited_once()
     assert idle.await_args.args[1] == pytest.approx(seen["writes_end"] - 1000.0 + 10)
+
+
+def test_the_preview_client_timeout_outlasts_the_largest_proof() -> None:
+    # A full selection's proof runs inline, so an SDK must wait for all of it.
+    from server.knowledge.domain.mcp_worker_setup import MAX_SETUP_RESOURCES, proof_seconds
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    preview = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
+    assert preview.client_timeout_s is not None
+    assert preview.client_timeout_s >= proof_seconds(MAX_SETUP_RESOURCES)
