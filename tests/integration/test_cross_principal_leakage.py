@@ -407,6 +407,17 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "label": "canary",
         "conversation_id": seed.saved_conversation_id or "canary",
         "message_ids": [seed.saved_message_id or "m1"],
+        # Source worker setup names a profile by its opaque worker id and digest.
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "a" * 64,
+        "expected_generation": "0",
+        # A worker account is named by the opaque id and generation its operator gave.
+        "connection_id": str(uuid.uuid4()),
+        "connection_generation": "1",
+        # A worker source names its exact resources, and its registration the preview's
+        # fingerprint.
+        "selection": [{"type": "resource", "id": "canary"}],
+        "fingerprint": "a" * 64,
     }
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():

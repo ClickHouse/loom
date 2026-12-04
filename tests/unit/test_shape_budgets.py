@@ -51,9 +51,9 @@ def test_note_is_bounded_and_clears():
     assert current_budget_shape() == ""
 
 
-def test_code_symbol_prices_the_ranked_and_brief_shapes():
+def test_code_symbol_prices_the_ranked_brief_and_lead_shapes():
     op = next(o for o in ALL_OPERATIONS if o.name == "code.symbol")
-    assert op.shape_budgets_p99_ms == {"ranked": 3000, "uses_brief": 1500}
+    assert op.shape_budgets_p99_ms == {"lead": 600, "ranked": 3000, "uses_brief": 1500}
 
 
 @pytest.mark.parametrize(
@@ -100,7 +100,11 @@ async def test_catalogue_lists_shape_budgets():
     from server.main import list_operations
 
     rows = {r["name"]: r for r in await list_operations()}
-    assert rows["code.symbol"]["shape_budgets_p99_ms"] == {"ranked": 3000, "uses_brief": 1500}
+    assert rows["code.symbol"]["shape_budgets_p99_ms"] == {
+        "lead": 600,
+        "ranked": 3000,
+        "uses_brief": 1500,
+    }
     assert rows["memory.search"]["shape_budgets_p99_ms"] == {}
 
 
@@ -135,4 +139,8 @@ def test_capabilities_catalogue_lists_shape_budgets():
     from server.operations.capabilities import capability_snapshot
 
     ops = capability_snapshot()["ops"]
-    assert ops["code.symbol"]["shape_budgets_p99_ms"] == {"ranked": 3000, "uses_brief": 1500}
+    assert ops["code.symbol"]["shape_budgets_p99_ms"] == {
+        "lead": 600,
+        "ranked": 3000,
+        "uses_brief": 1500,
+    }
