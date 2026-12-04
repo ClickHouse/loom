@@ -57,6 +57,16 @@ or inaccessible fact, document or section supplies no support. Offline HTTP doub
 check the SDK contracts; no captured live output is supplied. See the
 [memory and document boundary](../../../docs/features/knowledge.md#how-do-agents-connect-a-memory-to-a-source-document).
 
+## knowledge_factory.py
+
+One correction of a published definition, from a failed report through an administrator's
+approval of the exact text to a fresh run that is served it. Three tokens, a disposable
+org and one command; the script exits 0 when every check passes and writes a result
+document that lists every check and the request ids of each stage's calls. The reporter,
+the curator, the reviewer and the grader are scripted, and no call is answered by a
+model. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
+commands, what a pass proves, what the run does not exercise and the cleanup.
+
 ## software_factory_memory.py
 
 A software-factory memory reference for an implementation agent handing source evidence
