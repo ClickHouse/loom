@@ -446,6 +446,35 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_sources_read_serves_a_minute_and_a_failed_one_is_retried_soon(
+    monkeypatch,
+) -> None:
+    """A source's sync state changes once a pass, and each read parses every one of the
+    org's states: an answer serves a minute, a failed read only until the next poll
+    window."""
+    from types import SimpleNamespace
+
+    now = [1000.0]
+    monkeypatch.setattr(incidents, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    reads: list[float] = []
+
+    def _sources(sql, params):
+        reads.append(now[0])
+        if len(reads) == 1:
+            raise server_error("Connection refused", code=210)
+        return _FAILING
+
+    ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
+    ch.on("loom.code_index_state", _sources).install(monkeypatch)
+
+    for step in (0, 6, 50, 11):
+        now[0] += step
+        await _incidents()
+
+    assert reads == [1000.0, 1006.0, 1067.0]
+
+
+@pytest.mark.asyncio
 async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatch) -> None:
     """An org admin reaches a collection only through a grant, so the sources of the
     others are neither counted nor named; a platform admin reads every collection. Each

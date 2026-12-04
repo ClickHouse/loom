@@ -10,11 +10,12 @@ the answer `degraded`. Nothing names another org: a provider or worker incident 
 an error's kind, never its text, and the request counts and the sources are those of the
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
 no namespace or user; a source names its namespace). Each of its ClickHouse reads (the
-worker streaks, the org's request counts and failing sources) runs at most once per
-`_READ_TTL_S` per process (per org, and for the sources per collection reach), so
-clients polling during an outage do not add load. A read that does not answer within a
-readiness check's bound (`readiness_check_timeout_s`) is named in the answer's
-`degraded`, as long as that failure is cached; the others still answer, so the op
+worker streaks, the org's request counts) runs at most once per `_READ_TTL_S` per
+process (per org), and the failing sources once per `_SOURCES_TTL_S` (per org and
+collection reach), so clients polling during an outage do not add load. A read that
+does not answer within a readiness check's bound (`readiness_check_timeout_s`) is named
+in the answer's `degraded`, as long as that failure is cached (`_READ_TTL_S`); the
+others still answer, so the op
 answers during a ClickHouse outage too. The caller's collection reach, which the sources
 need, comes from the grant cache every call uses and is cut at the same bound.
 """
@@ -48,8 +49,12 @@ MAX_SOURCE_SAMPLE = 5
 # or runs less often than this).
 # not a setting: what "current" means for a worker, documented with the op
 _WORKER_WINDOW_HOURS = 6
+# A failed read is tried again after it.
 # not a setting: polls within it share each ClickHouse read
 _READ_TTL_S = 5.0
+# Each read parses every one of the org's sync states, their documents' maps included.
+# not a setting: a source's sync state changes once a pass (15 minutes by default)
+_SOURCES_TTL_S = 60.0
 # Each org polling holds an entry for its request counts and one for each collection
 # reach its callers have; past this the cache starts over.
 # not a setting: a memory bound, not a behaviour
@@ -67,11 +72,16 @@ def _line(text: object) -> str:
 
 
 async def _cached[T](
-    name: str, key: str, read: Callable[[], Awaitable[T]], unread: T
+    name: str,
+    key: str,
+    read: Callable[[], Awaitable[T]],
+    unread: T,
+    *,
+    ttl: float = _READ_TTL_S,
 ) -> tuple[T, bool]:
-    """(`read()`'s answer, or the one it gave within `_READ_TTL_S`, or `unread` when it
-    failed; whether that read answered). Polls that arrive while it reads wait for that
-    read rather than start their own. A failed read is cached too, and named in
+    """(`read()`'s answer, or the one it gave within `ttl`, or `unread` when it failed;
+    whether that read answered). Polls that arrive while it reads wait for that read
+    rather than start their own. A failed read is cached for `_READ_TTL_S`, and named in
     `degraded` on every answer that serves it."""
     entry = (name, key)
     lock = _locks.get(entry)
@@ -82,7 +92,7 @@ async def _cached[T](
         lock = _locks[entry] = asyncio.Lock()
     async with lock:
         hit = _cache.get(entry)
-        if hit is None or time.monotonic() - hit[0] >= _READ_TTL_S:
+        if hit is None or time.monotonic() - hit[0] >= (_READ_TTL_S if hit[2] else ttl):
             try:
                 async with asyncio.timeout(settings.readiness_check_timeout_s):
                     answer, failure = await read(), ""
@@ -269,7 +279,11 @@ async def _sources_read(org: str) -> OpsIncidentSources:
     # The readable collections the statement runs with; no clause reads every one.
     reach = ",".join(params["col_readable"]) if scope else "*"
     sources, _ = await _cached(
-        "sources", f"{org}\n{reach}", lambda: _sources(org, scope, params), OpsIncidentSources()
+        "sources",
+        f"{org}\n{reach}",
+        lambda: _sources(org, scope, params),
+        OpsIncidentSources(),
+        ttl=_SOURCES_TTL_S,
     )
     return sources
 

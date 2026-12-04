@@ -165,12 +165,14 @@ are deployment state, the same for every org: a readiness or provider incident n
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
 `/v1/health?include=workers` shows only the answering process's workers. Each of its
-ClickHouse reads runs at most once every 5 seconds per process (the worker streaks), per
-org (the request counts) or per org and collection reach (the failing sources), however
-many clients poll during an outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A
-person's reach holds their own personal collection, so each person who polls as an org
-admin has a read of the failing sources of their own. A read that failed is named in
-the response's `degraded` while its failure is cached, and the other reads still answer.
+ClickHouse reads runs at most once every 5 seconds per process (the worker streaks) or
+per org (the request counts), and the failing sources once a minute per org and
+collection reach, since a source's sync state changes once a pass and each read parses
+every one of the org's. That holds however many clients poll during an outage, and each
+read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A person's reach holds their own
+personal collection, so each person who polls as an org admin has a read of the failing
+sources of their own. A read that failed is named in the response's `degraded` while its
+failure is cached (5 seconds), and the other reads still answer.
 The caller's collection reach, which the failing sources need, comes from the grant
 cache every call uses and is cut at the same bound.
 
@@ -191,16 +193,10 @@ through a grant (a platform admin reads every one). A failing document source is
 an incident and never by itself makes `status` `degraded`: a revoked credential is its
 org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
 worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A
-pass that runs fails when it fails outright (its source list or registry unread, or past
-its deadline), or when one of its legs (the sync turns, the mining, the retirement of
-removed sources) failed for most of the sources, or of the documents mined, of most orgs
-with a source it syncs or that the leg ran for: an outage of what most orgs' sources
-rely on, such as the store, a provider most of them use or the model, or a deployment
-where one org holds every source the pass syncs. A refused credential never counts
-toward it, for or against (an org whose every turn was refused counts only in a leg that
-ran for it), and neither does a pass that runs a mirrored source's turn, which leaves
-the streak as it was (see
-[document sources](../features/knowledge.md#syncing-a-source)).
+pass fails when it fails outright (its source list or registry unread, or past its
+deadline), or when most orgs' sources fail, as
+[source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
+describes.
 
 ### Smoke test
 

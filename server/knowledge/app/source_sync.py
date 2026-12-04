@@ -367,9 +367,10 @@ class PassResult:
     turns: SourceTally = field(default_factory=SourceTally)
     mining: SourceTally = field(default_factory=SourceTally)
     retiring: SourceTally = field(default_factory=SourceTally)
-    # Orgs with a turn whose credential was refused, a turn left out of the tally: it
-    # tells nothing of the worker, so an org whose every turn was refused counts only in
-    # a leg that ran for it (mining the documents it stored before, say).
+    # Orgs with a turn whose credential the provider refused, a turn left out of the
+    # tally: only its org can rotate it, however many orgs hold one (dormant accounts), so
+    # it tells nothing of the worker. An org whose every turn was refused counts only in a
+    # leg that ran for it (mining the documents it stored before, say).
     refused_orgs: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled.
@@ -461,9 +462,7 @@ async def run_sync(
             # holds the others back; a requested source goes first anyway.
             pass_context.set_cursor(_cursor_of(src))
             break
-    # An org whose every turn was refused tells nothing of the worker: it counts only in a
-    # leg that ran for it (`SourceTally.note`).
-    orgs -= result.refused_orgs - set(result.turns.ran)
+    orgs -= result.refused_orgs - set(result.turns.ran)  # see `PassResult.refused_orgs`
     result.retiring.note("retirement", orgs)
     result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
@@ -599,9 +598,9 @@ async def _sync_turn(
         and src.kind == "recording"
         and src.config.get("provider") == "meet"
     )
-    # A refused credential is never the worker's failure: only its org can rotate it,
-    # however many orgs hold one (dormant accounts), so it is left out of the tally.
-    if failed and turn.status == "credential_invalid":
+    # A refused credential is left out of the tally (`PassResult.refused_orgs`); one the
+    # deployment's secret no longer opens is the deployment's, and counts.
+    if failed and turn.status == "credential_invalid" and source_ops.credential_opens(src):
         result.refused_orgs.add(src.org)
     else:
         result.turns.add(src, turn.status if failed else "")
@@ -1697,7 +1696,8 @@ class _Mined:
     extracted: int = 0
     flagged: int = 0
     unextracted: int = 0
-    failures: int = 0
+    # Each failed document's reason (a code, never a text), and the first one.
+    reasons: Counter[str] = field(default_factory=Counter)
     error: str = ""
     # Why the turn left documents for a later pass (`over_cap`, `held:<code>`,
     # `pass_bound`).
@@ -1708,6 +1708,10 @@ class _Mined:
     # The run stopped writing because the source's lease was lost: this source's turn
     # ends with nothing recorded, and the leg goes on to the next source.
     lease_lost: bool = False
+
+    @property
+    def failures(self) -> int:
+        return sum(self.reasons.values())
 
 
 async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: PassResult) -> None:
@@ -1860,7 +1864,9 @@ async def _extract_source(
     if raised:
         result.mining.add(src, raised, ran=max(mined.tries, 1), whole=True)
     elif mined.tries:
-        result.mining.add(src, mined.error, ran=mined.tries, failed=mined.failures)
+        result.mining.add(src, ran=mined.tries)
+        for reason, n in mined.reasons.items():
+            result.mining.add(src, reason, ran=0, failed=n)
     result.extracted += mined.extracted
     result.flagged_pinned += mined.flagged
     result.unextracted += mined.unextracted
@@ -2000,7 +2006,7 @@ def _give_up_mining(mined: _Mined, uri: str, revision: str, reason: str) -> None
     mined.waits.pop(uri, None)
     mined.settled[uri] = revision
     mined.unextracted += 1
-    mined.failures += 1
+    mined.reasons[reason] += 1
     mined.error = mined.error or reason
 
 
@@ -2012,7 +2018,7 @@ def _extract_failed(mined: _Mined, uri: str, revision: str, reason: str) -> None
         _give_up_mining(mined, uri, revision, reason)
         return
     mined.waits[uri] = [revision, tries, reason]
-    mined.failures += 1
+    mined.reasons[reason] += 1
     mined.error = mined.error or reason
 
 

@@ -107,13 +107,19 @@ def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
-def credential_of(src: KnowledgeSource) -> str:
+def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
     """The source's credential, '' when it no longer opens."""
     if src.credential_mode != "shared":
         return ""  # A connected source never falls back to an ingestion credential.
     if src.secret_enc:
-        return unseal(_SECRET_PURPOSE, src.secret_enc)
-    return unseal(_CREDENTIAL_PURPOSE, src.credential_enc)
+        return unseal(_SECRET_PURPOSE, src.secret_enc, warn=warn)
+    return unseal(_CREDENTIAL_PURPOSE, src.credential_enc, warn=warn)
+
+
+def credential_opens(src: KnowledgeSource) -> bool:
+    """Whether the deployment's secrets open the source's stored credential. A connected
+    source's credential is its person's, so it is taken as open."""
+    return src.credential_mode != "shared" or bool(credential_of(src, warn=False))
 
 
 async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential:

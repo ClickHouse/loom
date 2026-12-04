@@ -198,6 +198,65 @@ def test_dormant_orgs_whose_credentials_are_refused_do_not_hide_an_outage(
     assert ctx.failures == _noted("sync", "failed", "2 of 2")
 
 
+def test_credentials_the_deployment_no_longer_opens_are_the_workers_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored credential the deployment's secret does not open (a secret rotated
+    without its previous one) is the deployment's failure, not its org's: every org's
+    only source ending `credential_invalid` so notes one."""
+    world.sources = [
+        dataclasses.replace(_source(name), org=org, credential_enc="sealed-elsewhere")
+        for name, org in (("a", ORG), ("b", "o2"))
+    ]
+
+    async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        out = source_sync.TurnResult()
+        out.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+        return out
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("sync", "credential_invalid", "2 of 2")
+
+
+def test_a_mining_note_names_the_reason_of_most_failed_documents(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each failed document counts under its own reason, not its source's first: one
+    `refused` and four `not_run` documents note `not_run`."""
+    from server.memory.app import decision_extract
+    from server.memory.app.decision_extract import ExtractReport
+
+    world.sources = [
+        dataclasses.replace(_source(name), org=org) for name, org in (("a", ORG), ("b", "o2"))
+    ]
+    docs = {"source:a": 3, "source:b": 2}
+
+    async def ok(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        return source_sync.TurnResult()
+
+    async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        return [
+            {"source_uri": f"https://docs.example.com/{tag}/{i}", "source_revision": "r1"}
+            for i in range(docs.get(tag, 0))
+        ]
+
+    async def down(org: str, ns: str, uri: str, **kw: Any) -> ExtractReport:
+        if uri.endswith("source:a/0"):
+            return ExtractReport(uri, False, refused=["k: refused: busy"])
+        return ExtractReport(uri, False, error="model down")
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: ok)
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+    monkeypatch.setattr(decision_extract, "extract_document", down)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("mining", "not_run", "2 of 2")
+
+
 @pytest.mark.parametrize(("dormant_docs", "orgs"), [(False, "2 of 2"), (True, "5 of 5")])
 def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
     world: _World, monkeypatch: pytest.MonkeyPatch, dormant_docs: bool, orgs: str
