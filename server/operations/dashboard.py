@@ -178,6 +178,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
+            "run.retract_credit",
         ),
         CLIENT_CALL,
     ),
@@ -270,6 +271,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.reports.update": (
             "maintainers act on a report through the API and SDKs; no dashboard page calls it "
             "until the report queue page"
+        ),
+        "knowledge.source.live": (
+            "Requires a protected live result view; the dashboard reads stored copies"
         ),
     },
 )

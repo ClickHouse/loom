@@ -793,7 +793,7 @@ One registered document source: its items, its sync state and the documents it w
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
-| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified. |
+| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified or for a worker source. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Canonical connected owner, only in the owner's permitted detail projection. |
@@ -822,6 +822,24 @@ The document sources registered on a namespace, with each one's sync state.
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
+
+## `knowledge.source.live`
+
+Read one selected resource through the caller's current worker connection.
+
+`POST /v1/knowledge.source.live` · MCP `loom_knowledge_source_live` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection that owns the source. |
+| `name` | `str` | required | Name of the registered source in the collection. |
+| `resource_id` | `str` | required | Exact selected resource identifier returned by source setup. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` | `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. |
+| `document` | `KnowledgeSourceLiveDocument \| None` | The document when `status` is `ok`. |
 
 ## `knowledge.source.parse_links`
 

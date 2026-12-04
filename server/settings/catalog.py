@@ -734,7 +734,8 @@ class ClickHouseSettings(BaseModel):
     # pooled connection meanwhile.
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
     # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the
-    # write-mark timer's flush, which no request waits on.
+    # write-mark timer's flush, which no request waits on, except run.retract_credit while
+    # a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )
@@ -1969,8 +1970,10 @@ class CodeSettings(BaseModel):
     # Seconds one PR file's parse is kept, so a push that changes one file re-parses
     # that file alone; a PR's next review follows its next push.
     code_pr_overlay_file_ttl_s: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
-    # Seconds after a PR overlay begins past which it starts no parse; the files it did
-    # not reach are counted in `overlay_note` and read by a later request.
+    # Seconds after a PR overlay begins, or code.impact's parse of a diff's new side at
+    # `new_side_sha`, past which it starts no parse; the files it did not reach are
+    # counted in `overlay_note` (`new_side_failed` on the new side) and read by a later
+    # request.
     code_pr_overlay_parse_window_s: Annotated[float, LIVE] = Field(default=10.0, gt=0)
     # Seconds code.repos keeps the worker-ledger answer every repository's status
     # shares.
@@ -2542,7 +2545,8 @@ class KnowledgeSettings(BaseModel):
     # Native parent lookups per Notion membership check, from zero to three.
     # Zero accepts directly registered pages and database membership without parent fetches.
     knowledge_live_search_max_ancestors: int = Field(default=3, ge=0, le=3)
-    # Seconds for local connection stops, including their source retirement writes.
+    # Seconds for each bounded step of local connected-account cleanup; provider
+    # revocation has its own bound (knowledge_connected_revoke_timeout_s).
     knowledge_connected_stop_timeout_s: float = Field(default=20.0, gt=0)
     # Seconds for best-effort provider revocation after every local stop has committed.
     knowledge_connected_revoke_timeout_s: float = Field(default=5.0, gt=0)
@@ -2597,6 +2601,19 @@ class KnowledgeSettings(BaseModel):
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
+
+    # Path to the operator's source worker routes file. Empty disables the worker directory.
+    # Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres.
+    knowledge_source_worker_routes_file: str = ""
+    # Seconds a live read may spend on authority checks and its worker request. At most 8,
+    # the default: a value can only shorten it.
+    knowledge_source_worker_live_timeout_s: float = Field(default=8.0, gt=0, le=8.0)
+    # Seconds reserved after a live read for accounting and delivery. At most 2, the
+    # default: a value can only shorten it.
+    knowledge_source_worker_publication_timeout_s: float = Field(default=2.0, gt=0, le=2.0)
+    # Seconds one response frame may spend acquiring authority locks and sending. At most
+    # 1, the default; the remaining publication deadline can shorten it further.
+    knowledge_source_worker_frame_timeout_s: float = Field(default=1.0, gt=0, le=1.0)
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
@@ -4310,7 +4327,8 @@ class ModelSettings(BaseModel):
     # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
     # issue-shaped query it reads one line for each of the first 100 ranked units and
     # names the definitions a fix changes, with how sure it is. The provider's smallest
-    # model is the one measured. "" = off: such a request keeps the plain ranking.
+    # model is the one measured. The coding-agent plugins ask for it on every
+    # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
@@ -6619,6 +6637,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.check": 30000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
+    "knowledge.source.live": 8000,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
     "knowledge.source.rotate": 30000,
@@ -6867,6 +6886,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
+    # Reads before the claim, a drain that can wait for an in-flight flush, then under the
+    # claim one grouped read (a run's by the run_id index, a window's by the credited_at
+    # and actor indexes) and one fenced insert.
+    "run.retract_credit": 800,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
     "session.brief_delete": 200,

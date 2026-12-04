@@ -1624,6 +1624,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.list", body, **options),
         )
 
+    async def source_live(
+        self, body: _ops.KnowledgeSourceLiveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLiveOutput:
+        """`knowledge.source.live`."""
+        return cast(
+            "_ops.KnowledgeSourceLiveOutput",
+            await self._agent.call("knowledge.source.live", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:
@@ -3115,6 +3124,15 @@ class RunOps:
     ) -> _ops.RunListOutput:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
+
+    async def retract_credit(
+        self, body: _ops.RunRetractCreditBody | None = None, /, **options: Any
+    ) -> _ops.RunRetractCreditOutput:
+        """`run.retract_credit`."""
+        return cast(
+            "_ops.RunRetractCreditOutput",
+            await self._agent.call("run.retract_credit", body, **options),
+        )
 
 
 class SearchOps:

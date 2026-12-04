@@ -1,4 +1,5 @@
-"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.list`).
+"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.list`,
+`run.grade`, `run.retract_credit`).
 
 One row per agent execution in `loom.agent_runs` (ReplacingMergeTree on
 org/namespace/run_id). begin inserts it active; complete re-inserts the same
@@ -24,9 +25,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.ch import get_client, sequential_reads
+from server.core.datetimes import UNIX_EPOCH, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     IdentityIncompleteError,
     NotFoundError,
     ValidationError,
@@ -48,6 +51,8 @@ from server.tasks.api.models_run import (
     RunGradeProposal,
     RunListInput,
     RunListOutput,
+    RunRetractCreditInput,
+    RunRetractCreditOutput,
     RunRow,
 )
 from server.tasks.domain.budgets import budgets_exceeded
@@ -490,6 +495,7 @@ class _UsageCredit:
     used: int = 0
     evidence: int = 0
     harm: int = 0
+    undelivered: int = 0
 
 
 async def _credit_used(
@@ -497,10 +503,17 @@ async def _credit_used(
 ) -> _UsageCredit:
     """`used` for every memory the agent relied on; `evidence` on top when the run
     succeeded, `harm` on top when it failed (a failed run costs what it used, never
-    what it merely recalled). All are best-effort usage events (never fail the close)."""
+    what it merely recalled). All are best-effort usage events (never fail the close).
+    With `memories_delivered`, a key the client never put in front of the model earns
+    nothing: the agent cannot have relied on it."""
     used_keys = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
+    undelivered = 0
+    if input.memories_delivered is not None:
+        delivered = {k.strip() for k in input.memories_delivered if k and k.strip()}
+        kept = [k for k in used_keys if k in delivered]
+        undelivered, used_keys = len(used_keys) - len(kept), kept
     if not used_keys:
-        return _UsageCredit(used_keys=[], id_rows=[])
+        return _UsageCredit(used_keys=[], id_rows=[], undelivered=undelivered)
     used_applied = 0
     evidence_applied = 0
     harm_applied = 0
@@ -510,7 +523,7 @@ async def _credit_used(
     try:
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
-        return _UsageCredit(used_keys=[], id_rows=[])
+        return _UsageCredit(used_keys=[], id_rows=[], undelivered=undelivered)
     id_rows = await runs_store.live_memories_by_key(
         ch, input.org, input.namespace, used_keys, scope=scope
     )
@@ -533,6 +546,7 @@ async def _credit_used(
                 event_type="used",
                 event_count=int(input.weight),
                 agent=str(existing.get("agent") or ""),
+                run_id=input.run_id,
                 ch=ch,
             )
             used_applied += 1
@@ -544,6 +558,7 @@ async def _credit_used(
                     event_type="evidence",
                     event_count=int(input.weight),
                     agent=str(existing.get("agent") or ""),
+                    run_id=input.run_id,
                     ch=ch,
                 )
                 evidence_applied += 1
@@ -555,6 +570,7 @@ async def _credit_used(
                     event_type="harm",
                     event_count=int(input.weight),
                     agent=str(existing.get("agent") or ""),
+                    run_id=input.run_id,
                     ch=ch,
                 )
                 harm_applied += 1
@@ -566,6 +582,7 @@ async def _credit_used(
         used=used_applied,
         evidence=evidence_applied,
         harm=harm_applied,
+        undelivered=undelivered,
     )
 
 
@@ -685,6 +702,7 @@ async def _complete(
         status=input.status,
         duration_ms=duration_ms,
         used_applied=credit.used,
+        undelivered=credit.undelivered,
         evidence_applied=credit.evidence,
         harm_applied=credit.harm,
         memories_written=written,
@@ -954,6 +972,160 @@ async def run_exists(org: str, namespace: str, run_id: str) -> bool:
     """Whether the namespace holds the run `run.get` would answer for, read without
     serving it."""
     return await runs_store.fetch_run(get_client(), org, namespace, run_id) is not None
+
+
+# A window retraction spans at most this long, and one call cancels at most this many
+# labels (a call that reaches it answers `more`; the next continues, as the cancelled
+# ones net to zero). A dry run counts the same first page and answers `more` too.
+RETRACT_WINDOW_MAX = timedelta(days=30)
+RETRACT_MAX_LABELS = 5000  # not a setting: a page; any size cancels the same labels
+# How far past RETRACT_WINDOW_MAX a window may run: `since` 30 days before the caller's
+# now, read against the server's own a moment later or on a clock ahead, still passes.
+RETRACT_WINDOW_SKEW = timedelta(minutes=1)
+# How far before `since` a window's read starts on `ts`. `ts >= ts_from` filters rows: a
+# label and its compensations are written at or after the credit, by any replica's
+# clock, so a day covers one running behind (a compensation it wrote before the label's
+# own time would be missed, and the label cancelled again).
+RETRACT_CLOCK_SLACK = timedelta(days=1)
+# A run's read starts here: its labels can predate its ledger row (`X-Loom-Run-Id` and
+# `memory.outcome_run` name any id, and `run.begin` can take one later).
+_EPOCH = to_naive_utc(UNIX_EPOCH)
+# The earliest `since`: the read's bounds are DateTime, which starts at the epoch.
+RETRACT_SINCE_MIN = _EPOCH + RETRACT_CLOCK_SLACK
+
+
+async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractCreditOutput:
+    """Cancel usage credit already posted, with compensating events (never a delete):
+    a run's, or the caller's own labels credited inside a bounded window.
+
+    On a run, a writer cancels the labels its own principal posted and an admin of the
+    namespace every principal's; a run outside the caller's read scope answers like a
+    missing one. The window form always keeps to the caller's own labels."""
+    run_id = named(input.run_id.strip()) or ""
+    if bool(run_id) == (input.since is not None):
+        raise ValidationError("pass exactly one of run_id or since")
+    if input.until is not None and input.since is None:
+        raise ValidationError("until bounds a window: pass it with since")
+    if run_id:
+        done = await _retract_run(input, run_id)
+    else:
+        done = await _retract_window(input)
+    return RunRetractCreditOutput(
+        run_id=run_id,
+        used_retracted=done.used,
+        evidence_retracted=done.evidence,
+        harm_retracted=done.harm,
+        events_written=done.events_written,
+        more=done.more,
+        dry_run=input.dry_run,
+    )
+
+
+async def _caller_actors(org: str) -> list[str]:
+    """Every spelling of the caller's principal a label may carry, case-folded as
+    `label_actor` stamps it: the token's, and each one the directory ties to it. The
+    directory is read under the token's own spelling, as for grants. A directory read
+    that fails refuses with a 503: read as the token's spelling alone, the retraction
+    would leave the labels under the person's other spelling credited and answer 200."""
+    from server.auth.aliases import verified_spellings
+    from server.memory.app.provenance import label_actor, writer_actor
+    from server.memory.domain.trust import PROCESS_PREFIX, actor_for, fold_principal, subject_of
+
+    actor = writer_actor()
+    subject = subject_of(actor)
+    if not subject:
+        return [label_actor()]
+    try:
+        # The token's subject first, then each spelling the directory ties to it.
+        spellings = await verified_spellings(org, subject)
+    except Exception as e:  # a failed read refuses, never narrows the scope
+        raise BackendUnavailableError("the caller's spellings could not be read; retry") from e
+    sa = actor.startswith(PROCESS_PREFIX)
+    return list(
+        dict.fromkeys(fold_principal(actor_for(s, is_service_account=sa)) for s in spellings)
+    )
+
+
+async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedback.CreditRetraction:
+    """The run's labels: the caller's own, or every principal's for a namespace admin.
+    An admin also reaches labels whose run has no ledger row in the namespace (a
+    `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
+    label, the run answers as missing. So does a run named `ERASED`, which a user erasure
+    writes on every label it scrubs that names a run, even one a client named so: an
+    admin's call would cancel every such label of the namespace."""
+    from server.auth.authz import row_reach
+    from server.erasure.domain.scopes import ERASED
+    from server.operations.base import Role
+
+    missing = NotFoundError(
+        f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
+    )
+    if run_id == ERASED:
+        raise missing
+    with sequential_reads():
+        run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
+    if run is not None and not _run_in_scope(run):
+        raise missing
+    # Its answer decides the result (a 404, or the caller's own labels only), so a grant
+    # read that failed refuses with a 503: read as "not an admin", it would cancel only
+    # an admin's own labels and answer 200.
+    admin = await row_reach(input.org, input.namespace, Role.ADMIN)
+    if admin is None:
+        raise BackendUnavailableError("the caller's grants could not be read; retry")
+    if run is None and not admin:
+        raise missing
+    done = await run_feedback.retract_credit(
+        input.org,
+        input.namespace,
+        run_id=run_id,
+        # From the epoch, by the run_id index: a label can predate the run's ledger row.
+        ts_from=_EPOCH,
+        actors=None if admin else await _caller_actors(input.org),
+        dry_run=input.dry_run,
+        limit=RETRACT_MAX_LABELS,
+    )
+    found = done.used or done.evidence or done.harm or done.events_written or done.more
+    # Read after the retraction landed this process's buffer, so a label just posted counts.
+    if (
+        run is None
+        and not found
+        and not await run_feedback.run_has_labels(input.org, input.namespace, run_id)
+    ):
+        raise missing
+    return done
+
+
+async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRetraction:
+    """The caller's own labels credited in [since, until), `until` at most now."""
+    now = _now()
+    floor = f"since must be on or after {RETRACT_SINCE_MIN.date()}"
+    try:
+        since = to_naive_utc(input.since)
+        until = min(to_naive_utc(input.until) or now, now)
+    except OverflowError:  # an offset that takes year 1 or 9999 out of range
+        raise ValidationError(f"{floor}, and until before 9999") from None
+    if since is None or since >= until:
+        raise ValidationError("since must be before until and before now")
+    if since < RETRACT_SINCE_MIN:
+        raise ValidationError(floor)
+    if until - since > RETRACT_WINDOW_MAX + RETRACT_WINDOW_SKEW:
+        raise ValidationError(f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it")
+    # A credit time is a whole second, and each bound is bound as one: `since` starts at
+    # its second, and an `until` inside a second ends after it (rounded down,
+    # `credited_at < until` would miss a label credited earlier in that second).
+    since = to_naive_utc_second(since)
+    if until.microsecond:
+        until = until.replace(microsecond=0) + timedelta(seconds=1)
+    return await run_feedback.retract_credit(
+        input.org,
+        input.namespace,
+        since=since,
+        until=until,
+        ts_from=since - RETRACT_CLOCK_SLACK,
+        actors=await _caller_actors(input.org),
+        dry_run=input.dry_run,
+        limit=RETRACT_MAX_LABELS,
+    )
 
 
 async def handle_run_get(input: RunGetInput) -> RunGetOutput:

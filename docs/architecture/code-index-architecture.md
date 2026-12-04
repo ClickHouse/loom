@@ -83,6 +83,24 @@ an entry (`code/app/index/retire.py`) deactivates its rows, runs an erasure saga
 every `code_*` table for the namespace, and removes the mirror when no other entry uses
 it on the host that served the call; every other host's sweep removes its own copy.
 
+### A repository's branches
+
+The entries of one org whose `repo` spells the same repository, whatever remote each
+fetches it from, are the repository's members, and `repo_members(org, repo)` in
+`code/domain/index/repos.py` is the one place that lists them. They come in the
+Repositories page's branch order: `master` or `main` first, then release branches newest
+first, then the rest by name. The first is the repository's trunk, and its namespace is
+the repository's documents namespace, so every branch reads one set of documents under
+the repository's own access rules.
+
+A request names a branch as `<repository or namespace>@<branch>` in `namespace`
+(`namespace_resolve.resolve_branch`, run by the HTTP and MCP admission sequences alike).
+`@` is not a namespace character (`server/core/naming.py`), so the form never collides
+with a namespace name. The gate then authorizes the namespace the name resolves to,
+exactly as it authorizes a namespace named directly, and a branch the repository does not
+index, or the caller cannot read, answers `UNKNOWN_BRANCH` naming the branches the caller
+can read.
+
 ## Git mirrors on every replica
 
 Every serving process can answer a history read (blame, bisect, citations, PR
@@ -729,8 +747,9 @@ word for how sure it is:
   of them. Saturation spreads the units after the last pick.
 - **`pick_confidence`** in the reply is the model's word: `high` when it is confident
   its first pick is a definition the fix changes, `medium` when one of its picks
-  probably is, `low` when probably none is. A caller that sends the results on only
-  when the word is `high` sends fewer lists and fewer wrong ones. The word is of the
+  probably is, `low` when probably none is. The coding-agent plugins' prompt hook
+  sends the picks on `high` or `medium`, nothing on `low`, and a reply with no word as
+  any other answer. The word is of the
   ranking the pick handed on, its first pick first: a reply whose first result is
   another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
   `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later
@@ -744,10 +763,17 @@ word for how sure it is:
   failed or its reply was not the object asked for, and that answer is not memoized. A
   reply whose word has no candidate to be about is such a reply: `high` when its first
   number is not on the list, `high` or `medium` when none of its numbers is.
+- **So does a call the inference gateway refuses for the caller**, or asks to wait
+  ([identity headers](llm-architecture.md#identity-headers)): the gateway refused the
+  pick's model and no other call of the search, so the reply carries
+  `retrieval_work.pick_failed` and is not memoized. A call held before it is sent fails
+  the search, as it fails the search's embedding: an org whose model calls are switched
+  off, a switch or an identity that cannot be read, a call that names no customer.
 - **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
-  two to three seconds on a provider's smallest model. Under `deadline_ms` it is skipped
-  when less than 2.5 seconds are left, the floor of the search's other model calls, and
-  cut at the deadline otherwise. A namespace over its LLM cost cap makes no pick call
+  two to three seconds on a provider's smallest model. Under `deadline_ms` the server
+  starts it only with 2.6 s of its deadline left, the 2.5 s floor of the search's other
+  model calls and 100 ms kept for the page, and cuts one still running 100 ms before
+  the deadline. A namespace over its LLM cost cap makes no pick call
   and gets the answer of `rerank: "none"`. A cursor whose stored ranking is gone is
   searched again, with a second pick call.
 

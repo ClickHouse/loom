@@ -1123,6 +1123,7 @@ export interface CodeImpactInput {
   per_hop_limit?: number;
   offset?: number;
   pr_number?: number;
+  new_side_sha?: string;
 }
 
 export interface CodeImpactOutput {
@@ -1685,6 +1686,8 @@ export interface CodeReviewBriefInput {
 }
 
 export interface CodeReviewBriefOutput {
+  verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
+  verdict_causes?: string[];
   pr_number?: number;
   merge_sha?: string;
   source?: "precomputed" | "built" | "built_from_mirror" | "missing";
@@ -2123,7 +2126,7 @@ export interface CollectionDeleteOutput {
   deleted: boolean;
   /** The erasure of what the collection held; `erasure.status` follows it. */
   erasure_id?: string;
-  /** That erasure's outcome: `completed`, or `failed` while the recovery worker retries it. */
+  /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. */
   erasure_status?: string;
 }
 
@@ -4789,6 +4792,43 @@ export interface KnowledgeSourceListOutput {
   self_service?: boolean;
 }
 
+export interface KnowledgeSourceLiveInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection that owns the source. */
+  namespace: string;
+  /** Name of the registered source in the collection. */
+  name: string;
+  /** Exact selected resource identifier returned by source setup. */
+  resource_id: string;
+}
+
+export interface KnowledgeSourceLiveDocument {
+  /** Registered source that served the read. */
+  source_id: string;
+  /** The selected resource identifier. */
+  resource_id: string;
+  /** Stable source URI to cite; never fetched. */
+  uri: string;
+  /** Upstream display link, when the worker supplied one. */
+  source_link: string | null;
+  /** Unix seconds when the worker read the document. */
+  fetched_at: number;
+  /** Document title. */
+  title: string;
+  /** Current document text, up to 4,000,000 bytes. */
+  text: string;
+  /** Media type of the text. */
+  mime_type: string;
+}
+
+export interface KnowledgeSourceLiveOutput {
+  /** `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. */
+  status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
+  /** The document when `status` is `ok`. */
+  document?: KnowledgeSourceLiveDocument | null;
+}
+
 export interface KnowledgeSourceParseLinksInput {
   /** The org. */
   org: string;
@@ -7395,6 +7435,7 @@ export interface MemorySearchInput {
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
+  kinds_first?: string[];
   quality_filter?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
@@ -7426,6 +7467,7 @@ export interface MemorySearchInput {
   key_axis?: boolean | null;
   bodies?: "full" | "excerpt" | "none" | "unit" | "source";
   body_budget_tokens?: number;
+  short_summaries?: boolean;
   source_span_chars?: number;
   paging?: boolean | null;
   page?: string;
@@ -7524,6 +7566,7 @@ export interface MemorySearchTraceInput {
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
+  kinds_first?: string[];
   quality_filter?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
@@ -7555,6 +7598,7 @@ export interface MemorySearchTraceInput {
   key_axis?: boolean | null;
   bodies?: "full" | "excerpt" | "none" | "unit" | "source";
   body_budget_tokens?: number;
+  short_summaries?: boolean;
   source_span_chars?: number;
   paging?: boolean | null;
   page?: string;
@@ -9649,6 +9693,7 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  memories_delivered?: string[] | null;
   recalled_keys?: string[];
   outcome?: "" | "positive" | "negative" | "none";
   weight?: number;
@@ -9663,6 +9708,7 @@ export interface RunCompleteOutput {
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
   used_applied?: number;
+  undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
   memories_written?: string[];
@@ -9772,6 +9818,25 @@ export interface RunListOutput {
   total?: number | null;
 }
 
+export interface RunRetractCreditInput {
+  org: string;
+  namespace: string;
+  run_id?: string;
+  since?: string | null;
+  until?: string | null;
+  dry_run?: boolean;
+}
+
+export interface RunRetractCreditOutput {
+  run_id?: string;
+  used_retracted?: number;
+  evidence_retracted?: number;
+  harm_retracted?: number;
+  events_written?: number;
+  more?: boolean;
+  dry_run?: boolean;
+}
+
 export interface SearchQueryInput {
   org: string;
   namespace: string;
@@ -9779,6 +9844,7 @@ export interface SearchQueryInput {
   query: string;
   top_k?: number;
   tags?: string[];
+  kinds_first?: string[];
   namespace_scope?: "this" | "all_mine";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   bodies?: "full" | "excerpt" | "none" | "unit";
@@ -11071,6 +11137,7 @@ export type OpName =
   | "knowledge.source.check"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
+  | "knowledge.source.live"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
@@ -11234,6 +11301,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
   | "session.brief_get"
@@ -11458,6 +11526,7 @@ export interface OpMap {
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
+  "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
@@ -11621,6 +11690,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
@@ -11845,6 +11915,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -12008,6 +12079,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -12070,4 +12142,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 384;
+export const GENERATED_OP_COUNT = 386;

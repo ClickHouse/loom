@@ -283,9 +283,9 @@ for (const [name, mode, switches] of [
     { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "on" },
   ],
   [
-    "the option, in a memory install",
+    "the option, in a hand-wired memory install",
     "first",
-    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", CLAUDE_PLUGIN_OPTION_MODE: "memory" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_MODE: "memory" },
   ],
 ]) {
   test(`prompt_context off sends no recall and adds nothing: ${name}`, async (t) => {

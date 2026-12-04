@@ -135,6 +135,46 @@ async def test_an_expired_key_is_taken_over_unless_its_holder_may_still_run() ->
     assert lease is not None and ch.holder("job") == lease.holder
 
 
+async def test_a_busy_take_names_the_taker_that_won_the_takeover_race() -> None:
+    """Two takers race for an expired key: the one that loses names the winner, not the
+    holder whose key expired."""
+
+    class Raced(FakeLockTable):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+            if " UPDATE holder = " in sql and params is not None:  # the other takeover lands first
+                self.keys[params["name"]] = {"holder": "winner", "renewed": self.now(), "ttl": 60}
+            await super().execute(sql, params, **kw)
+
+    ch = Raced()
+    ch.seed("job", "crashed", stale=True)
+    with pytest.raises(leases.LeaseBusy) as busy:
+        await leases.take("job", ttl_s=60, ch=ch, raise_busy=True)
+    assert busy.value.holder == "winner" and ch.holder("job") == "winner"
+
+
+async def test_an_attempt_that_finds_the_key_released_after_its_insert_names_no_holder() -> None:
+    """A key held at one attempt; at the next, another taker's insert lands before this
+    one's and is released before its read. That attempt names no holder, not the one the
+    earlier attempt read."""
+
+    class Released(FakeLockTable):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+            if sql.startswith("INSERT INTO loom._migration_lock"):
+                self.sql.append(sql)  # another taker's key, released before the read
+                raise RuntimeError(
+                    "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"
+                )
+            await super().execute(sql, params, **kw)
+
+    ch = Released()
+    ch.seed("job", "other")
+    lease = leases.Lease("job", ttl_s=60, ch=ch)
+    assert not await lease.attempt() and lease.blocker == "other"
+    ch.keys.clear()  # "other" lets go
+    assert not await lease.attempt() and lease.blocker is None
+    assert _inserts(ch) != []  # the second attempt inserted, then read the key gone
+
+
 async def test_a_wait_takes_the_lease_once_its_holder_releases() -> None:
     ch = FakeLockTable()
     ch.seed("job", "other")

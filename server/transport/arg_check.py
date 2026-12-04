@@ -21,6 +21,7 @@ served and reported — a client a release behind the server keeps working.
 from __future__ import annotations
 
 import difflib
+import json
 from functools import lru_cache
 from typing import Any
 from urllib.parse import quote
@@ -84,6 +85,41 @@ def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
         return []
     skip = TRANSPORT_KEYS | IDENTITY_KEYS
     return sorted(k for k in args if isinstance(k, str) and k not in known and k not in skip)
+
+
+# Reserve a fixed share of a private op's response for argument names.
+_PRIVATE_IGNORED_ARGUMENT_BYTES = 1024
+PRIVATE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
+
+
+def bounded_json_string_size(value: str, budget: int) -> int | None:
+    """The value's escaped JSON size, or None if it cannot be echoed."""
+    if len(value) > budget:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    size = len(json.dumps(value, ensure_ascii=True))
+    return size if size <= budget else None
+
+
+# The ", " between echoed names, counted for each name.
+_NAME_SEPARATOR_BYTES = 2
+
+
+def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
+    """Bound the unknown names echoed in a private op's response by their escaped JSON
+    size. A name's `did_you_mean` copy and its percent-encoded header form can each add
+    about as much again, so the budget limits the echo's order of size, not its exact
+    bytes."""
+    budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
+    for name in unknown_args(model, args):
+        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
+        if size is None:
+            return False
+        budget -= size + _NAME_SEPARATOR_BYTES
+    return True
 
 
 # Synonyms models send for a field the op has (seen in session transcripts
@@ -213,11 +249,14 @@ def named_argument_error(op: Any, args: Any) -> Any:
 _NOTED: set[tuple[str, str]] = set()
 
 
-def _note(op_name: str, keys: list[str]) -> None:
+def _note(op: Any, keys: list[str]) -> None:
     """One INFO line per (op, key) per process: the operator sees which
     clients lose which fields without a line per call."""
     import logging
 
+    if op.retains_no_payload:
+        return
+    op_name = op.name
     fresh = [k for k in keys if (op_name, k) not in _NOTED]
     if not fresh:
         return
@@ -238,7 +277,7 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     body = scrub(op.output_model, body)  # a zero date is "never"
     block = ignored_block(op, args)
     if block:
-        _note(op.name, block["ignored_args"])
+        _note(op, block["ignored_args"])
     body = attach(body, block)
     return flag_response(body) if isinstance(body, dict) else body
 

@@ -11,10 +11,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import lease_writes, leases, rmt_carry
+from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -23,6 +25,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
@@ -35,6 +38,7 @@ from server.erasure.store.predicates import (
     REPORT_WRITER,
     SUPPORTED_LEARNINGS,
     UID,
+    label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
@@ -226,6 +230,58 @@ async def delete_memory_exposures_by_user(
     )
 
 
+# The usage ledger: counts by memory id and, on an agent's label, the run id and the
+# principal that posted it. A namespace's events go with it; a user's labels keep their
+# counts, which the totals already summed, and lose the principal, and the run id when
+# they have one.
+async def delete_usage_events_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await delete_scoped(
+        "loom.memory_usage_events", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+USAGE_LABEL_SCRUB = f"UPDATE actor = '{ERASED}', run_id = if(run_id = '', '', '{ERASED}')"
+
+
+async def usage_label_namespaces(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces holding a label the user posted under any of their spellings, read
+    in sequence: a replica behind the latest label would leave its namespace unclaimed."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT namespace FROM loom.memory_usage_events "
+            f"WHERE org = {{org:String}} AND {LABEL_ACTOR}",
+            params={"org": org, "label_actors": label_actors(spellings)},
+        )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def scrub_usage_labels_by_user(
+    org: str,
+    spellings: Sequence[str],
+    namespaces: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """The labels the user posted under any of their spellings (`LABEL_ACTOR`) in the
+    namespaces given, the ones whose credit-retraction claims the step holds."""
+    where = f"org = {{org:String}} AND {NS_EQ} AND {LABEL_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.memory_usage_events",
+        count_where=where,
+        mutation=USAGE_LABEL_SCRUB,
+        mutation_where=where,
+        # Sorted: the mutation's tag hashes the values bound, so a rerun over the same
+        # namespaces in another order finds its own pending mutation.
+        params={"org": org, "ns": sorted(set(namespaces)), "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 _CODE_TRACE_TABLES_NS = ("loom.code_search_trace", "loom.code_search_outcome")
 
 
@@ -282,7 +338,8 @@ async def delete_knowledge_gaps_by_user(
         f"WHERE org = {{org:String}} AND {MISS_ASKER}",
         params={"org": org, "spellings": list(spellings)},
     )
-    namespaces = [str(r["namespace"]) for r in rows]
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    namespaces = sorted({str(r["namespace"]) for r in rows})
     if not namespaces:
         return 0
     return await delete_scoped(

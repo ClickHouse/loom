@@ -257,9 +257,19 @@ DENIED = (
     "git push origin HEAD:heads/main",
     "git push --mirror origin",
     "git push origin --all",
-    "git push origin v1.2.3",
     "git push --tags",
     "git push origin refs/tags/v1.2.3",
+    # A v* tag deletion in a plain spelling; the organization's tag ruleset refuses every other.
+    "git push origin --delete v1.2.3",
+    "git push --delete origin v1.2.3",
+    "git push origin -d v1.2.3",
+    "git push -d origin v1.2.3",
+    "git push origin v1.2.3 --delete",
+    "git push origin v1.2.3 -d",
+    "git push origin -d tag v1.2.3",
+    "git push origin :v1.2.3",
+    # `*-d*` also refuses a tag push's `--dry-run`; no release step runs one.
+    "git push --dry-run origin v1.2.3",
     "git push origin HEAD --follow-tags",
     "git push origin main -u",
     "git push origin 'HEAD:main'",
@@ -283,8 +293,6 @@ DENIED = (
     "git checkout main",
     "git switch main",
     ".venv/bin/python -m pytest tests/unit --basetemp=/home",
-    "gh workflow run release.yml --ref v1.2.3",
-    "gh release create v1.2.3",
     "./redeploy.sh",
     "bash redeploy.sh --rollback",
     "./redeploy.sh --force",
@@ -315,6 +323,13 @@ ASKED = (
     "python3 /w/bench/locomo_qa.py --repeats 3",
 )
 NOT_DENIED = (
+    # The release skill's pushes and dispatch, and loom-ship-pr's branch deletion. The skill never
+    # runs `gh release create` before `github-release`, which would keep the hand-made notes.
+    "git push origin v1.2.3",
+    'git push origin "v1.2.3^{commit}:refs/heads/release/1.2"',
+    "git push origin --delete prep/release-1.2.3",
+    "gh workflow run release.yml --ref v1.2.3",
+    "gh release create v1.2.3",
     "git push -u origin HEAD",
     "git push --force-with-lease",
     "git push -u origin v2-search-floor",

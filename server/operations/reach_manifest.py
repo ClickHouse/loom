@@ -534,6 +534,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.live": ("sdk_method",),
     "knowledge.source.parse_links": (
         "sdk_method",
         "dashboard",
@@ -1071,6 +1072,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "run.retract_credit": ("sdk_method",),
     "search.query": ("sdk_method",),
     "session.brief_delete": (
         "sdk_method",

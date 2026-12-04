@@ -97,6 +97,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.reports.get",
         "knowledge.source.inspect",
         "knowledge.source.list",
+        "knowledge.source.live",
         "knowledge.source.parse_links",
     }
 )

@@ -27,14 +27,17 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
-from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
-from server.memory.app.ask.reader_render import render_reader_block
-from server.memory.app.loom_search.answer_first import answer_first
+from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+from server.memory.app.loom_search.answer_first import Lead, answer_first
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
+from server.memory.domain.context_block import keeps_served_place
+from server.memory.domain.cut_mark import marked
+from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -327,6 +330,7 @@ async def search_sections(
     query: str,
     top_k: int,
     tags: list[str],
+    kinds_first: list[str],
     namespace_scope: Literal["this", "all_mine"],
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"],
     bodies: Literal["full", "excerpt", "none", "unit"],
@@ -360,6 +364,8 @@ async def search_sections(
         namespace_scope=namespace_scope,
         recipe=recipe,
         bodies=bodies,
+        # A summary is read by its head; memory.get holds the rest.
+        short_summaries=True,
         # The agent surface always gets the "there is more" affordance.
         paging=True,
         page=page,
@@ -429,7 +435,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
-            memory = mem_result.model_dump()
+            memory = _clear_governed_hints_and_dump(mem_result)
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
             }
@@ -464,17 +470,63 @@ async def search_sections(
             conv_dump.pop("hits", None)
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
-        payload = answer_first(payload, namespace, explain=explain, moved=moved)
+        lead = answer_first(payload, namespace, explain=explain, moved=moved)
+        read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
+        # `kinds_first` does not reorder a later page
+        _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
             # the dumps hide the score_components the restatement notes read. The
             # repository's rows are labelled, unless the search is addressed to it.
-            mem = payload["memory"]
-            served = [models[id(hit)][1] for hit in mem["results"]]
             label = "" if repo_namespace == namespace else repo_namespace
-            mem["reader_block"] = render_reader_block(served, settled.query, label_namespace=label)
+            payload["memory"]["reader_block"] = render_reader_block(
+                [marked(m, READER_EXCERPT_CHARS) for m in read_in],
+                settled.query,
+                label_namespace=label,
+            )
         return payload
+
+
+def _clear_governed_hints_and_dump(result: MemorySearchOutput) -> dict[str, Any]:
+    """Empty, on `result`'s own models, the `next` of each governed definition cut to the
+    body budget, then dump `result`. That `next` names memory.search with the same
+    arguments, which this op does not take; a governed definition is a shared row, which
+    then ends with the mark alone."""
+    for h in result.results:
+        if h.governed and h.body_truncated:
+            h.next = ""
+    return result.model_dump()
+
+
+def _served_models(
+    payload: dict[str, Any], models: dict[int, tuple[dict[str, Any], _MemorySearchHit]]
+) -> list[_MemorySearchHit]:
+    """The search models of the memory rows served (`models`, by the dumped row's id), in
+    the order they are served."""
+    return [models[id(d)][1] for d in payload["memory"].get("results") or []]
+
+
+def _serve_kinds_first(
+    payload: dict[str, Any],
+    models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
+    kinds_first: list[str],
+    lead: Lead,
+) -> None:
+    """Serve the memory rows of the named kinds first, in place. A row `keeps_served_place`
+    names keeps its position, as do the home fact `answer_first` leads with and, under
+    `explain`, the rows it would have withheld, so `explain` serves the order served
+    without it with those rows in their places."""
+    tags = kind_tags(kinds_first)
+    rows = payload["memory"].get("results") or []
+    if not tags or not rows:
+        return
+    held = {id(models[id(d)][1]) for d in rows if d is lead.row or id(d) in lead.kept_by_explain}
+    served = serve_kinds_first(
+        _served_models(payload, models), tags, lambda m: id(m) in held or keeps_served_place(m)
+    )
+    dump_of = {id(m): d for d, m in models.values()}
+    payload["memory"]["results"] = [dump_of[id(m)] for m in served]
 
 
 def _note_code_of_served(memory: dict[str, Any]) -> None:

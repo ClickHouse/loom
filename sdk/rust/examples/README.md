@@ -33,13 +33,17 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example operations
 cargo run --manifest-path sdk/rust/Cargo.toml --features blocking --example blocking
 ```
 
-The empty token is for a local server that permits unauthenticated requests.
-For a team deployment, set `LOOM_API_KEY` to your token before running Cargo.
+An empty `LOOM_API_KEY` leaves credential discovery enabled. For unauthenticated
+local requests, no matching stored login or legacy token may be present.
+For a team deployment, set `LOOM_API_KEY` to your token or sign in with
+`loom login` and select a matching profile through `LOOM_PROFILE`.
+See the [authentication contract](../README.md#authentication).
 
 | Variable            | Default                 | Purpose                                                            |
 | ------------------- | ----------------------- | ------------------------------------------------------------------ |
 | `LOOM_BASE_URL`     | `http://localhost:7777` | Server address, read by the SDK                                    |
-| `LOOM_API_KEY`      | Unset                   | Bearer token; empty means no Authorization header                  |
+| `LOOM_API_KEY`      | Unset                   | Bearer token; empty continues stored credential discovery          |
+| `LOOM_PROFILE`      | `default`               | Stored login profile, used when its server matches `LOOM_BASE_URL` |
 | `LOOM_ORG`          | `dev`                   | Organization, read by each example                                 |
 | `LOOM_NAMESPACE`    | `local`                 | Namespace, read by each example                                    |
 | `LOOM_CHECK_HEALTH` | Unset                   | `1` adds an `ops.health` call in `operations.rs` and `blocking.rs` |
@@ -52,6 +56,20 @@ namespace.
 Writes use the server's configured embedding provider. Indexing may still be
 pending when a search runs. `operations.rs` and `blocking.rs` print search results
 without requiring an immediate hit; `memory.rs` requires its saved key to appear.
+
+## renew_login.rs
+
+The [renew_login.rs](renew_login.rs) example uses a stored login profile to read
+the `preference` memory key. Select a namespace that the login can access:
+
+```bash
+loom login --profile team
+LOOM_NAMESPACE=my-namespace cargo run --manifest-path sdk/rust/Cargo.toml --example renew_login -- team
+```
+
+The profile supplies the server and tokens. The profile argument defaults to
+`default`; `LOOM_NAMESPACE` has no default and must be nonblank. The example
+prints `found: true` or `found: false`.
 
 ## memory.rs
 
