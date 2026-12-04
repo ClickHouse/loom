@@ -1361,7 +1361,8 @@ sentence of at most 600 characters, the most the server serves, and drops a long
   bound: the prompt waits for that call too, which reads at most 6,000 characters of
   the request and 9,000 of code and answers in at most 150 tokens. The server starts
   it only with 2.6 s of its deadline left after the
-  pick, which with this bound is a search and a pick that ended within about 3.1 s;
+  pick, which with this bound is a repository lookup, a search and a pick that ended
+  within about 3.1 s;
   otherwise the pointers come without the sentence. An install that wants it more
   often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug
   report: an install that
