@@ -204,13 +204,13 @@ Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
 enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other
 `workspaces` root (`yarn-modern`, from `scripts/install-code-toolchains.sh`,
-instead when its `yarn.lock` is a modern lockfile; the first `yarn-modern` on
-PATH must come through an absolute directory: the harness runs inside the
-checkout, so a relative entry finds checkout files). **An unbuilt monorepo loses
-every cross-package reference**: a package's `exports` table points at its
-`dist/`, which does not exist, so `import { f } from "@langfuse/shared"`
-resolves to nothing. Run `scip_ts_paths.py <checkout>` first — it derives
-`compilerOptions.paths` from the workspace packages' `exports` (dist → src)
-into each consumer's `tsconfig.json` (backups beside them; `--restore`
-puts them back) — or build the packages. Measured on langfuse: 4,603 files,
-~4 min, a 384 MB index.
+instead when its `yarn.lock` is a modern lockfile). The first `yarn-modern` on
+PATH must sit in an absolute directory: the harness runs inside the checkout,
+where a relative entry would find a file the repository committed. **An unbuilt
+monorepo loses every cross-package reference**: a package's `exports` table
+points at its `dist/`, which does not exist, so
+`import { f } from "@langfuse/shared"` resolves to nothing. Run
+`scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
+the workspace packages' `exports` (dist → src) into each consumer's
+`tsconfig.json` (backups beside them; `--restore` puts them back) — or build the
+packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.

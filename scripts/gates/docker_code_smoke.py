@@ -77,8 +77,9 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             "devDependencies": {"@types/node": "22.10.2"},
         }
         if name == "yarn-modern":
-            # A workspace root that pins a Yarn 4 release other than the shipped one: the
-            # harness lists it with `yarn`, which Yarn classic refuses for a pinned modern Yarn.
+            # A workspace root that pins a Yarn 4 release other than the shipped one:
+            # scip-typescript lists it by running `yarn`, which Yarn classic refuses for a
+            # pinned modern Yarn.
             package.update(workspaces=[], packageManager="yarn@4.14.1")
         (source / "package.json").write_text(json.dumps(package))
         (source / "tsconfig.json").write_text(

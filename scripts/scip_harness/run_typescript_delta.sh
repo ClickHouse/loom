@@ -31,7 +31,8 @@
 # The checkout needs node_modules (`pnpm install --frozen-lockfile --ignore-scripts` is
 # enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other `workspaces` root,
 # and `yarn-modern` (scripts/install-code-toolchains.sh) instead when its `yarn.lock` is a
-# modern lockfile.
+# modern lockfile. The first `yarn-modern` on PATH must sit in an absolute directory: the
+# harness runs inside the checkout, where a relative entry would find a committed file.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -184,7 +185,7 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=() yarn_env=() modern_yarn
+  local ws=() yarn_env=() modern_yarn lock
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
   # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
   # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
@@ -193,7 +194,9 @@ JSONEOF
   # workspaces (named projects clear WORKSPACES), so only it gets these settings.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
     yarn_env+=(YARN_IGNORE_PATH=1)
-    if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
+    # The installer's test: a regular yarn.lock (not a link) that holds `__metadata:`.
+    lock="$CHECKOUT/yarn.lock"
+    if [[ -f "$lock" && ! -L "$lock" ]] && grep -qF '__metadata:' "$lock"; then
       # Absolute: the link lives in WORK, and a relative entry resolves in the checkout.
       if ! modern_yarn=$(command -v yarn-modern) || [[ "$modern_yarn" != /* ]]; then
         echo ">> no yarn-modern on PATH, or the first one is not at an absolute path;" \
