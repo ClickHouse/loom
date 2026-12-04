@@ -162,9 +162,7 @@ from the tags the search legs already read with each hit:
   and its `user_id` and `session_id` where they are not `-`, so it reads that row: one key
   holds a row per writer and session, and a client that follows the call fills a missing
   namespace with its own default. A shared row carries no tags, so only `bodies` `unit` or
-  `source` serves one short. A shared row other than a governed definition (below) then has
-  no call that reads the rest: its copy is in `loom.shared`, which no read op reads by key,
-  and `memory.get` of its key reads another row. Its `next` is empty. Each value in a call
+  `source` serves one short (below). Each value in a call
   is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029 written as `\uXXXX`, so the
   text around the call (a block that escapes `<`, a line that ends at a line separator)
   leaves it whole. Every MCP toolset and profile lists `agent`, `user_id` and `session_id`
@@ -177,14 +175,20 @@ from the tags the search legs already read with each hit:
   over the body budget or whose body no read returned, ends with
   `[cut here: <its next> reads the whole record]` in its paragraph of `reader_block`
   (`render="reader"`), its excerpt cut so the two fit the block's 2,000 characters a row,
-  and in its `loom_search` line. For a governed definition over the budget, `next` is the
-  same `memory.search` with a larger `body_budget_tokens`; under `search.query`, which
-  takes neither, it is empty. Any other shared row, and a record (`source: "record"`, a
-  row of `loom.memory_records`, which `memory.get` does not read), has an empty `next`,
-  since no call reads it, and ends with `[cut here]` alone. `unit` and `source` read no
-  stored value for either, because its key in `loom.memory` names other rows: it keeps
-  the excerpt its search leg served, and is served short when that excerpt is 1,200
-  characters or longer.
+  and in its `loom_search` line.
+- A shared row's copy is in `loom.shared`, which no read op reads by key, and `memory.get`
+  of its key reads another row. `unit` reads the copy's value from `loom.shared` by key. A
+  governed definition carries its whole value already. Over the budget, a shared row has as
+  `next` the same `memory.search` with a larger `body_budget_tokens`; under
+  `search.query`, which takes neither, `next` is empty. A shared row whose copy no read
+  returned, such as one demoted since, keeps its clip and has an empty `next`.
+- A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
+  read) is keyed by its parent fact, whose row a read of that key in `loom.memory` returns.
+  Under `unit` a record keeps the text the records leg renders from its own row, which has
+  no length clip, and is not served short.
+- Under `source`, a shared row and a record are served the passage linked to their key, as
+  a fact is.
+- A row served short with an empty `next` ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance
 

@@ -15,8 +15,9 @@ from server.identity.app.request_scope import request_scope
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
-from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high
@@ -323,17 +324,19 @@ async def _expand_unit_bodies(
     the STORED VALUE, in the order the hits are served (`kinds_first` included), until
     `body_budget_tokens` (len/4) is spent; hits past the budget keep the clip, get
     body_truncated=True and a `next` naming the memory.get that reads that row
-    (`_get_call`). Only rows of loom.memory are read (a chunk / summary / code hit keeps its
-    excerpt). A governed hit already carries its whole value and spends the budget the same
-    way; past it, it is cut to the clip and its `next` is this search with a larger budget.
-    Any other shared row (its copy is in loom.shared) and a record (a row of
-    loom.memory_records) are not read, since their key names other rows of loom.memory.
-    Each keeps the excerpt its leg served, as a row no read answers for does, and one at
-    the write-time clip's length is marked body_truncated, with an empty `next`.
-    One bulk read per distinct (namespace, identity). Fail-open: a read error
-    leaves every hit as it was. A pass merged into its parent (the iterative retry) reads
-    none: the parent reads every row it serves, and spends its budget on them in its own
-    order. Returns (bodies_returned, bodies_elided, tokens_returned)."""
+    (`_get_call`). A row of loom.memory is read under the identity its hit names. A shared
+    row is read from its copy in loom.shared by key, since a read of its key in loom.memory
+    answers with another row; a governed hit carries its whole value already. Past the
+    budget a shared row keeps its clip (a governed one is cut to it) and its `next` is
+    `LARGER_BUDGET_NEXT`: no memory.get reads a copy. A record (a row of
+    loom.memory_records) keeps the text its leg read from its own row, as a chunk / summary /
+    code hit keeps its excerpt. A hit no read answers for keeps its excerpt, marked
+    body_truncated when it is as long as the write-time clip. One bulk read per distinct
+    (namespace, identity), and one per namespace
+    of shared rows. Fail-open: a read error leaves every hit as it was. A pass merged into
+    its parent (the iterative retry) reads none: the parent reads every row it serves, and
+    spends its budget on them in its own order. Returns (bodies_returned, bodies_elided,
+    tokens_returned)."""
     if (
         (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
         or not hits
@@ -341,9 +344,13 @@ async def _expand_unit_bodies(
     ):
         return (0, 0, 0)
     from server.memory.store import Identity, get_many_by_keys
+    from server.memory.store import shared as shared_repo
 
     budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
     read_sid = str(getattr(input, "session_id", None) or "-")
+
+    def _ns(h: Any) -> str:
+        return str(getattr(h, "namespace", "") or input.namespace)
 
     def _sid(h: Any) -> str:
         # The body lives under the session the row was WRITTEN in (the hit carries it). Search
@@ -353,23 +360,24 @@ async def _expand_unit_bodies(
 
     def _writer(h: Any) -> tuple[str, str, str, str]:
         # Read under the row the hit names; a hit whose leg named none, under the caller's.
-        ns = str(getattr(h, "namespace", "") or input.namespace)
         who = getattr(h, "_row_identity", None)
         if who is not None:
-            return (ns, *who)
-        return (ns, str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
+            return (_ns(h), *who)
+        return (_ns(h), str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
 
-    def _reads_its_row(h: Any) -> bool:
-        # A governed hit carries the admin's text, any other shared row's copy is in
-        # loom.shared, and a record is a row of loom.memory_records: a read by their key
-        # under the caller's identity answers with another row of that key.
-        return not (
-            getattr(h, "governed", None) or is_shared_row(h) or getattr(h, "source", "") == "record"
-        )
+    def _shared(h: Any) -> bool:
+        return bool(getattr(h, "governed", None)) or is_shared_row(h)
 
     by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
+    copies_by_ns: dict[str, set[str]] = {}
     for h in hits:
-        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory") and _reads_its_row(h):
+        if str(getattr(h, "source", "fact") or "fact") not in ("fact", "memory"):
+            continue
+        if getattr(h, "governed", None):
+            continue  # the term leg read its whole value
+        if is_shared_row(h):
+            copies_by_ns.setdefault(_ns(h), set()).add(str(h.memory_key))
+        else:
             by_writer.setdefault(_writer(h), []).append(h)
 
     async def _read(writer: tuple[str, str, str, str], group: list[Any]) -> list[Any]:
@@ -385,16 +393,41 @@ async def _expand_unit_bodies(
             log.debug("unit bodies read failed for %s/%s: %s", ns, sid, e)
             return []
 
-    # one read per writer the hits span, overlapped
-    reads = await asyncio.gather(*(_read(w, group) for w, group in by_writer.items()))
+    async def _read_copies(ns: str, keys: set[str]) -> dict[str, str]:
+        try:
+            return await shared_repo.shared_values(input.org, ns, sorted(keys))
+        except Exception as e:  # noqa: BLE001 — a body read never fails a search
+            log.debug("unit bodies shared read failed for %s: %s", ns, e)
+            return {}
+
+    # one read per writer the hits span and per namespace of shared rows, overlapped
+    reads, copy_reads = await asyncio.gather(
+        asyncio.gather(*(_read(w, group) for w, group in by_writer.items())),
+        asyncio.gather(*(_read_copies(ns, keys) for ns, keys in copies_by_ns.items())),
+    )
     stored: dict[tuple[str, ...], Any] = {
         (*writer, str(r.memory_key)): r
         for writer, rows in zip(by_writer, reads, strict=True)
         for r in rows
     }
+    copies: dict[tuple[str, str], str] = {
+        (ns, key): value
+        for ns, got in zip(copies_by_ns, copy_reads, strict=True)
+        for key, value in got.items()
+    }
 
-    def _body_row(h: Any) -> Any:
-        return stored.get((*_writer(h), str(h.memory_key))) if _reads_its_row(h) else None
+    def _whole_text(h: Any) -> str | None:
+        # The whole value the hit is served, or None where no read returned it.
+        if getattr(h, "governed", None):
+            return str(h.content_excerpt)
+        if is_shared_row(h):
+            raw = copies.get((_ns(h), str(h.memory_key)))
+            try:
+                return None if raw is None else _value_text(json.loads(raw))
+            except ValueError:
+                return None
+        row = stored.get((*_writer(h), str(h.memory_key)))
+        return None if row is None else _value_text(row.value)
 
     returned = elided = tokens = 0
     spent = 0
@@ -415,33 +448,18 @@ async def _expand_unit_bodies(
                     break
         order = first + [h for h in hits if h not in first]
     for h in order:
-        if str(getattr(h, "source", "fact") or "fact") not in ("fact", "memory", "record"):
+        if str(getattr(h, "source", "fact") or "fact") not in ("fact", "memory"):
             continue
-        if getattr(h, "governed", None):
-            cost = max(1, len(str(h.content_excerpt)) // 4)
-            if spent + cost <= budget:
-                spent += cost
-                returned += 1
-                tokens += cost
-            else:
-                h.content_excerpt = build_excerpt(h.content_excerpt)
-                h.body_truncated = True
-                h.next = "memory.search with the same arguments and a larger body_budget_tokens"
-                elided += 1
-            continue
-        body_row = _body_row(h)
-        if body_row is None:
-            # No read returned the row's body (or none was made: a shared row, a record): say
-            # so. A clip that claims to be the whole body is an invisible failure;
-            # body_truncated + next make it visible and give the caller the one call that
-            # fetches it, where one does.
-            if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
+        text = _whole_text(h)
+        if text is None:
+            # No read returned the body: say so. A clip that claims to be the whole body is an
+            # invisible failure; body_truncated + next make it visible and give the caller the
+            # one call that fetches it, where one does.
+            if len(str(getattr(h, "content_excerpt", "") or "")) >= EXCERPT_LIMIT:
                 h.body_truncated = True
                 h.next = _get_call(h, input)
                 elided += 1
             continue
-        v = body_row.value
-        text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
         cost = max(1, len(text) // 4)
         if spent + cost <= budget:
             h.content_excerpt = text
@@ -449,11 +467,18 @@ async def _expand_unit_bodies(
             spent += cost
             returned += 1
             tokens += cost
-        else:
-            h.body_truncated = True
-            h.next = _get_call(h, input)
-            elided += 1
+            continue
+        h.body_truncated = True
+        elided += 1
+        if getattr(h, "governed", None):
+            h.content_excerpt = build_excerpt(h.content_excerpt)  # it carried its whole value
+        h.next = LARGER_BUDGET_NEXT if _shared(h) else _get_call(h, input)
     return (returned, elided, tokens)
+
+
+def _value_text(v: Any) -> str:
+    """A stored value as a body: text as it is, anything else as JSON."""
+    return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
 
 
 async def _expand_source_bodies(

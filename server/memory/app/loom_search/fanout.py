@@ -36,7 +36,7 @@ from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
-from server.memory.domain.cut_mark import marked
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, marked
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 
 if TYPE_CHECKING:
@@ -435,7 +435,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
-            memory = _clear_governed_hints_and_dump(mem_result)
+            memory = _clear_budget_hints_and_dump(mem_result)
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
             }
@@ -488,13 +488,12 @@ async def search_sections(
         return payload
 
 
-def _clear_governed_hints_and_dump(result: MemorySearchOutput) -> dict[str, Any]:
-    """Empty, on `result`'s own models, the `next` of each governed definition cut to the
-    body budget, then dump `result`. That `next` names memory.search with the same
-    arguments, which this op does not take; a governed definition is a shared row, which
-    then ends with the mark alone."""
+def _clear_budget_hints_and_dump(result: MemorySearchOutput) -> dict[str, Any]:
+    """Empty, on `result`'s own models, the `next` of each shared row cut to the body
+    budget, then dump `result`. That `next` (`LARGER_BUDGET_NEXT`) names memory.search with
+    the same arguments, which this op does not take, so the row ends with the mark alone."""
     for h in result.results:
-        if h.governed and h.body_truncated:
+        if h.body_truncated and h.next == LARGER_BUDGET_NEXT:
             h.next = ""
     return result.model_dump()
 

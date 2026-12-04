@@ -4,6 +4,7 @@ and says when a body could not be fetched."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -157,11 +158,12 @@ async def test_an_own_user_read_never_serves_another_users_body(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_shared_row_is_not_served_the_callers_row_of_its_key(monkeypatch):
+async def test_a_shared_row_is_served_its_copy_not_the_callers_row_of_its_key(monkeypatch):
     # A promoted row's copy is in loom.shared. Its key's rows in loom.memory are other rows,
-    # here the caller's own, so a read of the key would serve that row's value as the
-    # shared hit's text.
-    reads = []
+    # here the caller's own, so the copy is read there by key.
+    from server.memory.store import shared as shared_repo
+
+    reads, copy_reads = [], []
 
     async def fake_get_many(identity, keys, **_):
         reads.append(((identity.agent, identity.user_id, identity.session_id), list(keys)))
@@ -169,33 +171,60 @@ async def test_a_shared_row_is_not_served_the_callers_row_of_its_key(monkeypatch
             return []
         return [SimpleNamespace(memory_key="k", value="the caller's row", sensitivity="")]
 
+    async def fake_shared_values(org, namespace, keys):
+        copy_reads.append((namespace, list(keys)))
+        return {"k": json.dumps("the promoted value")} if "k" in keys else {}
+
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     own = _hit("k", session_id="-", excerpt="the caller's clip")
     shared = _hit("k", session_id="-", excerpt="the promoted text (#k)")
-    full_clip = _hit("long", session_id="-")
+    demoted = _hit("gone", session_id="-")
     own._row_identity = ("a", "-", "-")
-    shared._row_identity = full_clip._row_identity = ("_shared", "-", "-")
-    counts = await _expand_unit_bodies([own, shared, full_clip], _input(agent="a"))
+    shared._row_identity = demoted._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([own, shared, demoted], _input(agent="a"))
     assert (shared.content_excerpt, shared.body_truncated, shared.next) == (
-        "the promoted text (#k)",
+        "the promoted value",
         False,
         "",
     )
-    # a clip at the write-time limit may be cut, and no call reads the rest
-    assert (full_clip.content_excerpt, full_clip.body_truncated, full_clip.next) == (
-        CLIP,
-        True,
-        "",
-    )
+    # no copy read: the clip stays, marked at the write-time limit, and no call reads it
+    assert (demoted.content_excerpt, demoted.body_truncated, demoted.next) == (CLIP, True, "")
     assert own.content_excerpt == "the caller's row" and own.body_truncated is False
-    assert reads == [(("a", "-", "-"), ["k"])]
-    assert counts == (1, 1, len("the caller's row") // 4)
+    assert reads == [(("a", "-", "-"), ["k"])] and copy_reads == [("n", ["gone", "k"])]
+    assert counts == (2, 1, len("the caller's row") // 4 + len("the promoted value") // 4)
 
 
 @pytest.mark.asyncio
-async def test_a_record_is_not_served_its_parent_facts_body(monkeypatch):
+async def test_a_shared_row_over_the_budget_keeps_its_clip_and_names_a_larger_budget(
+    monkeypatch,
+):
+    # memory.get reads no copy in loom.shared: the call that reads the rest is this search
+    # with more budget, as for a governed definition.
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+    from server.memory.store import shared as shared_repo
+
+    async def fake_get_many(identity, keys, **_):
+        return [SimpleNamespace(memory_key=k, value="another row", sensitivity="") for k in keys]
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: json.dumps({"steps": "s" * 4000}) for k in keys}
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    h = _hit("runbook", session_id="-")
+    h._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([h], _input(body_budget_tokens=200))
+    assert (h.content_excerpt, h.body_truncated, h.next) == (CLIP, True, LARGER_BUDGET_NEXT)
+    assert counts == (0, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_record_keeps_the_text_read_from_its_own_row(monkeypatch):
     # A record is a row of loom.memory_records keyed by its parent fact, or by
-    # `record:<schema>:<id>`: a read of that key in loom.memory answers with the fact.
+    # `record:<schema>:<id>`: a read of that key in loom.memory answers with the fact. The
+    # records leg renders the record from its own row with no length clip, so a long one is
+    # not served short either.
     reads = []
 
     async def fake_get_many(identity, keys, **_):
@@ -205,18 +234,16 @@ async def test_a_record_is_not_served_its_parent_facts_body(monkeypatch):
         ]
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
-    record = _hit("invoice/42", session_id="s2", excerpt="invoice record for invoice/42: total=12")
-    long_record = _hit("record:invoice:r2", session_id="s2")
+    short_text = "invoice record for invoice/42: total=12"
+    long_text = "invoice record: notes=" + "n" * 1500
+    record = _hit("invoice/42", session_id="s2", excerpt=short_text)
+    long_record = _hit("record:invoice:r2", session_id="s2", excerpt=long_text)
     record.source = long_record.source = "record"
     counts = await _expand_unit_bodies([record, long_record], _input(session_id="s1"))
-    assert (record.content_excerpt, record.body_truncated, record.next) == (
-        "invoice record for invoice/42: total=12",
+    assert (record.content_excerpt, record.body_truncated, record.next) == (short_text, False, "")
+    assert (long_record.content_excerpt, long_record.body_truncated, long_record.next) == (
+        long_text,
         False,
         "",
     )
-    assert (long_record.content_excerpt, long_record.body_truncated, long_record.next) == (
-        CLIP,
-        True,
-        "",
-    )
-    assert reads == [] and counts == (0, 1, 0)
+    assert reads == [] and counts == (0, 0, 0)

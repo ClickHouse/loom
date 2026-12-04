@@ -896,21 +896,52 @@ def test_a_long_row_left_out_for_the_body_budget_ends_its_paragraph_with_its_cal
     assert len(excerpt) == READER_EXCERPT_CHARS and answer.startswith(excerpt[: -len(mark)])
 
 
-@pytest.mark.parametrize("reader", ["memory.search", "loom_search"])
-def test_a_shared_row_keeps_its_clip_and_is_marked_with_no_call(
-    search_state, monkeypatch, reader: str
-):
-    """A shared row's copy is in loom.shared, which no client read reaches by key, and a
-    read of its key in loom.memory answers with another row (here one whose value fits the
-    body budget). The row keeps its clip: served short, it ends with the mark alone."""
+def _shared_copies(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """loom.shared answers every key with `value` (stored as JSON text)."""
+    from server.memory.store import shared as shared_repo
 
+    async def shared_values(org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+        return {k: json.dumps(value) for k in keys}
+
+    monkeypatch.setattr(shared_repo, "shared_values", shared_values)
+
+
+def test_a_shared_row_is_served_its_copy_in_loom_shared(search_state, monkeypatch):
+    """A shared row's copy is in loom.shared, and a read of its key in loom.memory answers
+    with another row (here one whose value fits the body budget): the row is served its
+    copy."""
     import server.memory.store as repo
-    from server.memory.domain.cut_mark import rest_call
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [SimpleNamespace(memory_key=k, value="w" * 8_000, sensitivity="") for k in keys]
 
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    copy = "The release checklist the team shares. " + "step " * 300 + "Sign off."
+    _shared_copies(monkeypatch, copy)
+    clip = copy[:1180] + " (#release/checklist)"
+    shared = replace(_svc("release/checklist", 0.60, text=clip), identity=(SHARED_AGENT, "-", "-"))
+    search_state.hits_by_ns["ns"] = [shared]
+    out = _search(top_k=1, bodies="unit", render="reader")
+    (row,) = (r.model_dump() for r in out.results)
+    assert row["content_excerpt"] == copy
+    assert row["body_truncated"] is False and row["next"] == ""
+    assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (1, 0, len(copy) // 4)
+
+
+@pytest.mark.parametrize("reader", ["memory.search", "loom_search"])
+def test_a_shared_row_over_the_body_budget_keeps_its_clip(search_state, monkeypatch, reader: str):
+    """A shared row whose copy the body budget leaves out keeps its clip. memory.get reads no
+    copy, so its `next` is memory.search with a larger `body_budget_tokens`; search.query
+    takes no budget, so there it ends with the mark alone."""
+
+    import server.memory.store as repo
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, cut_mark, rest_call
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=k, value="w" * 8_000, sensitivity="") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    _shared_copies(monkeypatch, "step " * 4_000)
     text = "The release checklist the team shares. " + "step " * 300
     shared = replace(_svc("release/checklist", 0.60, text=text), identity=(SHARED_AGENT, "-", "-"))
     search_state.hits_by_ns["ns"] = [shared]
@@ -919,14 +950,16 @@ def test_a_shared_row_keeps_its_clip_and_is_marked_with_no_call(
         (row,) = (r.model_dump() for r in out.results)
         block = out.reader_block
         assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (0, 1, 0)
+        call = LARGER_BUDGET_NEXT
     else:
         _stub_loom_search_legs(monkeypatch, [])
         payload = _sections([], namespace_scope="this", bodies="unit")
         (row,) = payload["memory"]["results"]
         block = payload["memory"]["reader_block"]
+        call = ""
     assert row["content_excerpt"] == text
-    assert row["body_truncated"] is True and row["next"] == "" and rest_call(row) == ""
-    assert block.endswith(" [cut here]") and "memory.get" not in block
+    assert row["body_truncated"] is True and row["next"] == call and rest_call(row) == call
+    assert block.endswith(cut_mark(call)) and "memory.get" not in block
 
 
 def test_under_source_a_row_over_the_body_budget_is_served_short_as_under_unit(
@@ -934,14 +967,16 @@ def test_under_source_a_row_over_the_body_budget_is_served_short_as_under_unit(
 ):
     """`bodies="source"` reads the stored values as `unit` does before it serves the linked
     passages, so a row over the budget is served short the same way: its `next` names the
-    memory.get that reads its row, its reader paragraph ends with that call, and a shared
-    row, which no call reads, has an empty `next` and the mark alone."""
+    memory.get that reads its row, and its reader paragraph ends with that call. A shared
+    row, whose copy memory.get does not read, names memory.search with a larger budget."""
     import server.memory.store as repo
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [SimpleNamespace(memory_key=k, value="w" * 20_000, sensitivity="") for k in keys]
 
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    _shared_copies(monkeypatch, "w" * 20_000)
     own = _svc("release/checklist", 0.61, text="The release checklist. " + "step " * 300)
     shared = _svc("release/shared", 0.60, text="The checklist the team shares. " + "step " * 300)
     search_state.hits_by_ns["ns"] = [
@@ -955,20 +990,19 @@ def test_under_source_a_row_over_the_body_budget_is_served_short_as_under_unit(
         'memory.get(namespace="ns", memory_key="release/checklist", agent="release-bot", '
         'session_id="s1")'
     )
-    assert theirs["body_truncated"] is True and theirs["next"] == ""
+    assert theirs["body_truncated"] is True and theirs["next"] == LARGER_BUDGET_NEXT
     paragraphs = out.reader_block.split("\n\n")
-    assert (
-        sum(p.endswith(f" [cut here: {mine['next']} reads the whole record]") for p in paragraphs)
-        == 1
-    )
-    assert sum(p.endswith(" [cut here]") for p in paragraphs) == 1
+    for call in (mine["next"], LARGER_BUDGET_NEXT):
+        assert (
+            sum(p.endswith(f" [cut here: {call} reads the whole record]") for p in paragraphs) == 1
+        )
 
 
-def test_a_record_keeps_its_own_text_and_is_marked_with_no_call(search_state, monkeypatch):
+def test_a_record_keeps_the_text_read_from_its_own_row(search_state, monkeypatch):
     """A record hit is a row of loom.memory_records, keyed by its parent fact. A read of
     that key in loom.memory answers with the parent fact's row (here one whose value fits
-    the body budget), not the record, and so would memory.get: the record keeps its text,
-    and served short it ends with the mark alone, as a shared row does."""
+    the body budget), not the record. The records leg renders the record from its own row
+    with no length clip, so the record keeps that text and is not served short."""
     import server.memory.store as repo
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
@@ -986,9 +1020,9 @@ def test_a_record_keeps_its_own_text_and_is_marked_with_no_call(search_state, mo
     out = _search(top_k=1, bodies="unit", render="reader")
     (row,) = (r.model_dump() for r in out.results)
     assert row["source"] == "record" and row["content_excerpt"] == text
-    assert row["body_truncated"] is True and row["next"] == ""
-    assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (0, 1, 0)
-    assert out.reader_block.endswith(" [cut here]") and "memory.get" not in out.reader_block
+    assert row["body_truncated"] is False and row["next"] == ""
+    assert (out.bodies_returned, out.bodies_elided, out.tokens_returned) == (0, 0, 0)
+    assert "[cut here" not in out.reader_block
 
 
 def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budget(monkeypatch):
