@@ -290,10 +290,10 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
         standard = target is not None and not target.restricted
         with shared_work():
             verdict = await row_reach(org, code_namespace if standard else ns, Role.VIEWER)
-            if verdict is None and hides_answer:
-                note_answered_unverified()
-            elif verdict is None:
-                degradations.partial("identity", "tracker_unverified")
+        if verdict is None and hides_answer:
+            note_answered_unverified()
+        elif verdict is None:
+            degradations.partial("identity", "tracker_unverified")
         return bool(verdict)
     except Exception as e:  # noqa: BLE001 — the binding gate fails closed on any error
         degradations.partial("identity", "tracker_gate_unchecked", e)

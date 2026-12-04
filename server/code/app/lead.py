@@ -47,10 +47,11 @@ The block is best effort, and its share of the request's resources is bounded:
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
 
 A leg that did not answer reads `{"unread": why}` in the entry and is named in the
-`lead_unread` trace argument and span attribute. One that did not answer for the
-request's own shortfall (`deadline`, `busy`, `failed`, `policy`) is also named in the
-response's `degraded` (`code.symbol: lead_tested_unread (deadline)`) by
-`degradations.partial`: it is the handler's own step, which provider health does not count.
+`lead_unread` trace argument and span attribute. The response's `degraded` names it too
+(`code.symbol: lead_tested_unread (busy)`) only when a failure or a fixed server-side
+bound left it unread: a cut by the call's own budget or a rule's deny is that limit
+working, not a fallback. The note is `degradations.partial`, since it is the handler's
+own step, which provider health does not count.
 The block is small by construction: per leg a few counts and at most `LEAD_ROWS` rows,
 each with a path.
 """
@@ -123,9 +124,10 @@ LEAD_KINDS = frozenset(
         "type",
     }
 )
-# Why a leg did not answer, when that is the request's shortfall (a degradation) rather
-# than the index's answer about the name (`ambiguous`, `unresolved`).
-_DEGRADED = frozenset({"deadline", "failed", "busy", "policy"})
+# The `unread` kinds `degraded` lists: a fallback, where a failure or a fixed server-side
+# bound (the lead's share of the pool) left the leg unread. Any other is a limit of the
+# call working: its own budget, the operator's rule, the index's answer about the name.
+_DEGRADED = frozenset({"failed", "busy"})
 
 
 def lead_slots() -> int:
@@ -410,7 +412,7 @@ def _answer(task: asyncio.Future[dict[str, Any]]) -> tuple[dict[str, Any], str |
     failed leg raised, which the note shows as a caller may see it, or the `unread` kind;
     else '')."""
     if task.cancelled():
-        return {"unread": "deadline"}, "deadline"
+        return {"unread": "deadline"}, ""
     error = task.exception()
     if error is not None:
         logger.info("code lead leg failed", exc_info=error)

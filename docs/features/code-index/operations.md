@@ -156,9 +156,10 @@ served:
 - `unresolved`: the op did not resolve the definition.
 
 The response's [`degraded`](../../reference/http-api.md#degraded-answers) names
-each answer that read `deadline`, `busy`, `failed` or `policy`, as
-`code.symbol: lead_tested_unread (deadline)`; a `failed` one names the error the
-op raised.
+each answer that read `busy` or `failed`, as
+`code.symbol: lead_tested_unread (busy)`; a `failed` one names the error the op
+raised. The other kinds are not listed: each is a limit of the call working (its
+budget or `deadline_ms`, a policy rule, the index's answer), not a fallback.
 
 The uses brief and the definitions are fitted to `token_budget` first; a block
 that does not fit what they leave is withheld whole. When less than 0.1 s is left

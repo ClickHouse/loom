@@ -2,7 +2,8 @@
 definition, callers through overrides, test coverage and the PRs that changed it,
 compacted from code.callers, code.coverage_claim and code.symbol_history. The legs run at
 once under the op's `lead` budget as best-effort ClickHouse work; a leg that did not
-answer says why and notes a degradation."""
+answer says why, and `degraded` lists one that the lead's share of the pool or a failure
+left unread."""
 
 from __future__ import annotations
 
@@ -364,16 +365,15 @@ def test_the_ops_stage_table_holds_each_leg_once_under_its_name(monkeypatch):
     assert "resolve" not in stages and stages["tested"] >= 45
 
 
-def test_a_leg_past_the_wall_or_failed_says_so_and_notes_a_degradation(monkeypatch):
+def test_a_leg_past_the_wall_reads_deadline_and_only_a_failed_one_is_listed(monkeypatch):
+    """The wall is the call's own budget, so a leg it cut is its budget working: named in
+    the entry and the trace, not in `degraded`. A leg that raised is listed."""
     ops = _Ops(**{"code.coverage_claim": RuntimeError("down"), "code.symbol_history": "hang"})
     out, notes = _run_leads(monkeypatch, ops, wall=0.2)
     (entry,) = out
     assert entry["tested"] == {"unread": "failed"}
     assert entry["changed_by"] == {"unread": "deadline"}
-    assert notes == [
-        "code.symbol: lead_tested_unread (RuntimeError)",
-        "code.symbol: lead_changed_by_unread (deadline)",
-    ]
+    assert notes == ["code.symbol: lead_tested_unread (RuntimeError)"]
     assert lead.unread_of(out) == "tested:failed,changed_by:deadline"
 
 
@@ -409,7 +409,9 @@ def test_a_leg_with_no_slot_free_reads_busy_even_when_its_op_swallowed_it(monkey
     ]
 
 
-def test_a_leg_the_history_policy_denies_reads_policy(monkeypatch):
+def test_a_leg_the_history_policy_denies_reads_policy_and_is_not_listed(monkeypatch):
+    """A deny is the operator's rule working, not a fallback: the entry and the trace name
+    it, `degraded` does not."""
     from server.identity.app import policy_gate
     from server.identity.domain.policy_rules import PolicyDecision
 
@@ -431,7 +433,7 @@ def test_a_leg_the_history_policy_denies_reads_policy(monkeypatch):
     assert all(i["org"] == "o" and i["namespace"] == "n" and i["agent"] == "a" for _, i in gated)
     assert out[0]["changed_by"] == {"unread": "policy"}
     assert "callers" in out[0] and "unread" not in out[0]["callers"]
-    assert notes == ["code.symbol: lead_changed_by_unread (policy)"]
+    assert lead.unread_of(out) == "changed_by:policy" and notes == []
 
 
 def test_the_legs_statements_stop_near_the_wall_outside_caller_shaped_ceilings(monkeypatch):
@@ -1659,17 +1661,20 @@ def _grep_then_lessons(
     before_legs_s: float = 0.0,
     after_legs_s: float = 0.0,
     auth: Any = None,
+    notes: list[str] | None = None,
     **fields: Any,
 ) -> tuple[Any, str, float]:
     """A code.grep with `fields`, as `auth`, whose handler runs `before_legs_s` of other
-    reads, `_grep_lead` over the legs of `ops`, then `after_legs_s` of other work, and whose
-    lessons read answers one lesson after `lessons_s`: (the answer, the shape it is priced
-    by, its seconds). It runs on a manual clock that moves only while every task waits, so
-    the seconds are exact."""
+    reads, `_grep_lead` over the legs of `ops` within its `deadline_ms`, then `after_legs_s`
+    of other work, and whose lessons read answers one lesson after `lessons_s`: (the answer,
+    the shape it is priced by, its seconds), and the request's `degraded` notes in `notes`.
+    It runs on a manual clock that moves only while every task waits, so the seconds are
+    exact."""
     import time
 
     from server.auth.context import set_current_auth
     from server.code.app import grep, result_lessons
+    from server.code.domain import deadline as code_deadline
     from server.core import request_work
     from server.observability.budget_shape import current_budget_shape
     from tests.unit.clock_fake import idle_time
@@ -1694,9 +1699,10 @@ def _grep_then_lessons(
     monkeypatch.setattr(result_lessons.path_lessons, "lessons_for_paths", lessons)
 
     async def handler(input: CodeGrepInput) -> CodeGrepOutput:
+        budget = code_deadline.start(input.deadline_ms, started=clock())
         await asyncio.sleep(before_legs_s)
         block = await grep._grep_lead(
-            "o", "n", input, {"definitions": [_GREP_DEF]}, clock(), None, 0, ""
+            "o", "n", input, {"definitions": [_GREP_DEF]}, clock(), budget, 0, ""
         )
         await asyncio.sleep(after_legs_s)
         return CodeGrepOutput(matches=[], chunks_matched=0, lead=block)
@@ -1705,10 +1711,13 @@ def _grep_then_lessons(
 
     async def go() -> tuple[Any, str, float]:
         set_current_auth(auth)  # in the runner's context, so it ends with the run
+        degradations.begin()
         bag = request_work.begin()
         bag.began = bag.last_mark = clock()  # its field defaults read the real clock
         query = CodeGrepInput(org="o", namespace="n", pattern="parseInput(", **fields)
         out = await wrapped(query)
+        if notes is not None:
+            notes.extend(degradations.current())
         return out, current_budget_shape(), clock() - bag.began
 
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
@@ -1734,6 +1743,18 @@ def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(
     assert shape == lead.LEAD_SHAPE
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
     assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3 + 0.3)
+
+
+def test_a_grep_leg_cut_by_the_callers_deadline_reads_deadline_and_is_not_listed(monkeypatch):
+    """`deadline_ms: 700` less the lessons read's 0.5 s bound caps the legs at 0.2 s, under
+    the 0.5 s the `lead` budget leaves them: the cut is the call's own deadline working."""
+    notes: list[str] = []
+    out, shape, took = _grep_then_lessons(
+        monkeypatch, _Ops(**_HANG), multiplier=1.0, lessons_s=0.0, deadline_ms=700, notes=notes
+    )
+    assert shape == lead.LEAD_SHAPE and took == pytest.approx(0.2)
+    assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
+    assert out.lessons == [{"memory_id": "m1"}] and notes == []
 
 
 @pytest.mark.parametrize("caller", ["include_lessons: false", "a narrowed token"])
