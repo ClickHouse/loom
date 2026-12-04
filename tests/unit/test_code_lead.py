@@ -377,6 +377,21 @@ def test_a_leg_past_the_wall_or_failed_says_so_and_notes_a_degradation(monkeypat
     assert lead.unread_of(out) == "tested:failed,changed_by:deadline"
 
 
+def test_a_failed_leg_is_noted_as_degraded_names_an_error(monkeypatch):
+    """A Loom error by its code and message, which are written for callers, and kept out
+    of provider health: the leg is a handler's step (`degradations.partial`)."""
+    from server.core.errors import BackendUnavailableError
+    from server.observability import provider_health
+
+    recorded: list[str] = []
+    monkeypatch.setattr(provider_health, "record_failure", lambda p, *a, **k: recorded.append(p))
+    ops = _Ops(**{"code.coverage_claim": BackendUnavailableError("ClickHouse is down")})
+    out, notes = _run_leads(monkeypatch, ops)
+    assert out[0]["tested"] == {"unread": "failed"}
+    assert notes == ["code.symbol: lead_tested_unread (BACKEND_UNAVAILABLE: ClickHouse is down)"]
+    assert recorded == []
+
+
 def test_a_leg_with_no_slot_free_reads_busy_even_when_its_op_swallowed_it(monkeypatch):
     def swallowed(query: Any) -> Any:
         # an op that caught the BusyError and answered without the read

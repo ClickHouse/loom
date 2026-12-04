@@ -47,8 +47,10 @@ The block is best effort, and its share of the request's resources is bounded:
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
 
 A leg that did not answer reads `{"unread": why}` in the entry and is named in the
-`lead_unread` trace argument and span attribute. Each kind is also noted on the request's
-degradations list, kept out of provider health; no code op's response carries that list.
+`lead_unread` trace argument and span attribute. One that did not answer for the
+request's own shortfall (`deadline`, `busy`, `failed`, `policy`) is also named in the
+response's `degraded` (`code.symbol: lead_tested_unread (deadline)`) by
+`degradations.partial`: it is the handler's own step, which provider health does not count.
 The block is small by construction: per leg a few counts and at most `LEAD_ROWS` rows,
 each with a path.
 """
@@ -403,14 +405,16 @@ def _unshaped() -> Iterator[None]:
         ch.caller_shaped_var.reset(shaped)
 
 
-def _answer(task: asyncio.Future[dict[str, Any]]) -> tuple[dict[str, Any], str]:
-    """(the leg's entry, why it did not answer when that is a degradation, else '')."""
+def _answer(task: asyncio.Future[dict[str, Any]]) -> tuple[dict[str, Any], str | BaseException]:
+    """(the leg's entry, why it did not answer when that is a degradation: the error a
+    failed leg raised, which the note shows as a caller may see it, or the `unread` kind;
+    else '')."""
     if task.cancelled():
         return {"unread": "deadline"}, "deadline"
     error = task.exception()
     if error is not None:
         logger.info("code lead leg failed", exc_info=error)
-        return {"unread": "failed"}, type(error).__name__
+        return {"unread": "failed"}, error
     entry = task.result()
     unread = str(entry.get("unread") or "")
     return entry, unread if unread in _DEGRADED else ""
@@ -510,7 +514,7 @@ async def definition_leads(
     entry = {k: picked[k] for k in ("symbol", "path", "line")}
     for name, task in tasks.items():
         entry[name], why = _answer(task)
-        if why:
-            degradations.note(op_name, f"lead_{name}_unread", why, health=False)
+        if why != "":
+            degradations.partial(op_name, f"lead_{name}_unread", why)
     ran = any(c.held for c in claims.values()) or any(t.cancelled() for t in tasks.values())
     return Block([entry], ran)
