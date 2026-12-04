@@ -4,7 +4,8 @@ units and names the definitions a fix changes, with how sure it is. The picks ar
 served first in the model's order, through the window, and the reply carries the
 confidence word while the model's first pick is the first result. With no pick model,
 on a query that is not a bug report, on an LLM-free read, in a namespace over its LLM
-cap, over several namespaces or after a failed call the search is the one without it."""
+cap, over several namespaces, after a failed call or one the inference gateway refuses
+for the caller the search is the one without it."""
 
 from __future__ import annotations
 
@@ -20,8 +21,11 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSea
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
+from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.llm import customer
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
+from server.llm.identity import IdentityUnread
 from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
 
@@ -401,6 +405,54 @@ def test_the_reply_carries_the_confidence_and_a_failed_pick_is_not_replayed(
     failed, puts = _handle(monkeypatch, _Model("no object"), rerank="builtin:pick")
     assert failed["results"] == plain["results"] and "pick_confidence" not in failed
     assert failed["retrieval_work"]["pick_failed"] == 1 and puts == []
+
+
+class _Held(_Model):
+    """A pick model whose call is held: `error` is raised in place of an answer."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__("")
+        self.error = error
+
+    async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
+        self.calls.append({"system": system, "user": user, **kw})
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ModelCallRefused("refused (403 agent_denied)", gateway_status=403, gateway_code="x"),
+        ModelCallDeferred("asked to wait (429 agent_request_limit)", retry_after_s=30),
+    ],
+)
+def test_a_pick_the_gateway_refuses_for_the_caller_keeps_the_ranking_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, answer: Exception
+) -> None:
+    plain, _ = _handle(monkeypatch, _picks(2, 1))
+    model = _Held(answer)
+    held, puts = _handle(monkeypatch, model, rerank="builtin:pick")
+    # the gateway was asked once, and its answer is not the search's
+    assert len(model.calls) == 1
+    assert held["results"] == plain["results"] and "pick_confidence" not in held
+    # a caller that asked for the pick reads that none was made, and the gateway may
+    # take the caller back: the answer is not kept for the memo's lifetime
+    assert held["retrieval_work"]["pick_failed"] == 1 and puts == []
+
+
+@pytest.mark.parametrize(
+    "hold",
+    [
+        customer.ModelCallsDisabled("switched off"),
+        customer.SwitchUnread("stale"),
+        IdentityUnread("unread"),
+        customer.Unattributed("names no customer"),
+    ],
+)
+def test_a_pick_call_held_before_it_is_sent_fails_the_search(hold: Exception) -> None:
+    # what `require()` refuses holds the search's embedding too: never a kept ranking
+    with pytest.raises(type(hold)):
+        _search(_Held(hold), rerank_endpoint="builtin:pick")
 
 
 def test_a_namespace_over_its_llm_cap_makes_no_pick_call(

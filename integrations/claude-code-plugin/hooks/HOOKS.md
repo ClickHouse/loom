@@ -98,9 +98,19 @@ is JSON on stdin.
 - **A prompt waits for the code pointers, where they are sent, no longer than
   one bound** (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms), which their repository lookup
   and their answer share: pointers that have not arrived by then are
-  skipped. A prompt the listwise pick is asked for waits for a model call,
-  and its bound is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms). The recall
-  beside them has the request bound.
+  skipped. A searched prompt that reads as a bug report asks for the listwise
+  pick, a model call on a server that names a pick model, and has another bound
+  in place of that one: `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), on every
+  server and whatever the first variable says. A named question asks for no pick
+  and keeps the first bound, whatever it reads as. The bound holds where the
+  repository lookup is cached. A lookup that is asked gives each of its
+  requests 500 ms at least, whatever is left of the bound, so on a slow
+  server the hook ends later: 500 ms past the bound when the listing used it
+  up and the index's status is still asked for, and 1,500 ms past it at most
+  (7,500 ms for a bug report, 4,000 ms for another prompt), when the lookup
+  waited the whole bound for another process's lookup of the checkout and
+  then made its own three requests. No search is sent after a lookup that
+  used the bound up. The recall beside them has the request bound.
 - **It is safe without Loom.** No credential means no request (the only
   exception is the first-session sign-up below). A server that is down,
   slow, or answers 401/403/404 degrades to "nothing injected, nothing sent".
@@ -795,11 +805,12 @@ in.
   it lists one `code.index_status`,
   which carries the organization and namespace: neither holds prompt text. A
   lookup the server does not answer inside the bound counts as not indexed
-  for that prompt. The search names `rerank: "none"` and `llm_legs: "none"`,
-  so a prompt starts no model call but the query's embedding, also on a
-  deployment whose defaults name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`)
-  or a model-backed leg; the listwise pick below is the one model call an
-  option turns on. The hook has only the prompt's text to search with, and no
+  for that prompt. The search names `llm_legs: "none"` and, for a request
+  that does not read as a bug report, `rerank: "none"`, so a prompt starts no
+  model call but the query's embedding, also on a deployment whose defaults
+  name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg;
+  the listwise pick below, for a bug report on a server that names a pick
+  model, is the one other model call. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
   Per prompt in an indexed checkout, one code.search for the request (a
@@ -889,8 +900,8 @@ in.
   the answer's first result is listed first, also when that result is no place
   itself or is sent as a definition ranked below another file's. The other
   places keep the index's order, as all do when that file has no place. For a
-  picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
-  first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
+  picked answer (**The listwise pick**, below) the first result decides:
+  when it is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
   a fix is made, and no field of the answer tells the two apart. The place
   test reads a unit's path and kind and does not tell them apart either: an
@@ -900,8 +911,9 @@ in.
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
-  bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms): when the lookup uses it
-  up, no search is sent.
+  bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
+  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`, **The listwise pick** below): when the
+  lookup uses it up, no search is sent.
   **The test line.** Below the pointers of a search answer the hook adds
   the test gate's two lines (**loom-test-gate**, below) when all of these
   hold, and says nothing about tests otherwise. One of the pointers sent
@@ -923,28 +935,66 @@ in.
   session state, so neither a later prompt nor the edit of the file names
   it again. The line is the test gate's: LOOM_TEST_GATE=off or block sends
   none.
-  **The listwise pick** is off by default; with the pointers on,
-  `LOOM_PROMPT_PACK_PICK=on` or the install option `prompt_pack_pick` turns
-  it on. For a request that reads as
-  a bug report (twelve words or more, or the vocabulary of a failure, as the
-  search reads it) the search then carries `rerank: "builtin:pick"`: one call
-  of the server's pick model (`LOOM_CODE_SEARCH_PICK_MODEL`) reads the request
+  **The listwise pick.** For a request that reads as a bug report (twelve
+  words or more, or the vocabulary of a failure, as the search reads it) the
+  search carries `rerank: "builtin:pick"`. On a server that names a pick
+  model (`LOOM_CODE_SEARCH_PICK_MODEL`) one call of it reads the request
   against one line for each of the first 100 ranked units and puts the
-  definitions it would change first, with how sure it is. The hook sends at
-  most 3 of those pointers, and only when the reply's `pick_confidence` is
-  `high` and the conditions above hold. A `medium` or `low` answer, a
-  failed call, a server with no pick model and a server too old to know the
-  option send no pointers for that request. Any other request is searched
-  and sent as without the option. The request waits for the model call, two
-  to three seconds on a provider's smallest model, up to
-  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), and the server pays for the
-  call. The pick was measured on bug reports of public repositories a model
-  may know: there about three lists in ten were sent and about four in five
-  of them held a definition the fix changed, and about three quarters of
-  the pick's gain was on reports where the model could name the changed
-  function with no index, so the gain on private code is unconfirmed. The
-  predicted effect on a session's total cost is small, about 1% on the
-  measured tasks.
+  definitions it would change first, with one word for how sure it is
+  (`pick_confidence`). The hook reads that word, under the conditions above.
+  `high` (the first pick is a definition the fix changes) or `medium` (one of
+  the picks probably is): at most 3 of those pointers are sent, and none
+  when the first is no place to edit. `medium` does not say that much of its
+  first pick; both words are held to the one rule by choice. `low`
+  (probably none is): none is sent, the ranking the pick replaced included.
+  No word: the answer is sent as any other request's. A server with no pick
+  model says none and answers with its ranking in the search's own time; so
+  does one whose call failed, one whose inference gateway refused the call
+  for the caller, and one that skipped the call or cut it at the request's
+  deadline. A page whose first unit is not the pick's first
+  carries no word either, and keeps the picked order.
+  The search carries what is left of the prompt's bound, less 300 ms, as its
+  `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
+  takes): the server skips a pick it has too little
+  time left to start, cuts one still running shortly before the deadline,
+  and answers with its ranking either way. Such a request's bound is
+  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms) on every server, with or
+  without a pick model, and the repository lookup, the answer and the test
+  line share it; the model call takes two to three seconds on a provider's
+  smallest model, and the server pays for it. `LOOM_PROMPT_PACK_TIMEOUT_MS`
+  does not bound such a request: an install that set it lower to keep
+  prompts quick, or higher for a slow link, sets this variable too. Set
+  under about 2,900 ms plus what the repository lookup and the search take,
+  it leaves no time for a pick: the server starts one only with 2,600 ms of
+  its deadline left, and such a request then gets the ranking with no word.
+  Under Claude Code the launcher stops waiting for the hook's answer a second
+  before its own exit (above): 15,000 ms where the request bound is its
+  3,000 ms floor.
+  Neither bound holds past that, and the server's deadline is taken from the
+  variable: with a bound set above the launcher's wait, a pick still running
+  then is no answer. Any other request is searched
+  with no pick, under the 2,500 ms bound. The plugin has no switch for the
+  pick: the server's pick model is the one switch. A request of twelve words
+  or more that reports no failure asks for the pick too, and gets no
+  pointers where the model says `low` of it.
+  The pick was measured on bug reports of public repositories. There the
+  model said `high` or `medium` of about nine reports in ten, and the first
+  of its picks that is a place to edit was in a file the fix changed for
+  about four in five of those: more than nine in ten on `high`, about two in
+  three on `medium`. On `low` it was about one in three, and for the ranking
+  with no pick about half. About three reports in ten held no word of a
+  failure and were asked for the pick by their length alone. The model said
+  `low` of fewer than one in ten of them, as of the others, and its `high`
+  or `medium` picks were right as often; of the three it said `low` of, the
+  ranking with no pick was right for one at most. Every prompt measured
+  reports a change to make. A long prompt that asks for none (a question, an
+  instruction about something other than the code) is not measured: neither
+  how often the model says `low` of one, nor what the ranking it then
+  withholds was worth. The replies were scored with no deadline, so a
+  pick the server skips or cuts is not in these figures. A model may know
+  those repositories: about three quarters of the pick's gain was on reports
+  where the model could name the changed function with no index, so the gain
+  on private code is unconfirmed.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -1392,7 +1442,7 @@ Install-time options (`claude plugin install loom@loom --config key=value`)
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url` and `token`
 (read by `lib/loom-client.mjs`), `mode` (also on the MCP URL, so it outranks
 `LOOM_MODE`; **Modes**, above),
-`local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`, `prompt_context`
+`local_first`, `prompt_pack`, `prompt_recall`, `prompt_context`
 (**What a prompt gets**, above), `stop_test_gate` (**loom-test-gate**, above),
 `test_report` (**loom-test-report**, above) and
 `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
@@ -1442,8 +1492,8 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
-| `LOOM_PROMPT_PACK_PICK` (off), `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                      | prompt-pack                   | the listwise pick for a bug report, sent only on `high`; the bound of such a prompt             |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | the bound for a prompt that asks for no pick: its repository lookup and its answer, together    |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                   | a searched bug report's bound, in place of the one above: its search asks for the listwise pick |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |
 | `LOOM_SESSION_END_WAIT` (off)                                                                                                                 | loom-record                   | on: the SessionEnd hook sends the session's close itself, for a host that ends with the client  |
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                       | tools never observed; read dedupe window                                                        |
