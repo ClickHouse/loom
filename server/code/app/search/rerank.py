@@ -348,6 +348,7 @@ _CAUSE_REPORT_CHARS, _CAUSE_REPORT_HEAD, _CAUSE_REPORT_TAIL = 6000, 4000, 2000
 # The longest sentence served. The instruction asks for 30 words and a model does not
 # count them: this is room for about three times as many. A longer line is not that
 # sentence, and none is cut to fit.
+# not a setting: the prompt hook drops a sentence over the same number (`search-intent.json`)
 _CAUSE_MAX_CHARS = 600
 # The word alone, in any case: the code shown does not let the model tell.
 _CAUSE_NONE = re.compile(r"\W*none\W*", re.IGNORECASE)

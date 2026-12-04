@@ -1,5 +1,5 @@
-"""`search`: the routes, the legs, fusion, calibration, ranking, the window and
-the page, in that order."""
+"""`search`: the routes, the legs, fusion, calibration, ranking, the window, the
+page and the cause sentence, in that order."""
 
 from __future__ import annotations
 

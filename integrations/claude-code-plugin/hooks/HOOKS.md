@@ -970,6 +970,10 @@ in.
   the block as it is: the model could not tell from the code, the call
   failed or the server's inference gateway refused it, the server skipped
   it or cut it at the request's deadline, or the server sends none.
+  The server makes the call for a `high` reply at any `retrieval_risk`, as
+  it makes the pick: a reply the gate above drops (a medium or high risk
+  with no `LOOM_PROMPT_PACK_MIN_CONF` set) has waited for both calls and
+  prints nothing.
   When the call runs the prompt waits for it too, the time of one more
   model call that reads at most 6,000 characters of the request and 9,000
   of code and answers in at most 150 tokens, inside the same bound: the

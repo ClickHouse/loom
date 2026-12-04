@@ -301,10 +301,11 @@ class CodeSearchOutput(_LessonsOut):
     # why it produces the symptom. A second call of the pick model writes it from the
     # report and the indexed text of those picks, without sight of any fix: a candidate
     # to check, as the picks are. Empty (and off the wire) when the pick did not say
-    # high, when the search abstains, when the model answered that the code shown does
-    # not let it tell, when the request's budget left the call no time, when the call
-    # failed or its answer was not one line of at most 600 characters, and wherever
-    # `pick_confidence` is empty.
+    # high, when the search abstains, when the page carries no pick with text among its
+    # first three, when the model answered that the code shown does not let it tell,
+    # when the request's budget left the call no time, when the call failed or its
+    # answer was not one line of at most 600 characters, and wherever `pick_confidence`
+    # is empty.
     pick_cause: str = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
     # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
