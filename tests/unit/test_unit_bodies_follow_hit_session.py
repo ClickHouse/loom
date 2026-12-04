@@ -240,6 +240,29 @@ async def test_shared_rows_of_one_key_in_two_namespaces_each_get_their_own_copy(
 
 
 @pytest.mark.asyncio
+async def test_a_structured_copy_is_served_as_json_and_one_that_does_not_decode_is_not(
+    monkeypatch,
+):
+    from server.memory.store import shared as shared_repo
+
+    value = {"term": "café", "steps": [1, 2]}
+
+    async def fake_shared_values(org, namespace, keys):
+        raw = json.dumps(value) if namespace == "n" else "{not json"
+        return {k: raw for k in keys}
+
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    good, bad = _hit("k", session_id="-"), _hit("k", session_id="-")
+    good.namespace, bad.namespace = "n", "other"
+    good._row_identity = bad._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([good, bad], _input())
+    served = json.dumps(value, ensure_ascii=False)
+    assert (good.content_excerpt, good.body_truncated) == (served, False)
+    assert (bad.content_excerpt, bad.body_truncated, bad.next) == (CLIP, True, "")
+    assert counts == (1, 1, len(served) // 4)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
     # A body read never fails a search: the other hits keep their bodies.
     from server.memory.store import shared as shared_repo

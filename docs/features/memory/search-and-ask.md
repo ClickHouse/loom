@@ -178,17 +178,18 @@ from the tags the search legs already read with each hit:
   and in its `loom_search` line.
 - A shared row's copy is in `loom.shared`. `memory.get` does not read the copy: it reads
   `loom.memory`, where the key names other rows. `unit` reads the copy itself, and a
-  governed definition carries its whole value already. Over the budget,
-  a shared row has as `next` the same `memory.search` with a larger `body_budget_tokens`;
-  under `search.query`, which takes neither, `next` is empty. A shared row whose copy no
-  read returned, such as one demoted since, keeps its clip and has an empty `next`.
+  governed definition carries its whole value already. Over the budget, a shared row's
+  `next` is the same `memory.search` with a larger `body_budget_tokens`; under
+  `search.query`, which takes neither, `next` is empty. A shared row whose copy no read
+  returned, such as one demoted since, keeps its clip and has an empty `next`.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
   read) is keyed by its parent fact or `record:<schema>:<id>`; a read of the parent's key in
   `loom.memory` returns the fact, not the record. Under `unit` a record keeps the text the
   records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
   no length clip. It is not marked `body_truncated`.
-- Under `source`, a shared row and a record are served the passage linked to their key, as
-  a fact is.
+- Under `source`, a shared row other than a governed definition, and a record, are served
+  the passage linked to their key, as a fact is. A governed definition keeps its whole
+  value.
 - A row served short with an empty `next` ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance
