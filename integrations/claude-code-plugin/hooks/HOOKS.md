@@ -1010,6 +1010,15 @@ in.
   before the deadline. A call it skips or cuts returns the pointers without
   the sentence, and the bound does not move; an install that wants the
   sentence more often raises `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`.
+  A call the server cuts ends about 400 ms before the hook's bound (the
+  300 ms the hook keeps back and the 100 ms the server does), where the
+  same reply without the call came back with 2,600 ms or more of its
+  deadline left. The reply's way back and the test line share those
+  400 ms: the block goes without its test line when the bound has passed
+  or its `git ls-files` does not end inside it, and a reply that arrives
+  after the bound is no answer, so the prompt then gets neither the
+  sentence nor the pointers the pick chose. A pick cut at the deadline ends
+  as late.
   The search carries what is left of the prompt's bound, less 300 ms, as its
   `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
   takes): the server skips a pick it has too little
