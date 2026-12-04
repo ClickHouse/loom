@@ -791,59 +791,64 @@ async def handle_namespace_browse(
         "lim": input.limit,
         "col_prefix": COLLECTION_PREFIX,
     }
-    hidden = await _restricted_names(input.org)
-    if input.query:
-        match = [
-            "positionCaseInsensitive(n.namespace, {q:String}) > 0",
-            "positionCaseInsensitive(n.description, {q:String}) > 0",
-        ]
-        # A guide summary matches only where the row shows it, in SQL, before the
-        # LIMIT: whether a row (or a page's other rows) comes back must not spell out
-        # a summary the caller may not see. Unknown restrictions match none.
-        if hidden is not None:
-            match.append(
-                "(toString(n.visibility) = 'public' AND n.namespace NOT IN {hidden:Array(String)} "
-                f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
-            )
-            params["hidden"] = sorted(hidden)
-        where.append("(" + " OR ".join(match) + ")")
-        params["q"] = input.query
-    if input.kinds:
-        where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
-        params["kinds"] = list(input.kinds)
-    rows = await get_client().query_all(
-        f"""
-        SELECT
-            n.namespace AS namespace,
-            n.description AS description,
-            n.kind AS kind,
-            n.owner_email AS owner_email,
-            n.requires_approval AS requires_approval,
-            toString(n.visibility) AS visibility,
-            toString(n.join_policy) AS join_policy,
-            n.created_at AS created_at,
-            ifNull(g.member_count, 0) AS member_count
-        FROM (SELECT * FROM loom.namespaces FINAL) AS n
-        LEFT JOIN (
-            SELECT org, namespace, count(DISTINCT subject) AS member_count
-            FROM loom.namespace_grants FINAL
-            WHERE revoked_at IS NULL
-            GROUP BY org, namespace
-        ) AS g
-        ON g.org = n.org AND g.namespace = n.namespace
-        WHERE {" AND ".join(where)}
-        ORDER BY member_count DESC, namespace
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
-    guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
-    caller = resolve_subject(None)
-    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, caller) if caller else {}
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
-    out: list[_BrowseEntry] = []
-    with derived_once():  # each code row is asked for its entry
+    # the restricted names, then each code row is asked for its entry
+    with derived_once():
+        hidden = await _restricted_names(input.org)
+        if input.query:
+            match = [
+                "positionCaseInsensitive(n.namespace, {q:String}) > 0",
+                "positionCaseInsensitive(n.description, {q:String}) > 0",
+            ]
+            # A guide summary matches only where the row shows it, in SQL, before the
+            # LIMIT: whether a row (or a page's other rows) comes back must not spell out
+            # a summary the caller may not see. Unknown restrictions match none.
+            if hidden is not None:
+                match.append(
+                    "(toString(n.visibility) = 'public' "
+                    "AND n.namespace NOT IN {hidden:Array(String)} "
+                    f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
+                )
+                params["hidden"] = sorted(hidden)
+            where.append("(" + " OR ".join(match) + ")")
+            params["q"] = input.query
+        if input.kinds:
+            where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
+            params["kinds"] = list(input.kinds)
+        rows = await get_client().query_all(
+            f"""
+            SELECT
+                n.namespace AS namespace,
+                n.description AS description,
+                n.kind AS kind,
+                n.owner_email AS owner_email,
+                n.requires_approval AS requires_approval,
+                toString(n.visibility) AS visibility,
+                toString(n.join_policy) AS join_policy,
+                n.created_at AS created_at,
+                ifNull(g.member_count, 0) AS member_count
+            FROM (SELECT * FROM loom.namespaces FINAL) AS n
+            LEFT JOIN (
+                SELECT org, namespace, count(DISTINCT subject) AS member_count
+                FROM loom.namespace_grants FINAL
+                WHERE revoked_at IS NULL
+                GROUP BY org, namespace
+            ) AS g
+            ON g.org = n.org AND g.namespace = n.namespace
+            WHERE {" AND ".join(where)}
+            ORDER BY member_count DESC, namespace
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+        guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
+        caller = resolve_subject(None)
+        mine: dict[str, tuple[_Standing, str]] = (
+            await _my_standing(input.org, caller) if caller else {}
+        )
+
+        out: list[_BrowseEntry] = []
         for r in rows:
             policy = _jp.effective_join_policy(r)
             if policy == _jp.CLOSED and not input.include_closed:

@@ -166,19 +166,20 @@ async def refresh_failing(ch: Any | None = None) -> None:
         return  # which entries are configured is unknown: the snapshot stays as it was
     try:
         store = CodeRepo(ch)
-        configured = {(c.org, c.namespace): c for c in configured_repos()}
-        failing: list[tuple[str, str, tier_health.TierHealth]] = []
-        for row in await store.state_rows_with_prefix(tier_health.STATE_PREFIX):
-            org, ns = str(row["org"]), str(row["namespace"])
-            if (org, ns) not in configured:
-                continue
-            tier = str(row["state_key"])[len(tier_health.STATE_PREFIX) :]
-            health = tier_health.parse(tier, str(row.get("state_value") or ""))
-            if health is not None and health.failing:
-                failing.append((org, ns, health))
-        states = await store.all_state_many(sorted({(o, n) for o, n, _ in failing}))
-        out = []
-        with derived_once():  # each failing tier's entry is asked whether it is restricted
+        # the entries are listed, then each failing tier's is asked whether it is restricted
+        with derived_once():
+            configured = {(c.org, c.namespace): c for c in configured_repos()}
+            failing: list[tuple[str, str, tier_health.TierHealth]] = []
+            for row in await store.state_rows_with_prefix(tier_health.STATE_PREFIX):
+                org, ns = str(row["org"]), str(row["namespace"])
+                if (org, ns) not in configured:
+                    continue
+                tier = str(row["state_key"])[len(tier_health.STATE_PREFIX) :]
+                health = tier_health.parse(tier, str(row.get("state_value") or ""))
+                if health is not None and health.failing:
+                    failing.append((org, ns, health))
+            states = await store.all_state_many(sorted({(o, n) for o, n, _ in failing}))
+            out = []
             for org, ns, health in failing:
                 cfg = configured[(org, ns)]
                 out.append(

@@ -279,9 +279,10 @@ async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | Non
     """Each search hit's stored memory head, with its live links as `links`: the memory
     the hit was read from; None when that is not known, or when it holds no links (no
     memory head is read for those)."""
-    idents, links = await _hit_links(input, hits)
-    heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
-    with derived_once():  # each hit's memory is asked for its trunk
+    # whether a repository is indexed, then each hit's memory is asked for its trunk
+    with derived_once():
+        idents, links = await _hit_links(input, hits)
+        heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
         return _heads_of(input.org, idents, links, heads)
 
 
