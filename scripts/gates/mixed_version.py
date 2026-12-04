@@ -460,7 +460,10 @@ class Scenario:
     def content_precondition_across(self) -> None:
         value = {"keep": 1, "clear": None, "nested": {}}
         for reader, writer in (("N", "N-1"), ("N-1", "N")):
-            for read_op in ("memory.get", "memory.get_by_id"):
+            read_ops = ["memory.get", "memory.get_by_id"]
+            if reader == "N":
+                read_ops.append("memory.bulk_get")
+            for read_op in read_ops:
                 for write_op in ("memory.set", "memory.update", "memory.update_by_id"):
                     key = f"content-precondition/{reader}/{read_op}/{write_op}"
                     body = {
@@ -476,7 +479,11 @@ class Scenario:
                         if read_op.endswith("by_id")
                         else {**self.ident, "memory_key": key}
                     )
+                    if read_op == "memory.bulk_get":
+                        read_body = {**self.ident, "memory_keys": [key]}
                     got = self.call(reader, read_op, read_body)
+                    if read_op == "memory.bulk_get":
+                        got = got["results"][key]
                     self.check(
                         self.get("N", key).get("value") == value,
                         f"N preserves the full value before {reader} -> {writer} {write_op}",

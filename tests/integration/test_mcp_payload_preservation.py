@@ -128,3 +128,46 @@ async def test_json_survives_other_reads_and_a_new_version(
         assert reread.status_code == 200, reread.text
         assert reread.json()["tags"] == ["retained"]
         assert reread.json()["value"] == VALUE
+
+
+@pytest.mark.parametrize("value", [{"who": "ana", "until": None}, {"who": "ana", "extra": {}}])
+async def test_bulk_and_citation_tokens_accept_conditional_writes(
+    control_plane_url: str, mint_test_token, value: Any
+) -> None:
+    org = unique_org("read-tokens")
+    scope = {"org": org, "namespace": "tokens", "agent": "writer"}
+    identity = {**scope, "memory_key": "oncall"}
+    token = mint_test_token(org=org, namespaces=["tokens"])
+    async with httpx.AsyncClient(
+        base_url=control_plane_url,
+        timeout=30,
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        written = await client.post("/v1/memory.set", json={**identity, "value": value})
+        assert written.status_code == 200, written.text
+        point = await client.post("/v1/memory.get", json=identity)
+        bulk = await client.post("/v1/memory.bulk_get", json={**scope, "memory_keys": ["oncall"]})
+        report = await client.post(
+            "/v1/memory.inspect", json={**scope, "subject": "agent", "id": "writer"}
+        )
+        for response in (point, bulk, report):
+            assert response.status_code == 200, response.text
+        got = point.json()
+        batched = bulk.json()["results"]["oncall"]
+        cited = report.json()["own"]["newest"][0]
+        assert got["value"] == batched["value"] == value
+        assert got["content_sha256"] == batched["content_sha256"] == cited["content_sha256"]
+        assert got["version"] == batched["version"] == cited["version"]
+        revised = {**value, "who": "bea"}
+        updated = await client.post(
+            "/v1/memory.set",
+            json={**identity, "value": revised, "if_match_sha256": batched["content_sha256"]},
+        )
+        assert updated.status_code == 200, updated.text
+        stale = await client.post(
+            "/v1/memory.set",
+            json={**identity, "value": value, "if_match_sha256": cited["content_sha256"]},
+        )
+        assert stale.status_code == 409, stale.text
+        reread = await client.post("/v1/memory.get", json=identity)
+        assert reread.json()["value"] == revised

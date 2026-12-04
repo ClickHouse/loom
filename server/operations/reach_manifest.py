@@ -604,6 +604,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.brief": ("sdk_method",),
     "memory.bulk_get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.bulk_set": (

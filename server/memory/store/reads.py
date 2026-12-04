@@ -11,7 +11,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, served_row_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -33,7 +33,6 @@ from server.memory.store.rows import (
     MemoryRow,
     _hydrate,
     identity_key,
-    parse_memory_value,
 )
 from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
@@ -906,7 +905,8 @@ _BULK_FETCH_SQL = """
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, confidence, version, pinned,
+            memory_key, memory_type, value, toString(value_json) AS value_json,
+            confidence, version, pinned,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
@@ -1781,15 +1781,14 @@ async def _served_hashes(
         # memory.get serves the authority's head, whose value keeps a null field; every
         # revision here is its head's version (`_served`).
         return {
-            _revision_key(r): served_content_sha256(
-                parse_memory_value(heads[_row_key(r)].get("value"))
-            )
+            _revision_key(r): served_content_sha256(served_row_value(heads[_row_key(r)]))
             for r in revisions
         }
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
         """
-        SELECT agent, user_id, session_id, memory_key, version, value
+        SELECT agent, user_id, session_id, memory_key, version, value,
+               toString(value_json) AS value_json
         FROM loom.memory FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
@@ -1799,5 +1798,4 @@ async def _served_hashes(
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
-    # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
-    return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}
+    return {_revision_key(r): served_content_sha256(served_row_value(r)) for r in rows}
