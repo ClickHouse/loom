@@ -764,8 +764,8 @@ end
 
 
 def test_every_line_with_text_is_in_a_chunk_however_short() -> None:
-    # a Ruby file was text, every line of it searchable; the lines between two methods are
-    # one chunk, and a gap of blank lines is none
+    # every line with text is searchable: the lines between two methods are one chunk, and
+    # a gap of blank lines is none
     chunks = span_chunks(parse_ruby("app/models/post.rb", MODEL), 6000, **CHUNK_OPTIONS)
     assert sorted((c.start_line, c.end_line, c.kind) for c in chunks) == [
         (1, 4, "other"),
