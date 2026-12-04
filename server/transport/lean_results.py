@@ -76,9 +76,9 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 )
 
 # Flags kept only when set: a row served short says so (`body_truncated`), which nothing
-# else says for a row whose `next` is empty (a shared row whose copy no read returned or is
-# over the largest body budget, and under search.query any shared row); every other hit
-# leaves it off.
+# else says for a row whose `next` is empty (a shared row whose copy no read returned or
+# that the largest body budget does not reach, and under search.query any shared row);
+# every other hit leaves it off.
 KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is

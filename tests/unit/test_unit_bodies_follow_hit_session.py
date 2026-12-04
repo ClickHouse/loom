@@ -248,6 +248,29 @@ async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_shared_row_the_largest_budget_does_not_reach_names_no_call(monkeypatch):
+    # At the largest budget the 10,000-token fact served first is read, and the 25,000-token
+    # copy after it no longer fits: a larger budget reads it no more than this one does.
+    from server.memory.store import shared as shared_repo
+
+    async def fake_get_many(identity, keys, **_):
+        return [SimpleNamespace(memory_key=k, value="f" * 40_000, sensitivity="") for k in keys]
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: json.dumps("s" * 100_000) for k in keys}
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    fact, copy = _hit("fact", session_id="s1"), _hit("runbook", session_id="-")
+    copy._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([fact, copy], _input())
+    assert (fact.content_excerpt, fact.body_truncated) == (CLIP, True)
+    assert fact.next == 'memory.get(namespace="n", memory_key="fact")'
+    assert (copy.content_excerpt, copy.body_truncated, copy.next) == (CLIP, True, "")
+    assert counts == (0, 2, 0)
+
+
+@pytest.mark.asyncio
 async def test_shared_rows_of_one_key_in_two_namespaces_each_get_their_own_copy(monkeypatch):
     from server.memory.store import shared as shared_repo
 
@@ -276,12 +299,11 @@ async def test_a_structured_copy_is_served_as_json_and_one_that_does_not_decode_
     value = {"term": "café", "steps": [1, 2]}
 
     async def fake_shared_values(org, namespace, keys):
-        raw = json.dumps(value) if namespace == "n" else "{not json"
-        return {k: raw for k in keys}
+        return {k: json.dumps(value) if k == "good" else "{not json" for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
-    good, bad = _hit("k", session_id="-"), _hit("k", session_id="-")
-    good.namespace, bad.namespace = "n", "other"
+    # one namespace: the copy that does not decode costs the other one nothing
+    good, bad = _hit("good", session_id="-"), _hit("bad", session_id="-")
     good._row_identity = bad._row_identity = ("_shared", "-", "-")
     counts = await _expand_unit_bodies([good, bad], _input())
     served = json.dumps(value, ensure_ascii=False)

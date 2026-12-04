@@ -316,9 +316,10 @@ class MemorySearchInput(BaseModel):
     #   "none"    — keys, types and scores only.
     #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
-    #               carry `next` (a memory.get call, or for a shared row this
-    #               search with a larger budget) with body_truncated=true. A
-    #               record keeps the text the records leg renders.
+    #               carry `next` (a memory.get call; for a shared row, this
+    #               search with a larger budget when the largest one reaches
+    #               it, else empty) with body_truncated=true. A record keeps
+    #               the text the records leg renders.
     #               For a consumer that must reuse an exact earlier value
     #               (a derivation, a config block, a decision with its
     #               constants): the write-time clip is 1,200 chars, enough to
@@ -685,8 +686,8 @@ class _MemorySearchHit(BaseModel):
     # budget or one no read returned, content_excerpt still the clip; under
     # `short_summaries`, a summary served by its head. `next` is the one call that reads
     # the rest: for a shared row over the body budget the `memory.search` hint, and empty
-    # for a shared row whose copy no read returned or is over the largest budget, which no
-    # call reads.
+    # for a shared row whose copy no read returned or that the largest budget does not
+    # reach, which no call reads.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""

@@ -324,10 +324,10 @@ async def _expand_unit_bodies(
     row is read from its copy in loom.shared by key, since a read of its key in loom.memory
     answers with another row; a governed hit carries its whole value already. Past the
     budget a shared row keeps its clip (a governed one is cut to it) and its `next` is
-    `LARGER_BUDGET_NEXT`, or "" when its value is over `MAX_BODY_BUDGET_TOKENS`: no
-    memory.get reads a copy. A record (a row of
-    loom.memory_records) keeps the text its leg read from its own row, as a chunk / summary /
-    code hit keeps its excerpt. A hit no read answers for keeps its excerpt, marked
+    `LARGER_BUDGET_NEXT` when the same spend at `MAX_BODY_BUDGET_TOKENS` reaches it, and ""
+    when it does not: no memory.get reads a copy. A record (a row of loom.memory_records)
+    keeps the text its leg read from its own row, as a chunk / summary / code hit keeps its
+    excerpt. A hit no read answers for keeps its excerpt, marked
     body_truncated when it is as long as the write-time clip. One bulk read per distinct
     (namespace, identity), and one per namespace of shared rows. Fail-open: a read error
     leaves each hit its clip, marked as one no read returned. A pass merged into its parent
@@ -390,10 +390,16 @@ async def _expand_unit_bodies(
     async def _read_copies(ns: str, keys: set[str]) -> dict[str, str]:
         try:
             got = await shared_repo.shared_values(input.org, ns, sorted(keys))
-            return {key: _value_text(json.loads(value)) for key, value in got.items()}
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
             log.debug("unit bodies shared read failed for %s: %s", ns, e)
             return {}
+        out: dict[str, str] = {}
+        for key, value in got.items():
+            try:
+                out[key] = _value_text(json.loads(value))
+            except ValueError:  # that copy alone is left its clip
+                log.debug("unit bodies: the copy of %s in %s does not decode", key, ns)
+        return out
 
     # one read per writer the hits span and per namespace of shared rows, overlapped
     reads, copy_reads = await asyncio.gather(
@@ -438,10 +444,19 @@ async def _expand_unit_bodies(
                     first.append(h)
                     break
         order = first + [h for h in hits if h not in first]
-    for h in order:
-        if str(getattr(h, "source", "fact") or "fact") not in ("fact", "memory"):
-            continue
-        text = _whole_text(h)
+    bodied = [
+        (h, _whole_text(h))
+        for h in order
+        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory")
+    ]
+    # The rows the same spend fills at the largest budget: a shared row cut here is named a
+    # larger budget only when that call reaches it.
+    room, reach = MAX_BODY_BUDGET_TOKENS, set[int]()
+    for h, text in bodied:
+        if text is not None and (cost := max(1, len(text) // 4)) <= room:
+            room -= cost
+            reach.add(id(h))
+    for h, text in bodied:
         if text is None:
             # No read returned the body: say so. A clip that claims to be the whole body is an
             # invisible failure; body_truncated + next make it visible and give the caller the
@@ -463,9 +478,8 @@ async def _expand_unit_bodies(
         elided += 1
         if getattr(h, "governed", None):
             h.content_excerpt = build_excerpt(h.content_excerpt)  # it carried its whole value
-        # a shared value no allowed budget holds has no call that reads it
-        fits = cost <= MAX_BODY_BUDGET_TOKENS
-        h.next = LARGER_BUDGET_NEXT if is_shared_row(h) and fits else _get_call(h, input)
+        larger = is_shared_row(h) and id(h) in reach
+        h.next = LARGER_BUDGET_NEXT if larger else _get_call(h, input)
     return (returned, elided, tokens)
 
 
