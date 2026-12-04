@@ -36,18 +36,6 @@ renewal without preventing secret resealing or setup retirement.
   removes every stored version, and setup publication requires verified fleet
   support for that erasure step.
 
-## What a receiver never does
-
-Beside the invariants above, the `gdrive`, `notion` and `linear` receivers never:
-
-- treat a payload as evidence of a deletion: a document is retired only when the
-  provider's API, read with the source's credential, says it is gone;
-- follow a URL or present a token found in a payload;
-- answer with data from a payload: a delivery is answered 200, 403 or 413 with an empty
-  body, and any other answer is an error about the callback address or about Loom's own
-  state;
-- call a provider inside the callback.
-
 ## Registration and authentication
 
 The push registry is separate from the source registry and sync cursors. A row
@@ -72,8 +60,8 @@ the delivery. Callback payloads and headers are not stored or logged.
   generation. Only an admin can reveal it while setup is pending. After verifying
   the subscription in the provider's UI, the admin confirms that exact generation
   and challenge fingerprint. An unsigned challenge cannot activate a subscription
-  or request sync. Active deliveries require the raw-body HMAC, keyed by that
-  challenge, and the configured workspace identity.
+  or request sync. Active deliveries require the raw-body HMAC and the configured
+  workspace identity.
 - Linear setup first exposes a pending notification address. The admin creates
   its webhook there, then confirms the same generation with its signing secret.
   Deliveries require the raw-body HMAC, the signed body's millisecond timestamp
@@ -125,26 +113,29 @@ recording.
 
 A subscription needs only the events that announce something a turn reads:
 
-| Source kind | Subscribe to                                                                                    | What the requested turn does                                                           |
-| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document            |
-| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn         |
-| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                                   |
-| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                                  |
-| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                        |
-| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists a page that is now in the source; leaves out one that left it or is in the trash |
-| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                            |
-| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                                       |
+| Source kind | Subscribe to                                                                                    | What the requested turn does                                                   |
+| ----------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document    |
+| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn |
+| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                           |
+| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                          |
+| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                |
+| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists a page that is now in the source; leaves out one in the trash            |
+| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                    |
+| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                               |
 
-A delivery requests an incremental turn. A `notion` or `gdrive` turn retires the
-document of a page or a file that left the source, or is in the trash, only on a
-complete full listing, which a delivery does not request: it runs on a full sync
-request and once a day by default (`knowledge_source_sync_full_interval_seconds`). A
-`linear` turn lists every project whole, so any complete turn retires a removed
-document.
+A payload is never evidence of a deletion: a sync turn retires the document of an item
+its listing lacks only when the provider's API, read with the source's credential, says
+the item is gone from the source. A delivery requests an incremental turn. A `notion` or
+`gdrive` turn makes that check only on a complete full listing, which a delivery does
+not request: it runs on a full sync request and once a day by default
+(`knowledge_source_sync_full_interval_seconds`). Until then a page in the trash or a
+removed file keeps its document. A child page moved out of the source is still listed
+by an incremental turn. It is forgotten when the page that held it is read without it,
+and its document is retired at the next complete full listing. A `linear` turn lists
+every project whole, so any complete turn retires a removed document.
 
-Issue and comment events are not needed. A webhook that sends them is answered 200
-after the proof and requests nothing.
+Issue and comment events are not needed.
 
 ## Drive coverage and renewal
 
