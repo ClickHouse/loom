@@ -466,7 +466,9 @@ class _FileSpans:
         self, hunks: list[Hunk], placed: _Placed | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         """(the rows the hunks edit, the changed lines the old side places in none, which
-        code.test_gate counts; `unmapped_lines` places each side's lines). The edited
+        code.test_gate counts; `unmapped_lines` places each side's lines). With the new
+        side read (`placed`), the count holds only the removed lines in no definition and
+        the runs of hunks sent without their lines, and nothing reads it. The edited
         definition is the innermost one whose span holds a changed line. The removed
         ranges are merged before the walk, so its cost follows the file's extent and not
         what the hunk headers claim. With the file's new side read (`placed`), a line a
@@ -526,7 +528,9 @@ def _touched_rows_for_diff(
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """(the touched definition rows in seed order, the ids the walk seeds, the changed
     lines the old side places in no definition, counted in the files `symbol_rows` has a
-    row of: code.test_gate's count, where `unmapped_lines` places each side's). A
+    row of: code.test_gate's count, where `unmapped_lines` places each side's; with a
+    `new_side`, only the removed lines and the runs of hunks sent without their lines,
+    which code.impact drops). A
     file with hunks touches the definitions its changed lines sit in, a line it adds on
     the diff's `new_side` where that was read (`_FileSpans.edited`); a file without hunks
     (files-only shape) touches every function in it. `symbol_rows` is one row per

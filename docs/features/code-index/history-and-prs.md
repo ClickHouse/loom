@@ -322,7 +322,8 @@ past the ingest's size cap, or its parse raised or ran past its limits, as every
 of it leaves it. A read that failed and a later read may make (a git call that raised, a
 mirror not ready, a parse that did not run in the window or could not run here: no
 answer within its wall bound, a process killed twice or ended by a signal sent from
-outside, one that did not start or failed outside its parse) is `new_side_failed` too, a
+outside, one that did not start or failed outside its parse, tree-sitter or a grammar
+loaded from outside the interpreter's site-packages) is `new_side_failed` too, a
 failed read, so the brief is served and not stored. Every line the diff adds there is in
 no function, and so is each line of a hunk sent with its header alone that replaces
 lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
