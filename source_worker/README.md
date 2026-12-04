@@ -375,8 +375,9 @@ the upstream, so it stays a plain `denied`, as does every refusal the worker mak
 itself (a grant that fails to verify, an issuer, lifetime or operation it refuses, a
 missing bearer, a record or binding that no longer matches, a document naming another
 resource, an upstream redirect). A worker build without the reason never sends it, so
-Loom never retires a copy on its answer; the copy stops being served once its access
-goes unconfirmed past Loom's stale window.
+Loom never retires a copy on its denial; the copy stops being served once its access
+goes unconfirmed past Loom's stale window. A copy answering `unsupported` follows Loom's
+lapsing rule with either build.
 
 The enrollment handler answers the same statuses for a refused grant
 or record, `429 overloaded` when its slots are full, and `400 invalid` for a

@@ -381,25 +381,26 @@ as a connected source's turn. A copy is a document at the resource's address
 tag and a permission list naming the owner alone; its metadata carries the worker's
 `content_sha256` and revision.
 
-A turn reads the owner's standing first: an active directory account, no revocation
-since the registration, and a writer grant in the collection. It then needs the
-collection's current approval of the registration's mode and the owner's worker account
-at the registered generation. Each worker request resolves that authority again as a
-live read does (`CurrentRead` with the `stored` purpose), with the owner as requester:
-before a copy request and after its reply, and for an access check also just before
-it is sent. A resource with no copy, or a selected-refresh one whose interval has
-passed, is read through the worker's live path; a reply with the stored digest writes
-nothing. A process's turns run one after another, so it has at most one copy in flight,
-in a channel share of one request per worker that Loom's live reads never wait on. That
-share guards only Loom's own channel slots: on the worker, a copy and a live read take
-the same `read_limits.concurrent` and `concurrent_per_org` slots, so on a small worker a
-copy in flight can make a live read answer `overloaded`. Every other copy whose access
-was last confirmed more than half of `knowledge_source_acl_stale_seconds` ago is checked
-with `/v1/check-access`, which returns the digest only. Resources without a copy go
-first, then the stored copies by oldest confirmation. Copies count against the pass's
-mirror document bound; checks count against its time alone. A copy's address is fixed by
-its source ID and its resource, and a registration's selection never changes, so every
-stored copy belongs to a selected resource.
+A turn reads the collection's current approval of the registration's mode and the
+owner's worker account at the registered generation first; one that no longer matches
+ends the registration (below). It then needs the owner's standing: an active directory
+account, no revocation since the registration, and a writer grant in the collection.
+Each worker request resolves that authority again as a live read does (`CurrentRead`
+with the `stored` purpose), with the owner as requester: before a copy request and after
+its reply, and for an access check also just before it is sent. A resource with no copy,
+or a selected-refresh one whose interval has passed, is read through the worker's live
+path; a reply with the stored digest writes nothing. A process's turns run one after
+another, so it has at most one copy in flight, in a channel share of one request per
+worker that Loom's live reads never wait on. That share guards only Loom's own channel
+slots: on the worker, a copy and a live read take the same `read_limits.concurrent` and
+`concurrent_per_org` slots, so on a small worker a copy in flight can make a live read
+answer `overloaded`. Every other copy whose access was last confirmed more than half of
+`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
+returns the digest only. Resources without a copy go first, then the stored copies by
+oldest confirmation. Copies count against the pass's mirror document bound; checks count
+against its time alone. A copy's address is fixed by its source ID and its resource, and
+a registration's selection never changes, so every stored copy belongs to a selected
+resource.
 
 Of the worker's answers, only its report that the upstream refused the account retires a
 copy at once: a `403` whose body is exactly
@@ -413,12 +414,13 @@ account are read again and must still hold. Any other `denied` ends the turn wit
 copy kept: a grant the worker refused (a rotated or mismatched grant key, a clock
 outside the grant's lifetime), Loom's own check of authority that changed during the
 turn, or a reply that failed validation. A worker build that names no reason never
-causes a retirement; its copies stop being served once their access goes unconfirmed
-past the stale window. `reconnect`, `overloaded` and `unavailable` end the turn and keep
-every copy; `timeout` and `unsupported` keep that resource's copy and let the turn go
-on. A `timeout` may be the upstream's or the worker's, so it never retires a copy. A
-stored copy that answers `unsupported` once its confirmation would lapse before the next
-pass (older than `knowledge_source_acl_stale_seconds` less
+causes a retirement on a denial; its copies stop being served once their access goes
+unconfirmed past the stale window. A copy answering `unsupported` follows the lapsing
+rule below with either build. `reconnect`, `overloaded` and `unavailable` end the turn
+and keep every copy; `timeout` and `unsupported` keep that resource's copy and let the
+turn go on. A `timeout` may be the upstream's or the worker's, so it never retires a
+copy. A stored copy that answers `unsupported` once its confirmation would lapse before
+the next pass (older than `knowledge_source_acl_stale_seconds` less
 `knowledge_source_sync_interval_seconds`; only a copy whose check fell due can have a
 peer confirmed since, so none goes before half the window) is retired before it can hold
 back the listing of the others, its state noting `copy_unconfirmable`, but only when
