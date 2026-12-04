@@ -14,10 +14,12 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from server.core import object_store, pg
+from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
 from server.erasure.store.predicates import (
@@ -84,6 +86,9 @@ class Substrate:
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
     # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
+    # Counted with sequential consistency: a replica behind an acknowledged write would
+    # count zero and pass the census with the row live.
+    sequential: bool = False
 
     def counted_in(self, scope_type: str) -> bool:
         return scope_type == "namespace" or self.user_pred is not None
@@ -351,6 +356,7 @@ _CENSUS: tuple[Substrate, ...] = (
         REPORT_PERSON,
         "knowledge_reports.delete",
         "knowledge_reports.delete",
+        sequential=True,
     ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
@@ -1017,11 +1023,12 @@ async def table_residue(
         if purge:
             live = "1"
         final = " FINAL" if live != "1" and sub.final else ""
-        row = await ch.query_one(
-            f"SELECT count() AS n FROM {table}{final} "
-            f"WHERE org = {{org:String}} AND {pred} AND {live}",
-            params=params,
-        )
+        with sequential_reads() if sub.sequential else nullcontext():
+            row = await ch.query_one(
+                f"SELECT count() AS n FROM {table}{final} "
+                f"WHERE org = {{org:String}} AND {pred} AND {live}",
+                params=params,
+            )
         out[table] = int((row or {}).get("n") or 0)
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out

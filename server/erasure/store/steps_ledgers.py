@@ -365,23 +365,25 @@ async def delete_knowledge_reports_by_user(
 ) -> int:
     """Every version of the reports the user filed. On a report the user maintained, every
     version loses the user's name as assignee or writer and the reason they gave; the
-    reporter's words stay. Runs inside the reports' write fence, after any write in flight."""
+    reporter's words stay. Runs inside the reports' write fence, after any write in flight,
+    and counts in sequence: a replica behind an acknowledged report counts none."""
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
     async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
-        n = await delete_scoped(
-            "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
-        )
-        n += await count_then_mutate(
-            "loom.knowledge_reports",
-            count_where=where,
-            mutation=_REPORT_SCRUB,
-            mutation_where=where,
-            params={"org": org, **params},
-            final=False,
-            ch=ch,
-        )
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
+            )
+            n += await count_then_mutate(
+                "loom.knowledge_reports",
+                count_where=where,
+                mutation=_REPORT_SCRUB,
+                mutation_where=where,
+                params={"org": org, **params},
+                final=False,
+                ch=ch,
+            )
         uncertain(False)
         return n
 
@@ -389,12 +391,18 @@ async def delete_knowledge_reports_by_user(
 async def delete_knowledge_reports_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Runs inside the reports' write fence, after any write in flight."""
+    """Runs inside the reports' write fence, after any write in flight, and counts in
+    sequence, as the user step does."""
     async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
-        n = await delete_scoped(
-            "loom.knowledge_reports", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-        )
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.knowledge_reports",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
         uncertain(False)
         return n
 

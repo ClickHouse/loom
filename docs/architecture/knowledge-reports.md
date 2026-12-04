@@ -179,6 +179,9 @@ links a related report. A target's resolution is a checked revision number and s
 reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
+The steps and the census count reports with `select_sequential_consistency`: on a replica
+that has not fetched an acknowledged report, a count of zero would skip the step's
+mutation and record no residue.
 Deleting a memory, a document or a source deletes no report: a report copies nothing from
 its target, which then reads as gone, so only the reporter reads the report's words.
 
