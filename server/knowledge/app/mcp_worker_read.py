@@ -64,9 +64,11 @@ _STATUSES: dict[int, WorkerFailure] = {
 
 
 class WorkerReadRefused(Exception):
-    def __init__(self, reason: WorkerFailure) -> None:
+    def __init__(self, reason: WorkerFailure, *, status: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        # The worker's own HTTP status when it answered the refusal; None when Loom refused.
+        self.status = status
 
 
 @dataclass(frozen=True, repr=False)
@@ -281,7 +283,9 @@ class WorkerReadChannel:
             if response.status_code != 200:
                 # A server error is the worker or its proxy failing, not a refusal.
                 other: WorkerFailure = "unavailable" if response.status_code >= 500 else "denied"
-                raise WorkerReadRefused(_STATUSES.get(response.status_code, other))
+                raise WorkerReadRefused(
+                    _STATUSES.get(response.status_code, other), status=response.status_code
+                )
             if (
                 response.headers.get("content-encoding", "identity") != "identity"
                 or response.headers.get("content-type", "").partition(";")[0] != "application/json"
@@ -335,15 +339,14 @@ class WorkerReadChannel:
     async def copy(
         self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
     ) -> WorkerReading:
-        """Read `scope`'s resource for its stored copy, in the copy share. `require_current`
-        checks `scope` before the request and after the reply."""
+        """Read `scope`'s resource for its stored copy, in the copy share. The caller resolved
+        `scope` just before this call; `require_current` checks it again after the reply."""
         return await self._exchange(
             scope,
             "live",
             "copy",
             require_current,
             lambda payload, issued: _validate_reading(payload, scope, issued),
-            check_first=True,
         )
 
     async def check_access(

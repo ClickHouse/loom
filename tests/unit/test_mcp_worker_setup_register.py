@@ -1084,3 +1084,16 @@ def test_the_preview_client_timeout_outlasts_the_largest_proof() -> None:
     # A full selection's proof runs inline, so an SDK must wait for all of it.
     op = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
     assert op.client_timeout_s >= proof_seconds(MAX_SETUP_RESOURCES)
+
+
+def test_the_generated_references_carry_the_whole_mode_description() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    described = WorkerPreviewInput.model_fields["mode"].description
+    assert described and "unavailable" in described
+    for generated in (
+        "sdk/typescript/src/generated/ops.ts",
+        "docs/reference/operations/knowledge.md",
+    ):
+        assert described in (root / generated).read_text(), generated

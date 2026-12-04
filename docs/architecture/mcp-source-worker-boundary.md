@@ -14,9 +14,10 @@ receives the result controls what it retains.
 The source worker owns upstream credentials, outbound MCP requests and account
 consent. Loom owns source configuration, access policy and the erasure of what it
 stores, an owner-only source's private copy included ([Stored copies and
-refresh](#stored-copies-and-refresh)). Loom stores opaque worker and connection identifiers, their generations and the approved
-profile digest. The worker resolves the connection within its own credential
-authority. Neither side uses the other side's credential at the upstream endpoint.
+refresh](#stored-copies-and-refresh)). Loom stores opaque worker and connection
+identifiers, their generations and the approved profile digest. The worker resolves the
+connection within its own credential authority. Neither side uses the other side's
+credential at the upstream endpoint.
 
 This build serves the live read, the collection approval operations described in
 [Collection approvals](#collection-approvals), the account link described in
@@ -383,8 +384,9 @@ A turn reads the owner's standing first: an active directory account, no revocat
 since the registration, and a writer grant in the collection. It then needs the
 collection's current approval of the registration's mode and the owner's worker account
 at the registered generation. Each worker request resolves that authority again as a
-live read does (`CurrentRead` with the `stored` purpose), with the owner as requester,
-before the request and after the reply. A resource with no copy, or a selected-refresh
+live read does (`CurrentRead` with the `stored` purpose), with the owner as requester:
+before a copy request and after its reply, and for an access check also just before
+it is sent. A resource with no copy, or a selected-refresh
 one whose interval has passed, is read through the worker's live path in a share of two
 requests per worker that live reads never wait on; a reply with the stored digest writes
 nothing. Every other copy whose access was last confirmed more than half of
@@ -392,23 +394,41 @@ nothing. Every other copy whose access was last confirmed more than half of
 returns the digest only. The oldest confirmation goes first. Copies count against the
 pass's mirror document bound; checks count against its time alone.
 
-A worker `denied` retires that resource's copy. `reconnect`, `overloaded` and
+A denial the worker itself answers (its 403) retires that resource's copy, once the
+registration, the owner's standing, the approval and the worker account are read again
+and still hold. Any other `denied` is Loom's own: authority that changed during the
+turn, or a reply that failed validation (a malformed body, another content type, a time
+outside the grant). It ends the turn with every copy kept. `reconnect`, `overloaded` and
 `unavailable` end the turn and keep every copy; `timeout` and `unsupported` keep that
-resource's copy and let the turn go on. The mirror read gate needs a listing no older
+resource's copy and let the turn go on. A resource left without a copy, denied or
+unsupported, is read again only after its refresh interval or, for a snapshot, half of
+`knowledge_source_acl_stale_seconds`. The mirror read gate needs a listing no older
 than `knowledge_source_acl_stale_seconds`, and the turn records the listing at the
 oldest confirmation among the stored copies, so a copy whose access was not confirmed in
 that window stops every copy of the source being served. Nothing confirms a copy while
 the owner's standing, the approval or the worker account fails, so they fail closed
 together.
 
+An approval or worker account read that no longer matches the registration (the
+collection's approval at another generation or gone, the owner's worker account
+inactive or at another generation) ends the registration, since nothing restores that
+generation: under the namespace's source lease, once a read there confirms it, the row
+goes inactive, its copies are queued for retirement and its sync state reads
+`owner_inactive`, as for a connected source whose owner left
+(`source_sync_connected.ensure_current`). A read that fails, a routes file that does not
+provision the profile in that process, and a lost writer grant or directory standing
+keep the registration and every copy, unserved once the stale window passes.
+
 The mirror read gate admits a worker source's copies to its owner alone: the latest row
 of the name must be the same registration the request first read, still copied, the
-reader's own sign-in subject must be its owner with the viewer role, and the approval and
-the owner's worker account must be current. Any other reader, a changed registration or
-a failed check admits no copy.
+reader's own sign-in subject must be its owner with the viewer role, and the approval
+and the owner's worker account must be current. Any other reader, a changed registration
+or a failed check admits no copy. While copies are on, the gate's registration read
+returns only worker rows whose stored registration names an owner-only copy mode, so a
+live worker source costs a reader nothing.
 
 `knowledge.source.remove`, namespace retirement and owner erasure queue the source's
 copies for the `knowledge_source_retire` worker before its row goes inactive or is
-deleted; that worker deletes them as it deletes a mirrored folder source's copies, and an
-active row of the same source ID stops it. A namespace erasure purges the mirror with
+deleted; that worker deletes them as it deletes a mirrored folder source's copies, and
+an active row of the same source ID stops it. A namespace erasure purges the mirror with
 every copy in it.

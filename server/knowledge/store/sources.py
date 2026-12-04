@@ -645,6 +645,53 @@ async def source_documents(
     return [dict(r) for r in rows]
 
 
+async def copies_at(
+    org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Which of `uris` hold a live document the sync wrote under `tag`: every one asked
+    for, however many the namespace holds."""
+    if not uris:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {str(r["source_uri"]) for r in rows}
+
+
+async def copies_besides(
+    org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Up to DOCUMENTS_LIMIT live documents the sync wrote under `tag` at an address
+    outside `uris`, by address."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri NOT IN {uris:Array(String)} AND has(tags, {tag:String}) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        f"ORDER BY source_uri LIMIT {DOCUMENTS_LIMIT}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 # A reference definition whose destination is a picture's bytes, as a native
 # document's raw export holds it (`convert.exported_markdown` removes them).
 _INLINE_PICTURE = r"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?data:"
@@ -779,6 +826,8 @@ __all__ = [
     "TABLE",
     "active_count",
     "all_active_sources",
+    "copies_at",
+    "copies_besides",
     "count_documents",
     "directory_row",
     "every_copy",

@@ -9,30 +9,38 @@ nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds
 access checked (a digest, no content). The oldest confirmation goes first, and only copies
 spend the pass's document bound.
 
-A worker `denied` retires that resource's copy. A `timeout` or `unsupported` answer keeps
-that resource's copy and the turn goes on; any other refusal keeps every copy, ends the
-turn and records no listing. The listing the mirror read gate needs records the oldest
+A denial the worker itself answers (its 403) retires that resource's copy, once the
+registration and the owner's authority are read again and still hold; any other denial
+is Loom's own check or a reply that failed validation, and ends the turn with every copy
+kept. A `timeout` or `unsupported` answer keeps that resource's copy and the turn goes on;
+any other refusal keeps every copy, ends the turn and records no listing. A resource left
+without a copy is tried again after a wait: its refresh interval, or half the stale
+window. The listing the mirror read gate needs records the oldest
 confirmation of every stored copy, so a copy whose access was not confirmed within the
 stale window stops every copy of the source being served, whatever stopped its check.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
 registration's mode and the owner's worker account at the registered generation; each
-worker request resolves them again through `CurrentRead`."""
+worker request resolves them again through `CurrentRead`. An approval or worker account
+read that no longer matches the registration ends it for good: under the namespace's
+source lease the row goes inactive, its copies are queued for retirement and its state
+reads `owner_inactive`, as for a connected source whose owner left."""
 
 from __future__ import annotations
 
 import dataclasses
 import functools
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from server.auth import aliases, authz
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import ValidationError
-from server.knowledge.app import connected_accounts, mirrors, private_sync
+from server.knowledge.app import connected_accounts, mirrors, private_sync, source_push
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
     ReaderStanding,
@@ -41,12 +49,10 @@ from server.knowledge.app.mcp_worker_authority import (
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import (
     WorkerAccess,
-    WorkerReadChannel,
     WorkerReading,
     WorkerReadRefused,
-    WorkerReadScope,
 )
-from server.knowledge.app.mcp_worker_runtime import current_directory
+from server.knowledge.app.mcp_worker_runtime import current_directory, current_routes
 from server.knowledge.domain import access_list
 from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest, resource_uri
 from server.knowledge.domain.mcp_worker_source import (
@@ -68,8 +74,8 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
-# The mirror sync state keys: per resource digest, the copy's digest and times; and the
-# confirmation time the last recorded listing carries.
+# The mirror sync state keys: per resource digest, the copy's digest and times (or, with no
+# copy, when to try again); and the confirmation time the last recorded listing carries.
 _COPIES = "worker_copies"
 _LISTED = "worker_listed_at"
 
@@ -116,27 +122,69 @@ async def owner_standing(src: KnowledgeSource) -> bool:
     return await _writer(src)
 
 
-async def account_current(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
-    """The collection's approval of the registration's mode and the owner's worker account
-    at the registered generation, as `CurrentRead` checks them for each request."""
+type Authority = Literal["current", "gone", "unserved"]
+
+
+async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Authority:
+    """`current` while the collection approves the registration's mode at its generation and
+    the owner's worker account is active at the registered generation, as `CurrentRead`
+    checks them for each request; `gone` when a read no longer matches, which no later read
+    undoes for this registration; `unserved` when this process's routes file does not
+    provision the profile. A read that fails raises."""
     try:
         config, _ = decode_worker_source(src)
     except WorkerSourceRefused:
-        return False
+        return "gone"
+    routes = current_routes()
+    if routes is None or not routes.permits(
+        config.worker_id, src.org, config.profile_digest, config.mode, False
+    ):
+        return "unserved"
     approval = await directory.worker_approval(
         src.org, src.namespace, config.worker_id, config.profile_digest, config.mode, False
     )
-    if approval != config.approval_generation:
-        return False
     record = await directory.connection(
         src.org, src.namespace, src.owner_subject, config.worker_id, config.owner_connection_id
     )
-    return (
-        record is not None
-        and record.active
-        and record.binding.connection_generation == config.owner_connection_generation
-        and record.binding.profile_digest == config.profile_digest
-    )
+    if (
+        approval != config.approval_generation
+        or record is None
+        or not record.active
+        or record.binding.connection_generation != config.owner_connection_generation
+        or record.binding.profile_digest != config.profile_digest
+    ):
+        return "gone"
+    return "current"
+
+
+async def account_current(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
+    return await authority(src, directory) == "current"
+
+
+async def _end_registration(src: KnowledgeSource, directory: LiveSourceDirectory) -> None:
+    """The registration's approval or worker account is gone: write it inactive with its
+    copies queued for retirement, under the sources lease, unless a read there finds it
+    changed or its authority back. Raises SourceGone either way the turn cannot go on."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            current = await registered(src)
+            if current is None or await authority(current, directory) != "gone":
+                raise sync.SourceGone(sync._cursor_of(src))
+        pending = await source_ops._queue_retirement(current)
+        await source_push.retire(current)
+        await source_store.insert_source(
+            dataclasses.replace(
+                current, active=False, pending_delete=pending or current.pending_delete
+            )
+        )
+        await source_store.write_state(
+            current.org,
+            current.namespace,
+            current.name,
+            state_value="",
+            detail={"status": "owner_inactive"},
+        )
+    raise sync.SourceGone(sync._cursor_of(src))
 
 
 def _at(raw: Any) -> datetime | None:
@@ -158,7 +206,8 @@ class _Copy:
 
     def copy_due(self, interval: int | None, now: datetime) -> bool:
         if not self.stored:
-            return True
+            retry = _at(self.entry.get("retry_at"))
+            return retry is None or now >= retry
         copied = _at(self.entry.get("copied_at"))
         return interval is not None and (
             copied is None or now - copied >= timedelta(seconds=interval)
@@ -193,12 +242,19 @@ class _Turn:
         self.result = result
         self.config, self.selected = decode_worker_source(src)
 
+    def _wait(self) -> timedelta:
+        """How long a resource left without a copy waits before it is tried again."""
+        interval = self.config.interval_seconds
+        return timedelta(seconds=interval or settings.knowledge_source_acl_stale_seconds / 2)
+
     async def _standing(self, _: RequestedResource) -> ReaderStanding | None:
         return ReaderStanding(self.src.owner_subject) if await _writer(self.src) else None
 
     async def _exchange(
         self, item: ResourceIdentity, *, content: bool
     ) -> WorkerReading | WorkerAccess:
+        """One worker request for `item`, its authority resolved here and again after the
+        reply (and, for a check, before it is sent too)."""
         src, directory = self.src, self.directory
         current = CurrentRead(
             RequestedResource(src.org, src.namespace, src.name, item.id),
@@ -215,16 +271,6 @@ class _Turn:
         channel = directory.worker(scope.worker_id)
         if channel is None:
             raise WorkerReadRefused("unavailable")
-        return await self._send(channel, scope, current, content=content)
-
-    async def _send(
-        self,
-        channel: WorkerReadChannel,
-        scope: WorkerReadScope,
-        current: CurrentRead,
-        *,
-        content: bool,
-    ) -> WorkerReading | WorkerAccess:
         if content:
             return await channel.copy(scope, require_current=current.resolve)
         return await channel.check_access(scope, require_current=current.resolve)
@@ -260,6 +306,8 @@ class _Turn:
             self.result.skipped += 1
             return
         self.result.changed += 1
+        if not copy.stored:
+            copy.entry.clear()
         copy.stored = True
         copy.entry["sha"] = reading.content_sha256
 
@@ -274,51 +322,72 @@ class _Turn:
         try:
             answer = await self._exchange(copy.item, content=content)
         except WorkerReadRefused as refusal:
-            return await self._refused(copy, refusal.reason)
+            return await self._refused(copy, refusal, asked)
         if isinstance(answer, WorkerReading):
             self.run.left -= 1
             await self._write(copy, answer)
             if copy.stored:
                 copy.entry["copied_at"] = asked.isoformat()
+            else:
+                copy.entry["retry_at"] = (asked + self._wait()).isoformat()
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
         return True
 
-    async def _refused(self, copy: _Copy, reason: str) -> bool:
+    async def _authority_holds(self) -> bool:
+        with sequential_reads():
+            if await registered(self.src) is None:
+                return False
+        return await owner_standing(self.src) and await account_current(self.src, self.directory)
+
+    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
+        reason, result = refusal.reason, self.result
         if reason == "denied":
-            # The owner's account no longer reads it: its copy goes.
+            # Only the worker's own denial, under authority read again just now, says the
+            # owner's account no longer reads the resource. Loom's own refusal (authority
+            # that changed meanwhile, a reply that failed validation) keeps every copy.
+            if refusal.status != 403 or not await self._authority_holds():
+                result.fail("denied", "denied")
+                return False
             if copy.stored and await sync.retire(self.src, copy.uri):
-                self.result.removed += 1
+                result.removed += 1
             copy.stored = False
             copy.entry.clear()
+            copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+            return True
+        if reason == "unsupported" and not copy.stored:
+            # Nothing to keep: the resource waits before it is read again.
+            copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+            result.note = reason
             return True
         # Every other refusal keeps the copy, unconfirmed. One resource's timeout or
         # unsupported answer lets the others go on; the worker at capacity, the owner's
         # account to link again or the worker unavailable ends the turn.
         if reason in ("timeout", "unsupported"):
-            self.result.complete = False
-            self.result.note = reason
+            result.complete = False
+            result.note = reason
             return True
-        self.result.fail(reason, reason)
+        result.fail(reason, reason)
         return False
 
 
 async def _known_copies(
     src: KnowledgeSource, selected: tuple[ResourceIdentity, ...], recorded: dict[str, Any]
-) -> tuple[list[_Copy], set[str]]:
-    """Each selected resource's copy, and the stored addresses no resource selects."""
+) -> tuple[list[_Copy], list[str]]:
+    """Each selected resource's copy, and up to a page of stored addresses no resource
+    selects."""
+    uris = [resource_uri(src.source_id, item.id) for item in selected]
+    tag = source_id_tag(src.source_id)
     with sequential_reads():
-        docs = await source_store.source_documents(
-            src.org, src.mirror, source_id_tag(src.source_id)
-        )
-    stored = {str(d["source_uri"]) for d in docs}
+        stored = await source_store.copies_at(src.org, src.mirror, tag, uris)
+        unselected = await source_store.copies_besides(src.org, src.mirror, tag, uris)
     copies = []
-    for item in selected:
-        uri = resource_uri(src.source_id, item.id)
+    for item, uri in zip(selected, uris, strict=True):
         raw = recorded.get(resource_digest(item.id))
-        entry = dict(raw) if isinstance(raw, dict) and uri in stored else {}
+        raw = raw if isinstance(raw, dict) else {}
+        entry = dict(raw) if uri in stored else {k: raw[k] for k in ("retry_at",) if k in raw}
         copies.append(_Copy(item, uri, uri in stored, entry))
-    return copies, stored - {c.uri for c in copies}
+    return copies, unselected
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -347,7 +416,7 @@ async def _sync_copies(
     listed = str(detail.get(_LISTED) or "")
     result.kind_state[_LISTED] = listed
     _keep(result, copies)
-    for uri in sorted(unselected):
+    for uri in unselected:
         if await sync.retire(src, uri):
             result.removed += 1
     now = datetime.now(UTC)
@@ -363,7 +432,10 @@ async def _sync_copies(
     if directory is None:
         result.fail("unavailable", "unavailable")
         return
-    if not await owner_standing(src) or not await account_current(src, directory):
+    held = await authority(src, directory)
+    if held == "gone":
+        await _end_registration(src, directory)
+    if held != "current" or not await owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     await _visit_due(_Turn(src, directory, run, result), due, now)
@@ -386,9 +458,7 @@ async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
 
 
 def _keep(result: sync.TurnResult, copies: list[_Copy]) -> None:
-    result.kind_state[_COPIES] = {
-        resource_digest(c.item.id): c.entry for c in copies if c.stored and c.entry
-    }
+    result.kind_state[_COPIES] = {resource_digest(c.item.id): c.entry for c in copies if c.entry}
 
 
 async def _vouch(

@@ -260,20 +260,6 @@ async def test_native_mirror_inventory_excludes_legacy_worker_history(registry: 
     ]
 
 
-async def test_worker_copy_inventory_adds_worker_rows_alone(registry: Registry) -> None:
-    set_query_tag("test.mcp-worker-source-history.worker-mirrors")
-    await registry.seed("damaged", worker=True, legacy_only=True, active=True, shared=True)
-    native_id, _, _ = await registry.seed("native", worker=False, active=True, shared=True)
-    worker_id, _, _ = await registry.seed("worker", worker=True, active=True)
-    found = await source_access.active_sources(
-        registry.org, [NAMESPACE], workers=True, ch=registry.ch
-    )
-    assert [(row["name"], row["credential_mode"], row["source_id"]) for row in found] == [
-        ("native", "shared", native_id),
-        ("worker", "worker", worker_id),
-    ]
-
-
 async def test_worker_history_is_found_by_owner_in_any_namespace(registry: Registry) -> None:
     set_query_tag("test.mcp-worker-source-history.owners")
     await registry.seed("elsewhere", worker=True, namespace="other-namespace")

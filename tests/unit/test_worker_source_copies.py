@@ -4,6 +4,7 @@ the retirement every removal path queues."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import time
@@ -118,7 +119,9 @@ class _Worker:
 
     def __init__(self) -> None:
         self.texts = {i: f"text of {i}" for i in _IDS}
+        # Each resource's refusal and the worker's HTTP status for it (None: Loom's own).
         self.refusals: dict[str, str] = {}
+        self.statuses: dict[str, int | None] = {}
         self.calls: list[tuple[str, str]] = []
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
@@ -126,7 +129,9 @@ class _Worker:
         assert (scope.requester, scope.source_id) == ("alice", _SOURCE)
         self.calls.append((op, scope.resource_id))
         if scope.resource_id in self.refusals:
-            raise WorkerReadRefused(self.refusals[scope.resource_id])
+            reason = self.refusals[scope.resource_id]
+            status = self.statuses.get(scope.resource_id, 403 if reason == "denied" else None)
+            raise WorkerReadRefused(reason, status=status)
         return self.texts[scope.resource_id]
 
     async def copy(self, scope: Any, *, require_current: Any) -> WorkerReading:
@@ -169,8 +174,11 @@ class _World:
         self.role: Role | None = Role.WRITER
         self.approval: int | None = 7
         self.account_active = True
+        self.permitted = True
+        self.ended: list[Any] = []
+        self.source_reads = 0
         self.directory: LiveSourceDirectory | None = LiveSourceDirectory(
-            source=self._get_source,
+            source=self._directory_source,
             connection=self._connection,
             enrollment=AsyncMock(return_value=None),
             worker=lambda worker: self.worker if worker == _WORKER else None,
@@ -179,8 +187,10 @@ class _World:
         )
         w = source_sync_worker
         monkeypatch.setattr(w, "current_directory", lambda: self.directory)
+        monkeypatch.setattr(w, "current_routes", lambda: SimpleNamespace(permits=self._permits))
         monkeypatch.setattr(w.source_store, "get_source", self._get_source)
-        monkeypatch.setattr(w.source_store, "source_documents", self._documents)
+        monkeypatch.setattr(w.source_store, "copies_at", self._copies_at)
+        monkeypatch.setattr(w.source_store, "copies_besides", self._copies_besides)
         monkeypatch.setattr(w.connected_accounts, "_standing", AsyncMock())
         monkeypatch.setattr(w.aliases, "verified_spellings", AsyncMock(return_value=["alice"]))
         monkeypatch.setattr(w.aliases, "invalidate", lambda *_: None)
@@ -193,9 +203,21 @@ class _World:
     async def _get_source(self, org: str, namespace: str, name: str) -> Any:
         return self.src if (org, namespace, name) == ("org", "team", "handbook") else None
 
-    async def _documents(self, org: str, namespace: str, tag: str) -> list[dict[str, Any]]:
+    async def _directory_source(self, org: str, namespace: str, name: str) -> Any:
+        self.source_reads += 1
+        return await self._get_source(org, namespace, name)
+
+    def _permits(self, worker, org, digest, mode, team) -> bool:
+        assert (worker, org, digest, team) == (_WORKER, "org", _DIGEST, False)
+        return self.permitted
+
+    async def _copies_at(self, org, namespace, tag, uris) -> set[str]:
         assert (org, namespace, tag) == ("org", _MIRROR, f"source-id:{_SOURCE}")
-        return [{"source_uri": uri} for uri in sorted(self.stored)]
+        return self.stored & set(uris)
+
+    async def _copies_besides(self, org, namespace, tag, uris) -> list[str]:
+        assert (org, namespace, tag) == ("org", _MIRROR, f"source-id:{_SOURCE}")
+        return sorted(self.stored - set(uris))
 
     async def _grant(self, org: str, namespace: str, subject: str) -> Role | None:
         return self.role
@@ -311,7 +333,9 @@ async def test_a_denied_resource_loses_its_copy_and_the_rest_are_vouched(world) 
     world.worker.refusals["doc:one"] = "denied"
     result, _ = await world.turn(_detail(old))
     assert world.retired == [_uri("doc:one")] and result.removed == 1
-    assert set(result.kind_state[source_sync_worker._COPIES]) == {resource_digest("doc:two")}
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert set(entries[resource_digest("doc:one")]) == {"retry_at"}
+    assert "verified_at" in entries[resource_digest("doc:two")]
     [listed] = world.listings
     assert listed > old
 
@@ -361,7 +385,7 @@ async def test_an_unselected_copy_is_retired(world) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("lost", ["directory", "writer", "approval", "account"])
+@pytest.mark.parametrize("lost", ["directory", "writer", "routes"])
 async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lost) -> None:
     world.stored = {_uri(i) for i in _IDS}
     old = datetime.now(UTC) - timedelta(seconds=2000)
@@ -369,13 +393,90 @@ async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lo
         world.directory = None
     elif lost == "writer":
         world.role = Role.VIEWER
-    elif lost == "approval":
-        world.approval = 8
     else:
-        world.account_active = False
+        world.permitted = False  # this process's routes file does not provision the profile
     result, _ = await world.turn(_detail(old))
     assert result.status in ("unavailable", "owner_unavailable") and not result.complete
     assert not world.worker.calls and not world.retired and not world.listings
+
+
+@pytest.fixture
+def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The registration's end: its lease, queue, push retirement, row and state writes."""
+    from contextlib import asynccontextmanager
+
+    w = source_sync_worker
+    events: list[Any] = []
+
+    @asynccontextmanager
+    async def lease(org: str, namespace: str):
+        events.append(("lease", namespace))
+        yield
+
+    async def queue(src) -> bool:
+        events.append(("queue", src.source_id))
+        return True
+
+    async def insert(src) -> None:
+        events.append(("row", src.active, src.pending_delete, src.worker_history))
+
+    async def state(org, namespace, name, *, state_value, detail) -> None:
+        events.append(("state", name, detail))
+
+    monkeypatch.setattr(w.source_ops, "sources_lease", lease)
+    monkeypatch.setattr(w.source_ops, "_queue_retirement", queue)
+    monkeypatch.setattr(w.source_push, "retire", AsyncMock())
+    monkeypatch.setattr(w.source_store, "insert_source", insert)
+    monkeypatch.setattr(w.source_store, "write_state", state)
+    return events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["approval", "account", "generation"])
+async def test_a_gone_approval_or_account_ends_the_registration(world, ending, lost) -> None:
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    if lost == "approval":
+        world.approval = 8
+    elif lost == "account":
+        world.account_active = False
+    else:
+        world.approval = None
+    with pytest.raises(source_sync.SourceGone):
+        await world.turn(_detail(old))
+    history = world.src.worker_history
+    assert ending == [
+        ("lease", "team"),
+        ("queue", str(_SOURCE)),
+        ("row", False, True, history),
+        ("state", "handbook", {"status": "owner_inactive"}),
+    ]
+    assert not world.worker.calls and not world.retired
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_approval_ends_nothing(world, ending) -> None:
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+
+    async def failing(*_args: Any) -> Any:
+        raise RuntimeError("approval read failed")
+
+    world.directory = dataclasses.replace(world.directory, worker_approval=failing)
+    with pytest.raises(RuntimeError):
+        await world.turn(_detail(old))
+    assert ending == [] and not world.retired
+
+
+@pytest.mark.asyncio
+async def test_authority_back_under_the_lease_ends_nothing(world, ending, monkeypatch) -> None:
+    async def authority(src, directory) -> str:
+        return "current"  # the read under the lease finds the approval back
+
+    monkeypatch.setattr(source_sync_worker, "authority", authority)
+    with pytest.raises(source_sync.SourceGone):
+        await source_sync_worker._end_registration(world.src, world.directory)
+    assert ending == [("lease", "team")]
 
 
 @pytest.mark.asyncio
@@ -534,3 +635,132 @@ async def test_owner_erasure_queues_the_copies_before_the_rows_go(monkeypatch) -
     monkeypatch.setattr(erasure_accounts, "require_worker_sources_erased", AsyncMock())
     await connected_accounts._erase_worker_sources("org", "alice", 100)
     assert events == [("lease", "team"), ("queue", str(_SOURCE)), ("erase", "team")]
+
+
+# A denial retires a copy only when the worker answered it under authority that holds.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cause", ["grant", "approval", "malformed", "registration"], ids=lambda c: c
+)
+async def test_a_denial_loom_answers_keeps_every_copy(world, ending, cause) -> None:
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    world.worker.refusals["doc:one"] = "denied"
+    original = world.worker.check_access
+
+    async def check(scope, *, require_current):
+        if cause == "malformed":
+            world.worker.statuses["doc:one"] = None  # a reply that failed validation
+        try:
+            return await original(scope, require_current=require_current)
+        except WorkerReadRefused:
+            # What changes after the worker's 403, before the copy would be retired.
+            if cause == "grant":
+                world.role = None
+            elif cause == "approval":
+                world.approval = 8
+            elif cause == "registration":
+                world.src = _source(approval_generation=9)
+            raise
+
+    world.worker.check_access = check
+    result, _ = await world.turn(_detail(old))
+    assert not world.retired and not world.listings
+    assert result.status == "denied" and world.worker.calls == [("check", "doc:one")]
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert set(entries) == {resource_digest(i) for i in _IDS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["denied", "unsupported"])
+async def test_a_resource_left_without_a_copy_waits_before_it_is_tried_again(world, reason) -> None:
+    world.worker.refusals["doc:one"] = reason
+    result, _ = await world.turn()
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    assert set(entry) == {"retry_at"}
+    # The next turn reads only what is due: the stored copy was just confirmed.
+    world.worker.calls.clear()
+    detail = {
+        source_sync_worker._COPIES: result.kind_state[source_sync_worker._COPIES],
+        source_sync_worker._LISTED: result.kind_state[source_sync_worker._LISTED],
+    }
+    await world.turn(detail)
+    assert world.worker.calls == []
+    # Past the wait it is read again.
+    entry["retry_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    await world.turn(detail)
+    assert world.worker.calls == [("copy", "doc:one")]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_resolves_its_authority_once_before_and_once_after(world) -> None:
+    await world.turn()
+    # Two resources, each resolved by the turn and once more by the channel after the reply.
+    assert world.source_reads == 4
+
+
+_MANY = tuple(f"doc:{n:03d}" for n in range(241))
+
+
+@pytest.mark.asyncio
+async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> None:
+    world.src = dataclasses.replace(
+        encode_worker_source(
+            org="org",
+            namespace="team",
+            name="handbook",
+            source_id=_SOURCE,
+            owner="alice",
+            config=_config(),
+            selection=tuple(ResourceIdentity(type="resource", id=i) for i in _MANY),
+        ),
+        mirror=_MIRROR,
+    )
+    world.worker.texts = {i: f"text of {i}" for i in _MANY}
+    world.stored = {_uri(i) for i in _MANY}
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    entries = {
+        resource_digest(i): {"sha": _sha(f"text of {i}"), "verified_at": recent.isoformat()}
+        for i in _MANY
+    }
+    # The oldest confirmation is the last resource's, past any page of 200.
+    entries[resource_digest(_MANY[-1])]["verified_at"] = old.isoformat()
+    world.worker.refusals[_MANY[-1]] = "denied"
+    result, _ = await world.turn({source_sync_worker._COPIES: entries})
+    assert world.worker.calls == [("check", _MANY[-1])]
+    assert world.retired == [_uri(_MANY[-1])]
+    [listed] = world.listings
+    assert listed == recent
+
+
+def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None:
+    import argparse
+    from contextlib import asynccontextmanager
+
+    from server.cli import knowledge as cli
+    from server.knowledge.app import mcp_worker_runtime
+
+    seen: list[Any] = []
+
+    @asynccontextmanager
+    async def runtime(path: str):
+        seen.append(("open", path))
+        yield
+        seen.append("closed")
+
+    async def run_sync(**_kw: Any) -> Any:
+        seen.append("sync")
+        return source_sync.PassResult()
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/routes.json")
+    monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
+    monkeypatch.setattr(source_sync, "run_sync", run_sync)
+    monkeypatch.setattr(cli, "_record", AsyncMock())
+    monkeypatch.setattr(cli, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
+    args = argparse.Namespace(org="org", namespace="team", source="", full=False)
+    assert cli._cmd_sync(args) == 0
+    assert seen == [("open", "/routes.json"), "sync", "closed"]

@@ -186,10 +186,8 @@ class WorkerSourceSetup(BaseModel):
     )
     # `WorkerMode`'s values spelled out, so the reference and the generated SDKs list them.
     mode: Literal["live", "snapshot", "selected_refresh"] = Field(
-        description="`live` reads a resource when asked and keeps no copy; `snapshot` keeps"
-        " one copy of each resource for the owner alone, and `selected_refresh` replaces it"
-        " every `interval_seconds`. Both answer `unavailable` while the deployment keeps no"
-        " worker copies."
+        description="`live` keeps no copy; `snapshot` and `selected_refresh` keep one for the"
+        " owner, and answer `unavailable` while the deployment keeps no worker copies."
     )
     interval_seconds: Annotated[int, Field(ge=300, le=86_400, strict=True)] | None = Field(
         default=None,

@@ -511,20 +511,36 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*held, return_exceptions=True)
         self.assertEqual(paths, ["/v1/live"] * 3)
 
-    async def test_a_copy_checks_its_scope_before_it_sends(self) -> None:
-        sent: list[str] = []
-
-        def answer(request: httpx.Request) -> httpx.Response:
-            sent.append(request.url.path)
-            return httpx.Response(500)
+    async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
+        # The caller resolved the scope just before; the channel checks it again only
+        # after the worker's reply.
+        checks = 0
 
         async def changed() -> WorkerReadScope:
+            nonlocal checks
+            checks += 1
             return replace(self.scope, approval_generation=5)
 
-        channel = self._channel(httpx.MockTransport(answer))
+        sent = Mock(side_effect=self._wire_fixture)
+        channel = self._channel(httpx.MockTransport(sent))
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await channel.copy(self.scope, require_current=changed)
-        self.assertEqual(sent, [])
+        sent.assert_called_once()
+        self.assertEqual(checks, 1)
+
+    async def test_a_refusal_names_the_workers_status_or_none(self) -> None:
+        channel = self._channel(httpx.MockTransport(lambda request: httpx.Response(403)))
+        with self.assertRaises(WorkerReadRefused) as answered:
+            await channel.copy(self.scope, require_current=self._authorized)
+        self.assertEqual((answered.exception.reason, answered.exception.status), ("denied", 403))
+
+        def wrong_type(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, content=b"{}")
+
+        channel = self._channel(httpx.MockTransport(wrong_type))
+        with self.assertRaises(WorkerReadRefused) as refused:
+            await channel.copy(self.scope, require_current=self._authorized)
+        self.assertEqual((refused.exception.reason, refused.exception.status), ("denied", None))
 
     async def test_a_failed_check_frees_its_slot(self) -> None:
         for status, reason in ((503, "unavailable"), (403, "denied")):

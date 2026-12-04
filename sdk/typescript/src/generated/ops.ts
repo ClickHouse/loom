@@ -4933,7 +4933,7 @@ export interface KnowledgeSourceWorkerPreviewInput {
   profile_digest: string;
   /** Opaque ID of the caller's worker account linked in this collection. */
   connection_id: string;
-  /** `live` reads a resource when asked and keeps no copy; `snapshot` keeps one copy of each resource for the owner alone, and `selected_refresh` replaces it every ` */
+  /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
   mode: "live" | "snapshot" | "selected_refresh";
   /** Seconds between a `selected_refresh` source's copies, 300 to 86400; required for that mode and refused for the others. */
   interval_seconds?: number | null;
@@ -5025,7 +5025,7 @@ export interface KnowledgeSourceWorkerRegisterInput {
   profile_digest: string;
   /** Opaque ID of the caller's worker account linked in this collection. */
   connection_id: string;
-  /** `live` reads a resource when asked and keeps no copy; `snapshot` keeps one copy of each resource for the owner alone, and `selected_refresh` replaces it every ` */
+  /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
   mode: "live" | "snapshot" | "selected_refresh";
   /** Seconds between a `selected_refresh` source's copies, 300 to 86400; required for that mode and refused for the others. */
   interval_seconds?: number | null;

@@ -971,7 +971,7 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `worker_id` | `UUID` | required | Worker of the approved profile. |
 | `profile_digest` | `str` | required | Digest of the approved profile. |
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
-| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` reads a resource when asked and keeps no copy; `snapshot` keeps one copy of each resource for the owner alone, and `selected_refresh` replaces it every `interval_seconds`. |
+| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
 | `interval_seconds` | `int \| None` | `None` | Seconds between a `selected_refresh` source's copies, 300 to 86400; required for that mode and refused for the others. |
 | `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
@@ -1020,7 +1020,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `worker_id` | `UUID` | required | Worker of the approved profile. |
 | `profile_digest` | `str` | required | Digest of the approved profile. |
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
-| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` reads a resource when asked and keeps no copy; `snapshot` keeps one copy of each resource for the owner alone, and `selected_refresh` replaces it every `interval_seconds`. |
+| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
 | `interval_seconds` | `int \| None` | `None` | Seconds between a `selected_refresh` source's copies, 300 to 86400; required for that mode and refused for the others. |
 | `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
