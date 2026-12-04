@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -157,16 +158,22 @@ def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
 
 
+# The doc_id `_target` serves for a document.
+DOC_ID = "5f0c8b52-7d4e-4c55-9a51-0d1c2b3a4f5e"
+
+
 def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> None:
-    """The target reads as `state`; a memory key is found in the row the report names."""
+    """The target reads as `state`; a memory key is found in the row the report names, a
+    document as `DOC_ID`."""
 
     async def now(row: dict[str, Any], *, exact: bool = True, publish: bool = False) -> Any:
         if not row["target_kind"]:
             return reports_app._Target(0, "")
         if state is None:
             return None
-        tuple_ = (row["agent"], row["user_id"], row["session_id"])
-        return reports_app._Target(*state, tuple_ if row["target_kind"] == "memory" else None)
+        if row["target_kind"] == "document":
+            return reports_app._Target(*state, doc_id=DOC_ID)
+        return reports_app._Target(*state, (row["agent"], row["user_id"], row["session_id"]))
 
     monkeypatch.setattr(reports_app, "_target_now", now)
 
@@ -353,7 +360,7 @@ def test_the_same_key_in_two_rows_is_two_reports(
     assert bob.report_id not in others and len(others) == 3
     assert {r["user_id"] for r in store.rows.values()} == {"bob", "carl"}
     # A document is read by its URI alone, so the tuple does not split its reports.
-    doc = {"target_kind": "document", "target_key": "gdrive://doc"}
+    doc = {"target_kind": "document", "target_key": "gdrive://doc", "target_doc_id": DOC_ID}
     assert _submit(**doc, user_id="bob").report_id == _submit(**doc, user_id="carl").report_id
 
 
@@ -618,7 +625,9 @@ def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
     uri = "drive://plans/q3.md"
     _as(monkeypatch, "alice")
     _target(monkeypatch, (7, "a" * 64))
-    rid = _submit(target_kind="document", target_key=uri, target_version=7).report_id
+    rid = _submit(
+        target_kind="document", target_key=uri, target_version=7, target_doc_id=DOC_ID
+    ).report_id
     # A mirrored document whose access list leaves maria out: neither get nor the queue
     # names it or its revision, and a filter on its address finds nothing.
     _target(monkeypatch, None)
@@ -666,7 +675,7 @@ class _Copies:
             org=ORG,
             namespace=namespace,
             source_uri=uri,
-            doc_id=uri,
+            doc_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{uri}@{revision}")),
             content=content,
             tags=[f"source-id:{uri.rpartition('#')[2]}"] if namespace == MIRROR else [],
             version=10,
@@ -680,6 +689,17 @@ class _Copies:
 
     def own(self, uri: str, content: str, revision: int) -> None:
         self.ordinary[uri] = self._row(NS, uri, content, revision)
+
+    def read(self, uri: str) -> dict[str, Any]:
+        """What `knowledge.get` serves the reader at `uri`, as a report names it."""
+        found = asyncio.run(document_reads.document_copy(ORG, NS, uri, publish=False))
+        assert found is not None
+        doc = found[0]
+        return {
+            "target_doc_id": doc.doc_id,
+            "target_version": doc.revision,
+            "target_sha256": hashlib.sha256(doc.content.encode()).hexdigest(),
+        }
 
     async def discover(self, plan: Any, pairs: list[tuple[str, str]]) -> list[dict[str, str]]:
         return [{"namespace": m, "source_uri": u} for m, u in pairs if (m, u) in self.mirrored]
@@ -796,7 +816,9 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
     copies.reader = "alice"
     _as(monkeypatch, "alice")
-    rid = _submit(target_kind="document", target_key=uri, problem="The $10 is wrong.").report_id
+    rid = _submit(
+        target_kind="document", target_key=uri, problem="The $10 is wrong.", **copies.read(uri)
+    ).report_id
     # Other documents appear at the same address, which maria reads: another mirrored copy,
     # then the namespace's own document. Neither stands in for the copy alice reported.
     for replace in (
@@ -825,29 +847,34 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     assert report.target_readable and report.problem != "" and report.target_key == uri
 
 
-@pytest.mark.parametrize("revision", [2, 5])
-def test_a_read_from_another_copy_files_no_report_on_the_copy_there_now(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, revision: int
+@pytest.mark.parametrize(
+    ("text", "revision"),
+    [("Q3 price: $10", 2), ("Q3 price: $12", 2), ("Q3 price: $12", 5)],
+    ids=["same revision and text", "same revision", "another revision"],
+)
+def test_a_first_filing_names_the_copy_it_read_by_its_doc_id(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, text: str, revision: int
 ) -> None:
+    """Between alice's read of her private copy and her first submit, the namespace's own
+    document appears at the address. Copies can share a revision and text, so only the
+    doc_id knowledge.get served says which copy she read."""
     uri = "gdrive:plan"
     copies = _Copies(monkeypatch)
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
-    read = {"target_version": 2, "target_sha256": hashlib.sha256(b"Q3 price: $10").hexdigest()}
-    # Between alice's read of her private copy and her first submit, the namespace's own
-    # document appears at the address, at the same revision number or another.
-    copies.own(uri, "Q3 price: $12", revision)
     copies.reader = "alice"
     _as(monkeypatch, "alice")
+    read = copies.read(uri)
+    copies.own(uri, text, revision)
+    body = {"target_kind": "document", "target_key": uri, "problem": "The $10 is wrong."}
     with pytest.raises(PreconditionFailedError, match="read it again"):
-        _submit(target_kind="document", target_key=uri, problem="The $10 is wrong.", **read)
+        _submit(**body, **read)
+    unnamed = {k: v for k, v in read.items() if k != "target_doc_id"}
+    with pytest.raises(ValidationError, match="target_doc_id"):
+        _submit(**body, **unnamed)
     assert store.inserts == []
     # Read again, the report is about the copy she read.
-    own = {
-        "target_version": revision,
-        "target_sha256": hashlib.sha256(b"Q3 price: $12").hexdigest(),
-    }
-    rid = _submit(target_kind="document", target_key=uri, problem="The $12 is wrong.", **own)
-    assert store.rows[rid.report_id]["target_copy"] == ""
+    rid = _submit(**body, **copies.read(uri)).report_id
+    assert store.rows[rid]["target_copy"] == ""
 
 
 def test_a_filter_on_an_address_keeps_the_copies_the_caller_knows_before_the_limit(
@@ -858,11 +885,11 @@ def test_a_filter_on_an_address_keeps_the_copies_the_caller_knows_before_the_lim
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"bob"})
     copies.reader = "bob"
     _as(monkeypatch, "bob")
-    private = _submit(target_kind="document", target_key=uri).report_id
+    private = _submit(target_kind="document", target_key=uri, **copies.read(uri)).report_id
     copies.own(uri, "Q3 price: $12", 3)
     copies.reader = "alice"
     _as(monkeypatch, "alice")
-    visible = _submit(target_kind="document", target_key=uri).report_id
+    visible = _submit(target_kind="document", target_key=uri, **copies.read(uri)).report_id
     # The report on the private mirror is the newer change.
     store.rows[private]["updated_at"] = store.rows[visible]["updated_at"] + timedelta(minutes=1)
     copies.reader = "maria"
@@ -880,7 +907,7 @@ def test_a_mirrored_address_is_rechecked_before_the_response_is_sent(
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
     copies.reader = "alice"
     _as(monkeypatch, "alice")
-    rid = _submit(target_kind="document", target_key=uri).report_id
+    rid = _submit(target_kind="document", target_key=uri, **copies.read(uri)).report_id
     copies.reader = "maria"
     _as(monkeypatch, "maria", Role.ADMIN)
     # With the copy's text missing, get serves its address alone, as list does.
@@ -925,12 +952,14 @@ def test_a_mirrored_copy_left_off_the_page_never_holds_the_response(
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
     copies.reader = "alice"
     _as(monkeypatch, "alice")
-    mirrored = _submit(target_kind="document", target_key=uri).report_id
+    mirrored = _submit(target_kind="document", target_key=uri, **copies.read(uri)).report_id
     # A newer report at the same address about the namespace's own document, or about a
     # memory key spelled like the address: only it is on the page.
     if left_out == "by the limit":
         copies.own(uri, "Q3 price: $12", 3)
-        shown = _submit(target_kind="document", target_key=uri, problem="It is $12.").report_id
+        shown = _submit(
+            target_kind="document", target_key=uri, problem="It is $12.", **copies.read(uri)
+        ).report_id
         filters: dict[str, Any] = {"target_key": uri, "limit": 1}
     else:
         shown = "m" * 32
@@ -970,7 +999,7 @@ def test_a_filtered_page_drops_a_copy_its_caller_stopped_knowing(
     uri = "drive://plans/q3.md"
     _as(monkeypatch, "alice")
     _target(monkeypatch, (7, "a" * 64))
-    _submit(target_kind="document", target_key=uri)
+    _submit(target_kind="document", target_key=uri, target_doc_id=DOC_ID)
     _as(monkeypatch, "maria", Role.ADMIN)
 
     async def known_documents(
@@ -996,7 +1025,7 @@ def test_a_queue_retried_with_its_key_reads_source_access_again(
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
     copies.reader = "alice"
     _as(monkeypatch, "alice")
-    _submit(target_kind="document", target_key=uri)
+    _submit(target_kind="document", target_key=uri, **copies.read(uri))
     copies.reader = "maria"
     _as(monkeypatch, "maria", Role.ADMIN)
     # The replay cache, as loom.idempotency answers it.
@@ -1059,8 +1088,9 @@ def test_a_write_that_landed_is_answered_after_access_to_its_target_ends(
     copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
     copies.reader = "alice"
     _as(monkeypatch, "alice")
+    read = copies.read(uri)
     if write == "resolve":
-        rid = _submit(target_kind="document", target_key=uri).report_id
+        rid = _submit(target_kind="document", target_key=uri, **read).report_id
         copies.mirror(uri, SID_A, "Q3 price: $20", 5, readers={"alice", "maria"})
         copies.reader = "maria"
         _as(monkeypatch, "maria", Role.ADMIN)
@@ -1077,6 +1107,7 @@ def test_a_write_that_landed_is_answered_after_access_to_its_target_ends(
                     target_kind="document",
                     target_key=uri,
                     problem="The $10 is wrong.",
+                    **read,
                 )
             )
         else:
@@ -1552,8 +1583,8 @@ def test_a_document_retry_returns_the_report_whichever_copy_is_there_now(
     body = {
         "target_kind": "document",
         "target_key": uri,
-        "target_version": 2,
         "problem": "The $10 is wrong.",
+        **copies.read(uri),
     }
     first = _submit(**body)
     assert store.rows[first.report_id]["target_copy"] == f"{MIRROR}/{SID_A}"

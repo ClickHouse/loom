@@ -137,12 +137,13 @@ async def _maintainer(org: str, namespace: str) -> bool:
 class _Target(NamedTuple):
     """A target as the caller can read it: its version or revision, its content hash, for a
     memory target the identity tuple of the row it is in, and for a document the copy it
-    was read in (`document_copy`)."""
+    was read in (`document_copy`) and the doc_id `knowledge.get` serves for it."""
 
     version: int
     sha256: str
     identity: tuple[str, str, str] | None = None
     copy: str = ""
+    doc_id: str = ""
 
 
 async def _target_now(
@@ -191,7 +192,8 @@ async def _target_now(
     if read is None:
         return None
     doc, copy = read
-    return _Target(doc.revision, hashlib.sha256(doc.content.encode()).hexdigest(), copy=copy)
+    sha = hashlib.sha256(doc.content.encode()).hexdigest()
+    return _Target(doc.revision, sha, copy=copy, doc_id=doc.doc_id)
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:
@@ -382,12 +384,14 @@ def _first_version(
 
 
 def _check_copy_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
-    """Refuse a document report whose revision or hash the copy found now does not hold: it
-    was read in another copy at the address, and its words would bind to this one. Each
-    copy counts revisions from 1, so only the hash tells two copies at one revision apart."""
+    """Refuse a document report whose doc_id, revision or hash the version found now does
+    not hold: it was read in another copy at the address, or an older revision, and its
+    words would bind to this one. Copies can share a revision and text, never a doc_id."""
     version, sha = int(input.target_version), input.target_sha256
     if input.target_kind == "document" and (
-        (version and version != target.version) or (sha and sha != target.sha256)
+        input.target_doc_id != target.doc_id
+        or (version and version != target.version)
+        or (sha and sha != target.sha256)
     ):
         raise PreconditionFailedError(
             f"document {input.target_key[:200]!r} is not the revision you read; read it again"
@@ -407,7 +411,7 @@ async def handle_knowledge_reports_submit(
     await _require_rollout()
     started_s = int(time.time())
     try:
-        rules.check_target(input.kind, input.target_kind, input.target_key)
+        rules.check_target(input.kind, input.target_kind, input.target_key, input.target_doc_id)
         problem = rules.check_problem(input.problem)
         evidence = rules.check_evidence(input.evidence)
     except rules.ReportRefused as e:

@@ -35,15 +35,20 @@ class ReportRefused(ValueError):
     """The request breaks a report rule; the message says which."""
 
 
-def check_target(kind: str, target_kind: str, target_key: str) -> None:
+def check_target(kind: str, target_kind: str, target_key: str, doc_id: str = "") -> None:
     """Incorrect and outdated reports name what is wrong; a missing-knowledge report may
-    name nothing."""
+    name nothing. A document names the doc_id it was read as: copies at one address can
+    share a revision and text, so only the doc_id says which copy was read."""
     if target_kind and not target_key:
         raise ReportRefused("a target names its memory key or document source URI")
     if target_key and not target_kind:
         raise ReportRefused("a target key needs target_kind memory or document")
     if kind in ("incorrect", "outdated") and not target_kind:
         raise ReportRefused(f"an {kind} report names the memory or document it is about")
+    if target_kind == "document" and not doc_id:
+        raise ReportRefused("a document report names the target_doc_id knowledge.get returned")
+    if doc_id and target_kind != "document":
+        raise ReportRefused("target_doc_id is only for a document")
 
 
 def check_problem(problem: str) -> str:

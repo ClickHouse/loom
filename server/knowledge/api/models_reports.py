@@ -47,6 +47,12 @@ class KnowledgeReportsSubmitInput(BaseModel):
         pattern=r"^([0-9a-f]{64})?$",
         description="Hash of the content you read, when you have it.",
     )
+    target_doc_id: str = Field(
+        default="",
+        max_length=64,
+        description="For a document: the doc_id knowledge.get returned for the copy you read;"
+        " required for a document.",
+    )
     problem: str = Field(min_length=1, max_length=2000, description="What is wrong or missing.")
     suggested_correction: str = Field(default="", max_length=4000)
     evidence: list[str] = Field(default_factory=list, description=_EVIDENCE_HELP)

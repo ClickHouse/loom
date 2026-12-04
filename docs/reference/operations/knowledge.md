@@ -628,6 +628,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `target_key` | `str` | `''` | The memory key, or the document's source URI. |
 | `target_version` | `int \| str` | `0` | The memory version or document revision you read; a decimal string keeps a memory version exact in JavaScript. |
 | `target_sha256` | `str` | `''` | Hash of the content you read, when you have it. |
+| `target_doc_id` | `str` | `''` | For a document: the doc_id knowledge.get returned for the copy you read; required for a document. |
 | `problem` | `str` | required | What is wrong or missing. |
 | `suggested_correction` | `str` | `''` |  |
 | `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |

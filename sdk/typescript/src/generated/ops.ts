@@ -4518,6 +4518,8 @@ export interface KnowledgeReportsSubmitInput {
   target_version?: number | string;
   /** Hash of the content you read, when you have it. */
   target_sha256?: string;
+  /** For a document: the doc_id knowledge.get returned for the copy you read; required for a document. */
+  target_doc_id?: string;
   /** What is wrong or missing. */
   problem: string;
   suggested_correction?: string;

@@ -34,6 +34,14 @@ def test_a_target_has_both_its_kind_and_its_key() -> None:
         check_target("missing", "", "doc-1")
 
 
+def test_only_a_document_names_the_doc_id_it_was_read_as() -> None:
+    with pytest.raises(ReportRefused, match="names the target_doc_id"):
+        check_target("incorrect", "document", "gdrive:plan")
+    check_target("incorrect", "document", "gdrive:plan", "doc-1")
+    with pytest.raises(ReportRefused, match="only for a document"):
+        check_target("incorrect", "memory", "deploy_config", "doc-1")
+
+
 def test_evidence_keeps_order_and_drops_repeats() -> None:
     refs = ["gap:g1", "run:r-9", "gap:g1", "reflection:x.1"]
     assert check_evidence(refs) == ["gap:g1", "run:r-9", "reflection:x.1"]

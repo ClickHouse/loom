@@ -26,8 +26,10 @@ words, an optional suggested correction and, except for missing knowledge, a tar
 | `memory`   | the memory key | the memory version | the served content hash |
 | `document` | the source URI | the revision       | SHA-256 of its content  |
 
-A target the reporter did not say they read is stamped with what is there at submit. A
-memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
+A document report also names `target_doc_id`, the `doc_id` `knowledge.get` returned,
+which says which copy at the address the reporter read (below). A revision or hash the
+reporter did not say they read is stamped with what is there at submit. A memory version
+is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
 Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
@@ -70,10 +72,12 @@ write to it. A document report keeps the copy it was read in, `target_copy`: emp
 namespace's own document, else the mirrored copy's `<mirror>/<source id>`
 (`document_copy` in `server/knowledge/app/document_reads.py`). Every later read of its
 target reads that copy alone, so a document that appears at the same address later is
-never taken for it. A first filing that names the revision or hash the reporter read is
-refused with 412 when the copy found now holds another one: the reporter read another
-copy at the address, and their words would be bound to this one. Each copy counts
-revisions from 1, so only the hash tells two copies at one revision apart.
+never taken for it. A first filing is refused with 412 when the document found now is
+not the `target_doc_id` the reporter read, or holds another revision or hash than the
+body names: the reporter read another copy at the address, or an older revision, and
+their words would be bound to this one. Each copy counts revisions from 1, and two copies
+can hold the same text, so neither the revision nor the hash names a copy. Every write of
+a document's text gets a new `doc_id`, so the `doc_id` does.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
 (whitespace folded), and for a memory target the found row's identity tuple. A document's

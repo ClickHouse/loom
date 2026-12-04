@@ -27582,6 +27582,12 @@ pub struct KnowledgeReportsSubmitInput {
         deserialize_with = "present_value"
     )]
     pub target_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub target_doc_id: Option<String>,
     pub problem: String,
     #[serde(
         default,
@@ -27616,6 +27622,7 @@ impl KnowledgeReportsSubmitInput {
             target_key: None,
             target_version: None,
             target_sha256: None,
+            target_doc_id: None,
             problem: problem.into(),
             suggested_correction: None,
             evidence: None,
@@ -27663,6 +27670,10 @@ impl KnowledgeReportsSubmitInput {
     }
     pub fn target_sha256(mut self, target_sha256: impl Into<String>) -> Self {
         self.target_sha256 = Some(target_sha256.into());
+        self
+    }
+    pub fn target_doc_id(mut self, target_doc_id: impl Into<String>) -> Self {
+        self.target_doc_id = Some(target_doc_id.into());
         self
     }
     pub fn suggested_correction(mut self, suggested_correction: impl Into<String>) -> Self {
