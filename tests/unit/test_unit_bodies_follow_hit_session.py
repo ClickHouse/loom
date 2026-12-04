@@ -221,19 +221,30 @@ async def test_a_shared_row_over_the_budget_keeps_its_clip_and_names_a_larger_bu
 
 @pytest.mark.asyncio
 async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
-    # No allowed body_budget_tokens holds a 32,500-token copy, so a larger budget reads none.
+    # No allowed body_budget_tokens holds a 32,500-token value, so a larger budget reads
+    # none: not a copy, and not a governed definition, which carries its value whole.
     from server.memory.domain.cut_mark import MAX_BODY_BUDGET_TOKENS
+    from server.memory.domain.excerpt import build_excerpt
     from server.memory.store import shared as shared_repo
 
+    big = "s" * (MAX_BODY_BUDGET_TOKENS * 4 + 2000)
+
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps("s" * (MAX_BODY_BUDGET_TOKENS * 4 + 2000)) for k in keys}
+        return {k: json.dumps(big) for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
-    h = _hit("runbook", session_id="-")
-    h._row_identity = ("_shared", "-", "-")
-    counts = await _expand_unit_bodies([h], _input(body_budget_tokens=MAX_BODY_BUDGET_TOKENS))
-    assert (h.content_excerpt, h.body_truncated, h.next) == (CLIP, True, "")
-    assert counts == (0, 1, 0)
+    copy, governed = _hit("runbook", session_id="-"), _hit("term", session_id="-", excerpt=big)
+    copy._row_identity = governed._row_identity = ("_shared", "-", "-")
+    governed.governed = True
+    budget = _input(body_budget_tokens=MAX_BODY_BUDGET_TOKENS)
+    counts = await _expand_unit_bodies([copy, governed], budget)
+    assert (copy.content_excerpt, copy.body_truncated, copy.next) == (CLIP, True, "")
+    assert (governed.content_excerpt, governed.body_truncated, governed.next) == (
+        build_excerpt(big),
+        True,
+        "",
+    )
+    assert counts == (0, 2, 0)
 
 
 @pytest.mark.asyncio
