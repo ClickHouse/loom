@@ -53,7 +53,7 @@ async function withdraw() {
   fireEvent.click(await screen.findByRole("button", { name: /^pending writer$/ }));
 }
 
-describe("NamespacePicker withdraw failure", () => {
+describe("NamespacePicker withdraw", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     invalidateShared();
