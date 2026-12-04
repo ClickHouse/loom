@@ -6,7 +6,7 @@ from __future__ import annotations
 import gzip
 import stat
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -730,27 +730,26 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     from server.cli import instance_import as imp
     from server.memory.app import blacklist_guard, conflicts
 
-    heads = [
-        ("n", "b", "alice", "s2", "k1", None, "active"),  # alice holds k1 on the target
+    heads: list[tuple[str, ...]] = [  # "" for no valid_at
+        ("n", "b", "alice", "s2", "k1", "", "active"),  # alice holds k1 on the target
         ("n", "a", "bob", "s1", "k1", "2024", "active"),
-        ("n", "a", "-", "-", "k1", None, "active"),  # alice's target row has the key
+        ("n", "a", "-", "-", "k1", "", "active"),  # alice's target row has the key
         ("n", "a", "carol", "s1", "k3", "2024", "active"),
         ("n", "a", "carol", "s2", "k3", "2025", "active"),  # later in the bundle, and newer
         ("n", "b", "-", "-", "k3", "2023", "active"),  # after carol's, written before it
         ("n", "a", "dave", "s1", "k4", "2026", "superseded"),  # not carried
         ("n", "a", "dave", "s2", "k4", "2024", "active"),
         ("m", "a", "bob", "s1", "k1", "2025", "active"),  # the second namespace's is newer
+        ("n", "a", "erin", "s1", "k5", "2026", "active", "2026-01-01T00:00:00"),  # expired
+        ("n", "a", "erin", "s2", "k5", "2024", "active", "2026-06-01T00:00:00"),
     ]
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
-        for i, (ns, agent, user, session, key, year, status) in enumerate(heads):
+        for i, (ns, agent, user, session, key, year, status, *expiry) in enumerate(heads):
             identity = {"agent": agent, "user_id": user, "session_id": session}
             at = f"{year}-01-01T00:00:00" if year else None
-            sink.write(
-                _head(
-                    ns, key, memory_id=str(uuid.UUID(int=i)), valid_at=at, status=status, **identity
-                )
-            )
+            row = {"valid_at": at, "status": status, "expires_at": next(iter(expiry), None)}
+            sink.write(_head(ns, key, memory_id=str(uuid.UUID(int=i)), **row, **identity))
     w.finish({"source": {"deployment_id": SOURCE}})
     policy = ""
     written: list[int] = []
@@ -777,16 +776,17 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", current)
     monkeypatch.setattr(blacklist_guard, "find_match", nothing)
+    monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 2, 1, tzinfo=UTC))
     for policy, expected, counts in (
         (
             "newest_wins",
-            [5, 4, 7, 8],  # the row with no user first
-            {"memories_the_target_holds": 2, "memories_not_live": 1, "memories_superseded": 2},
+            [5, 4, 7, 10, 8],  # the row with no user first
+            {"memories_the_target_holds": 2, "memories_not_live": 2, "memories_superseded": 2},
         ),
         (
             "auto_reinforce",
-            [0, 2, 3, 4, 5, 7, 8],
-            {"memories_not_live": 1, "memories_superseded": 1},
+            [0, 2, 3, 4, 5, 7, 10, 8],
+            {"memories_not_live": 2, "memories_superseded": 1},
         ),
     ):
         written.clear()
@@ -812,7 +812,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [4, 7, 8]
+    assert written == [4, 7, 10, 8]
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:

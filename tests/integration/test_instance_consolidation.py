@@ -275,13 +275,14 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
         return sorted(tuple(r.values()) for r in await ch.query_all(sql + SEQ, params=p))
 
     return {
-        "memories": {
-            (ns, key): dst.get(ns, key)["version"]
-            for ns, key in [("team-legacy", k) for k in KEYS] + [("team", "standup")]
-        },
+        "memories": {key: dst.get("team-legacy", key)["version"] for key in KEYS},
         "document": dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")[
             "revision"
         ],
+        "merged": await rows(  # every row of the merged team, the target's own included
+            "SELECT memory_key, agent, user_id, session_id, status, version FROM loom.memory "
+            "FINAL WHERE org = {org:String} AND namespace = 'team'"
+        ),
         "namespaces": await rows(
             "SELECT namespace, owner_email, updated_at FROM loom.namespaces FINAL "
             "WHERE org = {org:String}"

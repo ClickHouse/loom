@@ -40,7 +40,7 @@ from server.cli.instance_plan import (
     landed_row,
     plan,
 )
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import to_naive_utc, utc_now
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.store.rows import key_in_namespace
@@ -876,7 +876,7 @@ def _bulk_entry(m: Any) -> dict[str, Any] | None:
     ttl = None
     if m.expires_at is not None:
         expires = m.expires_at if m.expires_at.tzinfo else m.expires_at.replace(tzinfo=UTC)
-        ttl = int((expires - datetime.now(UTC)).total_seconds())
+        ttl = int((expires - utc_now()).total_seconds())  # as each row is written
         if ttl <= 0:
             return None
     return {
