@@ -433,6 +433,25 @@ async def test_the_scan_that_names_next_never_costs_a_copy_its_body(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_search_taking_no_budget_scans_no_copy_for_a_hint(monkeypatch):
+    # search.query takes no body_budget_tokens, so a copy its budget cuts is not scanned
+    # for a larger budget it would not name; memory.search scans the same copy to name it.
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+
+    scanned = _scanned_copies(monkeypatch, {"clean": json.dumps("c" * 40_000)})
+    (queried,) = _shared_hits("clean")
+    taking_none = _input(body_budget_tokens=200)
+    taking_none._no_larger_budget = True
+    counts = await _expand_unit_bodies([queried], taking_none)
+    assert scanned == []
+    assert (queried.content_excerpt, queried.body_truncated, queried.next) == (CLIP, True, "")
+    assert counts == (0, 1, 0)
+    (searched,) = _shared_hits("clean")
+    await _expand_unit_bodies([searched], _input(body_budget_tokens=200))
+    assert scanned == [40_000] and searched.next == LARGER_BUDGET_NEXT
+
+
+@pytest.mark.asyncio
 async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
     # A body read never fails a search: the other hits keep their bodies.
     from server.memory.store import shared as shared_repo

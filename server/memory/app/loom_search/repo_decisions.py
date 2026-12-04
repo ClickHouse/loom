@@ -152,6 +152,9 @@ async def memory_with_repo_decisions(
     from server.memory.app.search.request import apply_explain_default
     from server.memory.app.search.telemetry import credit_merged_hits
 
+    # loom_search takes no body_budget_tokens, so its search, on any page, names no larger
+    # budget for a shared row the body budget cut.
+    mem_input._no_larger_budget = True
     if not repo_namespace:
         return await handle_memory_search(mem_input)
     extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace))

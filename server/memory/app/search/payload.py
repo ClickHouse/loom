@@ -314,28 +314,29 @@ def _call_value(value: str) -> str:
     return _CALL_REWRITTEN.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
+_Bodied = list[tuple[Any, str | None, int]]  # (hit, its whole value or None, its cost)
+
+
 async def _expand_unit_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int, int]:
-    """bodies="unit", and "source" before its passages: replace each hit's clip with
-    the STORED VALUE, in the order the hits are served (`kinds_first` included), until
-    `body_budget_tokens` (len/4) is spent; hits past the budget keep the clip, get
-    body_truncated=True and a `next` naming the memory.get that reads that row
-    (`_get_call`). A row of loom.memory is read under the identity its hit names. A shared
-    row is read from its copy in loom.shared by key, since a read of its key in loom.memory
-    answers with another row; a governed hit carries its whole value already. Past the
-    budget a shared row keeps its clip (a governed one is cut to it) and its `next` is
-    `LARGER_BUDGET_NEXT` when the same spend at `MAX_BODY_BUDGET_TOKENS` reaches it, and ""
-    when it does not: no memory.get reads a copy. A record (a row of loom.memory_records)
-    keeps the text its leg read from its own row, as a chunk / summary / code hit keeps its
-    excerpt. A hit no read answers for keeps its excerpt, marked body_truncated when it is
-    as long as the write-time clip; so does a shared copy whose text reads as high, judged
-    by its text alone, which still takes its room in the budget. One bulk read per
-    distinct (namespace, identity), and one per namespace of shared rows. Fail-open: a read
-    error leaves each hit its clip, marked as one no read returned. A pass merged into its
-    parent (the iterative retry) reads none: the parent reads every row it serves, and
-    spends its budget on them in its own order. Returns (bodies_returned, bodies_elided,
-    tokens_returned)."""
+    """bodies="unit", and "source" before its passages: replace each hit's clip with the STORED
+    VALUE, in the order the hits are served (`kinds_first` included), until `body_budget_tokens`
+    (len/4) is spent; hits past the budget keep the clip, get body_truncated=True and a `next`
+    naming the memory.get that reads that row (`_get_call`). A row of loom.memory is read under
+    the identity its hit names. A shared row is read from its copy in loom.shared by key, since
+    a read of its key in loom.memory answers with another row; a governed hit carries its whole
+    value already. Past the budget a shared row keeps its clip (a governed one is cut to it),
+    and its `next` names no memory.get, which reads no copy (`_spend_bodies` says what it
+    names). A record (a row of loom.memory_records) keeps the text its leg read from its own
+    row, as a chunk / summary / code hit keeps its excerpt. A hit no read answers for keeps its
+    excerpt, marked body_truncated when it is as long as the write-time clip; so does a shared
+    copy whose text reads as high, judged by its text alone, which still takes its room in the
+    budget. One bulk read per distinct (namespace, identity), and one per namespace of shared
+    rows. Fail-open: a read error leaves each hit its clip, marked as one no read returned. A
+    pass merged into its parent (the iterative retry) reads none: the parent reads every row it
+    serves, and spends its budget on them in its own order. Returns (bodies_returned,
+    bodies_elided, tokens_returned)."""
     if (
         (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
         or not hits
@@ -444,15 +445,12 @@ async def _expand_unit_bodies(
                     break
         order = first + [h for h in hits if h not in first]
     row_ids = {id(h) for h in valued}
-    bodied: list[tuple[Any, str | None, int]] = []
+    bodied: _Bodied = []
     for h in order:
         if id(h) in row_ids:
             text = _whole_text(h)
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4)))
     return await _spend_bodies(bodied, budget, input)
-
-
-_Bodied = list[tuple[Any, str | None, int]]  # (hit, its whole value or None, its cost)
 
 
 def _fills(bodied: _Bodied, cap: int) -> set[int]:
@@ -470,8 +468,8 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
     """Whether `h` is a shared copy whose text holds a high shape. loom.shared holds no
     label, and the sweep that labels a source row never reaches its copy, so a copy is
     judged by its text, as a passage is. Only a copy a fill placed is read, so a fill reads
-    at most its budget's characters; the scan runs about a second a megabyte, and the loop
-    gets a turn before each copy."""
+    at most its budget's characters; the scan reads up to about a second per megabyte, and
+    the loop gets a turn before each copy."""
     if getattr(h, "governed", None) or not is_shared_row(h):
         return False
     await asyncio.sleep(0)
@@ -479,8 +477,12 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
 
 
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:
-    """Serve each body `_fills` places at `budget`, mark the rest, and name the call that
-    reads each one cut; see `_expand_unit_bodies`. Returns (returned, elided, tokens)."""
+    """Serve each body `_fills` places at `budget` and mark the rest. A row cut here names
+    the memory.get that reads it, and a shared row cut here names `LARGER_BUDGET_NEXT` when
+    the same fill at `MAX_BODY_BUDGET_TOKENS` serves it whole: places it, and its copy does
+    not read as high. Its `next` is "" otherwise, and on an input marked `_no_larger_budget`
+    (search.query, which takes no budget), where no copy is scanned for it. Returns
+    (returned, elided, tokens)."""
     returned = elided = tokens = 0
     served = _fills(bodied, budget)
     pending: list[tuple[Any, str]] = []  # shared rows the budget cut, with their copy

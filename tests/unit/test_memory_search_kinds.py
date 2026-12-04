@@ -1032,7 +1032,7 @@ def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budg
     same arguments and a larger `body_budget_tokens`. search.query takes neither: its
     search names no larger budget, so there the definition, a shared row, ends with the
     mark alone."""
-    from server.memory.app.loom_search import fanout
+    from server.memory.app import search
     from server.memory.app.search.payload import _expand_unit_bodies
     from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, rest_mark
 
@@ -1047,15 +1047,15 @@ def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budg
     asyncio.run(_expand_unit_bodies([searched], settled))
     assert searched.body_truncated is True and searched.next == LARGER_BUDGET_NEXT
 
-    async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+    async def handle(inp: MemorySearchInput) -> MemorySearchOutput:
         queried = term()
-        await _expand_unit_bodies([queried], inp)  # the input search.query built
+        await _expand_unit_bodies([queried], inp)  # the input search.query's memory leg sent
         out = MemorySearchOutput(results=[queried], embedding_model="fake")
         out._settled_input = inp
         return out
 
     _stub_loom_search_legs(monkeypatch, [])
-    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
+    monkeypatch.setattr(search, "handle_memory_search", handle)
     payload = _sections([], namespace_scope="this", bodies="unit")
     (row,) = payload["memory"]["results"]
     assert row["body_truncated"] is True and row["next"] == "" and rest_mark(row) == " [cut here]"

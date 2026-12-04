@@ -398,9 +398,7 @@ async def search_sections(
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
             # every page and keeps the repository's documents.
-            memory_with_repo_decisions(
-                _taking_no_budget(mem_input), repo_namespace="" if page else repo_namespace
-            ),
+            memory_with_repo_decisions(mem_input, repo_namespace="" if page else repo_namespace),
             _run_knowledge(prepared, plan),
             search_profile(  # By words, then by meaning
                 org, namespaces, query, top_k=top_k, lexical=profile_hit_matches, scope=scope
@@ -526,13 +524,6 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
-
-
-def _taking_no_budget(mem_input: MemorySearchInput) -> MemorySearchInput:
-    """`mem_input`, marked: this op takes no `body_budget_tokens`, so its search names no
-    larger budget for a shared row the body budget cut, on its first page or a later one."""
-    mem_input._no_larger_budget = True
-    return mem_input
 
 
 def _leg_error(leg: str, e: Exception) -> str:
