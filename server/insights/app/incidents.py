@@ -9,12 +9,14 @@ whose last sync failed (their sync states), which are the org's to fix and never
 the answer `degraded`. Nothing names another org: a provider or worker incident carries
 an error's kind, never its text, and the request counts and the sources are those of the
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
-no namespace or user; a source names its namespace). Each ClickHouse read runs at most
-once per `_SOURCE_TTL_S` per process (per org for the org's), so clients polling during
-an outage do not add load. A read that does not answer within a readiness check's bound
-(`readiness_check_timeout_s`) is named in the answer's `degraded`, as long as that
-failure is cached; the others still answer, so the op answers during a ClickHouse outage
-too.
+no namespace or user; a source names its namespace). Each of its ClickHouse reads (the
+worker streaks, the org's request counts and failing sources) runs at most once per
+`_SOURCE_TTL_S` per process (per org, and for the sources per collection reach), so
+clients polling during an outage do not add load. A read that does not answer within a
+readiness check's bound (`readiness_check_timeout_s`) is named in the answer's
+`degraded`, as long as that failure is cached; the others still answer, so the op
+answers during a ClickHouse outage too. The caller's collection reach, which the sources
+need, comes from the grant cache every call uses and is cut at the same bound.
 """
 
 from __future__ import annotations
@@ -258,7 +260,8 @@ async def _sources_read(org: str) -> OpsIncidentSources:
 
     fail_closed.reset()
     try:
-        scope, params = await collection_clause(org)
+        async with asyncio.timeout(settings.readiness_check_timeout_s):
+            scope, params = await collection_clause(org)
     except Exception as e:  # noqa: BLE001 — an unread reach leaves the sources unread; the rest answers
         return _sources_unread(error_kind(e))
     if fail_closed.unreadable():

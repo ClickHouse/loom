@@ -681,18 +681,19 @@ the org's failing sources in [`ops.incidents`](../operations/monitoring.md#opsin
 `sources`. Each leg of the worker's pass (the sync turns, mirrored ones included, the
 mining and the retirement of removed sources) counts the pass as failed toward the
 worker's failure streak only when most of the orgs the pass serves had most of their
-sources in that leg fail (`knowledge_source_sync: sync failed for most sources in 3 of 4
-orgs (most often failed)`); an org the leg had nothing to do for, or that the pass bound
-left for the next pass, has not failed. That is an outage of what every source relies
-on, such as the store, a source's provider or the model, or a deployment with one org. One org's
-failing sources, however many of the deployment's sources are its own, therefore make
+sources in that leg fail; the pass's status row then carries, as its `partial_error`,
+`sync failed for most sources in 3 of 4 orgs (most often failed)`. An org the leg had
+nothing to do for, or that the pass bound left for the next pass, has not failed. That
+is an outage of what every source relies on, such as the store, a source's provider or
+the model, or a deployment with one org. One org's failing sources, however many of the deployment's sources are its own, therefore make
 neither the worker nor `ops.incidents` degraded for the other orgs. A source another
 copy holds counts neither way, and a refused credential (`credential_invalid`) of a
 namespace's source never counts: it is its org's to rotate, however many orgs hold one.
 
 The mining leg counts the documents the pass tried instead of sources: an org has failed
-when most of the documents tried for it failed, from at least two. One document that
-fails to mine, the only one a pass tries included, is that document's, in its source's
+when most of the documents tried for it failed, from at least two, or from one source
+whose documents could not be read, whose record could not be written or whose mining
+raised. One document that fails to mine, the only one a pass tries included, is that document's, in its source's
 `extract_error`. Since an org with nothing to mine has not failed, a model outage while
 fewer than half the orgs have changed documents is not counted toward the streak; each
 source's `extract_error` shows it, and so does the `provider` incident of

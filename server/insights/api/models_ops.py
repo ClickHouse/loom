@@ -217,8 +217,8 @@ class OpsIncidentSources(BaseModel):
     and the collections the caller reads. A source's failure is its own (its
     `sync.status` in `knowledge.source.list`), so it never makes `status` `degraded` by
     itself: a revoked credential is its org's to fix, not a Loom outage. The sync worker
-    becomes an incident only when most orgs' sources fail for 3 passes in a row (an
-    outage, or a deployment with one org)."""
+    becomes an incident after 3 failed passes in a row: a pass that fails outright, or
+    one in which most orgs' sources fail (an outage, or a deployment with one org)."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0

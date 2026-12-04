@@ -164,10 +164,13 @@ token (never an org admin) and a `*` token that names no org read none. The othe
 are deployment state, the same for every org: a readiness or provider incident names the
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
-`/v1/health?include=workers` shows only the answering process's workers. Each ClickHouse
-read runs at most once every 5 seconds per process, however many clients poll during an
-outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A read that failed is named in the
-response's `degraded` while its failure is cached, and the other reads still answer.
+`/v1/health?include=workers` shows only the answering process's workers. Each of its
+ClickHouse reads (the worker streaks, the request counts, the failing sources) runs at
+most once every 5 seconds per process, however many clients poll during an outage, and is
+cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A read that failed is named in the response's
+`degraded` while its failure is cached, and the other reads still answer. The caller's
+collection reach, which the failing sources need, comes from the grant cache every call
+uses and is cut at the same bound.
 
 Every answer says in `requests` whether the org's call counts were read, since `ok`
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
@@ -184,13 +187,14 @@ same words. It leaves out the collections the caller holds no grant for, since a
 admin reaches a collection only through a grant (a platform admin reads every one). A
 failing document source is never an incident and never by itself makes `status`
 `degraded`: a revoked credential is its org's to rotate, and `status` stays Loom's own
-health. The `knowledge_source_sync` worker becomes a `worker` incident only after 3
-passes in a row in which one of its legs (the sync turns, the mining, the retirement of
-removed sources) failed for most of the sources, or of the documents mined, of most
-orgs: an outage of what every source relies on, such as the store, a source's provider
-or the model, or a deployment with one org.
-A refused credential never counts toward it, and neither does a pass that runs a
-mirrored source's turn, which leaves the streak as it was (see
+health. The `knowledge_source_sync` worker becomes a `worker` incident after 3 failed
+passes in a row, like any worker. A pass that runs fails when it fails outright (its
+source list or registry unread, or past its deadline), or when one of its legs (the sync
+turns, the mining, the retirement of removed sources) failed for most of the sources, or
+of the documents mined, of most orgs: an outage of what every source relies on, such as
+the store, a source's provider or the model, or a deployment with one org. A refused
+credential never counts toward it, and neither does a pass that runs a mirrored source's
+turn, which leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test

@@ -330,6 +330,24 @@ def test_one_failing_document_does_not_fail_its_source(
     assert ctx.failures == (_noted("mining", "not_run") if failing == "123" else [])
 
 
+def test_a_store_read_failing_for_each_orgs_only_source_notes_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that fails fails the source's mining whole, so it counts however few
+    documents an org has: two orgs of one source each are an outage of the store."""
+    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    _turns(monkeypatch, set())
+
+    async def down(*args: Any, **kw: Any) -> Any:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", down)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("mining", "ConnectionError", "2 of 2")
+
+
 def _documents(monkeypatch: pytest.MonkeyPatch, count: int, org: str = ORG) -> None:
     """Each source of `org` holds `count` unmined documents; another org's none."""
 
@@ -438,3 +456,20 @@ def test_one_orgs_failed_retirement_is_not_the_others_failure(
 
     assert result.errors[:1] == [f"{ORG}/{NS}/gone: ConnectionError"]
     assert ctx.failures == []
+
+
+def test_a_note_names_the_kind_most_common_among_the_orgs_that_failed() -> None:
+    """One org's few rate-limited sources, not most of its own, name no outage of the
+    two orgs whose only source failed."""
+    tally = source_sync.SourceTally()
+    for i in range(7):
+        tally.add(_source(f"a{i}"), "rate_limited" if i < 3 else "")
+    for org in ("b", "c"):
+        tally.add(dataclasses.replace(_source("x"), org=org), "failed")
+    ctx = pass_context.begin(source_sync.WORKER)
+    try:
+        tally.note("sync", set())
+    finally:
+        pass_context.clear()
+
+    assert ctx.failures == _noted("sync", "failed", "2 of 3")

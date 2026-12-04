@@ -488,6 +488,28 @@ async def test_an_unread_collection_reach_answers_unread(monkeypatch, down) -> N
 
 
 @pytest.mark.asyncio
+async def test_a_collection_reach_slower_than_a_readiness_check_answers_unread(
+    monkeypatch,
+) -> None:
+    """The reach is read before the sources, through the grant cache: it is cut at the
+    same bound as the reads, so a slow grant store never holds the answer."""
+
+    async def slow(auth: Any, org: str) -> list[str]:
+        await asyncio.sleep(5)
+        return []
+
+    monkeypatch.setattr(sharing, "readable", slow)
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 0.05)
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    out = await _incidents()
+
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
+    assert ch.statements("loom.code_index_state") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+
+
+@pytest.mark.asyncio
 async def test_a_member_reads_no_sources(monkeypatch) -> None:
     """A member's `*` token could hold no grant on a restricted namespace whose source
     fails: only a caller that reads the org whole reads them, as for `requests`."""
