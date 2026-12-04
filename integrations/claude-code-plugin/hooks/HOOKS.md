@@ -934,7 +934,7 @@ in.
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers but those of an answer the pick worded
   `high` or `medium`; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
-  them there for every answer. The pointers are candidates: the text never tells the
+  them there for every answer but one the pick worded `low`. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`, **The listwise pick** below): when the
@@ -1580,7 +1580,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
-| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
+| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | the bound for a prompt that asks for no pick: its repository lookup and its answer, together    |
 | `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                   | a searched bug report's bound, in place of the one above: its search asks for the listwise pick |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |

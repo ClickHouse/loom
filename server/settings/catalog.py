@@ -1842,7 +1842,9 @@ class CodeSettings(BaseModel):
     # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
     # "low": the best cosine is close to that of a confident hit. A prompt about other
     # code usually scores lower, but about one in five sent to another repository's
-    # index still read low. The coding-agent plugins send their prompt pointers from it.
+    # index still read low. The coding-agent plugins send their prompt pointers from it
+    # and, for a bug report, the picks the pick model words `high` or `medium` below it
+    # too.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
