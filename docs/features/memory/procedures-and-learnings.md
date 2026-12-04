@@ -226,8 +226,9 @@ with `memory.search(memory_type="reflection")`.
   run to complete, up to `reflection_distill_active_run_wait_hours` after it began. Meanwhile
   it takes no label and none of the pass's `reflection_distill_max_judged_per_pass` slots:
   the pass reads past it, at most `reflection_distill_max_pages_per_pass` pages of that
-  many sessions. It pairs confidently failed sessions with their nearest successful ones
-  and distils the difference.
+  many sessions. Keep the wait shorter than `reflection_distill_lookback_days`: a session
+  still waiting when its digest leaves the lookback is never labelled. It pairs confidently
+  failed sessions with their nearest successful ones and distils the difference.
 
 ## Learnings review queue
 
