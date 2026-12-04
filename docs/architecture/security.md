@@ -253,8 +253,9 @@ Each op declares `required_role`.
   conferred only while the ID token the provider issues with it verifies, names the same
   email and still lists the group (`_still_in_admin_group` in `server/auth/oauth.py`); that
   ID token is checked without a nonce, since it answers Loom's own back-channel token request.
-  While the provider's keys or discovery cannot be reached the refresh answers 503 and puts
-  its token back, so an outage ends no role.
+  While discovery or the provider's keys cannot be fetched, or the token names a key
+  rotated in since the last fetch, the refresh answers 503 and puts its token back, so
+  neither an outage nor a key rotation ends the role.
   A bot registered `--platform-admin` gets it in every machine token, as a flat token over
   every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
   namespace, tells no agents apart and, as a trust, matches every claim exactly.
@@ -313,8 +314,8 @@ that clones, stores and embeds a repository and can run its build code. A sign-i
 (password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
 `writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS` or a member of
 `LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any signed-in member adds a repository. A token
-whose own role is `viewer` does not, and neither does a token
-scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
+whose own role is `viewer` does not, and neither does a token scoped to namespaces
+(step 1). The ops on an existing index (`code.repo.add_branch`,
 `code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
 its namespace. The server cannot tell a coding agent that runs on a member's token from
 the member, so the role keeps an agent from adding a repository only where the agent

@@ -600,6 +600,7 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
         jwt.PyJWKClientConnectionError("keys"),
         httpx.ConnectError("provider"),
         ConnectionResetError("reading the keys"),
+        jwt.PyJWKClientError('Unable to find a signing key that matches: "rotated-in"'),
     ],
 )
 async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(

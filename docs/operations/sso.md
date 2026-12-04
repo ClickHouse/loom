@@ -53,11 +53,12 @@ lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
   verified email is refused.
-- An Okta refresh token (from `offline_access`). Every Loom refresh, at most an
-  hour apart, spends it at Okta first. A user deactivated in Okta, or signed
-  out with **End all sessions**, therefore loses Loom at their next refresh.
-  A provider that issues no refresh token gets no Loom refresh token either:
-  its sessions end when the hour-long access token does.
+- An Okta refresh token (from `offline_access`). Every Loom refresh, at most
+  one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
+  hour by default), spends it at Okta first. A user deactivated in Okta, or
+  signed out with **End all sessions**, therefore loses Loom at their next
+  refresh. A provider that issues no refresh token gets no Loom refresh token
+  either: its sessions end when the access token does.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
 names ([platform admins](#platform-admins)). Namespace access comes from
@@ -162,15 +163,17 @@ LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 With the group set, sign-in asks for the `groups` scope where the provider's
 discovery document lists it (Okta's org authorization server needs it). With a
 custom authorization server, define the groups claim on that server and
-include it in the ID token. Each refresh, at most an hour apart, reads the ID
-token the provider issues with it: the role lasts while those ID tokens list
-the group. A refresh that brings no ID token Loom can verify for the same
-email refreshes without the role; while the provider's keys or discovery
-cannot be reached, the refresh answers 503 and is retried with the role kept.
-A refresh never adds the role: a person added to the group signs in again to
-get it. The provider grants nothing else: namespace roles come from Loom's own
-grants. Taking someone out of the group leaves the `--platform-admin` bots
-they registered working: disable those with `loom bot disable`.
+include it in the ID token. Each refresh, at most one access-token lifetime
+apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the
+ID token the provider issues with it: the role lasts while those ID tokens
+list the group. A refresh that brings no ID token Loom can verify for the same
+email refreshes without the role; while discovery or the provider's keys
+cannot be fetched, or the token names a key rotated in since the last fetch,
+the refresh answers 503 and is retried with the role kept. A refresh never
+adds the role: a person added to the group signs in again to get it. The
+provider grants nothing else: namespace roles come from Loom's own grants.
+Taking someone out of the group leaves the `--platform-admin` bots they
+registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
 

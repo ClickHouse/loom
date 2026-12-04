@@ -148,8 +148,8 @@ operation declares the minimum role it needs (`GET /v1/operations` lists it).
 Grants carry only `viewer`, `writer` or `admin`, and so do the tokens Loom mints, but for a
 `platform_admin` one: org-wide power is an operator decision in configuration, in the
 identity provider's platform-admin group or at bot registration, not something a token can
-carry away. Code namespaces have readers
-(`viewer`) and maintainers (`admin`) and no `writer`.
+carry away. Code namespaces have readers (`viewer`) and maintainers (`admin`) and no
+`writer`.
 
 ## Who may call what
 
