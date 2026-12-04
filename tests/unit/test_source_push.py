@@ -681,10 +681,12 @@ async def test_confirm_refuses_a_source_added_again_before_the_lease(
         return reads[-1]
 
     monkeypatch.setattr(app.sources, "_source_or_404", changing)
-    with pytest.raises(app.sources.SourceReplacedError):
+    writes = len(env.writes)
+    with pytest.raises(app.SourceReplacedError):
         await app.handle_confirm(
             PushConfirmInput(
                 org="org", namespace="docs", name="source", generation=env.reg.generation
             )
         )
-    assert len(reads) == 2
+    # Nothing was confirmed: the pending setup stays as it was.
+    assert len(reads) == 2 and len(env.writes) == writes and env.reg.status == "pending"

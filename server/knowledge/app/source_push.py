@@ -18,7 +18,12 @@ from server.auth import machines
 from server.clients import gdrive, gdrive_push, linear, notion
 from server.core import leases
 from server.core.ch import get_client, sequential_reads
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import (
+    BadConfigError,
+    OverloadedError,
+    SourceReplacedError,
+    ValidationError,
+)
 from server.core.lease_writes import fenced
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.api.models_source_push import (
@@ -277,9 +282,9 @@ async def handle_confirm(input: PushConfirmInput) -> PushStatusOutput:
             # Reread under the lease: a source a worker took meanwhile refuses as
             # SOURCE_WORKER_OWNED, not as _fresh's DeliveryRefused.
             if (await _source(input)).source_id != src.source_id:
-                raise sources.SourceReplacedError(
-                    f"source {src.name!r} was removed and added again; confirm the current"
-                    " source's push setup"
+                raise SourceReplacedError(
+                    f"source {src.name!r} was removed and added again; configure push for"
+                    " the current source"
                 )
             reg = await store.get(src.org, src.namespace, src.source_id)
             if (
