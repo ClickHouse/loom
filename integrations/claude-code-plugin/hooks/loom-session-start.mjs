@@ -193,8 +193,9 @@ async function main() {
   // session's prompts get the pointers (under `on`, and under `auto` where
   // the index is the checkout's own repository's) setup writes no block
   // either: nothing is said of a file without one, and a block the file
-  // holds is named as one setup removes. Under `auto` a current block stays:
-  // the file is shared by checkouts whose index differs.
+  // holds is named as one setup removes. Under `auto` a current block stays,
+  // unless it is alone in a CLAUDE.md beside an AGENTS.md with text of its
+  // own: the file is shared by checkouts whose index differs.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(gitToplevel(checkoutDir(payload)), {

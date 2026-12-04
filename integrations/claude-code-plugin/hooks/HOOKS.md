@@ -370,7 +370,9 @@ in.
   reads as one to remove: the setup line and `loom-status` say so. Under
   `auto` both leave a current block alone: the file is one a clone of the
   repository and a clone of a fork of it share, and the fork's prompts get
-  no pointers. `prompt_context` off changes neither the saved answer nor
+  no pointers. They still name a block from an older plugin or with edits,
+  and a CLAUDE.md that holds only the block beside an AGENTS.md with text of
+  its own. `prompt_context` off changes neither the saved answer nor
   the block: the block is a committed file, and a session that silences its
   prompts leaves it as the repository holds it. Such a session has pointers
   only where its pipeline put them in the prompt.

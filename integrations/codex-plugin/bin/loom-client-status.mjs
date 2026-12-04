@@ -86,9 +86,9 @@ export async function clientStatus({
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
   // unset outside a checkout and where `noBlockReason` gives a reason (memory
-  // mode, a checkout no index holds, an invalid endpoint). Its state is
-  // "none" where prompts get pointers and the file holds no block, which is
-  // as setup leaves it and gets no line.
+  // mode, a checkout no index holds). Its state is "none" where prompts get
+  // pointers and the file holds no block, which is as setup leaves it and
+  // gets no line.
   instructions,
   // What the `pointers` check reads (`pointersStatus`): the setting, the
   // checkout and the hooks' server. Unset, the check is left out.
