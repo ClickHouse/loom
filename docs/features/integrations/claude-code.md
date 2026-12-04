@@ -443,12 +443,15 @@ Not every prompt there gets that line. The answer to a named definition, callers
 impact question opens with a line of its own, which names neither the check nor the
 search. The hook sends nothing, for example, for a self-contained request, a local-only
 change or a memory question, or where the index does not rate its search answer low-risk
-([what a prompt gets](#what-a-prompt-gets) has the rest). With `prompt_context` off it
-sends nothing for any prompt: the session has pointers only where a pipeline put them in
-the prompt before it started the agent. For a prompt without that line no line of the
-instruction file names the search, and nothing the hook adds to a prompt names
-`loom_code_edit_context`. The tool listing and the `loom-code` skill name both, and the
-agent rarely acts on those alone.
+([what a prompt gets](#what-a-prompt-gets) has the rest). On a server with no embedding
+model, or in a code namespace an administrator has not calibrated, that can be every
+search answer: the checkout then has neither search pointers nor the block, and the
+`pointers` line of `/loom:loom-status` prints the risk its test search read. With
+`prompt_context` off the hook sends nothing for any prompt: the session has pointers
+only where a pipeline put them in the prompt before it started the agent. For a prompt
+without that line no line of the instruction file names the search, and nothing the hook
+adds to a prompt names `loom_code_edit_context`. The tool listing and the `loom-code`
+skill name both, and the agent rarely acts on those alone.
 
 Setup reads the `prompt_pack` option of the last session that started with the plugin,
 since Claude Code gives a skill's shell no install option. Codex and a hand-wired client
@@ -1687,16 +1690,16 @@ the Grep tool and the Bash tool respectively.
 
 ## Skills
 
-| Skill                      | Loads when                                                               | Does                                                                                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep or open files in an indexed repository                     | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                           |
-| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task    | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                       |
-| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                               |
-| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                   |
-| `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked |
-| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); none where prompts get pointers            |
-| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                           |
-| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                      |
+| Skill                      | Loads when                                                               | Does                                                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom-code`                | about to grep or open files in an indexed repository                     | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                                                                   |
+| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task    | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                                                               |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                                                                       |
+| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                           |
+| `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                         |
+| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds |
+| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                   |
+| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                              |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
 `save`); nothing in it runs on its own.

@@ -93,8 +93,11 @@ if (args.some((a) => a !== "--remove")) {
     // What setup read, not what a prompt gets: under `on` the choice depends
     // on no lookup (one that found the checkout in no index ended the run
     // above), and `prompt_context` is not read.
-    const own = setting === "auto" ? " and Loom indexes this checkout's own repository" : "";
-    const why = pointers ? `\`prompt_pack\` is \`${setting}\`${own}, so setup writes no block: ` : "";
+    const why = pointers
+      ? `\`prompt_pack\` is \`${setting}\`` +
+        (setting === "auto" ? " and Loom indexes this checkout's own repository" : "") +
+        ", so setup writes no block: "
+      : "";
     const say = (done) =>
       process.stdout.write(
         `loom: ${why}${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
