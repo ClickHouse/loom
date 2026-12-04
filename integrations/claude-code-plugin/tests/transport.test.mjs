@@ -145,6 +145,9 @@ test("an error names its cause, and a body that stops arriving ends at the bound
   try {
     const refused = await requestJson("http://127.0.0.1:9/v1/x", { timeoutMs: 1000 });
     assert.match(refused.error, /ECONNREFUSED/);
+    // A name with two addresses: node reports both refusals in one error that has no message.
+    const refusedTwice = await requestJson("http://localhost:9/v1/x", { timeoutMs: 1000 });
+    assert.match(refusedTwice.error, /ECONNREFUSED/);
     assert.deepEqual(await requestJson(`${hang.url}/v1/x`, { timeoutMs: 300 }), {
       status: 0,
       body: null,
@@ -160,10 +163,10 @@ test("an error names its cause, and a body that stops arriving ends at the bound
 
 test("the bound of an answered request does not end a later one on its connection", async () => {
   const s = await server((req, res) =>
-    setTimeout(() => json(200, { ok: 1 })(req, res), req.url === "/v1/slow" ? 400 : 0),
+    setTimeout(() => json(200, { ok: 1 })(req, res), req.url === "/v1/slow" ? 1000 : 0),
   );
   try {
-    assert.equal((await requestJson(`${s.url}/v1/quick`, { timeoutMs: 150 })).status, 200);
+    assert.equal((await requestJson(`${s.url}/v1/quick`, { timeoutMs: 500 })).status, 200);
     assert.deepEqual(await requestJson(`${s.url}/v1/slow`, { timeoutMs: 2000 }), { status: 200, body: { ok: 1 } });
   } finally {
     await s.close();

@@ -1039,7 +1039,9 @@ export async function requestJson(
     }
     return { status: res.status, body: parsed };
   } catch (e) {
-    return { status: 0, body: null, error: String((e && e.message) || e) };
+    // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
+    const cause = e?.message || e?.errors?.map((one) => one.message).join(", ");
+    return { status: 0, body: null, error: String(cause || e) };
   }
 }
 
