@@ -21,7 +21,9 @@
 // unindexed. Nor is one written where prompts get the index's pointers (the
 // `prompt_pack` option as the last session saved it, else LOOM_PROMPT_PACK):
 // under `on`, and under `auto` where the hooks' last lookup found the
-// checkout's own repository in an index of their server. The pointers of a
+// checkout's own repository in an index of their server; under neither
+// while that lookup's index is being built or after it stopped on an error,
+// where the block is written. The pointers of a
 // search answer say of themselves what the block would. A run there takes
 // out the block the file holds, as `--remove` does, and then the block of
 // the AGENTS.md Claude Code reads once a CLAUDE.md that held only the block
@@ -65,7 +67,7 @@ const imported = (done) => {
 };
 
 /** What a run did, for its line: a removal that left the file empty deleted it. */
-const said = (done) => {
+const lineFor = (done) => {
   if (done.action === "imported") return imported(done);
   if (done.deleted) return `deleted ${done.deleted}, which held only the Loom block`;
   return `${SAID[done.action]} ${done.file}`;
@@ -106,14 +108,14 @@ if (args.some((a) => a !== "--remove")) {
         (setting === "auto" ? " and Loom indexes this checkout's own repository" : "") +
         ", so setup writes no block: "
       : "";
-    const say = (done) => process.stdout.write(`loom: ${why}${said(done)}\n`);
+    const report = (done) => process.stdout.write(`loom: ${why}${lineFor(done)}\n`);
     let done = apply();
-    say(done);
+    report(done);
     // A removal that deleted a CLAUDE.md leaves Claude Code reading the
     // AGENTS.md beside it: where that file holds a block too, it goes as well.
     while (pointers && done.action === "removed") {
       done = apply();
-      if (done.action === "removed") say(done);
+      if (done.action === "removed") report(done);
     }
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);

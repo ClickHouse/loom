@@ -69,7 +69,7 @@ block the agent rarely searches the index
 The plugin adds recalled memory to the first prompt of a session and, where the Loom
 you connect to indexes the checkout's own repository, the code index's pointers to each
 prompt. The pointers of a search answer say when to search, so setup writes no block
-there. In any other
+there once its index is ready. In any other
 checkout the plugin sends no prompt text to the code index.
 `--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
 do not arrive, and

@@ -253,7 +253,7 @@ test("promptsGetPointers: prompts get pointers under on, and under auto where th
   assert.equal(promptsGetPointers("auto", { ...own, stage: "ready", searchable: true }), true);
   for (const entry of [other, ...unknown]) assert.equal(promptsGetPointers("auto", entry), false);
   for (const entry of [own, other, ...unknown]) assert.equal(promptsGetPointers("off", entry), false);
-  // An index still being built, or one whose first index stopped: no pointers under either setting.
+  // An index still being built, or one whose first index stopped: false under either setting.
   const unready = [
     { stage: "queued" },
     { stage: "embedding", searchable: false },
@@ -1299,8 +1299,8 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   assert.equal(text(held), `${BLOCK}\n`);
   assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, DELETED);
   assert.equal(fs.existsSync(file(held)), false);
-  // An index still being built, or one whose first index stopped, sends no
-  // pointers: the block, under either setting, until a lookup finds it ready.
+  // An index still being built, or one whose first index stopped, may send
+  // no pointers: the block, under either setting, until a lookup finds it ready.
   for (const standing of [{ stage: "embedding", searchable: false }, { stage: "error" }]) {
     for (const env of [{}, { LOOM_PROMPT_PACK: "on" }]) {
       writeCache(held.root, { ts: Date.now(), indexed: true, own: true, ...standing }, held.tmp, ASKED);

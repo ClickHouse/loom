@@ -1134,7 +1134,7 @@ test("where a session's prompts get pointers its checkout needs no block: none i
   }
 });
 
-test("while its index is being built, or after it stopped on an error, a checkout's prompts get no pointers: the block is one it needs", async (t) => {
+test("while its index is being built, or after it stopped on an error, a checkout's prompts may get no pointers: the block is one it needs", async (t) => {
   for (const standing of [{ stage: "embedding", searchable: false }, { stage: "error" }]) {
     const loom = await fakeLoom({ repos: { repos: [{ ...REPOS.repos[0], ...standing }] } });
     t.after(loom.close);

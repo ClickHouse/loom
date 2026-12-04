@@ -356,7 +356,8 @@ in.
   Where prompts get pointers there is none: under `on`, and under `auto`
   where the last repository lookup found the checkout's own repository in
   an index; under neither where that lookup found an index still being
-  built or stopped on an error, whose prompts get none. The pointer block
+  built or stopped on an error, whose searches are incomplete, so that a
+  prompt there may get none. The pointer block
   of a search answer says of itself that its
   lines are candidates to check and that a search is for a task none fits,
   so a block would say it again on every request. A prompt that gets no such

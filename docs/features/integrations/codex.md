@@ -154,7 +154,7 @@ pointers off. Where prompts get pointers the skill writes no block and removes t
 finds: the pointer block of a search answer says what to do with it. Run the skill again
 after setting or
 unsetting the variable or
-once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
+once the repository's index is ready; `LOOM_PROMPT_CONTEXT` does not change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
 checkout lacks the block it needs. Where prompts get pointers it warns of a block the
 file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or `auto`

@@ -392,9 +392,9 @@ does not import is the one Codex reads: setup under Claude Code writes its own i
 `CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
 `$loom-setup --remove`.
 
-Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, at its
-default a checkout whose own repository no lookup has found in an index, or an index
-that is still being built or stopped on an error) the block is:
+Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or at its
+default a checkout whose own repository no lookup has found in an index), and where the
+index is still being built or stopped on an error, the block is:
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -475,9 +475,10 @@ block, and removes the one it finds as `--remove` does. Where that deletes a `CL
 that held only the block, Claude Code reads the `AGENTS.md` beside it, so a block in
 that file goes in the same run. A line that imports `AGENTS.md` stays, also where the
 removal deleted that file: it may be your own. Neither setting covers an index that is
-still being built or that stopped on an error: the `pointers` line of
-`/loom:loom-status` warns that its prompts get none, and setup writes the block there
-until a lookup finds the index ready. The prompt hook has searched the
+still being built or that stopped on an error: searches of it are incomplete, so a
+prompt there may get no pointers. The `pointers` line of `/loom:loom-status` warns of
+such an index, and setup writes the block there until a lookup finds the index ready.
+The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
 ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of
 a search answer says on its first line that its paths and line ranges are candidates to

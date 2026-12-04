@@ -308,7 +308,8 @@ export function setupPointers(env = process.env, saved = undefined) {
  *  the session reads (`ownIndexed`). `entry` is the checkout's last lookup,
  *  null where there is none. An index that is still being built, or whose
  *  first index stopped on an error (`indexStanding`), is none under either
- *  setting: the `pointers` check reads its prompts as getting no pointers
+ *  setting: its searches are incomplete, so a prompt there may get no
+ *  pointers, and the `pointers` check warns of it
  *  (`lib/pointers-status.mjs`). `prompt_context` is not asked: it silences a
  *  session, and the block is a committed file. */
 export function promptsGetPointers(setting, entry) {
