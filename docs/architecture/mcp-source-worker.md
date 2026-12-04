@@ -56,9 +56,10 @@ digest and fetch time without the body. Neither read route takes a query string 
 body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
-does not serve it. The worker answers a query string, any other body or content type,
-or a content or transfer encoding with `400` and `invalid`, and the proxy refuses most
-of these first with its own non-JSON error page, whose statuses the
+does not serve it. The worker answers a query string, a body on a read route, or a
+transfer encoding with `400` and `invalid`, and on the enrollment route also a body
+other than `{}`, another content type or a content encoding; the proxy refuses most of
+these first with its own non-JSON error page, whose statuses the
 [README](../../source_worker/README.md#responses) lists.
 
 Each request carries one grant: an Ed25519-signed token from a pinned issuer that lives

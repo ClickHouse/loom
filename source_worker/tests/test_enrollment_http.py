@@ -305,7 +305,6 @@ async def test_a_route_without_an_enrollment_key_is_not_served(worker: _Worker) 
     [
         {"iss": "other-issuer"},
         {"aud": "urn:loom:source-worker:00000000-0000-4000-8000-000000000001:enrollment"},
-        {"aud": "urn:loom:source-worker:WORKER"},
         {"operation": "live"},
         {"operation": "check_access"},
         {"iat": int(time.time()) - 40, "exp": int(time.time()) - 10},
@@ -317,7 +316,6 @@ async def test_a_route_without_an_enrollment_key_is_not_served(worker: _Worker) 
     ids=[
         "issuer",
         "other-worker-audience",
-        "read-audience",
         "live-operation",
         "check-access-operation",
         "expired",
@@ -330,9 +328,17 @@ async def test_a_route_without_an_enrollment_key_is_not_served(worker: _Worker) 
 async def test_a_grant_outside_its_scope_is_denied_before_lookup(
     worker: _Worker, claims: dict[str, Any]
 ) -> None:
-    if claims.get("aud") == "urn:loom:source-worker:WORKER":
-        claims = {"aud": f"urn:loom:source-worker:{worker.worker_id}"}
     response = await _post(worker.app(), worker.grant(worker.challenge(), **claims))
+    _refused(response, 403, "denied")
+    assert worker.lookups == 0
+
+
+@pytest.mark.asyncio
+async def test_a_grant_for_this_workers_read_audience_is_denied_before_lookup(
+    worker: _Worker,
+) -> None:
+    read_audience = f"urn:loom:source-worker:{worker.worker_id}"
+    response = await _post(worker.app(), worker.grant(worker.challenge(), aud=read_audience))
     _refused(response, 403, "denied")
     assert worker.lookups == 0
 
