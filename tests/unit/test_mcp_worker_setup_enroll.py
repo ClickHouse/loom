@@ -2,14 +2,17 @@
 
 import asyncio
 from dataclasses import replace
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pydantic
 import pytest
 
+from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.errors import AuthInsufficientError
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
 from server.knowledge.api.models_worker_setup import WorkerEnrollInput, WorkerEnrollOutput
 from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app import mcp_worker_setup_enroll as enroll
@@ -26,7 +29,9 @@ from server.knowledge.store.pg_mcp_worker_approvals import (
 )
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import gates
 
 _WORKER = UUID(int=3)
 _CONNECTION = UUID(int=4)
@@ -364,14 +369,6 @@ async def test_the_administrator_check_still_asks_for_the_admin_role(monkeypatch
 
 
 def test_a_token_bounded_below_the_namespace_is_refused() -> None:
-    from types import SimpleNamespace
-
-    from server.auth.context import set_current_auth
-    from server.core.errors import AuthInsufficientError
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import gates
-
     op = OPERATIONS_BY_NAME["knowledge.source.worker_enroll"]
     body = SimpleNamespace(user_id="-", session_id="-")
     try:
