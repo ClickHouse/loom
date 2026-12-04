@@ -214,7 +214,9 @@ class OpsIncidentSources(BaseModel):
 
     Those every reader of their namespace sees, never a mirrored one. A source's failure
     is its own (its `sync.status` in `knowledge.source.list`), so it never makes `status`
-    `degraded`: a revoked credential is its org's to fix, not a Loom outage."""
+    `degraded` by itself: a revoked credential is its org's to fix, not a Loom outage.
+    The sync worker becomes an incident only when most orgs' sources fail for 3 passes in
+    a row (an outage, or a deployment with one org)."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0
@@ -231,7 +233,7 @@ class OpsIncidentsOutput(BaseModel):
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
     answer. Nothing here names another org."""
 
-    # `degraded` when an incident is listed, else `ok`; failing `sources` never count.
+    # `degraded` when an incident is listed, else `ok`; failing `sources` are no incident.
     status: Literal["ok", "degraded"]
     # Errors first, at most 20.
     incidents: list[OpsIncident] = Field(default_factory=list)

@@ -28,8 +28,12 @@ def _sources(world: _World, *names: str) -> None:
     world.sources = [_source(name) for name in names]
 
 
-def _noted(leg: str, orgs: str = "1 of 1") -> list[tuple[str, str, str]]:
-    return [(source_sync.WORKER, "SourcesFailed", f"{leg} failed for most sources in {orgs} orgs")]
+def _noted(leg: str, kind: str, orgs: str = "1 of 1") -> list[tuple[str, str, str]]:
+    msg = f"{leg} failed for most sources in {orgs} orgs (most often {kind})"
+    return [(source_sync.WORKER, "SourcesFailed", msg)]
+
+
+_KIND = {"status": "credential_invalid", "raises": "ConnectionError"}
 
 
 def _turns(monkeypatch: pytest.MonkeyPatch, failing: set[str], *, how: str = "status") -> None:
@@ -91,7 +95,7 @@ def test_two_failing_sources_of_three_note_one_pass_failure(
 
     result, ctx = asyncio.run(_supervised())
 
-    assert (ctx.count, ctx.failures) == (1, _noted("sync"))
+    assert (ctx.count, ctx.failures) == (1, _noted("sync", _KIND[how]))
     assert result.failed == 2 and len(result.errors) == 2
 
 
@@ -104,7 +108,7 @@ def test_the_only_source_failing_notes_one_pass_failure(
 
     _, ctx = asyncio.run(_supervised())
 
-    assert ctx.failures == _noted("sync")
+    assert ctx.failures == _noted("sync", "credential_invalid")
 
 
 @pytest.mark.parametrize("other_fails", [False, True], ids=["other-ok", "other-fails"])
@@ -123,7 +127,30 @@ def test_one_orgs_failing_sources_are_not_the_others_failure(
     result, ctx = asyncio.run(_supervised())
 
     assert result.failed == (3 if other_fails else 2)
-    assert ctx.failures == (_noted("sync", "2 of 2") if other_fails else [])
+    assert ctx.failures == (_noted("sync", "credential_invalid", "2 of 2") if other_fails else [])
+
+
+def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass bound ends the turns after one org's failing sources: the org whose
+    source the pass did not reach has not failed."""
+    world.sources = [_source("a"), _source("b"), dataclasses.replace(_source("c"), org="other")]
+    _turns(monkeypatch, {"a", "b"})
+    ran: list[str] = []
+    sync_one = source_sync._sync_one
+
+    async def counted(src: KnowledgeSource, *args: Any) -> Any:
+        ran.append(src.name)
+        return await sync_one(src, *args)
+
+    monkeypatch.setattr(source_sync, "_sync_one", counted)
+    monkeypatch.setattr(source_sync.Pass, "spent", lambda self: len(ran) >= 2)
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert ran == ["a", "b"] and result.cut and result.failed == 2
+    assert ctx.failures == []
 
 
 def test_half_the_sources_failing_is_not_most_of_them(
@@ -158,7 +185,7 @@ def test_a_source_another_copy_holds_is_not_counted(
 
     _, ctx = asyncio.run(_supervised())
 
-    assert ctx.failures == _noted("sync")
+    assert ctx.failures == _noted("sync", "credential_invalid")
 
 
 def test_mirrored_failures_count_toward_the_pass_with_their_one_code(
@@ -172,7 +199,7 @@ def test_mirrored_failures_count_toward_the_pass_with_their_one_code(
     assert result.private_work and ctx.private_work
     assert result.errors == [f"{ORG}/{NS}/m1: SYNC_FAILED", f"{ORG}/{NS}/m2: SYNC_FAILED"]
     assert result.failed == 0  # a mirrored turn contributes its code, never a figure
-    assert ctx.failures == _noted("sync")
+    assert ctx.failures == _noted("sync", "SYNC_FAILED")
 
 
 def test_one_mirrored_failure_of_three_notes_no_pass_failure(
@@ -202,7 +229,7 @@ def test_a_failed_store_read_every_source_shares_notes_once(
 
     result, ctx = asyncio.run(_supervised())
 
-    assert (ctx.count, ctx.failures) == (1, _noted("mining"))
+    assert (ctx.count, ctx.failures) == (1, _noted("mining", "ConnectionError"))
     assert result.errors == [f"{ORG}/{NS}/{n}: extraction ConnectionError" for n in "abc"]
 
 
@@ -230,7 +257,7 @@ def test_a_documents_failed_mining_is_its_sources_unless_most_fail(
 
     assert len(world.mined) == 3 and result.failed == len(failing)
     assert _detail(world, "b")["extract_error"] == "not_run"
-    assert ctx.failures == (_noted("mining") if failing == "abc" else [])
+    assert ctx.failures == (_noted("mining", "not_run") if failing == "abc" else [])
 
 
 @pytest.mark.parametrize("failing", ["b", "abc"])
@@ -250,4 +277,26 @@ def test_a_removed_sources_failed_retirement_is_its_own_unless_most_fail(
     result, ctx = asyncio.run(_supervised())
 
     assert result.failed == len(failing)
-    assert ctx.failures == (_noted("retirement") if failing == "abc" else [])
+    assert ctx.failures == (_noted("retirement", "ConnectionError") if failing == "abc" else [])
+
+
+def test_one_orgs_failed_retirement_is_not_the_others_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only one org has a removed source, and its retirement fails every pass: the other
+    org, which the leg has nothing to do for, has not failed."""
+    world.sources = [
+        dataclasses.replace(_source("gone"), active=False, pending_delete=True),
+        dataclasses.replace(_source("c"), org="other"),
+    ]
+    _turns(monkeypatch, set())
+
+    async def retire(src: KnowledgeSource, run: Any, result: Any) -> None:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(source_sync, "_retire_all", retire)
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert result.errors[:1] == [f"{ORG}/{NS}/gone: ConnectionError"]
+    assert ctx.failures == []

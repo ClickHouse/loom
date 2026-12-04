@@ -198,25 +198,36 @@ class SourcesFailed(RuntimeError):
 
 @dataclass
 class SourceTally:
-    """Per org, the sources one leg of a pass handled and those it failed."""
+    """Per org, the sources one leg of a pass handled and those it failed, and the kinds
+    of their failures."""
 
     ran: Counter[str] = field(default_factory=Counter)
     failed: Counter[str] = field(default_factory=Counter)
+    kinds: Counter[str] = field(default_factory=Counter)
 
-    def add(self, src: KnowledgeSource, *, failed: bool) -> None:
+    def add(self, src: KnowledgeSource, failure: str = "") -> None:
+        """Count a source the leg handled; `failure` is the kind of its failure (an
+        exception's class, a turn's status, `SYNC_FAILED` for a mirrored source), never
+        its text."""
         self.ran[src.org] += 1
-        self.failed[src.org] += failed
+        if failure:
+            self.failed[src.org] += 1
+            self.kinds[failure] += 1
 
-    def note(self, leg: str) -> None:
-        """One failure for the pass when most of the orgs the leg ran for had most of their
-        sources fail: an outage of what every source relies on (the store, the model), or
-        a deployment with one org. One org's failures, however many of the sources are
-        its own, are in their sync states (`knowledge.source.list`, `ops.incidents`'
-        `sources`), and no failure of the worker every org shares."""
-        orgs = sum(self.failed[org] * 2 > n for org, n in self.ran.items())
-        if orgs * 2 > len(self.ran):
-            msg = f"{leg} failed for most sources in {orgs} of {len(self.ran)} orgs"
-            pass_context.note_failure(SourcesFailed(msg), WORKER)
+    def note(self, leg: str, orgs: set[str]) -> None:
+        """One failure for the pass when most of the orgs it serves (`orgs`, with those
+        the leg ran for) had most of their sources in the leg fail; an org the leg had
+        nothing to do for has not failed. That is an outage of what every source relies
+        on (the store, the model), or a deployment with one org. One org's failures,
+        however many of the sources are its own, are in their sync states
+        (`knowledge.source.list`, `ops.incidents`' `sources`), and no failure of the
+        worker every org shares."""
+        served = orgs | set(self.ran)
+        failing = sum(self.failed[org] * 2 > n for org, n in self.ran.items())
+        if failing * 2 > len(served):
+            kind = self.kinds.most_common(1)[0][0]
+            msg = f"{leg} failed for most sources in {failing} of {len(served)} orgs"
+            pass_context.note_failure(SourcesFailed(f"{msg} (most often {kind})"), WORKER)
 
 
 # Why a turn stopped short: they lead its error text, and the dashboard reads a note that
@@ -385,8 +396,9 @@ async def run_sync(
         found = [s for s in found if s.name == only]
     # An admin's delete request goes first, before the backlog of changed files and
     # before anything that reads the code registry.
+    orgs = {s.org for s in found}
     await _retire_removed_sources(run, result, org=org, namespace=namespace, only=only)
-    result.retiring.note("retirement")
+    result.retiring.note("retirement", orgs)
     if found:
         # The repository tags come from the registry: refresh it once per pass, and
         # stop the pass (RegistryUnread) while it has never been read.
@@ -425,9 +437,9 @@ async def run_sync(
             # holds the others back; a requested source goes first anyway.
             pass_context.set_cursor(_cursor_of(src))
             break
-    result.turns.note("sync")
+    result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
-    result.mining.note("mining")
+    result.mining.note("mining", orgs)
     if not order and not mirrored and not result.retired:
         pass_context.mark_idle()
     return result
@@ -534,7 +546,7 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
         return None
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
-        result.turns.add(src, failed=True)
+        result.turns.add(src, "SYNC_FAILED" if mirror_synced(src) else type(e).__name__)
         if mirror_synced(src):
             _mirror_failure(src, result)
             return None
@@ -543,7 +555,7 @@ async def _sync_turn(
         log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
         return None
     if mirror_synced(src):
-        result.turns.add(src, failed=turn.status != "ok")
+        result.turns.add(src, "" if turn.status == "ok" else "SYNC_FAILED")
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
@@ -558,7 +570,7 @@ async def _sync_turn(
         and src.kind == "recording"
         and src.config.get("provider") == "meet"
     )
-    result.turns.add(src, failed=failed)
+    result.turns.add(src, turn.status if failed else "")
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
@@ -1561,9 +1573,9 @@ async def _retire_removed_sources(
             result.errors.append(f"{_cursor_of(src)}: {type(e).__name__}")
             result.failed += 1
             log.warning("knowledge_source_sync: retiring %s failed: %s", _cursor_of(src), e)
-            result.retiring.add(src, failed=True)
+            result.retiring.add(src, type(e).__name__)
             continue
-        result.retiring.add(src, failed=False)
+        result.retiring.add(src)
 
 
 async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> None:
@@ -1684,14 +1696,14 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
             except Exception as e:  # noqa: BLE001 — one source's failed read must not stop the others
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
-                result.mining.add(src, failed=True)
+                result.mining.add(src, type(e).__name__)
                 continue
             todo = _unmined(docs, detail)
             # A source with nothing to mine and no stale count to clear needs no write.
             if todo or detail.get("pending_extract"):
                 queues.append((src, docs, todo))
             else:
-                result.mining.add(src, failed=False)
+                result.mining.add(src)
     if not queues:
         return
     stop = ""
@@ -1719,9 +1731,9 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
                 log.warning("knowledge_source_sync: recording %s failed: %s", _cursor_of(src), e)
-                result.mining.add(src, failed=True)
+                result.mining.add(src, type(e).__name__)
                 continue
-            result.mining.add(src, failed=False)
+            result.mining.add(src)
             continue
         stop = await _extract_source(src, docs, run, result)
 
@@ -1782,7 +1794,7 @@ async def _extract_source(
     leg (`_Mined.stop`), else ''. A pass stopped or cancelled records nothing: the
     documents it did not settle are unmined still."""
     mined = _Mined(waits={})
-    raised = False
+    raised = ""
     try:
         async with _source_turn(src) as lease:
             with sequential_reads():
@@ -1813,8 +1825,8 @@ async def _extract_source(
         result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
         result.failed += 1
         log.warning("knowledge_source_sync: mining %s failed: %s", _cursor_of(src), e)
-        raised = True
-    result.mining.add(src, failed=raised or mined.failures > 0)
+        raised = type(e).__name__
+    result.mining.add(src, raised or ((mined.error or "failed") if mined.failures else ""))
     result.extracted += mined.extracted
     result.flagged_pinned += mined.flagged
     result.unextracted += mined.unextracted

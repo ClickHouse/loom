@@ -680,12 +680,14 @@ A failed turn belongs to its source: its `status` and `error` here, and for an o
 the org's failing sources in [`ops.incidents`](../operations/monitoring.md#opsincidents)'
 `sources`. Each leg of the worker's pass (the sync turns, mirrored ones included, the
 mining and the retirement of removed sources) counts the pass as failed toward the
-worker's failure streak only when most of the orgs it ran for had most of their sources
-fail (`knowledge_source_sync: sync failed for most sources in 3 of 4 orgs`): an outage of
-what every source relies on, such as the store or the model, or a deployment with one
-org. One org's failing sources, however many of the deployment's sources are its own,
-therefore make neither the worker nor `ops.incidents` degraded for the other orgs. A
-source another copy holds counts neither way.
+worker's failure streak only when most of the orgs the pass serves had most of their
+sources in that leg fail (`knowledge_source_sync: sync failed for most sources in 3 of 4
+orgs (most often credential_invalid)`); an org the leg had nothing to do for, or that
+the pass bound left for the next pass, has not failed. That is an outage of what every
+source relies on, such as the store or the model, or a deployment with one org. One
+org's failing sources, however many of the deployment's sources are its own, therefore
+make neither the worker nor `ops.incidents` degraded for the other orgs. A source
+another copy holds counts neither way.
 
 ### A recording source
 

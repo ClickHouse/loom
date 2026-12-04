@@ -171,12 +171,12 @@ async def _reads_org_whole(org: str) -> OrgRead:
     that reads the org whole does (`reads_every_namespace`, the org-wide rollups' rule),
     reading whole namespaces, with no restricted namespace hidden from it; with auth off,
     the install's caller. The counts include calls to collections it cannot read, which
-    they do not name. Fails closed: a member, a
-    narrowed or pinned token, a delegated one (never an org admin), or no token where one
-    is required, is `not_permitted`; an unknown restricted set, a restricted
-    namespace whose grant could not be read, or an org whose tenancy a platform
-    administrator's repository read could not check (`tenancy.ensure_held`: a cell that
-    cannot tell, or another cell's org), is `unread`."""
+    they do not name. Fails closed: a member, a narrowed or pinned token, a delegated one
+    (never an org admin), or no token where one is required, is `not_permitted`; an
+    unknown restricted set, a restricted namespace whose grant could not be read, or an
+    org whose tenancy a platform administrator's repository read could not check
+    (`tenancy.ensure_held`: a cell that cannot tell, or another cell's org), is
+    `unread`, and both reads are named in `degraded` (`_org_unread`)."""
     from server.auth.context import current_auth, reads_every_namespace, restricted_hidden
     from server.identity.app.request_scope import request_narrowed
 
