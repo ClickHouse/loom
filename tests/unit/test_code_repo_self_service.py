@@ -1371,7 +1371,7 @@ async def test_remote_branches_lists_a_branch_held_under_another_name_without_it
     async def _in_scope(org: str, ns: str, *a: Any, **k: Any) -> bool:
         return ns == "code-ch"
 
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(authz, "row_reach", _in_scope)
     out = await admin.handle_code_repo_remote_branches(
         NS(org=ORG, repo="https://github.com/clickhouse/ClickHouse.git", access_token="")
     )
@@ -1380,6 +1380,20 @@ async def test_remote_branches_lists_a_branch_held_under_another_name_without_it
         {"branch": "master", "namespace": "code-ch"},
     ]
     assert "26.3" not in out.suggested
+
+    async def _unverified(org: str, ns: str, *a: Any, **k: Any) -> bool | None:
+        return True if ns == "code-ch" else None
+
+    # a grant that could not be read: the namespace is not named, and the answer says so
+    from server.observability import degradations
+
+    monkeypatch.setattr(authz, "row_reach", _unverified)
+    degradations.begin()
+    out = await admin.handle_code_repo_remote_branches(
+        NS(org=ORG, repo="https://github.com/clickhouse/ClickHouse.git", access_token="")
+    )
+    assert out.indexed[0] == {"branch": "26.3", "namespace": ""}
+    assert degradations.current() == ["identity: branch_namespace_unverified"]
 
 
 @pytest.mark.asyncio

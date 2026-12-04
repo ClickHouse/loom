@@ -78,15 +78,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 `memory.set` returns `memory_id`, `version`, `content_sha256` and `status`, plus:
 
-| Field              | Meaning                                                                                                    |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                       |
-| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity. |
-| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                     |
-| `noop`             | True when nothing was written: a merge or a dry run.                                                       |
-| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                    |
-| `advisories`       | Value-shape advice.                                                                                        |
-| `degraded`         | Providers that fell back during this write.                                                                |
+| Field              | Meaning                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                        |
+| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                  |
+| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                      |
+| `noop`             | True when nothing was written: a merge or a dry run.                                                                                        |
+| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                     |
+| `advisories`       | Value-shape advice.                                                                                                                         |
+| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
