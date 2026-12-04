@@ -9,6 +9,7 @@
 // not its turns are sent: one memory.set of the repository's test cost row,
 // where the session's runs of a test file say something the row one of its
 // prompts read does not (lib/test-cost.mjs; LOOM_TEST_REPORT=off stops it).
+// The session's cost state is removed here, whatever is handed off.
 //
 // Off-switch: LOOM_SESSION_MEMORY=off. Needs a writer token; fire-and-forget
 // through the detached flusher so the agent never waits on the request.
@@ -30,7 +31,7 @@ import {
   sessionToolEchoes,
   transcriptTurns,
 } from "../lib/session-memory.mjs";
-import { costPost } from "../lib/test-cost.mjs";
+import { costPost, endCost } from "../lib/test-cost.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
@@ -52,11 +53,12 @@ async function main() {
   const recalledKeys = readRecalledStash(sid);
   const journal = readJournal(sid);
   removeFile(recalledStashPath(sid));
-  if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
-    const posts = [
-      await handOff(payload, journal, recalledKeys),
-      testReportOn() ? costPost(sid, payload.cwd, () => resolveScope(payload.cwd)) : null,
-    ].filter(Boolean);
+  const stores = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
+  // Read for a session that stores, and removed for every session.
+  const cost = stores && testReportOn() ? costPost(sid, payload.cwd, () => resolveScope(payload.cwd)) : null;
+  endCost(sid);
+  if (stores) {
+    const posts = [await handOff(payload, journal, recalledKeys), cost].filter(Boolean);
     // Spawn failure: nothing is lost that the next session cannot say again.
     if (posts.length) dispatchFlush({ posts });
   }

@@ -294,10 +294,9 @@ function scan(xml) {
  *  first testsuite's case count, its seconds to the nearest one and as
  *  written (`time`), how many cases failed or ended in an error, how many
  *  were skipped (pytest counts them as cases, and an expected failure among
- *  the skipped), and the file of its first
- *  testcase, which pytest names in the family the option sets ("" where the
- *  head holds none). null for a head with no whole testsuite tag, no case or
- *  no time. */
+ *  the skipped), and the file of its first testcase, which pytest names in
+ *  the family the option sets ("" where the head holds none). null for a head
+ *  with no whole testsuite tag, no case or no time. */
 export function runCost(head) {
   const first = (text, name) => {
     try {

@@ -979,12 +979,11 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   cached), and the search's answer is taken after them. The launcher
   exits with the prompt's answer; a script started on its own prints the
   pointers and stays until the read has settled or its exit grace has
-  passed. The row as it was
-  read, a miss too, is kept in the session's state with its hash, the
-  agent that wrote it and the checkout it was read in, so a session asks
-  once in a checkout; a read that failed or came late is asked again at
-  the next bug report. The line is made of the row's
-  path and numbers and never of its text: a value that is not the stored
+  passed. The row as it was read, a miss too, is kept in the session's
+  state with its hash, the agent that wrote it and the checkout it was read
+  in, so a session asks once in a checkout; a read that failed or came late
+  is asked again at the next bug report. The line is made of the row's path
+  and numbers and never of its text: a value that is not the stored
   sentence prints nothing. Nor does a row whose whole run is under 60 s, or
   whose file the checkout does not hold. It needs the memory plane and a
   session that has the test report.
@@ -1405,22 +1404,22 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   - **The cost of a run.** A session that does not know what a whole run
     of a data-driven test file costs runs it to check a change where a
     selection of its cases answers in seconds. Where the memory plane is
-    on, the hook notes what a shell command's pytest run cost when the
-    command holds one pytest run, started in the checkout, that names one
-    test file and nothing else to run (`fileRun` in lib/test-gate.mjs): the
-    case count and the seconds of the report's first `testsuite`
-    (`runCost`, read from the file's first 4,096 bytes, also for a file
-    over the 2 MB bound). The session's private state keeps, for each of
-    eight files, the costliest whole run in which no case failed, and the
-    case count and seconds of its last 15 runs filtered with `-k`. The
-    eight are the file with the costliest whole run, which is what the
-    session's end stores, and the ones run last. A run that skipped more than a tenth of its cases is not
-    kept: it ran where the cases skip, and took less. The skipped cases are
-    the ones pytest's last line counts, where the command's output shows
-    it. The report counts an expected failure (`xfail`) as skipped too, and
-    a run that outlived its shell call has the report alone: such a run of
-    a file where more than a tenth of the cases are expected failures is
-    not kept.
+    on and session memory is not switched off, the hook notes what a shell
+    command's pytest run cost when the command holds one pytest run,
+    started in the checkout, that names one test file and nothing else to
+    run (`fileRun` in lib/test-gate.mjs): the case count and the seconds of
+    the report's first `testsuite` (`runCost`, read from the file's first
+    4,096 bytes, also for a file over the 2 MB bound). The session's
+    private state keeps, for each of eight files, the costliest whole run
+    in which no case failed, and the case count and seconds of its last 15
+    runs filtered with `-k`. The eight are the file with the costliest
+    whole run, which is what the session's end stores, and the ones run
+    last. A run that skipped more than a tenth of its cases is not kept: it
+    ran where the cases skip, and took less. The skipped cases are the ones
+    pytest's last line counts, where the command's output shows it. The
+    report counts an expected failure (`xfail`) as skipped too, and a run
+    that outlived its shell call has the report alone: such a run of a file
+    where more than a tenth of the cases are expected failures is not kept.
     A run pytest ended before its last case is noted as nothing: at a
     failure limit (`-x`, `--maxfail`), at an error during collection, at an
     interrupt or at `pytest.exit`. Its last line and its report count the
@@ -1432,19 +1431,23 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as
-    nothing (lib/test-cost.mjs). So is a run with no `-k` among its words
-    whose last line counts deselected cases: a selection the words do not
-    show left cases out, one in `PYTEST_ADDOPTS` or the settings file, or
-    one written after `2>&1`, where the words end. A run that outlived its
-    shell call shows no last line, and such a run is counted as a whole
-    run with the cases it ran. A whole run started with xdist workers
-    (`-n`) counts with the seconds it took: the row does not say how its
-    run was started, so a session that runs the file only in parallel
-    lowers a row that a serial run made. The word after a long flag is a second
-    path where the flag takes no value (`--no-header tests`), so a run
-    with such a word that names a Python file or a folder is noted as
-    nothing too. The file is the one the command names, from the payload's
-    folder and the command's one `cd`, where it is there.
+    nothing (lib/test-cost.mjs). So is a run that anything follows in its
+    command but `tail`, `head`, `grep` and `echo`, a redirect of the run to
+    a file aside (`onlyRuns` in lib/test-gate.mjs): a runner started after
+    it (`&& make test`, `; tox`) writes the result file and prints the last
+    line. So is a run with no `-k` among its words whose last line counts
+    deselected cases: a selection the words do not show left cases out, one
+    in `PYTEST_ADDOPTS` or the settings file, or one written after `2>&1`,
+    where the words end. A run that outlived its shell call shows no last
+    line, and such a run is counted as a whole run with the cases it ran. A
+    whole run started with xdist workers (`-n`) counts with the seconds it
+    took: the row does not say how its run was started, so a session that
+    runs the file only in parallel lowers a row that a serial run made. The
+    word after a long flag is a second path where the flag takes no value
+    (`--no-header tests`), so a run with such a word that names a Python
+    file or a folder is noted as nothing too. The file is the one the
+    command names, from the payload's folder and the command's one `cd`,
+    where it is there.
     The report is the command's when the command's visible output shows
     pytest's summary line with the cases, the failures and the seconds
     the report holds, the seconds within a second or a twentieth of them,
@@ -1456,56 +1459,59 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     whose output shows no such line may not have ended: one that outlives
     its shell call writes the file after the hook ran. It is kept as the
     session's pending run, with the time its command returned. Any other
-    report the hook reads is the pending run's
-    when the run that wrote it began by that time, and no run's otherwise:
-    pytest began it at the time the file was written less the seconds of
-    its `testsuite`, and a run that a later command started, by any
-    launcher and whether or not a hook ran for that command, began after
-    it. A run of the file that something else started while the pending run
-    was in its call, such as a script in the background, began before that
-    time too: its report, read with a command that is not that run, is
-    counted as the pending run's. The launcher reads the report once more
-    at SessionEnd, before it removes the file, without reading a token. A
-    run of another kind left open while one is pending drops both, since
-    one would be counted as the other. A run put in the background at once
-    returns before pytest began, and is not counted.
+    report the hook reads is the pending run's when the run that wrote it
+    began by that time, and no run's otherwise: pytest began it at the time
+    the file was written less the seconds of its `testsuite`, and a run that
+    a later command started, by any launcher and whether or not a hook ran
+    for that command, began after it. A run of the file that something else
+    started while the pending run was in its call, such as a script in the
+    background, began before that time too: its report, read with a command
+    that is not that run, is counted as the pending run's. The launcher
+    reads the report once more at SessionEnd, before it removes the file,
+    without reading a token. A run of another kind left open while one is
+    pending drops both, since one would be counted as the other. A run put
+    in the background at once returns before pytest began, and is not
+    counted.
     The session has one result file, and no hook runs between two
     commands: where the session's next pytest run ends before a hook has
     read the file, that run's report replaces the pending run's, which is
     then not counted.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
     flusher, beside the session's turns or alone where they are not sent,
-    where a prompt of the session read
-    the row, a miss included, and its runs say something the row does not
-    (`revised`). With no row, the costliest whole run is stored when it
-    took 60 s or more. The row's own file is revised by the session's
-    whole run of it when that is more than a quarter away from the stored
-    seconds, down as well as up, and by the middle of its filtered runs
-    that ran fewer cases than the whole file, when the row has no such time
-    or one more than a quarter and two seconds away. Another file takes the
-    row with a whole run of 60 s or more that is over a quarter longer than
-    the row's file takes, and any such run takes a row whose file the
-    checkout no longer holds. The key is `repo:<id>/test-cost/pytest`, one
-    row a repository in the session's namespace, tagged `repo:<id>`,
-    `source:<client>` and `test-cost`, with `files: []`, so that no file's
-    memory serves it, and `source_class: "external"`. The value is one
-    sentence, which names the repository by its tag because recall can
-    serve the row in another repository of the namespace:
+    where a prompt of the session read the row, a miss included, and its
+    runs say something the row does not (`revised`). With no row, the
+    costliest whole run is stored when it took 60 s or more. The row's own
+    file is revised by the session's whole run of it when that is more than
+    a quarter away from the stored seconds, down as well as up, and by the
+    middle of its filtered runs that ran fewer cases than the whole file,
+    when the row has no such time or one more than a quarter and two seconds
+    away. Another file takes the row with a whole run of 60 s or more that
+    is over a quarter longer than the row's file takes, and any such run
+    takes a row whose file the checkout no longer holds. The key is
+    `repo:<id>/test-cost/pytest`, one row a repository in the session's
+    namespace, tagged `repo:<id>`, `source:<client>` and `test-cost`, with
+    `files: []`, so that no file's memory serves it, and
+    `source_class: "external"`. The value is one sentence, which names the
+    repository by its tag because recall can serve the row in another
+    repository of the namespace:
     `In the repository tagged repo:<id>, a whole run of <path> collects
 about <N> cases and takes about <S> s; a run of it filtered with -k takes
-about <s> s.` The write revises the row the session read
-    (`if_match_sha256`), under the agent that wrote it, and is create-only
-    (`absent`) after a miss, so it replaces no row the session did not
-    see; a value that is not that sentence is left as it is. A session
-    none of whose prompts read the row stores nothing.
+about <s> s.` The write revises the row the session read (`if_match_sha256`),
+    under the agent that wrote it, and is create-only (`absent`) after a
+    miss, so it replaces no row the session did not see; a value that is
+    not that sentence is left as it is. A session none of whose prompts
+    read the row stores nothing.
     What leaves the machine is the file's path in the checkout, the case
     count and the seconds. A path that holds a character outside letters,
     digits and `._/-`, is over 160 characters or is changed by the secret
     redaction is not sent, and neither is a file that is gone by the
     session's end.
     `loom-prompt-pack` prints the row under a bug report's pointers (**The
-    test cost line**, above). `LOOM_SESSION_MEMORY=off` stops the write, and
-    a session in code-only mode notes, stores and prints nothing.
+    test cost line**, above). `LOOM_SESSION_MEMORY=off` stops the note and
+    the write, and a session in code-only mode notes, stores and prints
+    nothing. At SessionEnd `loom-session-memory` removes what the session
+    noted and the row it read from the session's state, whatever it
+    stores.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
     all of it from the session's next start.
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns

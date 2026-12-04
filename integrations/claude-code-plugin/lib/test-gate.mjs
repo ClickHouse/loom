@@ -1394,7 +1394,11 @@ const counted = (line, kinds) =>
  * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings file,
  * or written after `2>&1`, where the words end). Nor is a run pytest ended
  * before its last case, which the line above its last one says (`CUT_SHORT`):
- * its last line and its result file count the cases it got to.
+ * its last line and its result file count the cases it got to. Nor is a run
+ * that anything follows in the command but `tail`, `head`, `grep` and `echo`
+ * (`onlyRuns`), a redirect to a file aside: a runner started after it
+ * (`&& make test`, `; tox`) writes the session's result file and prints the
+ * last line.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1415,6 +1419,9 @@ export function fileRun(command, output = "") {
   const runs = [...text.matchAll(PYTEST)];
   const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
   if (runs.length !== 1 || !ranHere(head)) return null;
+  // Only what reads the run's output may follow it. A redirect to a file is
+  // the run's own, and is left out of that reading.
+  if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "))) return null;
   const cd = [...head.matchAll(CD)];
   const followed =
     cd.length < 2 &&

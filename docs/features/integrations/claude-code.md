@@ -1691,8 +1691,8 @@ no option and no digest after that.
 
 A session that does not know what a whole run of a data-driven test file costs runs it to
 check a change where a `-k` selection of its cases answers in seconds. With the memory
-plane on, the test report also notes what a pytest run cost, and a later session in the
-repository is told before it chooses.
+plane on and session memory not switched off, the test report also notes what a pytest
+run cost, and a later session in the repository is told before it chooses.
 
 **What is noted.** After a shell command that holds one pytest run, started in the
 checkout, that names one test file and nothing else to run, the hook reads the number of
@@ -1717,7 +1717,11 @@ session's private state, by the file:
   command with two pytest runs or two paths, and a run that only collects or prints
   (`--collect-only`, `--fixtures`) count as neither. The word after a long flag is a
   second path where the flag takes no value (`--no-header tests`): a run with such a word
-  that names a Python file or a folder counts as neither too.
+  that names a Python file or a folder counts as neither too;
+- a run that anything follows in its command but `tail`, `head`, `grep` and `echo` counts
+  as neither (`pytest tests/test_big.py -q && make test`): a runner started after it
+  writes the result file and prints the summary line. A redirect of the run to a file
+  may stand before them.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
@@ -1823,8 +1827,10 @@ What it does not do:
   row and no line until that row is unpinned;
 - it is pytest under Claude Code only: Codex names no file for the result-file option.
 
-`LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the write,
-and [`code` mode](#modes) all three. `memory.delete` on the row's key removes it.
+`LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
+and the write, and [`code` mode](#modes) all three. What a session noted and the row it
+read are removed from its private state when it ends, whatever it stores.
+`memory.delete` on the row's key removes the row.
 
 ## The code shunt
 

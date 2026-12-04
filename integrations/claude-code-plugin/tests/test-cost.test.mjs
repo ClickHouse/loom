@@ -115,6 +115,8 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     `timeout 600 pytest ${FILE} -p no:cacheprovider`,
     // A short flag written with its value takes none after it.
     `pytest -rf -n4 ${FILE}`,
+    // What reads the run's output may follow it.
+    `make build && pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt; echo exit=$?`,
   ]) {
     assert.deepEqual(fileRun(command), whole, command);
   }
@@ -196,6 +198,12 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `pushd pkg && pytest ${FILE}`,
     `(cd pkg && make build); pytest ${FILE}`,
     `cd "$PKG" && pytest ${FILE}`,
+    // A runner started after the run writes the result file and prints the last line.
+    `pytest ${FILE} -q && make test`,
+    `pytest ${FILE} -q 2>&1 | tail -3; tox`,
+    `pytest ${FILE} > /tmp/out.txt; ./run_tests.sh`,
+    `pytest ${FILE} -q >/dev/null;make test`,
+    `pytest ${FILE} -q | tee "$(make test)"`,
     // Run elsewhere, or not run.
     `docker exec app pytest ${FILE}`,
     `echo "pytest ${FILE}"`,
@@ -888,17 +896,17 @@ test("a later run's report is not stored as the whole run that was pending", { s
 test("the launcher at an agent's SessionEnd reads the pending run's report and exchanges no token", {
   skip: WINDOWS,
 }, async (t) => {
-  const probe = { report: "" };
-  const server = await loom(t, { mark: () => ({ report: fs.existsSync(probe.report) }) });
+  const probe = { report: "", runs: "" };
+  const mark = () => ({ report: fs.existsSync(probe.report), runs: readJsonFile(probe.runs, null) });
+  const server = await loom(t, { mark });
   const box = sandbox(t, server);
-  probe.report = box.report;
+  Object.assign(probe, { report: box.report, runs: box.runs });
   await afterCommand(box, `python -m pytest ${FILE} -q`, STARTED);
   await settled(box);
   fs.writeFileSync(box.report, WHOLE);
   // An agent whose token is due: the exchange is a child process the caller waits for.
   await endSession(box, { LOOM_API_KEY: "", LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "workload-proof" });
   await settled(box);
-  assert.deepEqual(readJsonFile(box.runs, null), { files: { [box.file]: { whole: { tests: 8000, seconds: 140 } } } });
   // The launcher removes the report before it starts the copy: an exchange that
   // found the report there was the launcher's own.
   const exchanges = server.sent("/oauth/token");
@@ -907,6 +915,10 @@ test("the launcher at an agent's SessionEnd reads the pending run's report and e
     exchanges.map((r) => r.report),
     exchanges.map(() => false),
   );
+  // The copy's first exchange found the run the launcher had read from the report,
+  // and the state went with the session, which had no token to store with.
+  assert.deepEqual(exchanges[0].runs, { files: { [box.file]: { whole: { tests: 8000, seconds: 140 } } } });
+  assert.equal(fs.existsSync(box.runs), false);
 });
 
 test("nothing is stored for a whole run under 60 s, a command of two runs or two paths, or with session memory off", {
@@ -921,8 +933,8 @@ test("nothing is stored for a whole run under 60 s, a command of two runs or two
     [`pytest ${FILE} -q; pytest ${FILE} -k parse -q`, WHOLE_OUTPUT, WHOLE, {}, null],
     [`pytest ${FILE} tests/test_small.py -q`, WHOLE_OUTPUT, WHOLE, {}, null],
     [`pytest ${FILE} --lf -q`, WHOLE_OUTPUT, WHOLE, {}, null],
-    // The session hands nothing to memory.
-    [WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, { LOOM_SESSION_MEMORY: "off" }, whole(140)],
+    // The session hands nothing to memory: nothing is noted for it.
+    [WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, { LOOM_SESSION_MEMORY: "off" }, null],
   ];
   for (const [at, [command, output, xml, extra, seen]] of cases.entries()) {
     const box = sandbox(t, server);
@@ -931,8 +943,11 @@ test("nothing is stored for a whole run under 60 s, a command of two runs or two
     assert.equal(server.sent("memory.get").length, at + 1, command);
     await afterCommand(box, command, output, xml, extra);
     assert.deepEqual(readJsonFile(box.runs, null), seen && { files: { [box.file]: seen } }, command);
+    assert.equal(readJsonFile(box.row, {}).row, null, command);
     await endSession(box, extra);
     await settled(box);
+    // The session's cost state goes with the session, whatever it stores.
+    assert.deepEqual([box.runs, box.row].filter(fs.existsSync), [], command);
   }
   assert.deepEqual(server.sent("memory.set"), []);
 });
@@ -964,7 +979,7 @@ test("a slow whole run of a file whose path is not sent stores nothing", { skip:
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
-test("a session's end with the test report switched off reads no report and stores nothing", {
+test("a session's end with the test report switched off stores nothing and removes the session's cost state", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t);
@@ -982,9 +997,9 @@ test("a session's end with the test report switched off reads no report and stor
   });
   await endSession(box, { LOOM_TEST_REPORT: "off" });
   await settled(box);
-  // The launcher did not read the pending run's report, and nothing was handed to memory.
-  assert.deepEqual(noted(box.runs), held);
+  // Nothing was handed to memory, and the state went with the session.
   assert.deepEqual(server.sent("memory.set"), []);
+  assert.deepEqual([box.runs, box.row].filter(fs.existsSync), []);
 });
 
 test("a pytest run that ends before a hook read the pending run's report replaces it", {
@@ -1066,6 +1081,7 @@ test("code-only mode notes nothing, stores nothing and prints no line", { skip: 
   await settled(box);
   assert.equal(server.sent("memory.get").length, 1);
   assert.deepEqual(server.sent("memory.set"), []);
+  assert.deepEqual([box.runs, box.row].filter(fs.existsSync), []);
 });
 
 test("a bug report carries the repository's cost line under its pointers, from one read a session", {

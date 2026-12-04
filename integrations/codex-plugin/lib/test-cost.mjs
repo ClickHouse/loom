@@ -7,19 +7,21 @@
 // (lib/test-report.mjs): its first testsuite holds the case count and the
 // run's seconds. hooks/loom-test-report.mjs notes them for a command that is
 // one pytest run of one test file (`noteCommand`), in the session's private
-// state: for each file, the costliest whole run that passed and its latest
-// runs filtered with -k. A run that outlives its shell call writes the file
-// after that call's hook ran: a report read later is its when pytest began
-// the run that wrote it before that call returned, and the launcher reads the
-// file once more before it removes it at the session's end (`settleRun`). The
-// file is one a session: a pytest run that ends before a hook read it
-// replaces it, and the run that outlived its call is then not counted.
+// state, for a session whose end may store them: for each file, the costliest
+// whole run that passed and its latest runs filtered with -k. A run that
+// outlives its shell call writes the file after that call's hook ran: a
+// report read later is its when pytest began the run that wrote it before
+// that call returned, and the launcher reads the file once more before it
+// removes it at the session's end (`settleRun`). The file is one a session: a
+// pytest run that ends before a hook read it replaces it, and the run that
+// outlived its call is then not counted.
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
 // (`costLine`). At the session's end hooks/loom-session-memory.mjs hands the
 // row to the flusher (`costPost`), where the session's runs say something
-// the row it read does not (`revised`).
+// the row it read does not (`revised`), and removes the session's cost state
+// whatever it stores (`endCost`).
 //
 // What leaves the machine is the file's path in the checkout, a case count
 // and seconds, under the repository's id. A path that holds a character
@@ -239,10 +241,10 @@ const identity = (scope, agent) => ({
  * folder moved to another checkout reads that one's row. `scopeOf()` is
  * asked only for that read, before it is sent: where the process has not
  * resolved the checkout's scope yet, its git calls run then, in the caller's
- * thread. An answer that does not come and an error give
- * no line, and a later prompt asks again. A row gives none whose value is
- * not `claim`'s text, whose whole run is under `MIN_WHOLE_SECONDS`, or whose
- * file the checkout does not hold.
+ * thread. An answer that does not come and an error give no line, and a
+ * later prompt asks again. A row gives none whose value is not `claim`'s
+ * text, whose whole run is under `MIN_WHOLE_SECONDS`, or whose file the
+ * checkout does not hold.
  */
 export async function costLine(sessionId, root, scopeOf, options) {
   try {
@@ -328,20 +330,19 @@ function measured(state, root) {
 }
 
 /**
- * The flusher's post that stores what the session measured, or null; the
- * session's cost state is removed either way. Only a session whose prompt
- * read the row in the checkout of `cwd` stores, a miss included: it knows
- * what it replaces, and where no prompt can read the row no session writes
- * one. One `memory.set` of the repository's key follows where `revised` has
- * a claim: a revision of the row as read (`if_match_sha256`, under the row's
- * agent), else a first row (`absent`). The value names no file to the server
- * (`files: []`), and its class says a tool measured it.
+ * The flusher's post that stores what the session measured, or null. Only a
+ * session whose prompt read the row in the checkout of `cwd` stores, a miss
+ * included: it knows what it replaces, and where no prompt can read the row
+ * no session writes one. One `memory.set` of the repository's key follows
+ * where `revised` has a claim: a revision of the row as read
+ * (`if_match_sha256`, under the row's agent), else a first row (`absent`).
+ * The value names no file to the server (`files: []`), and its class says a
+ * tool measured it.
  */
 export function costPost(sessionId, cwd, scopeOf) {
   try {
     const state = readSessionState(RUNS, sessionId);
     const held = readSessionState(ROW, sessionId);
-    for (const kind of [RUNS, ROW]) removeFile(sessionStatePath(kind, sessionId));
     const root = held.read && state.files ? gitToplevel(cwd) : "";
     const runs = root && held.root === root ? measured(state, root) : {};
     if (!Object.keys(runs).length) return null;
@@ -361,4 +362,10 @@ export function costPost(sessionId, cwd, scopeOf) {
   } catch {
     return null;
   }
+}
+
+/** Remove the session's cost state. It goes with the session, as its report
+ *  does, whatever the session stores: a resumed session reads the row again. */
+export function endCost(sessionId) {
+  for (const kind of [RUNS, ROW]) removeFile(sessionStatePath(kind, sessionId));
 }
