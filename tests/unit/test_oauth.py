@@ -397,10 +397,12 @@ def test_consent_page_names_where_the_code_goes() -> None:
     assert "Claude&lt;b&gt;" in page  # control chars dropped, markup escaped
 
 
-def _refresh_token(c: TestClient, roles: list[str] | None = None) -> str:
+def _refresh_token(c: TestClient, roles: list[str] | None = None, **fields: Any) -> str:
     code, verifier = _seed_code()
     if roles is not None:
-        oauth.store.change("code", roles=roles)
+        fields["roles"] = roles
+    if fields:
+        oauth.store.change("code", **fields)
     return c.post(
         "/oauth/token",
         data={
@@ -475,16 +477,18 @@ def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_
     assert [r.name for r in verify_token(tok["access_token"]).roles] == want
 
 
+@pytest.mark.parametrize(("listed", "status"), [(True, 200), (False, 503)])
 def test_a_listed_platform_admin_refreshes_while_the_providers_keys_are_away(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, listed: bool, status: int
 ) -> None:
-    # LOOM_PLATFORM_ADMINS keeps the role, so the group check, which needs the keys, never runs.
+    # LOOM_PLATFORM_ADMINS keeps the role, so the group check, which needs the keys, never
+    # runs; a group-conferred admin's refresh reaches the keys and is retried.
     from server.auth import oidc
     from server.auth.jwt import verify_token
     from server.settings import settings
 
-    async def listed(subject: str, org: str, roles: list[str]) -> list[str]:
-        return ["platform_admin"]
+    async def re_derived(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["platform_admin"] if listed else ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
         return oidc.Refreshed("idp-next", "idp-id-token")
@@ -493,15 +497,17 @@ def test_a_listed_platform_admin_refreshes_while_the_providers_keys_are_away(
         raise jwt.PyJWKClientConnectionError("keys")
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["platform_admin"], verified_email="alice@example.com")
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
-    monkeypatch.setattr(login, "refreshed_roles", listed)
+    monkeypatch.setattr(login, "refreshed_roles", re_derived)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
     monkeypatch.setattr(oidc, "verify_refreshed_id_token", keys_away)
     r = _refresh(c, rt)
-    assert r.status_code == 200, r.text
-    assert [x.name for x in verify_token(r.json()["access_token"]).roles] == ["PLATFORM_ADMIN"]
+    assert r.status_code == status, r.text
+    if listed:
+        roles = verify_token(r.json()["access_token"]).roles
+        assert [x.name for x in roles] == ["PLATFORM_ADMIN"]
 
 
 def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(

@@ -810,7 +810,7 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
     pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
     if carried:
-        pending["platform_admin_group"] = True  # type: ignore[assignment]
+        pending["in_platform_admin_group"] = True  # type: ignore[assignment]
     signed_in: dict[str, Any] = {}
 
     async def exchange(**_k: Any) -> dict[str, str]:

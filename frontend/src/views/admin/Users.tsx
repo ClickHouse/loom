@@ -259,7 +259,7 @@ export function Users() {
             SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's environment,
             and they sign in again. With SSO, members of the identity provider's group named by{" "}
             <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins
-            too; Loom keeps no group membership, so they carry no badge here.
+            too; Loom does not record who is in that group, so they carry no badge here.
           </div>
         </div>
       )}

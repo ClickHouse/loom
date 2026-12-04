@@ -755,7 +755,7 @@ async def _finish_oidc_login(request: Request) -> Response:
         _exchanging.discard(state)
     # Set here, from the verified ID token, whatever the sealed round trip carried: an account
     # link finishes from the stored sign-in, without the token.
-    pending["platform_admin_group"] = oidc.in_platform_admin_group(id_claims)
+    pending["in_platform_admin_group"] = oidc.in_platform_admin_group(id_claims)
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -845,7 +845,7 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
-    if pending.get("platform_admin_group"):
+    if pending.get("in_platform_admin_group"):
         identity = (identity[0], identity[1], identity[2], ["platform_admin"])
     if verified_claims is not None:
         try:
@@ -1553,8 +1553,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
 
 async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
     """Whether the ID token the IdP issued with this refresh still puts the session's person
-    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Only a platform admin's refresh asks. A missing or
-    unverifiable token, or one for another verified email, answers no: the role ends."""
+    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Only a platform admin's refresh asks. A missing token,
+    one that fails verification or one for another verified email answers no: the role ends.
+    Discovery or the provider's keys away raise `oidc.KEYS_AWAY`, and the refresh is retried."""
     from server.auth import oidc
 
     if "platform_admin" not in grant["roles"] or not settings.oidc_platform_admin_group:
