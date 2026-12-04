@@ -169,19 +169,18 @@ def _normalize_turn_timestamps(
 
 
 def _claude_msg_text(msg: dict[str, Any]) -> str:
-    text = msg.get("text")
-    if isinstance(text, str) and text.strip():
-        return text.strip()
     blocks = msg.get("content")
-    if not isinstance(blocks, list):
-        return ""
-    parts: list[str] = []
-    for block in blocks:
-        if isinstance(block, dict) and block.get("type") == "text":
-            t = block.get("text")
-            if isinstance(t, str) and t.strip():
-                parts.append(t.strip())
-    return "\n".join(parts).strip()
+    if isinstance(blocks, list):
+        parts: list[str] = []
+        for block in blocks:
+            if isinstance(block, dict) and block.get("type") == "text":
+                t = block.get("text")
+                if isinstance(t, str) and t.strip():
+                    parts.append(t.strip())
+        if parts:
+            return "\n".join(parts).strip()
+    text = msg.get("text")
+    return text.strip() if isinstance(text, str) and text.strip() else ""
 
 
 def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConversation | None:

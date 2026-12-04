@@ -755,3 +755,38 @@ def test_old_server_without_ts_or_source_class_is_rejected_before_sending(
     assert shell._cmd_ingest_transcript(_args(src, select="1")) == 4
     assert len(ignored_server.calls) == 1
     assert "ignored ts/source_class" in capsys.readouterr().err
+
+
+def test_claude_prefers_content_blocks_over_placeholder_text(tmp_path: Path) -> None:
+    payload = [
+        {
+            "uuid": "claude-thinking",
+            "name": "Thinking block export",
+            "created_at": "2025-02-10T10:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "m1",
+                    "sender": "human",
+                    "text": "Why did it fail?",
+                    "created_at": "2025-02-10T10:00:01Z",
+                },
+                {
+                    "uuid": "m2",
+                    "sender": "assistant",
+                    "text": "This block is not supported on your current device yet.",
+                    "content": [
+                        {"type": "thinking", "thinking": "Internal reasoning"},
+                        {"type": "text", "text": "Because the token expired."},
+                    ],
+                    "created_at": "2025-02-10T10:00:02Z",
+                },
+            ],
+        }
+    ]
+    src = tmp_path / "claude_thinking.zip"
+    _make_zip(src, payload)
+    _, convs = read_export_zip(src)
+    assert [t.content for t in convs[0].turns] == [
+        "Why did it fail?",
+        "Because the token expired.",
+    ]
