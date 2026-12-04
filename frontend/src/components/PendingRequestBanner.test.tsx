@@ -19,6 +19,15 @@ vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn() }));
 const pending = { namespace: "alerts", role: "viewer", pending_role: "writer", status: "active" } as MyNamespaceEntry;
 const withdraw = () => screen.queryByRole("button", { name: "Withdraw request" });
 
+/** Until the list read has landed and been drawn, and any notice import that drawing started
+ *  has landed too: an empty banner is then a decision, not a pending load. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await vi.mocked(sharedMine).mock.results.at(-1)?.value;
+  });
+  await act(() => vi.dynamicImportSettled());
+}
+
 beforeEach(() => {
   vi.mocked(sharedMine).mockReset();
   vi.mocked(invalidateShared).mockReset();
@@ -60,7 +69,8 @@ describe("PendingRequestBanner", () => {
   it("shows nothing without a request on the namespace in use", async () => {
     vi.mocked(sharedMine).mockResolvedValue([{ ...pending, namespace: "other" }]);
     const { container } = render(<PendingRequestBanner />);
-    await waitFor(() => expect(sharedMine).toHaveBeenCalledWith("dev"));
+    await settle();
+    expect(sharedMine).toHaveBeenCalledWith("dev");
     expect(container).toBeEmptyDOMElement();
   });
 });

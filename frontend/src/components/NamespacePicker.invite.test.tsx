@@ -146,6 +146,15 @@ describe("NamespacePicker invite", () => {
     await waitFor(() => expect(invite).toHaveAccessibleDescription("Couldn't check your access to team."));
   });
 
+  it("opens a repository's readers for an admin claim when the panel's read fails", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    const user = userEvent.setup();
+    showPicker("repo-main", rows, { ...whoami, roles: ["ADMIN"] });
+    await user.click(screen.getByRole("button", { name: /Namespace: repo-main/ }));
+    await user.click(await screen.findByRole("button", { name: "Invite people to this namespace" }));
+    expect(await screen.findByRole("dialog", { name: /Readers of repo-main/ })).toBeInTheDocument();
+  });
+
   it("gives the focus back to the picker as the create dialog closes", async () => {
     const user = userEvent.setup();
     showPicker("alerts");

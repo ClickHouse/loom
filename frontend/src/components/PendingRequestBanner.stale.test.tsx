@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from "../test/rtl";
+import { act, cleanup, render } from "../test/rtl";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../api";
 import { sharedMine } from "../lib/sharedReads";
@@ -25,7 +25,11 @@ it("shows nothing when the notice's module has no notice", async () => {
       <PendingRequestBanner />
     </>,
   );
-  await waitFor(() => expect(sharedMine).toHaveBeenCalled());
-  await new Promise((r) => setTimeout(r, 50));
+  // The read lands and is drawn, then the notice's import that drawing started lands.
+  await act(async () => {
+    await vi.mocked(sharedMine).mock.results.at(-1)?.value;
+  });
+  await act(() => vi.dynamicImportSettled());
+  expect(sharedMine).toHaveBeenCalled();
   expect(container).toHaveTextContent(/^page$/);
 });

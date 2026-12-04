@@ -144,7 +144,8 @@ export function NamespacePickerList({
 
   const current = identity?.namespace || "—";
   const known = rows ?? stored;
-  const currentRow = known?.find((r) => r.namespace === current);
+  // A failed read leaves `rows` empty: the stored rows still say what the namespace is.
+  const currentRow = known?.find((r) => r.namespace === current) ?? stored?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
   // still loads. Only from where the open left it (the trigger, or nothing): someone who
