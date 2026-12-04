@@ -525,8 +525,8 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** Why Invite is unavailable on `namespace` (`row`: its row from the panel's read, else from the
- *  stored rows, if any), as its members dialog says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and
+/** Why Invite is unavailable on `namespace` (`row`: its row from the panel's read, else from the stored rows), as
+ *  its members dialog says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and
  *  the stored rows predate the namespace (one just created), so its role is not known yet. */
 function inviteReason(
   whoami: WhoAmI | null,

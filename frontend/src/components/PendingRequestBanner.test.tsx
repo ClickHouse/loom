@@ -85,7 +85,6 @@ describe("loadNotice", () => {
   // A render error would unmount the whole tree, the page beside the notice with it.
   it.each([
     ["the stale-chunk reload resolves the import to nothing", () => Promise.resolve(undefined)],
-    ["the module has no notice", () => Promise.resolve({})],
     ["the chunk cannot load", () => Promise.reject(new Error("chunk"))],
   ])("renders nothing when %s", async (_, load) => {
     const { default: Notice } = await loadNotice(load);

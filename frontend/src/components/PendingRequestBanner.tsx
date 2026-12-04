@@ -3,12 +3,10 @@ import type { MyNamespaceEntry } from "../api";
 import { sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
-type NoticeModule = Partial<typeof import("./PendingRequestNotice")>;
-
 /** The notice's lazy module, best-effort: no notice when its chunk cannot load, or when the
  *  stale-chunk reload (lib/staleChunk.ts) takes the failure and the import resolves to
  *  nothing. */
-export function loadNotice(load: () => Promise<NoticeModule | undefined>) {
+export function loadNotice(load: () => Promise<typeof import("./PendingRequestNotice") | undefined>) {
   return load().then(
     (m) => ({ default: m?.PendingRequestNotice ?? (() => null) }),
     () => ({ default: () => null }),
