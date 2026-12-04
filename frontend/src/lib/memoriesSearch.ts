@@ -17,10 +17,17 @@ import { SENTINEL_AGENTS } from "./format";
 /** Keyword matches a search shows ahead of the ranked hits (a viewer's list page is 100). */
 export const KEYWORD_PAGE = 100;
 
-/** Whether a row names its writer in full: a server that predates the fields, a shared row
- *  (`_shared`, `*`) and a chunk without them do not. */
+/** Whether a row carries a stored writer tuple: a server that predates the fields, the `*`
+ *  wildcard and a chunk without them do not. A `-` or `_shared` writer is stored, so a listed
+ *  row and its search hit share one identity (`rowIdentity`) even though nothing acts as it. */
+export function hasWriterTuple(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
+  return Boolean(r.agent && r.agent !== "*" && r.user_id && r.session_id);
+}
+
+/** Whether a row names a writer a viewer can inspect or act as: a tuple whose agent is neither
+ *  a sentinel nor `_shared`. */
 export function namesWriter(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
-  return Boolean(r.agent && !SENTINEL_AGENTS.has(r.agent) && r.agent !== "_shared" && r.user_id && r.session_id);
+  return hasWriterTuple(r) && !SENTINEL_AGENTS.has(r.agent as string) && r.agent !== "_shared";
 }
 
 /** The pages of one list read, until the list ends or `MAX_PAGES` are read. The server may
@@ -118,14 +125,14 @@ export function rowIdentity(
   r: { memory_key: string; agent?: string; user_id?: string; session_id?: string; namespace?: string },
 ): string {
   const ns = r.namespace || namespace;
-  return JSON.stringify(namesWriter(r) ? [ns, r.agent, r.user_id, r.session_id, r.memory_key] : [ns, r.memory_key]);
+  return JSON.stringify(hasWriterTuple(r) ? [ns, r.agent, r.user_id, r.session_id, r.memory_key] : [ns, r.memory_key]);
 }
 
 /** A ranked hit's id. A hit that names its writer in full is its row's id; one that leaves
  *  a field out is any of several rows, so its id matches none (a loaded row never stands in
  *  for it) until its writer is resolved in its own namespace. */
 export function hitIdentity(namespace: string, h: Parameters<typeof rowIdentity>[1]): string {
-  if (namesWriter(h)) return rowIdentity(namespace, h);
+  if (hasWriterTuple(h)) return rowIdentity(namespace, h);
   return JSON.stringify([
     h.namespace || namespace,
     h.memory_key,

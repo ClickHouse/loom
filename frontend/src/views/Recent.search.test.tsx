@@ -588,6 +588,36 @@ describe("Recent search with one key written by two sessions", () => {
     expect(await screen.findByText("the deploy runs at noon")).toBeInTheDocument();
   });
 
+  it("joins a ranked hit to its listed row when both carry the placeholder writer", async () => {
+    const shared = written("-", { agent: "-", user_id: "-", value: "namespace-wide note" });
+    feed(shared);
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("-", { agent: "-", user_id: "-", content_excerpt: "namespace-wide note" })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    expect(await screen.findByRole("button", { name: "Why this result" })).toBeInTheDocument();
+    expect(screen.getAllByText("namespace-wide note")).toHaveLength(1);
+  });
+
+  it("shows a rank-only hit that carries the placeholder writer", async () => {
+    feed();
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: opts?.prefix ? [written("-", { agent: "-", user_id: "-", value: "namespace-wide note" })] : [],
+      total: opts?.prefix ? 1 : 0,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("-", { agent: "-", user_id: "-", content_excerpt: "" })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    expect(await screen.findByText("namespace-wide note")).toBeInTheDocument();
+  });
 });
 
 describe("Recent search under a tag filter", () => {

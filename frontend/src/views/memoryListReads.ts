@@ -15,7 +15,7 @@ import {
   KEYWORD_PAGE,
   keywordThenRanked,
   listPages,
-  namesWriter,
+  hasWriterTuple,
   resolveSearchWriter,
   hitIdentity,
   rowIdentity,
@@ -98,8 +98,9 @@ export async function readSearchPreview(
       value: hit.content_excerpt,
     };
   // A hit that names no user or session is read only once one writer holds its key, as the
-  // header search and Recall Lab read it: a namesake's row is not this hit's preview.
-  const writer = await resolveSearchWriter(identity, hit, signal);
+  // header search and Recall Lab read it: a namesake's row is not this hit's preview. A stored
+  // `-` or `_shared` writer is read as its own row.
+  const writer = hasWriterTuple(hit) ? hit : await resolveSearchWriter(identity, hit, signal);
   if (!writer) return null;
   // The list is read in the writer's namespace, so its entries (which carry none) match there.
   const namespace = writer.namespace || identity.namespace;
@@ -334,7 +335,7 @@ export function useMemorySearch(
           // session's row of its key.
           setSearchWhy(
             new Map(
-              shown.flatMap((h) => (namesWriter(h) || resolved.has(hitId(h)) ? [[at(hitId(h)), h] as const] : [])),
+              shown.flatMap((h) => (hasWriterTuple(h) || resolved.has(hitId(h)) ? [[at(hitId(h)), h] as const] : [])),
             ),
           );
           // The server hedges (abstain) when the top hit is below threshold;
