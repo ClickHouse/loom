@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import asyncpg
 
 from server.core import pg
+from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
     require_authority_transaction,
@@ -202,15 +203,8 @@ def _origin_args(origin: WriteOrigin) -> tuple[str, str, str, str]:
 
 @asynccontextmanager
 async def owner_transaction(account: AccountKey) -> AsyncIterator[Connection]:
-    """Take the existing knowledge scope lock before the account enrollment lock."""
-    if not pg.enabled():
-        raise RuntimeError("account enrollment requires Postgres authority")
-    async with pg.transaction() as conn:
-        await conn.execute(
-            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})",
-            account.org,
-            account.namespace,
-        )
+    """The account's namespace scope, taken before the account enrollment lock."""
+    async with row_lock.scope_transaction(account.org, account.namespace) as conn:
         yield conn
 
 

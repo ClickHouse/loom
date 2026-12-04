@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
     require_authority_transaction,
@@ -144,18 +145,6 @@ async def replace_on(
 async def scope_transaction(
     key: ApprovalKey, *, sources: bool = False
 ) -> AsyncIterator[Connection]:
-    """`sources` also holds the namespace's source lock shared, before the knowledge
-    lock, in the order source writes take them (`pg_source_lock`)."""
-    if not pg.enabled():
-        raise RuntimeError("worker approval requires Postgres authority")
-    async with pg.transaction() as conn:
-        if sources:
-            await conn.execute(
-                f"SELECT pg_advisory_xact_lock_shared({pg.SOURCES_LOCK_KEY})",
-                key.org,
-                key.namespace,
-            )
-        await conn.execute(
-            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", key.org, key.namespace
-        )
+    """The approval's namespace scope (`pg_worker_row_lock.scope_transaction`)."""
+    async with row_lock.scope_transaction(key.org, key.namespace, sources=sources) as conn:
         yield conn

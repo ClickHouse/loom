@@ -29,7 +29,7 @@ withholds that frame.
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never
 the content. Loom checks the owner's authority before each request and after each reply,
-runs two checks at once, gives each 2 seconds, and stamps each with its own clock before
+runs two checks at once, gives each 2 seconds, and stamps each with Loom's clock before
 the request. A selection holds at most 240 identities, so a proof's deadline, one
 2-second slot per round of two and one for the final authority check, is at most 242
 seconds. The resulting setup grant is as old as its oldest check and expires when that
