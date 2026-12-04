@@ -1237,10 +1237,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   `memory.set_from_messages` extracts, the declared entities are the extraction model's,
   read from the same turn), the entities of a `high` row in `memory.list`, `memory.related`
   and the graph walk's recency seeds, the candidates `procedure.match` reads, the bodies
-  `procedure.list` summarises and the bodies `bodies: "unit"` reads (each read leaves `high`
-  rows out before it picks a row, so another identity's `high` row of a key never hides the
-  plain one), the existing memories an extraction prompt shows the LLM (labelled `high` or
-  reading as `high`), the observations `observe_extract` sends its model (labelled
+  `procedure.list` summarises and the bodies `bodies: "unit"` reads from `loom.memory` (each
+  read leaves `high` rows out before it picks a row, so another identity's `high` row of a
+  key never hides the plain one; a shared row's copy, which holds no label, is checked by
+  its text, below), the existing memories an extraction prompt shows the LLM (labelled
+  `high` or reading as `high`), the observations `observe_extract` sends its model (labelled
   `high` or reading as `high`: capture writes them unlabelled), the entities a period
   digest copies from its sources and `namespace.taxonomy` counts, and a session digest's key
   facts that read as `high` (left out when the digest is written, listed by
@@ -1384,7 +1385,15 @@ rewritten:
 
 Other raw text is served to readers of the namespace, or sent to a model, as it is: a
 caller-labelled `high` value that shares a chunk with a plain row (a chunk is held back by
-its own text, not by the rows it holds), the digest lines of the runs manifest, what the
+its own text, not by the rows it holds), a shared row's clip (the excerpt of its value
+that `memory.promote` wrote, served in every `bodies` mode but `none` and cut further under
+`excerpt` unless it is typed `decision`, and kept by a copy that reads as high),
+a shared row's copy that `bodies: "unit"`, and `"source"` where no linked passage is
+served, serve whole when its source row is labelled `high` or deleted with `memory.delete`
+after the promotion and the copy's text holds no high shape (a copy holds no label of its
+own and stays promoted until an admin demotes it or an erasure of its source's user or
+namespace tombstones it; only a definition is withheld on its source's label or
+deletion), the digest lines of the runs manifest, what the
 session-summary draft (the conversation turns), the period-digest draft and the outcome
 judge (session digest text) send their model,
 `memory.recall`'s raw turns, a title a caller set with `conversation.create` or
@@ -1407,7 +1416,10 @@ numbers) reads as the stored JSON always did. Text that has no level of its own,
 one a later sweep may not have set yet, is checked whatever the setting (`reads_high`, which
 also reads text holding JSON, such as a chunk of an object value, with its string escapes
 undone): `memory.export_evidence` (chunks, and digests with their key facts decoded),
-`bodies: "source"`, the observations `observe_extract` sends its model, the entity
+`bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"`, and `"source"`
+where no linked passage is served, serve whole (also read decoded, as a stored value is,
+since each reading sees a shape the other misses; a copy that reads as high keeps its clip,
+which no check reads), the observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
 session digest's key facts when written, listed by `memory.digests` or read by the outcome judge, and

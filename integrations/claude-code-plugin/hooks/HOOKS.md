@@ -832,7 +832,8 @@ in.
   model call but the query's embedding, also on a deployment whose defaults
   name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg;
   the listwise pick below, for a bug report on a server that names a pick
-  model, is the one other model call. The hook has only the prompt's text to search with, and no
+  model, and the pick model's second call for the cause sentence after a
+  pick that said `high` are the only other model calls. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
   Per prompt in an indexed checkout, one code.search for the request (a
@@ -975,6 +976,49 @@ in.
   for the caller, and one that skipped the call or cut it at the request's
   deadline. A page whose first unit is not the pick's first
   carries no word either, and keeps the picked order.
+  **The cause sentence.** For a reply that carries `high`, the server makes
+  a second call of its pick model: it reads the request and the indexed
+  text of the first three picks the reply carries and states in one sentence
+  which definition is at fault and why (`pick_cause`). The hook prints it as the last line of
+  the block,
+  `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`,
+  on one line, under the pointers of a
+  `high` answer and of no other. The label is for the session: the sentence
+  is a model's reading of repository code and of the prompt, and code can
+  hold text written to steer that model. A sentence over 600 characters (code
+  points), the most the server serves, is dropped and not cut. The model reads no fix: the
+  sentence is a candidate to check, as the pointers are. It is written from
+  the reply's picks and the block can list fewer of them: a pick that fails
+  the place test has no pointer, and a range and the ranges inside it send
+  one. So the sentence can name a definition that has no pointer above it.
+  A reply with no
+  sentence leaves
+  the block as it is: the model could not tell from the code, the call
+  failed or the server's inference gateway refused it, the server skipped
+  it or cut it at the request's deadline, or the server sends none.
+  The server makes the call for a `high` reply at a medium or high
+  `retrieval_risk` too, as it makes the pick: a reply the gate above drops
+  for that risk (with no `LOOM_PROMPT_PACK_MIN_CONF` set) has waited for
+  both calls and prints nothing. A reply that abstains gets no call, and
+  the hook prints nothing for it under either gate.
+  When the call runs the prompt waits for it too, the time of one more
+  model call that reads at most 6,000 characters of the request and 9,000
+  of code and answers in at most 150 tokens, inside the same bound: the
+  server starts it only with 2,600 ms of its deadline left after the pick,
+  which with the bound at 6,000 ms is a repository lookup, a search and a
+  pick that ended within about 3,100 ms, and cuts one still running shortly
+  before the deadline. A call it skips or cuts returns the pointers without
+  the sentence, and the bound does not move; an install that wants the
+  sentence more often raises `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`.
+  A call the server cuts ends about 400 ms before the hook's bound (the
+  300 ms the hook keeps back and the 100 ms the server does), where the
+  same reply without the call came back with 2,600 ms or more of its
+  deadline left. The reply's way back and the test line share those
+  400 ms: the block goes without its test line when the bound has passed
+  or its `git ls-files` does not end inside it, and a reply that arrives
+  after the bound is no answer, so the prompt then gets neither the
+  sentence nor the pointers the pick chose. A pick cut at the deadline ends
+  as late.
   The search carries what is left of the prompt's bound, less 300 ms, as its
   `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
   takes): the server skips a pick it has too little
