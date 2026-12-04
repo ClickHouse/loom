@@ -21,6 +21,7 @@ from server.memory.app.search.sql import (
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -338,6 +339,7 @@ async def _run_key_match_pool(ctx: SearchContext) -> None:
             try:
                 return ns, await _ch.query_all(sql, params=params), False
             except Exception as e:  # noqa: BLE001 — additive arm
+                degradations.partial("memory.search", "key_match_dropped", e)
                 log.warning("key-match arm failed for ns=%s (non-fatal): %s", ns, e)
                 return ns, [], False
 
@@ -393,5 +395,6 @@ async def _run_key_match_pool(ctx: SearchContext) -> None:
         ctx.actual_work["key_match_added"] = added
         if component_only:
             ctx.actual_work["key_match_component_only"] = True
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the pool answers without the key matches
+        degradations.partial("memory.search", "key_match_dropped", e)
         log.warning("key-match stage failed (non-fatal): %s", e)

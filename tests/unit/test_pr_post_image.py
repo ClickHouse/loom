@@ -451,6 +451,104 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     assert ov.note == "1 changed file(s) whose parse ran past its limits" and ov.unreached == 0
 
 
+def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An overlay whose build noted a fallback (a failed name read) is served and not
+    kept, so the next load parses the PR again; a whole one is kept. A head the store
+    cannot place is noted and answers as a head the mirror lacks."""
+    from server.code.app.index import history_bound
+    from server.observability import degradations
+
+    head = "a" * 40
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return head, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH]
+
+    async def show(*a: Any, **kw: Any) -> bytes:
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+
+    class _Flaky(_Repo):
+        reads = 0
+
+        async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:
+            type(self).reads += 1
+            if type(self).reads == 1:
+                raise ConnectionError("names unread")
+            return await super().name_candidates(org, ns, names)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        with degradations.unit():
+            ov = await po.load_pr_overlay(
+                _Flaky(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+            )
+            return ov, degradations.current()
+
+    first, notes = asyncio.run(load())
+    assert first.ok and notes == ["code_index: overlay_names_unread (ConnectionError)"]
+    second, notes = asyncio.run(load())
+    assert second is not first and notes == [] and _Flaky.reads == 2
+    third, notes = asyncio.run(load())
+    assert third is second and notes == [] and _Flaky.reads == 2
+
+    async def unplaced(*a: Any) -> Any:
+        raise RuntimeError("ledger unread")
+
+    monkeypatch.setattr(history_bound, "pull_tips", unplaced)
+    ov, notes = asyncio.run(load())
+    assert ov.reason == po.HEAD_NOT_IN_MIRROR
+    assert notes == ["code_index: pr_head_unread (RuntimeError)"]
+
+
+@pytest.mark.parametrize("step", ["collect_call_names", "extract_edges_and_misses"])
+def test_a_file_whose_calls_could_not_be_extracted_is_counted_in_the_note(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Calls the extractor cannot list leave the file's edges out, and the note counts
+    the file, also when its facts and edges come from the cache. The same content fails
+    the same way: its symbols are whole (`parsed`), the note is one a later read does not
+    change, and `degraded` does not list it."""
+    from server.code.domain.extract import edges_treesitter
+    from server.observability import degradations
+
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("extractor bug")
+
+    monkeypatch.setattr(edges_treesitter, step, boom)
+
+    async def read(path: str) -> bytes:
+        return POST.encode()
+
+    async def parse() -> tuple[po.PrOverlay, list[str]]:
+        ov = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 20)]})
+        with degradations.unit():
+            await po._parse_post_image(
+                _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+            )
+            return ov, degradations.current()
+
+    for _ in range(2):  # the second read is served from the per-file caches
+        ov, notes = asyncio.run(parse())
+        assert ov.parsed == [PATH] and ov.symbols and notes == []
+        assert ov.note == "1 changed file(s) whose calls could not be extracted"
+        assert not po.note_may_change(ov.note)
+        assert ov.edges == [] or step == "collect_call_names"
+
+
 def test_a_script_whose_language_parse_could_not_run_is_not_reached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

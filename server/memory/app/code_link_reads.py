@@ -24,6 +24,7 @@ from server.memory.domain.files import names_file
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -131,14 +132,16 @@ def _tag_namespaces(org: str) -> list[tuple[str, str]]:
 
 
 async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
-    """The namespaces among `namespaces` the caller may read."""
-    from server.auth.authz import row_in_scope
+    """The namespaces among `namespaces` the caller may read. One whose grant could not
+    be read is left out and noted (`identity: code_links_unverified`), naming no
+    namespace."""
+    from server.auth.authz import row_reach
     from server.operations.base import Role
 
     names = sorted(namespaces)
-    allowed = await asyncio.gather(
-        *(row_in_scope(org, ns, Role.VIEWER, hides_answer=False) for ns in names)
-    )
+    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
+    if None in allowed:
+        degradations.partial("identity", "code_links_unverified")
     return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
 
 
@@ -364,6 +367,7 @@ async def links_of(org: str, memory: dict[str, Any]) -> list[CodeLink]:
         rows = current(org, memory, await store.for_memories(org, [str(memory["mid"])]))
         seen = await readable_namespaces(org, {a["code_namespace"] for a in rows})
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
+        degradations.partial("memory.get", "code_links_dropped", e)
         log.debug("code links unavailable: %s", e)
         return []
     return [
@@ -508,6 +512,7 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     try:
         memories, seen, policies = await _annotation_reads(input, hits)
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
+        degradations.partial("memory.search", "code_links_unread", e)
         log.debug("code links unavailable: %s", e)
         for h in hits:
             if unlinked(h):

@@ -33,6 +33,7 @@ from server.code.domain.lesson import code_lessons
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
+from server.observability import degradations
 from server.settings import settings
 
 Handler = Callable[[Any], Awaitable[Any]]
@@ -53,6 +54,7 @@ async def _scoped_lesson_paths(
     symbols: dict[str, set[str]],
     source: path_lessons.SourceSpans,
     remaining: float,
+    cut_noted: bool,
 ) -> list[str]:
     limit = settings.code_result_lessons_paths
     if not trunk or not namespaces or not any(path in symbols for path in paths[limit:]):
@@ -66,6 +68,7 @@ async def _scoped_lesson_paths(
             ),
             set(),
             seconds=timeout_s,
+            cut_noted=cut_noted,
         )
         span_attrs(sp, results=len(linked))
     return sorted(paths, key=lambda path: path not in linked)[:limit]
@@ -78,19 +81,19 @@ def _searched_namespace(input: Any) -> str:
     return str(names[0] if len(names) == 1 else input.namespace)
 
 
-def _bound_s(input: Any, started: float) -> float:
-    """Seconds the read may take: `code_enrich_timeout_s`, and no more than what is left
-    of the operation's own `deadline_ms`."""
-    bound = settings.code_enrich_timeout_s
+def _bound_s(input: Any, started: float) -> float | None:
+    """What is left of the operation's own `deadline_ms`, when that is less than
+    `code_enrich_timeout_s`; None when no deadline narrows the read, which then takes the
+    fixed bound and is named in `degraded` when cut by it (`enrich.bounded`)."""
+    budget = None
     if isinstance(input, CodeSearchInput):
         budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
-        if budget is not None:
-            bound = min(bound, budget.left_ms() / 1000)
     elif isinstance(input, CodeGrepInput):
         budget = code_deadline.start(input.deadline_ms, started=started)
-        if budget is not None:
-            bound = min(bound, budget.left_ms() / 1000)
-    return bound
+    if budget is None:
+        return None
+    left = budget.left_ms() / 1000
+    return left if left < settings.code_enrich_timeout_s else None
 
 
 async def lessons_for(
@@ -119,12 +122,16 @@ async def lessons_for(
         nss = [n for n in nss if memory_links.trunk_namespace(org, n) in ("", trunk)]
         return org, nss, trunk if trunk in nss else "", ns == trunk
 
-    bound = _bound_s(input, started)
+    narrowed = _bound_s(input, started)
+    bound = settings.code_enrich_timeout_s if narrowed is None else narrowed
+    # A read cut within the fixed bound is the store's slowness, and noted; one cut by
+    # the call's own deadline is its budget working.
+    fixed = narrowed is None
     if bound <= 0:
         return path_lessons.Lessons([])
     with code_span("enrich.lessons"):
         read_started = time.monotonic()
-        resolved = await enrich.bounded(scope(), None, seconds=bound)
+        resolved = await enrich.bounded(scope(), None, seconds=narrowed)
         remaining = bound - (time.monotonic() - read_started)
         if resolved is None or remaining <= 0:
             return path_lessons.Lessons([])
@@ -132,7 +139,7 @@ async def lessons_for(
         top = offered_paths[: settings.code_result_lessons_paths]
         if on_trunk and source is not None and matched_symbols:
             top = await _scoped_lesson_paths(
-                org, nss, trunk, offered_paths, matched_symbols, source, remaining
+                org, nss, trunk, offered_paths, matched_symbols, source, remaining, fixed
             )
             remaining = bound - (time.monotonic() - read_started)
             if remaining <= 0:
@@ -149,6 +156,7 @@ async def lessons_for(
                 top,
                 token_budget=settings.code_result_lessons_tokens,
                 timeout_s=remaining,
+                cut_noted=fixed,
                 matched_symbols=matched_symbols if on_trunk else None,
                 source=source,
                 query=query,
@@ -156,6 +164,7 @@ async def lessons_for(
             )
         except Exception as e:  # noqa: BLE001 — lesson enrichment must not fail the code answer
             logger.debug("code lessons skipped: %s", e)
+            degradations.partial("code_lessons", "lessons_dropped", e)
             return path_lessons.Lessons([])
 
 

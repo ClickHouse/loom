@@ -14,6 +14,7 @@ from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -98,6 +99,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
             try:
                 return ns, sid, await _ch.query_all(sql, params=params)
             except Exception as e:  # noqa: BLE001 — additive arm
+                degradations.partial("memory.search", "digest_descent_dropped", e)
                 log.warning("digest descent failed for %s/%s (non-fatal): %s", ns, sid, e)
                 return ns, sid, []
 
@@ -148,5 +150,6 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 ctx.all_hits.append(hit)
                 added += 1
         ctx.actual_work["digest_descent_added"] = added
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the pool answers without the descent's facts
+        degradations.partial("memory.search", "digest_descent_dropped", e)
         log.warning("digest descent stage failed (non-fatal): %s", e)

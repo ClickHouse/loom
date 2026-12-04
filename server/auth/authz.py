@@ -754,12 +754,25 @@ async def restricted_allows(
     """`_check_restricted` as a predicate. A refusal made because a read it
     needed failed marks the request the server's, as `row_in_scope` does
     (`hides_answer` there)."""
+    verdict = await restricted_verdict(auth, required_role, org, namespace, grants=grants)
+    if verdict is None and hides_answer:  # the server's failure
+        note_answered_unverified()
+    return bool(verdict)
+
+
+async def restricted_verdict(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    *,
+    grants: GrantMap | None = None,
+) -> bool | None:
+    """`restricted_allows`' answer, None for a refusal that could not be verified."""
     try:
         await _check_restricted(auth, required_role, org, namespace, grants)
     except PermissionError as e:
-        if hides_answer and getattr(e, "unverified", False):  # the server's failure
-            note_answered_unverified()
-        return False
+        return None if getattr(e, "unverified", False) else False
     return True
 
 
@@ -974,6 +987,7 @@ __all__ = [
     "may_be_restricted",
     "names_namespace",
     "restricted_allows",
+    "restricted_verdict",
     "row_in_scope",
     "row_reach",
     "scope_flags",

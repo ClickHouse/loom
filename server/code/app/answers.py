@@ -53,6 +53,7 @@ from server.core.errors import error_kind
 from server.embedding.embedder import served_model_label
 from server.llm import customer
 from server.llm.traits import is_complete_stop
+from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -99,13 +100,15 @@ async def ask(
     writes."""
     from server.llm.cache import exact_cache_scope
 
-    try:
-        qvec = await embedder.embed(question)
-    except customer.HOLDS:
-        raise
-    except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without embeddings
-        logger.warning("code.ask question embedding unavailable: %s", error_kind(exc))
-        qvec = []
+    qvec: list[float] = []
+    if embedder is not None:  # None: the caller noted why it has no embedder
+        try:
+            qvec = await embedder.embed(question)
+        except customer.HOLDS:
+            raise
+        except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without embeddings
+            degradations.partial("embedder", "question_vector_dropped", exc)
+            logger.warning("code.ask question embedding unavailable: %s", error_kind(exc))
     ctx = _AskCtx(
         repo=repo,
         org=org,
@@ -129,28 +132,30 @@ async def ask(
         outcome = looked.outcome
     llm_cache_on = cacheable and not no_cache and _pre_synthesis_cache_on()
     scope = exact_cache_scope(org, ns) if llm_cache_on else contextlib.nullcontext()
-    with scope:
-        res = await _answer_fresh(
-            ctx,
-            embedder=embedder if qvec else None,
-            llm=llm,
-            search_kwargs=search_kwargs
-            if qvec
-            else {**search_kwargs, "embedding_model": ctx.model},
-            allow_synthesis=allow_synthesis,
-            cache_llm=llm_cache_on,
-        )
-    res.cache = outcome
-    _disclose_retrieval(res)
-    if not qvec:
-        _mark_incomplete(
-            res,
-            "question embedding unavailable",
-            "Semantic retrieval and answer-cache lookup were unavailable; "
-            "available repository evidence was used.",
-        )
-    if cacheable:
-        await _remember(ctx, res, llm)
+    # the answer's own notes decide whether it is stored, not the request's before it
+    with degradations.unit():
+        with scope:
+            res = await _answer_fresh(
+                ctx,
+                embedder=embedder if qvec else None,
+                llm=llm,
+                search_kwargs=search_kwargs
+                if qvec
+                else {**search_kwargs, "embedding_model": ctx.model},
+                allow_synthesis=allow_synthesis,
+                cache_llm=llm_cache_on,
+            )
+        res.cache = outcome
+        _disclose_retrieval(res)
+        if not qvec:
+            _mark_incomplete(
+                res,
+                "question embedding unavailable",
+                "Semantic retrieval and answer-cache lookup were unavailable; "
+                "available repository evidence was used.",
+            )
+        if cacheable:
+            await _remember(ctx, res, llm)
     return res
 
 
@@ -243,6 +248,7 @@ async def _grounded_answer(
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — return cited evidence when synthesis is unavailable
+        degradations.partial("llm", "synthesis_skipped", exc)
         logger.warning("code.ask synthesis unavailable: %s", error_kind(exc))
         result = AskResult(
             source="abstained",
@@ -386,6 +392,7 @@ async def _expand_mechanism(
         return out
     except Exception as e:  # noqa: BLE001 — expansion must never sink an answer
         logger.debug("mechanism expansion skipped: %s", e)
+        degradations.partial("code_index", "mechanism_expansion_skipped", e)
         return []
 
 
@@ -404,6 +411,8 @@ async def _propose_identifiers(llm: Any, question: str) -> list[str]:
         return [t for t in terms if t.replace("_", "").replace("::", "").isalnum()][:6]
     except Exception as e:  # noqa: BLE001 — expansion is best-effort
         logger.debug("identifier proposal skipped: %s", e)
+        # The model client counted its own failure in provider health.
+        degradations.partial("llm", "identifier_expansion_skipped", e)
         return []
 
 
@@ -537,13 +546,17 @@ async def _inject_memory_context(question: str) -> MemoryContext:
     # against the code namespace only. No right to read it → no enrichment, never a 403
     # on the ask.
     try:
-        from server.auth.authz import row_in_scope
+        from server.auth.authz import row_reach
         from server.operations.base import Role
 
-        if not await row_in_scope(mem_org, mem_ns, Role.VIEWER, hides_answer=False):
+        verdict = await row_reach(mem_org, mem_ns, Role.VIEWER)
+        if verdict is None:  # the grant read failed: the excerpts are dropped, unnamed
+            degradations.partial("identity", "memory_context_unverified")
+        if not verdict:
             return MemoryContext()
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.debug("code.ask memory enrichment authorization failed: %s", e)
+        degradations.partial("memory", "ask_context_dropped", e)
         return MemoryContext()
     shown = 3  # memory lines, one per key
     try:
@@ -565,6 +578,7 @@ async def _inject_memory_context(question: str) -> MemoryContext:
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.ask memory enrichment failed: %s", e)
+        degradations.partial("memory", "ask_context_dropped", e)
         return MemoryContext()
     if getattr(out, "abstain", False):
         return MemoryContext()

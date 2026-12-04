@@ -1792,3 +1792,34 @@ async def test_a_listing_read_for_an_unchecked_revision_gives_no_positive_guidan
     rows, _ = await mff.listing_rows(request, unchecked=unchecked)
     freshness = rows[0]["use_guidance"]["freshness"]
     assert freshness["code"] == ("unknown" if unchecked else "fresh")
+
+
+async def test_a_failed_extra_namespace_read_is_dropped_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.observability import degradations
+
+    async def extras(_input: Any) -> list[str]:
+        return ["code-x"]
+
+    async def linked(*_: Any) -> dict[str, Any]:
+        return {}
+
+    async def rows_for(
+        _input: Any, ns: str, _path: str, _tags: Any, link: Any, **__: Any
+    ) -> list[dict[str, Any]]:
+        await link
+        if ns == "code-x":
+            raise TimeoutError
+        return [_row("style", json.dumps("Two spaces."), namespace=ns)]
+
+    monkeypatch.setattr(mff, "_readable_extras", extras)
+    monkeypatch.setattr(mff, "_linked", linked)
+    monkeypatch.setattr(mff, "_rows_for", rows_for)
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    with degradations.unit():
+        rows, skipped = await mff._merged_rows(request, "src/a.cpp")
+        assert degradations.current() == [
+            "memory.for_file: other_namespaces_dropped (TimeoutError)"
+        ]
+    assert [r["memory_key"] for r in rows] == ["style"] and not skipped

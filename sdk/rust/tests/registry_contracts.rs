@@ -6805,6 +6805,22 @@ fn ops_health() {
     );
 }
 #[test]
+fn ops_incidents() {
+    let value: clickhouse_loom::OpsIncidentsInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OpsIncidentsOutput =
+        serde_json::from_str("{\"status\":\"ok\",\"window_minutes\":1,\"requests\":\"read\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["incidents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.incidents:incidents"
+    );
+}
+#[test]
 fn ops_projection_failures_list() {
     let value: clickhouse_loom::ProjectionFailureListInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();

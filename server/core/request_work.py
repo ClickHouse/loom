@@ -72,7 +72,6 @@ class RequestWork:
     # Mutable with the bag: a child leg marks its parent request even when it admits
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
-    mirror_unread: bool = False
     mirror_event_registered: bool = False
 
     def mark(self, name: str) -> float:
@@ -122,11 +121,6 @@ def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
     return isinstance(owner, RequestWork) and owner.mirror_marked
 
 
-def http_mirror_unread(scope: Mapping[str, Any] | None = None) -> bool:
-    owner = _http_owner.get() if scope is None else scope.get(_HTTP_OWNER_KEY)
-    return isinstance(owner, RequestWork) and owner.mirror_unread
-
-
 def begin() -> RequestWork:
     """Bind a fresh bag to the current context and return it."""
     bag = RequestWork()
@@ -161,17 +155,15 @@ def admitted_scope() -> tuple[str, str] | None:
     return bag.admitted if bag is not None else None
 
 
-def mark_mirrored(*, unread: bool = False) -> bool:
+def mark_mirrored() -> bool:
     """Mark a leg; False means no outer request bag exists and it must serve no mirror."""
     bag = _current.get()
     if bag is None:
         return False
     bag.mirror_marked = True
-    bag.mirror_unread |= unread
     owner = _http_owner.get()
     if owner is not None:
         owner.mirror_marked = True
-        owner.mirror_unread |= unread
     return True
 
 

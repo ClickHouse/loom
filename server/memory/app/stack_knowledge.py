@@ -15,6 +15,7 @@ from server.knowledge.app.source_search_passes import SearchPasses
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.domain.assistant_rules import hits_to_ask
+from server.observability import degradations
 
 
 @dataclass
@@ -106,7 +107,8 @@ async def collect(
         try:
             wider = await ordinary(width)
             await collect_pass(width, wider)
-        except Exception:  # noqa: BLE001 — a wider ordinary failure must preserve the usable first pass
+        except Exception as err:  # noqa: BLE001 — a wider ordinary failure must preserve the usable first pass
+            degradations.partial("memory.stack", "knowledge_short", err)
             wider = None
     pools = await passes.finish()
     mixed = [[ranked.chunk for ranked in pool] for pool in pools]
