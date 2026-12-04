@@ -7689,12 +7689,6 @@
           "type": "boolean",
           "description": "One agent_events row per worker pass that spent something or failed (operation worker.<name>.pass, kind='worker'); loom.worker_status records every pass."
         },
-        "worker_partial_retry_s": {
-          "default": 3600.0,
-          "exclusiveMinimum": 0,
-          "type": "number",
-          "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further such pass, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
-        },
         "workers_child_retirement_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,

@@ -50,16 +50,15 @@ def test_next_interval_is_the_idle_interval_only_for_a_clean_idle_pass_on_a_spec
     assert sup.next_interval_seconds(with_idle, None) == 5.0
 
 
-def test_a_failed_leg_on_a_long_interval_worker_retries_within_the_hour_then_backs_off() -> None:
+def test_a_failed_leg_on_a_long_interval_worker_waits_the_interval() -> None:
     async def _noop() -> None:
         pass
 
     weekly = WorkerSpec("w", 7 * 24 * 3600, _noop)
     ctx = pass_context.PassContext(worker="w")
-    assert sup.next_interval_seconds(weekly, ctx, partial=True, streak=1) == 3600.0
-    assert sup.next_interval_seconds(weekly, ctx, partial=True, streak=3) == 4 * 3600.0
-    assert sup.next_interval_seconds(weekly, ctx, partial=True, streak=20) == 7 * 24 * 3600.0
-    assert sup.next_interval_seconds(weekly, ctx) == 7 * 24 * 3600.0  # a clean pass waits the week
+    # An early rerun would repeat the units that succeeded.
+    assert sup.next_interval_seconds(weekly, ctx, partial=True) == 7 * 24 * 3600.0
+    assert sup.next_interval_seconds(weekly, ctx) == 7 * 24 * 3600.0
 
 
 async def test_the_supervisor_sleeps_the_idle_interval_after_an_idle_pass_and_the_interval_after_work(

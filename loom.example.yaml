@@ -5522,11 +5522,6 @@ settings:
   # worker_backoff_base_s). [live]
   # worker_backoff_cap_s: 60.0
 
-  # A pass with a failed leg on a worker whose interval is longer than this retries
-  # after this long, doubling with each further such pass, up to the interval: a weekly
-  # pass must not leave one namespace's transient failure standing for a week. [live]
-  # worker_partial_retry_s: 3600.0
-
   # Seconds one readiness check may take; a slower check fails. [live]
   # readiness_check_timeout_s: 2.0
 
