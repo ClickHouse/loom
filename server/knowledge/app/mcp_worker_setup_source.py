@@ -8,7 +8,9 @@ authority it resolves again; the grant binds the source ID, which the preview mi
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,6 +19,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from server.core import rmt_carry
 from server.core.errors import ErasureRunningError
 from server.core.errors import ValidationError as RequestError
 from server.core.secrets_at_rest import open_sealed, seal
@@ -56,6 +59,9 @@ _EVIDENCE_PURPOSE = "knowledge_sources.worker_setup_evidence"
 # registration checks the caller's role afresh under the source lease instead.
 _UNVERSIONED = 1
 _FIRST_SELECTION = 1  # a new registration's selection generation
+# not a setting: the idle allowance past the last send's end, for the commit to reach
+# Postgres
+_IDLE_MARGIN_S = 10
 
 type SetupStatus = Literal["denied", "name_taken", "overloaded", "unavailable"]
 
@@ -213,25 +219,52 @@ async def recheck(
 async def account_fence(
     setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes
 ) -> AsyncIterator[SetupAuthority]:
-    """`resolve` in an authority transaction held until the caller's write is done.
+    """`resolve` in an authority transaction the caller writes its registry row inside.
 
     The transaction holds the namespace's knowledge lock shared and the approval and
-    account rows locked, so an owner erasure, which deletes the account under that lock
-    taken exclusively and then deletes the owner's worker sources, either deleted the
-    account first, and this answers `denied`, or waits until the write has landed, and its
-    later scan finds the row.
+    account rows locked until the write has landed or can no longer land. An owner
+    erasure deletes the account under that lock taken exclusively before it reads the
+    registry, so either it deleted the account first and this answers `denied`, or it
+    waits behind the transaction and then finds the row; when its wait runs out it ends
+    with nothing deleted and a retry finds the account again. A write that raised with
+    its send unanswered may still be applied, so the transaction stays open, whatever
+    cancels the request, until the source lease's last send can no longer run
+    (`rmt_carry.lease_writes_end`), at most the lease's TTL and the send bound away.
 
     Lock order: the caller already holds the source lease and, on the lease's own
     connection, the source lock exclusively; this takes the knowledge lock shared, then
-    the row locks. Every transaction that takes both advisory locks takes the source lock
-    first (a live frame's fence), owner erasure takes the knowledge lock without the
-    source lock and releases it before it takes a source lease, and the row locks are
-    NOWAIT, so no wait closes a cycle. The source lock is not taken here again: it is held
-    exclusively on the other connection."""
+    the row locks, which are NOWAIT. A live frame's fence takes the source lock before the
+    knowledge lock, both shared. Owner and namespace erasure take the knowledge lock
+    exclusively without any source lease or source lock, and owner erasure takes a source
+    lease only once that transaction has ended, so nothing waits on this source lease
+    while it holds the knowledge lock exclusively, and no wait closes a cycle. The source
+    lock is not taken here again: it is held exclusively on the other connection."""
+    writes_end = rmt_carry.lease_writes_end()
     async with row_lock.scope_transaction(setup.org, setup.namespace) as conn:
+        if writes_end is not None:
+            # Idle while the registry write and any wait for it run.
+            await row_lock.allow_idle(conn, writes_end - time.monotonic() + _IDLE_MARGIN_S)
         if await namespace_erasing(conn, setup.org, setup.namespace):
             raise SetupRefused("denied")
-        yield await resolve(setup, owner, routes, conn=conn)
+        authority = await resolve(setup, owner, routes, conn=conn)
+        try:
+            yield authority
+        except BaseException:
+            if rmt_carry.unanswered_claim_writes():
+                await _hold_until(writes_end if writes_end is not None else time.monotonic())
+            raise
+
+
+async def _hold_until(deadline: float) -> None:
+    """Wait until `deadline` (monotonic), through cancellation, which is raised after."""
+    cancelled = False
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            await asyncio.sleep(left)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 async def require_registrable(org: str, namespace: str, name: str, owner: str) -> None:

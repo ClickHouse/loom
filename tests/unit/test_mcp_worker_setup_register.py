@@ -171,7 +171,7 @@ class _Setup:
         self.free = AsyncMock()
         self.inserted: list[dict[str, Any]] = []
         self.knowledge = _SharedLock()
-        self.landing: asyncio.Task[None] | None = None
+        self.idle: list[float] = []
         self.locked_reads: list[str] = []
         self.leases: list[tuple[str, str]] = []
         self.caller_checks: list[tuple[str, str]] = []
@@ -808,82 +808,104 @@ async def test_a_removed_sources_name_is_refused_as_the_add_refuses_it(setup, re
 
 
 class _InsertLost(Exception):
-    """The registry insert's answer is lost; the server applies the row later."""
+    """The registry insert raised; whether the server may still apply it is the test's."""
 
 
-@pytest.mark.asyncio
-async def test_a_row_landing_after_a_failed_insert_is_still_erased(setup, monkeypatch) -> None:
-    """The fence's transaction ends when the insert raises, but the registration keeps
-    the namespace's source lease until the insert can no longer land; owner erasure
-    takes that lease before it reads the registry, so it finds the late row."""
-    from server.erasure.app import connected_accounts as erasure_accounts
-    from server.knowledge.app import connected_accounts
+class _Hold:
+    """The fence's clock and sleep: a sleep is recorded and waits for `release`, then
+    moves the clock past it."""
 
-    previewed = await setup.preview()
-    lease = asyncio.Lock()
-    landed, sent = asyncio.Event(), asyncio.Event()
-    order: list[str] = []
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+        self.released = asyncio.Event()
 
-    @asynccontextmanager
-    async def sources_lease(org, namespace, **_):
-        async with lease:
-            try:
-                yield
-            finally:
-                # A write the server has not answered keeps the lease until it lands.
-                if setup.landing is not None:
-                    await setup.landing
-                    setup.landing = None
+    def monotonic(self) -> float:
+        return self.now
 
-    write = setup.insert
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        await self.released.wait()
+        self.now += seconds
 
-    async def lost_insert(table, rows):
-        async def later() -> None:
-            for _ in range(20):
-                await asyncio.sleep(0)
-            await write(table, rows)
-            order.append("landed")
-            landed.set()
 
-        setup.landing = asyncio.create_task(later())
+def _lost_insert(setup: _Setup, monkeypatch, *, unanswered: bool) -> tuple[_Hold, asyncio.Event]:
+    """A registration under a source lease whose sends end at 1050: the insert raises,
+    with its send unanswered or answered."""
+    hold, sent = _Hold(), asyncio.Event()
+    idle: list[float] = []
+    monkeypatch.setattr(setup_source, "time", SimpleNamespace(monotonic=hold.monotonic))
+    monkeypatch.setattr(
+        setup_source,
+        "asyncio",
+        SimpleNamespace(sleep=hold.sleep, CancelledError=asyncio.CancelledError),
+    )
+    monkeypatch.setattr(setup_source.rmt_carry, "lease_writes_end", lambda: 1050.0)
+    monkeypatch.setattr(setup_source.rmt_carry, "unanswered_claim_writes", lambda: unanswered)
+
+    async def allow_idle(conn, seconds: float) -> None:
+        idle.append(seconds)
+
+    async def insert(table, rows):
         sent.set()
         raise _InsertLost()
 
-    async def namespaces(org, owner, *, before):
-        order.append("scan")
-        return sorted({row["namespace"] for row in setup.inserted if row["owner_subject"] == owner})
+    monkeypatch.setattr(setup_source.row_lock, "allow_idle", allow_idle)
+    monkeypatch.setattr(setup, "insert", insert)
+    setup.idle = idle
+    return hold, sent
 
-    async def erase(org, namespace, owner, *, before):
-        setup.inserted = [
-            row
-            for row in setup.inserted
-            if (row["namespace"], row["owner_subject"]) != (namespace, owner)
-        ]
 
-    async def census(org, owner, *, before):
-        if any(row["owner_subject"] == owner for row in setup.inserted):
-            raise OverloadedError("left")
-
-    monkeypatch.setattr(source_ops, "sources_lease", sources_lease)
-    monkeypatch.setattr(setup, "insert", lost_insert)
-    monkeypatch.setattr(connected_accounts.source_store, "worker_owner_namespaces", namespaces)
-    monkeypatch.setattr(connected_accounts.source_store, "erase_worker_owner", erase)
-    monkeypatch.setattr(erasure_accounts, "require_worker_sources_erased", census)
-
-    async def owner_erasure() -> None:
-        # The account delete under the knowledge lock, then the registry, as
-        # `_erase_worker_owners` runs them; the owner had an account in `team`.
-        async with setup.knowledge.exclusive():
-            setup.account = None
-        order.append("account erased")
-        await connected_accounts._erase_worker_sources("org", "alice", None, held={"team"})
-
+@pytest.mark.asyncio
+async def test_an_unanswered_insert_holds_the_fence_until_its_send_can_no_longer_run(
+    setup, monkeypatch
+) -> None:
+    previewed = await setup.preview()
+    hold, sent = _lost_insert(setup, monkeypatch, unanswered=True)
     registration = asyncio.create_task(setup.register(previewed))
     await sent.wait()
-    erasure = asyncio.create_task(owner_erasure())
+    erasure = asyncio.create_task(setup.erase_owner())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    # The transaction stays open until the lease's last send can no longer run, and the
+    # erasure's account delete waits behind it.
+    assert hold.sleeps == [50.0] and setup.knowledge.readers == 1
+    assert not erasure.done() and setup.account is not None
+    assert setup.idle == [60.0]
+    # The server applies the lost insert before its bound.
+    setup.inserted.append({"namespace": "team", "owner_subject": "alice"})
+    hold.released.set()
     with pytest.raises(_InsertLost):
         await registration
-    await erasure
-    await landed.wait()
-    assert order == ["account erased", "landed", "scan"]
-    assert not setup.inserted
+    # Released at the bound; the erasure then deletes the account and finds the row.
+    assert hold.now == 1050.0
+    assert await erasure is True
+    assert setup.account is None and not setup.inserted
+
+
+@pytest.mark.asyncio
+async def test_an_answered_insert_refusal_releases_the_fence_at_once(setup, monkeypatch) -> None:
+    previewed = await setup.preview()
+    hold, _ = _lost_insert(setup, monkeypatch, unanswered=False)
+    with pytest.raises(_InsertLost):
+        await setup.register(previewed)
+    assert hold.sleeps == [] and setup.knowledge.readers == 0
+    assert not await setup.erase_owner() and setup.account is None
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_registration_still_holds_until_the_bound(setup, monkeypatch) -> None:
+    previewed = await setup.preview()
+    hold, sent = _lost_insert(setup, monkeypatch, unanswered=True)
+    registration = asyncio.create_task(setup.register(previewed))
+    await sent.wait()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    registration.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not registration.done() and setup.knowledge.readers == 1
+    hold.released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await registration
+    assert hold.now == 1050.0 and setup.knowledge.readers == 0

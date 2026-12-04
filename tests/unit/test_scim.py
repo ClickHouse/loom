@@ -1383,7 +1383,7 @@ def test_a_delete_erases_the_users_worker_sources(
 
     erased: list[tuple[str, str]] = []
 
-    async def erase_worker_sources(org: str, owner: str, before: int | None, **_: object) -> None:
+    async def erase_worker_sources(org: str, owner: str, before: int | None) -> None:
         erased.append((org, owner))
 
     async def own_spelling(_org: str, subject: str) -> list[str]:

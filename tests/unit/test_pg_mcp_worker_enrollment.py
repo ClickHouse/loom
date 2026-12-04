@@ -258,11 +258,7 @@ async def test_owner_erasure_locks_each_namespace_then_deletes_by_org_and_subjec
         yield conn
 
     monkeypatch.setattr(enrollment.pg, "transaction", transaction)
-    held: set[str] = set()
-    removed = await enrollment.erase_subject(_ORG, _REQUESTER, held=held)
-    assert removed == 2 * len(enrollment.SUBJECT_TABLES)
-    # Every namespace the delete locked, for the registry erasure to settle.
-    assert held == {"a", "b"}
+    assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(enrollment.SUBJECT_TABLES)
     begins = [i for i, call in enumerate(conn.calls) if call[0] == "begin"]
     # A namespace that gained a row once "b" was locked sorts before it, so the
     # transaction starts again and takes every lock in sorted order.

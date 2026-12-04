@@ -326,24 +326,19 @@ async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
     return [(row["org"], row["subject"]) for row in rows]
 
 
-async def erase_subject(
-    org: str, subject: str, *, before: int | None = None, held: set[str] | None = None
-) -> int:
+async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
     """Delete every row of `SUBJECT_TABLES` one canonical sign-in owner holds, in every
     namespace of the org; with `before` (unix seconds), only rows last written earlier.
     Each namespace holding one is locked first, in sorted order, as namespace erasure
     locks it; a live frame holds that lock shared until it is handed off. A namespace
     that gains a row once the locks are held starts the transaction again holding it
-    too, so the locks are always taken in one order. `held`, when given, gains every
-    namespace the delete locked: each one where the owner had a worker account."""
+    too, so the locks are always taken in one order."""
     if pg.unstorable((org, subject)):
         return 0
     known: set[str] = set()
     deadlocks = 0
-    removed: int | None = None
-    while removed is None:
+    while True:
         try:
-            count = None
             async with pg.transaction() as conn:
                 known |= await _namespaces(conn, org, subject)
                 for namespace in sorted(known):
@@ -351,8 +346,7 @@ async def erase_subject(
                         f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
                     )
                 if await _namespaces(conn, org, subject) <= known:
-                    count = await _delete_subject(conn, org, subject, before)
-            removed = count  # committed
+                    return await _delete_subject(conn, org, subject, before)
         except pg.PostgresUnavailableError as e:
             # A user erasure whose scope grows can lock against this order; Postgres
             # aborts one side, which pg.transaction answers as a 503. Run again, as
@@ -362,9 +356,6 @@ async def erase_subject(
                 deadlocks > 2
             ):
                 raise
-    if held is not None:
-        held |= known
-    return removed
 
 
 async def _delete_subject(conn: Connection, org: str, subject: str, before: int | None) -> int:

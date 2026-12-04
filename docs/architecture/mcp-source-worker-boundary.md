@@ -283,16 +283,18 @@ source ID, and must not have expired; the recomputed fingerprint must equal the
 preview's. It then writes the source row as a worker registration
 (`mcp_worker_source.encode_worker_source`) with the owner as `owner_subject` and
 `created_by`, through the one store writer that writes an active worker row, and answers
-the source ID and name only, and only then ends the transaction. Owner erasure deletes
-the owner's accounts under that knowledge lock taken exclusively, so either it removed
-the account first and the registration answers `denied`, or it waits until the insert
-has returned. It then takes the source lease of each namespace where the owner had an
-account before it reads the registry; a registration whose insert failed or went
-unanswered keeps that lease until the insert can no longer land, so the erasure finds a
-row that lands late. `knowledge.source.live` serves the source to its owner from then
-on. The registration's audit row records the caller. Its owner or the namespace's
-administrator removes it with `knowledge.source.remove`, namespace retirement writes it
-inactive, and its owner's erasure deletes it
+the source ID and name only. The transaction ends once the write has landed or can no
+longer land: when the insert answers, at once, and when it raised with its send
+unanswered, only once that send can no longer run, at most the source lease's TTL and
+its send bound later, however the request ends. Owner erasure deletes the owner's
+accounts under that knowledge lock taken exclusively before it reads the registry, so
+either it removed the account first and the registration answers `denied`, or it waits
+behind the transaction and its registry scan finds the row. A wait that outlasts its
+statement timeout answers 503 with nothing deleted, and a retry finds the account and
+erases it. `knowledge.source.live` serves the source to its owner from then on. The
+registration's audit row records the caller. Its owner or the namespace's administrator
+removes it with `knowledge.source.remove`, namespace retirement writes it inactive, and
+its owner's erasure deletes it
 ([document sources](document-sources.md#erasure-and-audit)).
 
 Only `live` is registered, with the `owner_only` reader policy: a snapshot or a selected
