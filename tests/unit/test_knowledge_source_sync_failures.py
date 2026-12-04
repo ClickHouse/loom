@@ -29,7 +29,8 @@ def _sources(world: _World, *names: str) -> None:
 
 
 def _noted(leg: str, kind: str, orgs: str = "1 of 1") -> list[tuple[str, str, str]]:
-    msg = f"{leg} failed for most sources in {orgs} orgs (most often {kind})"
+    unit = "documents" if leg == "mining" else "sources"
+    msg = f"{leg} failed for most {unit} in {orgs} orgs (most often {kind})"
     return [(source_sync.WORKER, "SourcesFailed", msg)]
 
 
@@ -158,7 +159,7 @@ def test_refused_credentials_in_most_orgs_are_no_failure_of_the_worker(
 
     async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
         out = source_sync.TurnResult()
-        if src.name in "ab":
+        if src.name in {"a", "b"}:
             out.fail("credential_invalid", "the stored credential no longer opens; rotate it")
         return out
 
@@ -327,6 +328,72 @@ def test_one_failing_document_does_not_fail_its_source(
 
     assert len(world.mined) == 3 and result.failed == len(failing)
     assert ctx.failures == (_noted("mining", "not_run") if failing == "123" else [])
+
+
+def _documents(monkeypatch: pytest.MonkeyPatch, count: int, org: str = ORG) -> None:
+    """Each source of `org` holds `count` unmined documents; another org's none."""
+
+    async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        if at != org:
+            return []
+        return [
+            {"source_uri": f"https://docs.example.com/{tag}/{i}", "source_revision": "r1"}
+            for i in range(count)
+        ]
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+
+
+def test_a_model_outage_on_a_large_source_is_the_workers_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source of more documents than a pass mines: every document it tried failing is
+    its mining failing, however many it has left."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    _sources(world, "a")
+    _turns(monkeypatch, set())
+    _documents(monkeypatch, 100)
+    world.mine_answer = lambda uri: ExtractReport(uri, False, error="model down")
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert 1 < len(world.mined) < 100
+    assert ctx.failures == _noted("mining", "not_run")
+
+
+def test_an_org_with_nothing_to_mine_does_not_dilute_a_model_outage(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.decision_extract import ExtractReport
+
+    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    _turns(monkeypatch, set())
+    _documents(monkeypatch, 3)
+    world.mine_answer = lambda uri: ExtractReport(uri, False, error="model down")
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert len(world.mined) == 3
+    assert ctx.failures == _noted("mining", "not_run")
+
+
+def test_the_only_document_mined_in_a_pass_failing_is_not_the_workers_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One changed document of a deployment's only source fails to mine: one try tells
+    nothing of the model, so it stays the document's own."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    _sources(world, "a")
+    _turns(monkeypatch, set())
+    _documents(monkeypatch, 1)
+    world.mine_answer = lambda uri: ExtractReport(uri, False, error="no chunks")
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert len(world.mined) == 1 and result.failed == 1
+    assert ctx.failures == []
 
 
 @pytest.mark.parametrize("failing", ["b", "abc"])

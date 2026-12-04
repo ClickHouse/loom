@@ -186,8 +186,9 @@ failing document source is never an incident and never by itself makes `status`
 `degraded`: a revoked credential is its org's to rotate, and `status` stays Loom's own
 health. The `knowledge_source_sync` worker becomes a `worker` incident only after 3
 passes in a row in which one of its legs (the sync turns, the mining, the retirement of
-removed sources) failed for most of the sources of most orgs: an outage of what every
-source relies on, such as the store or a source's provider, or a deployment with one org.
+removed sources) failed for most of the sources, or of the documents mined, of most
+orgs: an outage of what every source relies on, such as the store, a source's provider
+or the model, or a deployment with one org.
 A refused credential never counts toward it, and neither does a pass that runs a
 mirrored source's turn, which leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).

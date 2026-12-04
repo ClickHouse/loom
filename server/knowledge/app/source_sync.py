@@ -196,42 +196,41 @@ class SourcesFailed(RuntimeError):
     source's failure is its own, in its sync state, never the worker's."""
 
 
-# A namespace source's turn status that is never the worker's failure: `ok`, and a
-# refused credential, which only its org can rotate, however many orgs hold one.
-_OWN_FAILURES = frozenset({"ok", "credential_invalid"})
-
-
 @dataclass
 class SourceTally:
-    """Per org, the sources one leg of a pass handled and those it failed, and the kinds
-    of their failures."""
+    """Per org, what one leg of a pass handled and what of it failed (sources for the
+    sync and retirement legs, documents tried for mining), and the kinds of the
+    failures."""
 
     ran: Counter[str] = field(default_factory=Counter)
     failed: Counter[str] = field(default_factory=Counter)
     kinds: Counter[str] = field(default_factory=Counter)
 
-    def add(self, src: KnowledgeSource, failure: str = "") -> None:
-        """Count a source the leg handled; `failure` is the kind of its failure (an
+    def add(
+        self, src: KnowledgeSource, failure: str = "", *, ran: int = 1, failed: int = 0
+    ) -> None:
+        """Count `ran` units of a source the leg handled, `failed` of them failing (all,
+        when `failure` names a kind and `failed` is 0). `failure` is the kind (an
         exception's class, a turn's status, `SYNC_FAILED` for a mirrored source), never
         its text."""
-        self.ran[src.org] += 1
+        self.ran[src.org] += ran
         if failure:
-            self.failed[src.org] += 1
+            self.failed[src.org] += failed or ran
             self.kinds[failure] += 1
 
-    def note(self, leg: str, orgs: set[str]) -> None:
+    def note(self, leg: str, orgs: set[str], *, unit: str = "sources", least: int = 1) -> None:
         """One failure for the pass when most of the orgs it serves (`orgs`, with those
-        the leg ran for) had most of their sources in the leg fail; an org the leg had
-        nothing to do for has not failed. That is an outage of what every source relies
-        on (the store, a source's provider), or a deployment with one org. One org's
-        failures, however many of the sources are its own, are its own (a source's sync
-        state, and for a state write that failed the server's log), and no failure of
-        the worker every org shares."""
+        the leg ran for) had most of their units in the leg fail, from at least `least`
+        units; an org the leg had nothing to do for has not failed. That is an outage of
+        what every source relies on (the store, a source's provider, the model), or a
+        deployment with one org. One org's failures, however many of the sources are its
+        own, are its own (a source's sync state, and for a state write that failed the
+        server's log), and no failure of the worker every org shares."""
         serving = orgs | set(self.ran)
-        failing = sum(self.failed[org] * 2 > n for org, n in self.ran.items())
+        failing = sum(n >= least and self.failed[org] * 2 > n for org, n in self.ran.items())
         if failing * 2 > len(serving):
             kind = self.kinds.most_common(1)[0][0]
-            msg = f"{leg} failed for most sources in {failing} of {len(serving)} orgs"
+            msg = f"{leg} failed for most {unit} in {failing} of {len(serving)} orgs"
             pass_context.note_failure(SourcesFailed(f"{msg} (most often {kind})"), WORKER)
 
 
@@ -445,7 +444,9 @@ async def run_sync(
             break
     result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
-    result.mining.note("mining", orgs)
+    # Mining follows changes: an org with nothing to mine tells nothing of the model, so
+    # only the orgs it mined for count, from two documents tried.
+    result.mining.note("mining", set(), unit="documents", least=2)
     if not order and not mirrored and not result.retired:
         pass_context.mark_idle()
     return result
@@ -577,7 +578,10 @@ async def _sync_turn(
         and src.kind == "recording"
         and src.config.get("provider") == "meet"
     )
-    result.turns.add(src, turn.status if failed and turn.status not in _OWN_FAILURES else "")
+    # A refused credential is never the worker's failure: only its org can rotate it,
+    # however many orgs hold one.
+    own = turn.status == "credential_invalid"
+    result.turns.add(src, turn.status if failed and not own else "")
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
@@ -1666,7 +1670,7 @@ class _Mined:
     # Documents settled at a revision: mined, or given up on.
     settled: dict[str, str] = field(default_factory=dict)
     # A document's extraction was tried and came back (mined or failed), not held.
-    tried: bool = False
+    tries: int = 0
     extracted: int = 0
     flagged: int = 0
     unextracted: int = 0
@@ -1709,8 +1713,6 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
             # A source with nothing to mine and no stale count to clear needs no write.
             if todo or detail.get("pending_extract"):
                 queues.append((src, docs, todo))
-            else:
-                result.mining.add(src)
     if not queues:
         return
     stop = ""
@@ -1739,8 +1741,6 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.failed += 1
                 log.warning("knowledge_source_sync: recording %s failed: %s", _cursor_of(src), e)
                 result.mining.add(src, type(e).__name__)
-                continue
-            result.mining.add(src)
             continue
         stop = await _extract_source(src, docs, run, result)
 
@@ -1833,11 +1833,11 @@ async def _extract_source(
         result.failed += 1
         log.warning("knowledge_source_sync: mining %s failed: %s", _cursor_of(src), e)
         raised = type(e).__name__
-    # One document that fails is its own, in the source's `extract_error`; most of the
-    # source's documents failing is the source's mining failing. A model outage while a
-    # pass mines only a few changed documents is therefore not noted here: each source's
-    # `extract_error` shows it.
-    result.mining.add(src, raised or (mined.error if mined.failures * 2 > len(docs) else ""))
+    # The documents it tried, and those that failed; a raise fails the source's whole try.
+    if raised:
+        result.mining.add(src, raised, ran=max(mined.tries, 1))
+    elif mined.tries:
+        result.mining.add(src, mined.error, ran=mined.tries, failed=mined.failures)
     result.extracted += mined.extracted
     result.flagged_pinned += mined.flagged
     result.unextracted += mined.unextracted
@@ -1897,7 +1897,7 @@ async def _extract_one(
         report = await asyncio.create_task(_mine(src, uri, _read_deadline(run), may_write))
     except Exception as e:  # noqa: BLE001 — one document's failure must not stop the others
         log.warning("knowledge_source_sync: mining %s failed: %s", uri, e)
-        mined.tried = True
+        mined.tries += 1
         _extract_failed(mined, uri, revision, f"failed:{type(e).__name__}")
         return True
     if report.held is not None or report.write_stopped:
@@ -1913,7 +1913,7 @@ async def _extract_one(
         elif report.held is not None:
             mined.deferred = mined.stop = f"held:{report.held.code}"
         return False
-    mined.tried = True
+    mined.tries += 1
     if report.out_of_time and read_s >= _full_read_s():
         # It had all the read time a pass gives and did not finish: no pass will do.
         _give_up_mining(mined, uri, revision, "too_large_for_pass")
@@ -2024,7 +2024,7 @@ async def _write_mined(
             known = {u: r for u, r in {**_mined_of(detail), **mined.settled}.items() if u in live}
             detail["mined"] = known
             detail["extract_waits"] = {u: w for u, w in mined.waits.items() if u in live}
-            if mined.tried:
+            if mined.tries:
                 detail.update(
                     last_extracted_at=_now_iso(),
                     extracted=mined.extracted,

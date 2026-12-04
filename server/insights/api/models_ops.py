@@ -226,7 +226,8 @@ class OpsIncidentSources(BaseModel):
     sample: list[OpsFailingSource] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
-    # the restricted set or a restricted namespace's grant could not be read.
+    # the restricted set, a restricted namespace's grant or the caller's collection
+    # grants could not be read, or a platform admin's tenancy check refused.
     read: OrgRead = "unread"
 
 
