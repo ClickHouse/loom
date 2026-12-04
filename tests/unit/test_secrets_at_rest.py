@@ -470,7 +470,7 @@ def test_assistant_reseal_statements_are_bounded_inside_the_retained_lease(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dry_run", [True, False])
-async def test_reseal_leaves_a_source_erased_or_rewritten_since_its_scan(
+async def test_reseal_leaves_a_source_erased_since_its_scan_and_reseals_the_rest(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     from contextlib import asynccontextmanager
@@ -492,7 +492,8 @@ async def test_reseal_leaves_a_source_erased_or_rewritten_since_its_scan(
             "version": version,
         }
 
-    # Scanned at version 1; under the lease "erased" is gone and "rewritten" is newer.
+    # Scanned at version 1; under the lease "erased" is gone and "rewritten" is newer: the
+    # newest row is resealed, whatever wrote it since the scan.
     current = {"kept": row("kept", 1), "rewritten": row("rewritten", 2)}
     held: list[str] = []
     inserted: list[dict] = []
@@ -524,11 +525,11 @@ async def test_reseal_leaves_a_source_erased_or_rewritten_since_its_scan(
 
     monkeypatch.setattr(sources, "sources_lease", lease)
     counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
-    assert counts["loom.knowledge_sources.secret_enc"] == 1 and lost == {}
+    assert counts["loom.knowledge_sources.secret_enc"] == 2 and lost == {}
     if dry_run:
         assert inserted == []
     else:
-        [written] = inserted
-        assert written["name"] == "kept" and written["version"] == 2
+        assert [(r["name"], r["version"]) for r in inserted] == [("kept", 2), ("rewritten", 3)]
         monkeypatch.setattr(settings, "jwt_secret_previous", "")
-        assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"
+        for written in inserted:
+            assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"

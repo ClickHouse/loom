@@ -7,10 +7,10 @@ read uses FINAL. A registry row changes only on add, update, rotate, remove and 
 retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
 `collection.delete`, the erasure step `knowledge_sources.retire`), all under the
 namespace's lease, and on `loom secrets reseal`. The reseal also takes the lease, reads
-the row again under it, leaves one that was erased or rewritten since its scan, and
-writes the rest at version + 1; a crawl approval is resealed in place across its raw
-versions, under the namespace's lease. The sync state
-is a separate row, so a sync never rewrites the row that holds the credential.
+the row again under it, leaves one that was erased since its scan, and writes the rest
+at version + 1; a crawl approval is resealed in place across its raw versions, under the
+namespace's lease. The sync state is a separate row, so a sync never rewrites the row
+that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,

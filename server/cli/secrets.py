@@ -243,7 +243,8 @@ async def _reseal_sources(
                     "AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
                     params=key,
                 )
-            if row is None or int(row["version"]) != int(seen["version"]) or not row[column]:
+            # The lease returns the newest row, so it is resealed whatever wrote it since.
+            if row is None or not row[column]:
                 continue
             new, opens = _resealed_value(str(row[column]), (), purpose)
             if not opens:

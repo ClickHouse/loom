@@ -36,7 +36,9 @@ from server.settings import settings
 _CONNECTIONS_MIGRATION = 111
 
 
-def _owner_unavailable() -> ValidationError:
+def _owner_unavailable(source: KnowledgeSource) -> ValidationError:
+    if not domain.is_worker_source(source):
+        return accounts.unavailable()
     # The same code as `accounts.unavailable`; a worker source has no connected account.
     return ValidationError(
         "the source's owner account is unavailable", code="CONNECTION_UNAVAILABLE"
@@ -49,10 +51,10 @@ async def require_operator(source: KnowledgeSource) -> None:
     auth = current_auth()
     owned = source.credential_mode == "connected" or domain.is_worker_source(source)
     if not owned or not request_work.mark_mirrored():
-        raise _owner_unavailable()
+        raise _owner_unavailable(source)
     if await authz.row_in_scope(source.org, source.namespace, Role.ADMIN):
         if current_auth() is not auth:
-            raise _owner_unavailable()
+            raise _owner_unavailable(source)
         return
     org, owner = await accounts.own_subject(auth)
     if (
@@ -61,7 +63,7 @@ async def require_operator(source: KnowledgeSource) -> None:
         or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
         or current_auth() is not auth
     ):
-        raise _owner_unavailable()
+        raise _owner_unavailable(source)
 
 
 async def add(

@@ -317,24 +317,24 @@ and the retirement when the namespace goes: `code.repo.remove`, `namespace.delet
 lease, so a write's checks still hold when it writes; a probe runs outside it. A write
 that finds the lease held past a short wait answers `OVERLOADED` and can be retried; one
 whose lease store cannot answer is refused, never run unlocked. `loom secrets reseal`
-takes the lease too: it reads each row again under it, leaves one that was erased or
-rewritten since its scan, so it never brings back an erased row, and writes the rest
-at that row's version + 1.
+takes the lease too: it reads each row again under it, leaves one that was erased since
+its scan, so it never brings back an erased row, and writes the rest at that row's
+version + 1.
 
 A removed source's row stays, inactive and with its credential cleared. With
 `delete_documents`, the row also carries the request for the sync worker, even when no
 document is counted yet (a sync turn running at that moment may still write one); the
 worker clears it once none is left. A worker source's owner, with the writer role, or
-the namespace's administrator removes it the same way; it keeps its stored
-registration, and `delete_documents` queues nothing and counts no documents: this
-build writes no worker copy, and copies a later build wrote stay until that build's
-cleanup removes them. Removing a repository (`code.repo.remove`) retires
-the sources registered on its namespace the same way and names them in
-`sources_deactivated`; the purge of the repository's code index that follows deletes
-their sync state (it lives in `loom.code_index_state`) and the namespace's documents,
-and leaves the inactive source rows. An `add` that probed while the repository was being
-removed answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted,
-is retired with it.
+the namespace's administrator removes it the same way; it keeps its stored registration,
+and `delete_documents` queues nothing and counts no documents: this build writes no
+worker copy, and copies a later build wrote stay until that build's cleanup removes
+them. Removing a repository (`code.repo.remove`) retires the sources registered on its
+namespace the same way and names them in `sources_deactivated`; the purge of the
+repository's code index that follows deletes their sync state (it lives in
+`loom.code_index_state`) and the namespace's documents, and leaves the inactive source
+rows. An `add` that probed while the repository was being removed answers
+`NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired with
+it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
 namespace erasure (`knowledge_sources.retire`, its first step) retire its sources the
