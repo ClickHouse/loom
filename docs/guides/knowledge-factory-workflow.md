@@ -75,10 +75,11 @@ A usage error names the options the command does not take and counts every other
 without printing it: such a word may be a token.
 
 Before the first write, preflight names everything the run lacks, each as one entry of
-`stages[0].misses`. It checks the inputs, a base URL that is not an http or https URL
-with a host among them, reads each token's identity (`GET /v1/whoami`) and claims, asks
-the deployment for every op and request field of the run, and checks that the team
-namespace is absent and holds no grant.
+`stages[0].misses`. It checks the inputs, among them a base URL that is not an http or
+https URL with a host and a `--result` path whose directory is missing or cannot be
+written, reads each token's identity (`GET /v1/whoami`) and claims, asks the deployment
+for every op and request field of the run, and checks that the team namespace is absent
+and holds no grant. A run that cannot write its result file still prints the result.
 
 Three things to know before running:
 
@@ -110,7 +111,7 @@ Three things to know before running:
 | `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`                                                                                                                                                                                                          |
 
 The numbers come from the fixture's numbers source on every run and are never saved as
-knowledge: no text the example sends, and no text Loom returns, holds one of them.
+knowledge: no request of the example holds one of them.
 
 ## What Loom enforces and what the example arranges
 
@@ -139,8 +140,10 @@ explains when a definition is governed and how a query matches its term.
 1. Only an administrator publishes, and a `writer` cannot decide a proposal. The
    curator's and the reporter's `memory.promote` and the curator's
    `memory.proposal_decide` answer 403, and the definitions list is unchanged after
-   them. After publication `memory.lineage` names the reviewer as `promoted_by` and
-   `memory.get` names the curator as `actor`.
+   them. The curator's decision is a rejection, which the role alone refuses: an
+   acceptance also needs a person. A refusal counts only as Loom's 403, which carries
+   the code `AUTH_INSUFFICIENT`. After publication `memory.lineage` names the reviewer
+   as `promoted_by` and `memory.get` names the curator as `actor`.
 2. An approval names the text it approved. The reviewer's approval of the hash it read
    before the curator amended the candidate answers 409 with the current hash. The
    reviewer reads the row again, compares it with the text it accepts and approves the
@@ -255,6 +258,7 @@ waits for `erasure.status` to read `completed` with no residue
 
 It refuses, with no erasure request sent:
 
+- a `--result` path that holds no file, or a file that is not a result file
 - a call without `--accept-org-cache-loss`: an erasure also deletes the org's replay
   cache and its cached query vectors, which is why the org must be disposable
 - a base URL or one of the two tokens that is not set, a base URL other than the one

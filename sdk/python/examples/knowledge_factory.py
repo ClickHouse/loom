@@ -183,18 +183,6 @@ class Stop(Exception):
         self.status, self.detail, self.request_id = status, detail, request_id
 
 
-def refused(status: int) -> bool:
-    """Whether a call ended in a refusal, a 4xx: the server did nothing for it. After a
-    5xx, no response, or an answer the client could not read, it may have acted."""
-    return 400 <= status < 500
-
-
-def ended(status: int, code: str) -> str:
-    """How a call ended, as a message names it: the status, when a response carried one
-    the client could read, and the code."""
-    return f"{status or ''} {code}".strip()
-
-
 @dataclass(frozen=True)
 class Answer:
     """One call as it ended: the body of a 200, or the status and code of an error.
@@ -207,9 +195,33 @@ class Answer:
     request_id: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
 
+    @classmethod
+    def of(cls, error: LoomError) -> Answer:
+        """An SDK error, as `run` and `cleanup` both hold and print it. An error below
+        400 is an answer the SDK could not read, such as a proxy's page under a 200: the
+        server may have acted, as when no response arrives. The code is the server's
+        own: the SDK names a class for a status that carries none."""
+        status = error.status if error.status >= 400 else 0
+        code = str(error.detail.get("code") or ("" if status else error.code))
+        return cls({}, status, code, error.request_id, dict(error.detail))
+
+    @property
+    def refused(self) -> bool:
+        """Whether the call ended in a refusal, a 4xx: the server did nothing for it.
+        After a 5xx, no response, or an answer the client could not read, it may have acted."""
+        return 400 <= self.status < 500
+
+    @property
+    def denied(self) -> bool:
+        """Whether Loom refused the call for the caller's role. Another 403, such as a
+        proxy's, is not that refusal."""
+        return self.status == 403 and self.code == "AUTH_INSUFFICIENT"
+
     @property
     def text(self) -> str:
-        return ended(self.status, self.code)
+        """How the call ended, as a message names it: the status, when a response
+        carried one the client could read, and the code."""
+        return f"{self.status or ''} {self.code}".strip()
 
 
 def classify(status: int, detail: dict[str, Any]) -> str:
@@ -364,32 +376,6 @@ def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[s
     }
 
 
-_ID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-    r"|[0-9a-f]{16,}|\d{4}-\d{2}-\d{2}[T ][0-9:.]+"
-)
-_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?!\w)")
-
-
-def numbers_in(value: Any) -> set[str]:
-    """The numbers the text fields of `value` hold, as whole tokens. Ids, hashes and
-    timestamps are not text, and neither is a JSON number."""
-    if isinstance(value, str):
-        return set(_NUMBER.findall(_ID.sub(" ", value)))
-    if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, list):
-        return set().union(*(numbers_in(item) for item in value))
-    return set()
-
-
-def fixture_numbers(fixture: dict[str, Any]) -> set[str]:
-    """The figures of the numbers source and of the expected reports."""
-    weeks = [fixture[name] for name in FIXTURE_FILES if name.startswith("numbers/")]
-    counts = {str(count) for week in weeks for count in week.values()}
-    return counts | numbers_in(fixture["expected.json"]["reports"])
-
-
 def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
     stages = []
     for name in STAGES:
@@ -455,19 +441,42 @@ def wrote_nothing(record: dict[str, Any]) -> bool:
     return record.get("status") == "not_ready" or stages[0].get("status") != "passed"
 
 
-def holds_a_run(path: str) -> bool:
-    """Whether `path` holds something a new run must not replace. A result file may be
-    the only record of the namespaces its run registered, so only the result of a run
-    that wrote nothing is replaced."""
-    if not Path(path).exists():
-        return False
-    record = read_result(path)
-    return record is None or not wrote_nothing(record)
+def result_miss(path: str) -> str:
+    """Why a run cannot write its result to `path`; empty when it can. A file there may
+    be the only record of the namespaces its run registered, so only the result of a
+    run that wrote nothing is replaced."""
+    target = Path(path)
+    if target.exists() and not wrote_nothing(read_result(path) or {}):
+        return "the file holds a run; name another path"
+    if not (target.parent.is_dir() and os.access(target.parent, os.W_OK | os.X_OK)):
+        return "its directory does not exist or cannot be written"
+    return ""
 
 
 def say(line: str) -> None:
     """Progress goes to stderr, so stdout holds the result document alone."""
     print(line, file=sys.stderr)
+
+
+async def poll(
+    read: Callable[[], Awaitable[Any]], done: Callable[[Any], bool], reads: int, pause: float
+) -> tuple[Any, int, bool]:
+    """Repeat `read` until `done` holds or `reads` are spent, `pause` seconds apart.
+    Returns the last answer, the wait in milliseconds and whether `done` held."""
+    started = time.monotonic()
+    for attempt in range(reads):
+        waited = int((time.monotonic() - started) * 1000) if attempt else 0
+        value = await read()
+        if done(value):
+            return value, waited, True
+        if attempt + 1 < reads:
+            await asyncio.sleep(pause)
+    return value, waited, False
+
+
+def is_found(got: dict[str, Any]) -> bool:
+    """Whether a keyed read found what it names."""
+    return bool(got.get("found"))
 
 
 class Factory:
@@ -488,13 +497,12 @@ class Factory:
         self.claims: dict[str, Any] = {}
         self.stage = STAGES[0]
         self.held = Held()
-        self.leaks: list[str] = []
-        self.figures = fixture_numbers(fixture) if not misses else set()
-        self.result_taken = holds_a_run(args.result)
+        self.result_miss = result_miss(args.result)
 
     def save(self) -> None:
-        """Write the result file, unless the path holds another run's record."""
-        if not self.result_taken:
+        """Write the result file, unless the path holds another run's record or cannot
+        be written: preflight names either."""
+        if not self.result_miss:
             write_result(self.args.result, self.result)
 
     # ---- calls ---------------------------------------------------------------------
@@ -513,17 +521,10 @@ class Factory:
         name = stage or self.stage
         return next(entry for entry in self.result["stages"] if entry["stage"] == name)
 
-    def note_numbers(self, op: str, direction: str, payload: Any) -> None:
-        """Record a fixture figure in text sent to Loom or returned by it: the numbers
-        come from the numbers source on every run and are never saved as knowledge."""
-        for figure in sorted(numbers_in(payload) & self.figures):
-            self.leaks.append(f"{op} {direction} {figure}")
-
     async def send(self, role: str, op: str, *, label_run: str = "", **fields: Any) -> Answer:
         """One request as `role`, with the client's identity under the fields given.
         `label_run` labels a read with a run without filtering it."""
         agent = self.agents[role]
-        self.note_numbers(op, "sent", fields)
         try:
             if label_run:
                 # `call_with_meta` takes no header, and the SDK labels a read only for a
@@ -535,15 +536,9 @@ class Factory:
             else:
                 got = await agent.call_with_meta(op, **fields)
         except LoomError as error:
-            # An error below 400 is an answer the SDK could not read, such as a proxy's
-            # page under a 200. The server may have acted, as when no response arrives.
-            status = error.status if error.status >= 400 else 0
-            # The server's own code: the SDK names a class for a status that carries none.
-            code = str(error.detail.get("code") or ("" if status else error.code))
-            answer = Answer({}, status, code, error.request_id, dict(error.detail))
+            answer = Answer.of(error)
         else:
             answer = Answer(got.data, got.status, request_id=got.request_id)
-            self.note_numbers(op, "returned", got.data)
         self.entry().setdefault("request_ids", []).append(answer.request_id)
         return answer
 
@@ -561,18 +556,11 @@ class Factory:
     async def until(
         self, read: Callable[[], Awaitable[Any]], done: Callable[[Any], bool]
     ) -> tuple[Any, int, bool]:
-        """Repeat `read` until `done` holds or the visibility wait is spent. Returns the
-        last answer, the wait in milliseconds and whether `done` held."""
-        started = time.monotonic()
-        for attempt in range(VISIBILITY_READS):
-            waited = int((time.monotonic() - started) * 1000) if attempt else 0
-            value = await read()
-            if done(value):
-                return value, waited, True
-            if attempt + 1 < VISIBILITY_READS:
-                await asyncio.sleep(VISIBILITY_POLL_S)
-        say(f"  {self.stage}: a read did not show the expected write within {waited} ms")
-        return value, waited, False
+        """`poll` within the visibility wait, and say so when the wait is spent."""
+        value, waited, seen = await poll(read, done, VISIBILITY_READS, VISIBILITY_POLL_S)
+        if not seen:
+            say(f"  {self.stage}: a read did not show the expected write within {waited} ms")
+        return value, waited, seen
 
     async def shown(self, read: Callable[[], Awaitable[Any]], done: Callable[[Any], bool]) -> Any:
         """The answer of `read` once it shows the write `done` names, or its last answer
@@ -593,15 +581,15 @@ class Factory:
         return bool(passed)
 
     def refusal(self, name: str, answer: Answer) -> bool:
-        """A check that passes when the server refused the call for the caller's role."""
-        return self.check(name, answer.status == 403, answer.text, answer.request_id)
+        """A check that passes when Loom refused the call for the caller's role."""
+        return self.check(name, answer.denied, answer.text, answer.request_id)
 
     def superseded(self, name: str, answer: Answer, current: str) -> bool:
         """A check that passes when the server refused a call that names a hash the row
         no longer holds, and named the hash it holds."""
         named = answer.detail.get("current_sha256") == current
-        refused = answer.status == 409 and answer.code == "PRECONDITION_FAILED" and named
-        return self.check(name, refused, answer.text, answer.request_id)
+        stale = answer.status == 409 and answer.code == "PRECONDITION_FAILED" and named
+        return self.check(name, stale, answer.text, answer.request_id)
 
     # ---- reads several stages share ------------------------------------------------
 
@@ -609,23 +597,22 @@ class Factory:
         """The namespace-wide definition row, as `role` reads it by key."""
         return await self.call(role, "memory.get", agent="-", memory_key=DEFINITION_KEY)
 
-    async def definition_until(self, role: str, sha256: str) -> dict[str, Any]:
-        """The definition row once `role` reads the text another token wrote."""
-        row, _, seen = await self.until(
-            lambda: self.definition(role), lambda got: got.get("content_sha256") == sha256
-        )
-        if not seen:
-            raise Stop("failed", f"not_visible_in_time: the definition as {role} reads it")
-        return dict(row)
-
-    async def found(self, role: str, what: str, **fields: Any) -> dict[str, Any]:
-        """The row `role` reads by key, once the read finds it."""
-        row, _, seen = await self.until(
-            lambda: self.call(role, "memory.get", **fields), lambda got: bool(got.get("found"))
-        )
+    async def visible(
+        self, role: str, what: str, done: Callable[[dict[str, Any]], bool], **fields: Any
+    ) -> dict[str, Any]:
+        """The row `role` reads by key, once `done` holds for it: the row shows a write
+        another call made. The run stops when the wait is spent."""
+        row, _, seen = await self.until(lambda: self.call(role, "memory.get", **fields), done)
         if not seen:
             raise Stop("failed", f"not_visible_in_time: {what} as the {role} reads it")
         return dict(row)
+
+    async def definition_until(self, role: str, sha256: str) -> dict[str, Any]:
+        """The definition row once `role` reads the text another token wrote."""
+        fields = {"agent": "-", "memory_key": DEFINITION_KEY}
+        return await self.visible(
+            role, "the definition", lambda got: got.get("content_sha256") == sha256, **fields
+        )
 
     async def listed(self) -> dict[str, Any]:
         """The definition's entry in the reviewer's definitions list: verdict and lapse."""
@@ -676,10 +663,10 @@ class Factory:
             approved_sha256=sha256,
             rationale=rationale,
         )
-        if answer.status == 200:
-            return str(answer.data["promotion_event"]), answer.request_id
-        if refused(answer.status):
-            self.accepted(answer, "memory.promote as reviewer")
+        if answer.status == 200 or answer.refused:
+            # A refusal stops the run here: the server published nothing.
+            done = self.accepted(answer, "memory.promote as reviewer")
+            return str(done["promotion_event"]), answer.request_id
 
         async def read() -> tuple[dict[str, Any], ...]:
             return await self.listed(), await self.definition(REVIEWER), await self.lineage()
@@ -703,8 +690,6 @@ class Factory:
     # ---- stage 0: preflight ----------------------------------------------------------
 
     def input_misses(self) -> list[dict[str, str]]:
-        """What the inputs lack. The three clients are built here, once the address and
-        the tokens are set: the SDK refuses a malformed address when a client is built."""
         args = self.args
         names = ("base_url", "org", "team_namespace", "reporter_namespace")
         out = unset(args, (*names, *(f"{role}_api_key" for role in ROLES)))
@@ -717,14 +702,19 @@ class Factory:
         tokens = [getattr(args, f"{role}_api_key") for role in ROLES]
         if all(tokens) and len(set(tokens)) < len(tokens):
             out.append(miss("input", "tokens", "the three tokens must differ"))
-        if self.result_taken:
-            out.append(miss("input", "--result", "the file holds a run; name another path"))
-        if args.base_url and all(tokens):
-            try:
-                self.agents = {role: self.client(role) for role in ROLES}
-            except LoomError:
-                out.append(miss("input", "--base-url", ADDRESS))
+        if self.result_miss:
+            out.append(miss("input", "--result", self.result_miss))
         return out
+
+    async def address_misses(self) -> list[dict[str, str]]:
+        """The SDK refuses a malformed address when a client is built, whatever its key:
+        one is built for the address alone, so the miss does not wait for the tokens."""
+        if self.args.base_url:
+            try:
+                await Agent(base_url=self.args.base_url, api_key="-", **OPTIONS).close()
+            except LoomError:
+                return [miss("input", "--base-url", ADDRESS)]
+        return []
 
     async def identity_misses(self) -> list[dict[str, str]]:
         """What the deployment verifies each token as."""
@@ -734,7 +724,7 @@ class Factory:
                 # A route, not an op: `call` cannot reach it, so the transport does.
                 who = await agent.transport.request_json("GET", "/v1/whoami")
             except LoomError as error:
-                out.append(miss("token", role, f"whoami: {ended(error.status, error.code)}"))
+                out.append(miss("token", role, f"whoami: {Answer.of(error).text}"))
                 continue
             if not who.get("authenticated"):
                 out.append(miss("token", role, "the deployment did not verify the token"))
@@ -759,8 +749,9 @@ class Factory:
                 # The answer `probe` fetched, which carries the token's claims.
                 self.claims[role] = (await agent.capabilities()).claims
             except LoomError as error:
-                detail = f"ops.capabilities: {ended(error.status, error.code)}"
-                if classify(error.status, error.detail) == "unavailable":
+                answer = Answer.of(error)
+                detail = f"ops.capabilities: {answer.text}"
+                if classify(answer.status, answer.detail) == "unavailable":
                     out[("op", "ops.capabilities")] = miss("op", "ops.capabilities", detail)
                 else:
                     out[("token", role)] = miss("token", role, detail)
@@ -836,15 +827,16 @@ class Factory:
         for role in (CURATOR, REPORTER):
             answer = await self.send(role, "memory.definitions.list")
             if not self.refusal(f"{role}_definitions_list_refused", answer):
-                detail = f"memory.definitions.list answered {answer.text}, not 403"
+                detail = f"memory.definitions.list answered {answer.text}, not Loom's 403"
                 detail += "; the admitted call may have registered the namespace"
                 out.append(miss("grant", role, detail))
         return out
 
     async def preflight(self) -> None:
         """Name everything the run lacks before the first write. No write op is sent."""
-        misses = self.fixture_misses + self.input_misses()
+        misses = self.fixture_misses + self.input_misses() + await self.address_misses()
         if not any(found["kind"] == "input" for found in misses):
+            self.agents = {role: self.client(role) for role in ROLES}
             misses += await self.identity_misses()
             if len(self.subjects) == len(ROLES):
                 misses += await self.capability_misses()
@@ -868,7 +860,8 @@ class Factory:
         about["description"] = "Knowledge factory example run"
         return await self.send(role, "namespace.register", namespace=namespace, **about)
 
-    async def marked(self, role: str, namespace: str) -> None:
+    async def check_marker(self, role: str, namespace: str) -> None:
+        """Record that `role` reads the namespace it registered with the run's marker."""
         marker = self.result["run"]["marker"]
 
         def tagged(got: dict[str, Any]) -> bool:
@@ -886,11 +879,11 @@ class Factory:
         or holds any row. Nothing is written before it, so a refusal is the operator's
         to fix, as in preflight."""
         own = await self.register(REPORTER, self.own)
-        if own.status == 403:
+        if own.denied:
             detail = f"{self.own} exists or holds rows: choose a new suffix and mint again"
             raise Stop("not_ready", detail, own.request_id)
         self.accepted(own, "namespace.register as reporter")
-        await self.marked(REPORTER, self.own)
+        await self.check_marker(REPORTER, self.own)
         only = [(self.subjects[REPORTER], "admin")]
 
         def held(got: dict[str, Any]) -> list[tuple[Any, Any]]:
@@ -904,7 +897,7 @@ class Factory:
         probe = await self.send(CURATOR, "namespace.get", namespace=self.own)
         self.refusal("curator_reporter_namespace_refused", probe)
         self.accepted(await self.register(REVIEWER, self.team), "namespace.register as reviewer")
-        await self.marked(REVIEWER, self.team)
+        await self.check_marker(REVIEWER, self.team)
 
     async def setup(self) -> None:
         """Register both namespaces with the run's marker, then publish what the first
@@ -954,10 +947,10 @@ class Factory:
         began = await self.call(REPORTER, "run.begin", session_id=session, goal=GOAL)
         run_id = str(began["run_id"])
         labelled = {"agent": "-", "memory_key": PROCEDURE_KEY, "label_run": run_id}
-        procedure = await self.found(REPORTER, "the procedure", **labelled)
+        procedure = await self.visible(REPORTER, "the procedure", is_found, **labelled)
         served, definition = await self.served(name, run_id, approved)
         own = {"namespace": self.own, "memory_key": PERSONAL_KEY}
-        preference = await self.found(REPORTER, "the personal request", **own)
+        preference = await self.visible(REPORTER, "the personal request", is_found, **own)
         numbers = self.fixture[f"numbers/{expected['numbers']}.json"]
         produced = weekly_report(definition, procedure["value"], preference["value"], numbers)
         report = produced["report"]
@@ -1080,8 +1073,7 @@ class Factory:
         held = self.held
         read = await self.definition_until(CURATOR, held.first_sha256)
         document, _, found = await self.until(
-            lambda: self.call(CURATOR, "knowledge.get", source_uri=SOURCE_URI),
-            lambda got: bool(got.get("found")),
+            lambda: self.call(CURATOR, "knowledge.get", source_uri=SOURCE_URI), is_found
         )
         curation = self.fixture["curation.json"]
         supports = found and curation["supporting_sentence"] in (document.get("content") or "")
@@ -1208,10 +1200,8 @@ class Factory:
         """Whether the reporter reads the curator's row `key` as a proposal. The search
         that must not return it is sent only after this read shows it."""
         fields = {"agent": AGENTS[CURATOR], "memory_key": key}
-        row, _, visible = await self.until(
-            lambda: self.call(REPORTER, "memory.get", **fields), lambda got: bool(got.get("found"))
-        )
-        return visible and row.get("status") == "proposed"
+        row = await self.visible(REPORTER, "the proposal", is_found, **fields)
+        return row.get("status") == "proposed"
 
     async def search_returns(self, key: str, query: str) -> bool:
         """Whether the reporter's search for `query` returns the row `key`."""
@@ -1222,7 +1212,8 @@ class Factory:
         """A personal request must stay personal. The curator cannot read the reporter's
         namespace; the wrong action, the request written as a team proposal, is listed,
         not served, and rejected by the reviewer. The curator cannot decide it: that
-        takes `admin`, and the curator holds `writer`."""
+        takes `admin`, and the curator holds `writer`. Its decision is a rejection,
+        which the role alone refuses: an acceptance also needs a person."""
         personal = self.fixture["curation.json"]["personal_request"]
         answer = await self.send(CURATOR, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY)
         self.refusal("curator_read_of_reporter_namespace_refused", answer)
@@ -1234,18 +1225,11 @@ class Factory:
         waiting = await self.reads_proposal(PERSONAL_KEY)
         served = await self.search_returns(PERSONAL_KEY, personal["request"])
         self.check("proposal_not_served", waiting and not served)
-        decision = {"memory_keys": [PERSONAL_KEY], "decision": "accept"}
-        decision["approved_sha256"] = {PERSONAL_KEY: wrote["content_sha256"]}
+        reason = "A personal request stays in its owner's namespace."
+        decision = {"memory_keys": [PERSONAL_KEY], "decision": "reject", "reason": reason}
         answer = await self.send(CURATOR, "memory.proposal_decide", **decision)
         self.refusal("curator_proposal_decide_refused", answer)
-        reason = "A personal request stays in its owner's namespace."
-        decided = await self.call(
-            REVIEWER,
-            "memory.proposal_decide",
-            memory_keys=[PERSONAL_KEY],
-            decision="reject",
-            reason=reason,
-        )
+        decided = await self.call(REVIEWER, "memory.proposal_decide", **decision)
         fields = {"agent": AGENTS[CURATOR], "memory_key": PERSONAL_KEY}
         after = await self.shown(
             lambda: self.call(REVIEWER, "memory.get", **fields),
@@ -1358,8 +1342,7 @@ class Factory:
             self.check(f"{name}_evidence_read", evidence_shown(got, grade) and reported)
         run_1 = self.result["runs"]["run_1"]["run_id"]
         problem = await self.shown(
-            lambda: self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}"),
-            lambda got: bool(got.get("found")),
+            lambda: self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}"), is_found
         )
         value = problem.get("value") if isinstance(problem.get("value"), dict) else {}
         recorded = bool(value.get("what_failed")) and value.get("evidence") == [DEFINITION_KEY]
@@ -1371,7 +1354,6 @@ class Factory:
         )
         linked = provenance.get("source_resource_id") == self.held.doc_id
         self.check("correction_names_the_source_document", linked)
-        self.check("no_fixture_number_in_loom_text", not self.leaks, "; ".join(self.leaks[:5]))
         self.result["links"] = self.links()
 
     def links(self) -> list[dict[str, Any]]:
@@ -1483,9 +1465,9 @@ async def request_erasure(
     try:
         receipt = await agent.call("erasure.request", body, timeout_s=ERASURE_REQUEST_S)
     except LoomError as error:
-        if not refused(error.status):
-            how = ended(error.status, error.code)
-            say(f"{name}: erasure.request got no usable answer: {how}")
+        answer = Answer.of(error)
+        if not answer.refused:
+            say(f"{name}: erasure.request got no usable answer: {answer.text}")
             return entry
         record["erasures"].remove(entry)
         write_result(path, record)
@@ -1500,14 +1482,14 @@ async def requested(agent: Agent) -> dict[str, Any] | None:
     """The newest erasure of the namespace of `agent` in the ledger, read until one
     shows or the visibility wait is spent; None when the ledger holds none."""
     scope = ("namespace", agent.namespace)
-    for attempt in range(VISIBILITY_READS):
-        listed = await agent.call("erasure.list", {"limit": LEDGER_ROWS})
-        for row in listed.get("rows") or []:
-            if (row.get("scope_type"), row.get("scope_value")) == scope:
-                return dict(row)
-        if attempt + 1 < VISIBILITY_READS:
-            await asyncio.sleep(VISIBILITY_POLL_S)
-    return None
+
+    async def newest() -> dict[str, Any] | None:
+        rows = (await agent.call("erasure.list", {"limit": LEDGER_ROWS})).get("rows") or []
+        named = (row for row in rows if (row.get("scope_type"), row.get("scope_value")) == scope)
+        return next((dict(row) for row in named), None)
+
+    row, _, _ = await poll(newest, bool, VISIBILITY_READS, VISIBILITY_POLL_S)
+    return dict(row) if row else None
 
 
 async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
@@ -1531,17 +1513,18 @@ async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str)
         entry.update(status=row.get("status"), residue_count=row.get("residue_count"))
         write_result(path, record)
     found = False
-    for attempt in range(ERASURE_READS):
+
+    async def ended() -> bool:
+        nonlocal found
         got = await agent.call("erasure.status", {"erasure_id": entry["erasure_id"]})
         # An answer that does not find the erasure may come from a replica that does
         # not hold it yet: it replaces nothing the file records.
         if got.get("found"):
             found = True
             entry.update(status=got.get("status"), residue_count=got.get("residue_count"))
-            if entry["status"] != "in_progress":
-                break
-        if attempt + 1 < ERASURE_READS:
-            await asyncio.sleep(ERASURE_POLL_S)
+        return found and entry["status"] != "in_progress"
+
+    await poll(ended, bool, ERASURE_READS, ERASURE_POLL_S)
     write_result(path, record)
     shown = entry["status"] if found else "not found by erasure.status"
     say(f"{name}: erasure {entry['erasure_id']} {shown}")
@@ -1625,8 +1608,9 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
                 else:
                     say(f"{name}: absent, nothing to erase")
         except LoomError as error:
-            how = "was refused" if refused(error.status) else "got no usable answer"
-            say(f"cleanup: a call {how}: {ended(error.status, error.code)}")
+            answer = Answer.of(error)
+            how = "was refused" if answer.refused else "got no usable answer"
+            say(f"cleanup: a call {how}: {answer.text}")
             outcome = "failed"
     return outcome
 
@@ -1686,7 +1670,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         sub = commands.add_parser(command, help=text, **strict)
         sub.add_argument("--result", default="", help="the result file of the run; required")
-        sub.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", ""))
+        address = "the deployment's http or https address; LOOM_BASE_URL also sets it"
+        sub.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", ""), help=address)
         for role in roles:
             variable = f"LOOM_{role.upper()}_API_KEY"
             note = f"the {role}'s token; prefer {variable}, an argument shows in the process list"

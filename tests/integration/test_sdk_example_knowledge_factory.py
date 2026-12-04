@@ -334,6 +334,26 @@ async def test_the_acceptance_the_proposer_is_refused_is_decided_for_another_adm
     assert (other["decided"], decided) == (1, [(True, "active")])
 
 
+async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Setup) -> None:
+    """The example's curator rejects a proposal, which the role alone refuses: a service
+    account that holds `admin` is refused the acceptance, and its rejection is decided."""
+    key = "note/a-proposal-to-reject"
+    note = {"note": "A note nobody accepts."}
+    wrote = await first.call("curator", "memory.set", memory_key=key, value=note, proposed=True)
+    reject = {"memory_keys": [key], "decision": "reject", "reason": "Not needed."}
+    accept = {"memory_keys": [key], "decision": "accept"}
+    accept["approved_sha256"] = {key: wrote["content_sha256"]}
+    first.keys["admin"] = token(first.org, "sa:kf-admin", [TEAM], "admin")
+
+    for who, decision in (("curator", reject), ("admin", accept)):
+        refused = await first.send(who, "memory.proposal_decide", **decision)
+        assert refused.status_code == 403, f"{who}: {refused.text}"
+        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    decided = await first.call("admin", "memory.proposal_decide", **reject)
+    kept = [(found["decided"], found["status"]) for found in decided["results"]]
+    assert (decided["decided"], kept) == (1, [(True, "rejected")])
+
+
 async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
     example: ModuleType, first: Setup, traced: Setup, expected: dict[str, Any]
 ) -> None:

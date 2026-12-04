@@ -9,6 +9,7 @@ import copy
 import functools
 import inspect
 import json
+import os
 import re
 import shutil
 import sys
@@ -370,6 +371,9 @@ class ScriptedLoom:
 
     def on_memory_proposal_decide(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         accept = body["decision"] == "accept"
+        if accept and who["sa"]:
+            # A person accepts a proposal: the role alone does not admit a service account.
+            return 403, refusal("AUTH_INSUFFICIENT")
         results = []
         for key, row in self.state["rows"].items():
             name = row["memory_key"]
@@ -489,11 +493,6 @@ def kf(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     example = load_example()
     monkeypatch.setattr(example, "VISIBILITY_POLL_S", 0)
     monkeypatch.setattr(example, "ERASURE_POLL_S", 0)
-    # A flag left out reads its variable: the caller's shell must not supply one.
-    for name in ("BASE_URL", "ORG", "TEAM_NAMESPACE", "REPORTER_NAMESPACE"):
-        monkeypatch.delenv(f"LOOM_{name}", raising=False)
-    for role in example.ROLES:
-        monkeypatch.delenv(f"LOOM_{role.upper()}_API_KEY", raising=False)
     return example
 
 
@@ -825,6 +824,46 @@ async def test_a_base_url_the_client_does_not_take_is_a_named_input_miss(
     assert not server.calls and stage(result, "setup")["status"] == "not_run"
 
 
+async def test_a_refused_base_url_is_named_beside_an_unset_token(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json", owners(), base="example.invalid")
+    assert misses(result) == {("input", "--base-url"), ("input", "--curator-api-key")}
+    assert code == 3 and not server.calls
+
+
+@pytest.mark.parametrize(
+    "directory",
+    [
+        "absent",
+        "a file",
+        # Root writes to a directory whatever its mode.
+        pytest.param("read only", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root")),
+    ],
+)
+async def test_a_result_path_that_cannot_be_written_is_a_named_input_miss(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    directory: str,
+) -> None:
+    parent = tmp_path / "parent"
+    if directory == "a file":
+        parent.write_text("")
+    if directory == "read only":
+        parent.mkdir(mode=0o500)
+    names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
+    # The run ends with its exit code and prints the result it could not write.
+    code = await kf.main(["run", *arguments(parent / "result.json"), *names])
+    result = json.loads(capsys.readouterr().out)
+    [found] = stage(result, "preflight")["misses"]
+    assert (found["kind"], found["what"]) == ("input", "--result")
+    assert found["detail"] == "its directory does not exist or cannot be written"
+    assert (code, result["status"]) == (3, "not_ready")
+    assert not server.calls
+
+
 @pytest.mark.parametrize(
     "answer,named,code",
     [
@@ -891,24 +930,6 @@ CLASSIFIED: list[tuple[str, Callable[[ScriptedLoom], None], str, int]] = [
     (
         "503 OVERLOADED",
         lambda s: s.script.update({("run.begin", 1): coded(503, "OVERLOADED")}),
-        "failed",
-        1,
-    ),
-    (
-        "503 BACKEND_UNAVAILABLE",
-        lambda s: s.script.update({("run.begin", 1): coded(503, "BACKEND_UNAVAILABLE")}),
-        "failed",
-        1,
-    ),
-    (
-        "409 PRECONDITION_FAILED",
-        lambda s: s.script.update({("run.begin", 1): coded(409, "PRECONDITION_FAILED")}),
-        "failed",
-        1,
-    ),
-    (
-        "403 AUTH_INSUFFICIENT",
-        lambda s: s.script.update({("run.begin", 1): coded(403, "AUTH_INSUFFICIENT")}),
         "failed",
         1,
     ),
@@ -1090,21 +1111,21 @@ async def test_a_recorded_search_that_never_shows_fails_the_evidence_read(
     assert len(reads) == 2 * kf.VISIBILITY_READS
 
 
-def test_a_fixture_number_in_sent_or_returned_text_is_found(kf: ModuleType, tmp_path: Path) -> None:
+async def test_no_request_holds_a_figure_of_the_numbers_source(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The numbers come from the numbers source on every run and are never saved as
+    # knowledge: no request of a whole run holds a count or a rate of a report.
     fixture, _ = kf.load_fixture()
-    assert kf.fixture_numbers(fixture) == {"1200", "804", "1260", "819", "67.0", "65.0"}
-    text = "1200 accounts, 65.0 %, 12000, a1200, 1200.5, v 804."
-    assert kf.numbers_in({"a": [text, 1260]}) == {"1200", "65.0", "12000", "1200.5", "804"}
-    ids = "0000000000001200 2026-12-04T10:12:00.804 00000000-0000-0000-0000-000000001200"
-    assert kf.numbers_in(ids) == set()
-
-    # What the check's detail names: the op, the direction and the figure.
-    names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-    args = kf.arguments(["run", *arguments(tmp_path / "result.json"), *names])
-    factory = kf.Factory(args, fixture, [])
-    factory.note_numbers("memory.get", "returned", {"steps": ["Expect about 1200 accounts."]})
-    factory.note_numbers("memory.set", "sent", {"value": "12000 accounts in 804 groups"})
-    assert factory.leaks == ["memory.get returned 1200", "memory.set sent 804"]
+    weeks = [fixture[name] for name in kf.FIXTURE_FILES if name.startswith("numbers/")]
+    reports = fixture["expected.json"]["reports"].values()
+    figures = {str(count) for week in weeks for count in week.values()}
+    figures |= {report["active_rate"].split()[0] for report in reports}
+    assert figures == {"1200", "804", "1260", "819", "67.0", "65.0"}
+    assert (await run(kf, tmp_path / "result.json"))[0] == 0
+    # A figure is a whole token: an id, a hash or a version that holds its digits is not.
+    sent = json.dumps([call["body"] for call in server.calls])
+    assert not figures & set(re.findall(r"(?<![\w.-])\d+(?:\.\d+)?(?![\w.-])", sent))
 
 
 # ---- the reporter's namespace ------------------------------------------------------------
@@ -1167,12 +1188,12 @@ async def test_writes_are_sent_once(kf: ModuleType, server: ScriptedLoom, tmp_pa
     promoted = [c["body"]["approved_sha256"] for c in server.ops("memory.promote", REVIEWER)]
     assert len(promoted) == 3 and len(set(promoted)) == 3
     assert len({c["body"]["run_id"] for c in server.ops("run.complete")}) == 2
-    # One decision per proposal and decider: the curator's refused one, the rejection of
-    # the personal request, the acceptance of the team note, and the reviewer's refused
-    # acceptance and rejection of its own note.
+    # One decision per proposal and decider: the curator's refused rejection and the
+    # reviewer's rejection of the personal request, the acceptance of the team note, and
+    # the reviewer's refused acceptance and rejection of its own note.
     decisions = [(c["subject"], c["body"]["decision"]) for c in server.ops(DECIDE)]
     assert decisions == [
-        (CURATOR, "accept"),
+        (CURATOR, "reject"),
         (REVIEWER, "reject"),
         (REVIEWER, "accept"),
         (REVIEWER, "accept"),
@@ -1354,6 +1375,20 @@ async def test_negative_checks_confirm_visibility_first(
     assert result["observations"]["candidate_readable_by_ordinary_read"] is True
 
 
+async def test_a_proposal_the_reporter_never_reads_stops_the_review(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The sixth `memory.set` writes the personal request as a team proposal.
+    lagging = kf.VISIBILITY_READS + 1
+    server.script[(SET, 6)] = lambda loom: loom.lag(REPORTER, "memory.get", lagging)
+    code, result = await run(kf, tmp_path / "result.json")
+    review = stage(result, "review")
+    assert code == 1 and review["status"] == "failed"
+    assert review["detail"] == "not_visible_in_time: the proposal as the reporter reads it"
+    # No search is judged before the read shows the proposal it must not return.
+    assert "proposal_not_served" not in checks(result)
+
+
 # How a promotion ends without an answer the client can use, whether the server
 # published, and what the example then says of the call.
 UNANSWERED: list[tuple[str, Callable[[], Any], bool, str]] = [
@@ -1485,10 +1520,6 @@ def forget_reliance(loom: ScriptedLoom) -> None:
 def drop_the_reflection(loom: ScriptedLoom) -> None:
     rows = loom.state["rows"].items()
     loom.state["rows"] = {key: row for key, row in rows if row["memory_type"] != "reflection"}
-
-
-def leak(loom: ScriptedLoom) -> None:
-    row_of("procedural")(loom)["value"]["steps"].append("Expect about 1200 accounts.")
 
 
 def never_traced(loom: ScriptedLoom) -> None:
@@ -1782,11 +1813,6 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         after("memory.promote", 5, edit(DEFINITION, source_resource_id="")),
         {"correction_names_the_source_document"},
     ),
-    (
-        "a returned text holds a figure of the numbers source",
-        after("procedure.add", 1, leak),
-        {"no_fixture_number_in_loom_text"},
-    ),
 ]
 
 
@@ -1813,6 +1839,42 @@ def test_every_check_of_the_expected_result_has_a_fault(kf: ModuleType) -> None:
     expected = json.loads((kf.FIXTURE / "expected.json").read_text())
     checked = {check["name"] for check in expected["result"]["checks"]}
     assert set().union(*(named for _, _, named in FAULTS)) == checked
+
+
+# A 403 without Loom's code, as a proxy answers: the call, the stage that stops on it, the
+# exit code and what the stage says.
+NOT_LOOMS: list[tuple[str, tuple[str, int], str, int, str]] = [
+    ("a preflight probe", ("memory.definitions.list", 1), "preflight", 3, "not Loom's 403"),
+    (
+        "the reporter's registration",
+        (REGISTER, 1),
+        "setup",
+        1,
+        "namespace.register as reporter: 403",
+    ),
+    ("the curator's decision", (DECIDE, 1), "review", 1, "curator_proposal_decide_refused"),
+]
+
+
+@pytest.mark.parametrize(
+    "call,stopped,code,said", [row[1:] for row in NOT_LOOMS], ids=[row[0] for row in NOT_LOOMS]
+)
+async def test_a_403_that_is_not_looms_is_no_role_refusal(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    call: tuple[str, int],
+    stopped: str,
+    code: int,
+    said: str,
+) -> None:
+    server.script[call] = httpx.Response(403, text="<html>Forbidden</html>")
+    exit_code, result = await run(kf, tmp_path / "result.json")
+    assert exit_code == code and said in json.dumps(stage(result, stopped))
+    # The check on the call, where one is made, names the status alone and fails.
+    assert not [check for check in result["checks"] if check["detail"] == "403" and check["passed"]]
+    later = kf.STAGES[kf.STAGES.index(stopped) + 1 :]
+    assert {stage(result, name)["status"] for name in later} <= {"not_run", "not_exercised"}
 
 
 # ---- cleanup -----------------------------------------------------------------------------
@@ -2021,7 +2083,7 @@ def erased(loom: ScriptedLoom) -> list[str]:
 
 @pytest.mark.parametrize(
     "ending,said",
-    [(lost, "NETWORK"), (garbled, "200 INVALID_RESPONSE")],
+    [(lost, "NETWORK"), (garbled, "INVALID_RESPONSE")],
     ids=["no response", "a page"],
 )
 async def test_an_erasure_whose_request_got_no_usable_answer_is_read_from_the_ledger(

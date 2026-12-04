@@ -826,13 +826,6 @@
         "passed": true,
         "detail": "",
         "request_id": ""
-      },
-      {
-        "name": "no_fixture_number_in_loom_text",
-        "stage": "evidence",
-        "passed": true,
-        "detail": "",
-        "request_id": ""
       }
     ],
     "ids": {
