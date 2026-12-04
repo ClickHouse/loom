@@ -75,7 +75,7 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         if routes is None or channel is None or not servable(input):
             return WorkerPreviewOutput(status="unavailable")
         try:
-            await require_registrable(input.org, input.namespace, input.name)
+            await require_registrable(input.org, input.namespace, input.name, owner)
             authority = await resolve(input, owner, routes)
             source_id = uuid.uuid4()
             expected = authority.selection(source_id)

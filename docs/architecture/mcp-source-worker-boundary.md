@@ -261,8 +261,8 @@ names the collection, the source name, the worker and profile digest the collect
 approves, the opaque connection ID of the caller's account linked there, the mode, and
 the exact ordered selection of at most 240 resource identities. Loom resolves the
 collection's current approval within the routes file and the caller's active account
-under it, checks the collection, the erasure ledger and the name as
-`knowledge.source.add` does, mints the source ID and runs the selection proof through
+under it, checks the collection, the erasure ledger, the name and the quotas as
+`knowledge.source.add` does for a source on the caller's own account, mints the source ID and runs the selection proof through
 the worker. It writes nothing. It answers the reader policy, whether Loom stores a copy,
 what the mode reads and keeps, the selection's size, a fingerprint of the registration,
 the proof's grant sealed under the deployment's root secret as opaque `evidence`, and
@@ -272,15 +272,20 @@ when that evidence expires, at most 300 seconds after the proof's oldest check.
 takes the same fields with the fingerprint and the evidence. Any server process may
 answer it: it opens the evidence, which names the source name and the source ID the
 preview minted, and refuses one it did not seal or sealed for another name. Under the
-namespace's source lease it checks the collection, the erasure ledger and the name
-again, then the caller, the approval within the routes file and the account, and
-recomputes the registration from what it read. The evidence must bind the same
+namespace's source lease it checks the collection, the erasure ledger, the name and the
+quotas again, then the caller. In a Postgres authority transaction that holds the
+namespace's knowledge lock shared, it reads Postgres's erasure ledger, then the approval
+within the routes file and the account with their rows locked, and recomputes the
+registration from what it read. The evidence must bind the same
 organization, collection, account and its generation, approval generation, ordered
 selection and source ID, and must not have expired; the recomputed fingerprint must
 equal the preview's. It then writes the source row as a worker registration
 (`mcp_worker_source.encode_worker_source`) with the owner as `owner_subject` and
 `created_by`, through the one store writer that writes an active worker row, and answers
-the source ID and name only. `knowledge.source.live` serves the source to its owner from
+the source ID and name only, and only then ends the transaction. Owner erasure deletes the
+owner's accounts under that knowledge lock taken exclusively before it looks for their
+worker sources, so it either removed the account first, and the registration answers
+`denied`, or waits until the row is written and then finds it. `knowledge.source.live` serves the source to its owner from
 then on. The registration's audit row records the caller. Its owner or the namespace's
 administrator removes it with `knowledge.source.remove`, namespace retirement writes it
 inactive, and its owner's erasure deletes it
@@ -302,7 +307,9 @@ its deadline; both may be retried. The registration answers `stale` when the evi
 not one this deployment sealed for that name, has expired, or no longer matches the
 current approval, account or selection, or when the fingerprint differs; the caller
 previews again. Its `overloaded` means another change to the collection's sources holds
-the lease. Both refuse tokens restricted to one user or session.
+the lease, or that an enrollment holds the account or approval row. A worker source counts
+with connected sources, as a source on a person's own account, toward the namespace's
+and the person's quotas. Both refuse tokens restricted to one user or session.
 
 ## Worker account stores
 

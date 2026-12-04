@@ -2580,12 +2580,14 @@ class KnowledgeSettings(BaseModel):
     # Bytes read from a connected-account token or identity response; larger metadata
     # replies are refused before parsing.
     knowledge_connected_oauth_response_max_bytes: int = Field(default=64 * 1024, ge=1024)
-    # Active document sources (knowledge.source.add) one namespace may register; an
-    # add past it is refused with SOURCE_QUOTA.
+    # Active shared and crawl document sources (knowledge.source.add) one namespace may
+    # register; an add past it is refused with SOURCE_QUOTA.
     knowledge_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=8, ge=1)
-    # Active connected sources per namespace, separate from the shared/crawl quota.
+    # Active connected and worker sources per namespace, separate from the shared/crawl
+    # quota.
     knowledge_connected_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=64, ge=1)
-    # Active connected sources one canonical person may register in one namespace.
+    # Active connected and worker sources one canonical person may register in one
+    # namespace.
     knowledge_connected_sources_max_per_person: Annotated[int, LIVE] = Field(default=8, ge=1)
     # Seconds a document source's probe (add, update, check, rotate) or tracker short-id
     # lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE

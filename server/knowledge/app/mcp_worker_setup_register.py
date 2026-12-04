@@ -3,8 +3,9 @@
 The caller check comes first, as for the preview. Under the namespace's source lease,
 which serializes every write of its sources, the registration checks the collection, the
 erasure ledger and the name as `knowledge.source.add` does, the caller and the account
-and approval again, and the preview's evidence against them, then writes the one active
-worker row any path writes (`sources.insert_worker_registration`)."""
+and approval again with their Postgres rows locked, and the preview's evidence against
+them, then writes the one active worker row any path writes
+(`sources.insert_worker_registration`) before the locks go (`account_fence`)."""
 
 from __future__ import annotations
 
@@ -25,10 +26,11 @@ from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.mcp_worker_setup_source import (
     EvidenceStale,
     SetupRefused,
+    account_fence,
     caller_agent,
     intent_of,
     open_evidence,
-    recheck,
+    require_caller,
     require_registrable,
     servable,
 )
@@ -67,13 +69,17 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
             grant = open_evidence(input, input.evidence)
             async with source_ops.sources_lease(input.org, input.namespace):
                 with sequential_reads():
-                    await require_registrable(input.org, input.namespace, input.name)
-                authority = await recheck(input, auth, owner, routes)
-                state = authority.state(
-                    caller_agent(auth), grant.source_id, grant, int(time.time())
-                )
-                plan = confirm_worker_setup(input.fingerprint, state=state, intent=intent_of(input))
-                await _write(input, plan)
+                    await require_registrable(input.org, input.namespace, input.name, owner)
+                # Pooled reads the knowledge lock does not fence run before its transaction.
+                await require_caller(input, auth, owner)
+                async with account_fence(input, owner, routes) as authority:
+                    state = authority.state(
+                        caller_agent(auth), grant.source_id, grant, int(time.time())
+                    )
+                    plan = confirm_worker_setup(
+                        input.fingerprint, state=state, intent=intent_of(input)
+                    )
+                    await _write(input, plan)
         except EvidenceStale:
             return WorkerRegisterOutput(status="stale")
         except SetupRefused as refusal:
@@ -98,6 +104,4 @@ async def _write(input: WorkerRegisterInput, plan: WorkerSetupPlan) -> None:
         config=plan.config,
         selection=plan.selection,
     )
-    # A new source starts with no sync state an earlier source of the name left.
-    await source_store.write_state(row.org, row.namespace, row.name, state_value="", detail={})
     await source_store.insert_worker_registration(row)

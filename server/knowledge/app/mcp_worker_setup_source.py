@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from server.core import pg
 from server.core.errors import ErasureRunningError
 from server.core.errors import ValidationError as RequestError
 from server.core.secrets_at_rest import open_sealed, seal
@@ -39,8 +39,14 @@ from server.knowledge.domain.mcp_worker_setup import (
 from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerMode
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+from server.knowledge.store import pg_worker_row_lock as row_lock
+from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from asyncpg import Connection
+
     from server.auth.jwt import AuthInfo
     from server.knowledge.api.models_worker_setup import WorkerSourceSetup
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
@@ -51,7 +57,7 @@ _EVIDENCE_PURPOSE = "knowledge_sources.worker_setup_evidence"
 _UNVERSIONED = 1
 _FIRST_SELECTION = 1  # a new registration's selection generation
 
-type SetupStatus = Literal["denied", "name_taken", "unavailable"]
+type SetupStatus = Literal["denied", "name_taken", "overloaded", "unavailable"]
 
 
 class SetupRefused(Exception):
@@ -137,14 +143,30 @@ class SetupAuthority:
         )
 
 
-async def resolve(setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes) -> SetupAuthority:
+async def resolve(
+    setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes, *, conn: Connection | None = None
+) -> SetupAuthority:
     """The collection's current approval within the routes file, and the caller's own
     account linked under it; `unavailable` without the approval, `denied` without the
-    account."""
+    account. On `conn`, an authority transaction, both rows are read locked until it ends,
+    and a row a writer holds answers `overloaded`."""
     if current_routes() is not routes:
         raise SetupRefused("unavailable")
     org, worker, digest = setup.org, setup.worker_id, setup.profile_digest
-    approval = await approvals.current(approvals.ApprovalKey(org, setup.namespace, worker, digest))
+    key = approvals.ApprovalKey(org, setup.namespace, worker, digest)
+    try:
+        if conn is None:
+            approval = await approvals.current(key)
+            row = await accounts.current_reader_account(
+                org, setup.namespace, owner, worker, setup.connection_id
+            )
+        else:
+            approval = await approvals.current_on(conn, key, lock=True)
+            row = await accounts.reader_account_on(
+                conn, org, setup.namespace, owner, worker, setup.connection_id, lock=True
+            )
+    except WorkerRowBusy:
+        raise SetupRefused("overloaded") from None
     modes: frozenset[WorkerMode] = frozenset(
         mode
         for mode, bit in approvals.MODE_BITS.items()
@@ -154,9 +176,6 @@ async def resolve(setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes) ->
     )
     if approval is None or not approval.active or "live" not in modes:
         raise SetupRefused("unavailable")
-    row = await accounts.current_reader_account(
-        org, setup.namespace, owner, worker, setup.connection_id
-    )
     if row is None or row[0] != digest or not row[1].active:
         raise SetupRefused("denied")
     state = row[1]
@@ -173,31 +192,58 @@ async def resolve(setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes) ->
     return SetupAuthority(org, setup.namespace, account, approval.team_access)
 
 
-async def recheck(
-    setup: WorkerSourceSetup, auth: AuthInfo, owner: str, routes: WorkerRoutes
-) -> SetupAuthority:
-    """`resolve` after the caller check again, which must find the same caller."""
+async def require_caller(setup: WorkerSourceSetup, auth: AuthInfo, owner: str) -> None:
+    """The caller check again, which must find the same caller."""
     try:
         if await require_worker_writer(auth, setup.org, setup.namespace) != owner:
             raise SetupRefused("denied")
     except WorkerSetupRefused:
         raise SetupRefused("denied") from None
+
+
+async def recheck(
+    setup: WorkerSourceSetup, auth: AuthInfo, owner: str, routes: WorkerRoutes
+) -> SetupAuthority:
+    """`resolve` after the caller check again."""
+    await require_caller(setup, auth, owner)
     return await resolve(setup, owner, routes)
 
 
-async def require_registrable(org: str, namespace: str, name: str) -> None:
-    """The checks `knowledge.source.add` makes of a new source: a collection that takes
-    sources, no erasure that may still reach it, and a free name. A held name answers
-    `name_taken`, an erasure `denied`; any other refusal is the add's own error."""
+@asynccontextmanager
+async def account_fence(
+    setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes
+) -> AsyncIterator[SetupAuthority]:
+    """`resolve` in an authority transaction held until the caller's write is done.
+
+    The transaction holds the namespace's knowledge lock shared and the approval and
+    account rows locked, so an owner erasure, which deletes the account under that lock
+    taken exclusively and then deletes the owner's worker sources, either deleted the
+    account first, and this answers `denied`, or waits until the write has landed, and its
+    later scan finds the row.
+
+    Lock order: the caller already holds the source lease and, on the lease's own
+    connection, the source lock exclusively; this takes the knowledge lock shared, then
+    the row locks. Every transaction that takes both advisory locks takes the source lock
+    first (a live frame's fence), owner erasure takes the knowledge lock without the
+    source lock and releases it before it takes a source lease, and the row locks are
+    NOWAIT, so no wait closes a cycle. The source lock is not taken here again: it is held
+    exclusively on the other connection."""
+    async with row_lock.scope_transaction(setup.org, setup.namespace) as conn:
+        if await namespace_erasing(conn, setup.org, setup.namespace):
+            raise SetupRefused("denied")
+        yield await resolve(setup, owner, routes, conn=conn)
+
+
+async def require_registrable(org: str, namespace: str, name: str, owner: str) -> None:
+    """The checks `knowledge.source.add` makes of a new source on `owner`'s own account: a
+    collection that takes sources, no erasure that may still reach it, and a free name
+    within the per-namespace and per-person quotas of sources on a person's account. A
+    held name answers `name_taken`, an erasure `denied`; any other refusal is the add's
+    own error."""
     try:
         await source_ops._require_source_namespace(org, namespace)
         await source_ops._require_no_erasure(org, namespace)
-        if pg.enabled():
-            # The worker account rows a namespace erasure deletes live in Postgres.
-            async with pg.connection() as conn:
-                if await namespace_erasing(conn, org, namespace):
-                    raise SetupRefused("denied")
-        await source_ops._require_free(org, namespace, name)
+        await source_ops._require_free(org, namespace, name, owner_subject=owner)
     except ErasureRunningError:
         raise SetupRefused("denied") from None
     except RequestError as error:

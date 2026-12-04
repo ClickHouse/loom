@@ -23,11 +23,12 @@ from server.knowledge.domain.mcp_worker_setup import (
     checked_worker_selection,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-# The registry's source name rule (`SOURCE_NAME_RE`), already in its stored form.
-_SourceName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{1,31}$")]
+# The registry's source name rule, already in its stored form.
+_SourceName = Annotated[str, StringConstraints(pattern=f"^{SOURCE_NAME_RE.pattern}$")]
 _MAX_GENERATION = 2**63 - 1  # the approval and account tables' bigint
 
 

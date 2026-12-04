@@ -391,10 +391,12 @@ async def active_count(
     owner_subject: str = "",
     ch: _CHClient | None = None,
 ) -> int:
+    """The namespace's active sources of one quota class: with `connected`, the sources on a
+    person's own account, connected and worker sources alike; otherwise the rest."""
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        "AND (credential_mode = 'connected') = {connected:Bool} "
+        "AND (credential_mode IN ('connected', 'worker')) = {connected:Bool} "
         "AND ({owner:String} = '' OR owner_subject = {owner:String})",
         params={"org": org, "ns": namespace, "connected": connected, "owner": owner_subject},
     )

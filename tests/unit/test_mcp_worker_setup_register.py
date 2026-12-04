@@ -4,6 +4,7 @@ preview read, and the row it writes serves `knowledge.source.live`."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
+from server.erasure.store import ledger
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS
 from server.knowledge.api.models_worker_setup import (
     WorkerPreviewInput,
@@ -27,6 +29,7 @@ from server.knowledge.api.models_worker_setup import (
 from server.knowledge.app import mcp_worker_setup_preview as preview
 from server.knowledge.app import mcp_worker_setup_register as register
 from server.knowledge.app import mcp_worker_setup_source as setup_source
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_approval import WorkerSetupRefused
 from server.knowledge.app.mcp_worker_authority import (
     CurrentConnection,
@@ -46,14 +49,21 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.pg_mcp_worker_approvals import LIVE, SNAPSHOT, WorkerApproval
 from server.knowledge.store.pg_mcp_worker_enrollment import AccountState
+from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
+# The registry checks as `knowledge.source.add` runs them, before any fixture stubs them.
+_REGISTRY_CHECKS = {
+    name: getattr(source_ops, name)
+    for name in ("_require_source_namespace", "_require_no_erasure", "_require_free")
+}
 _WORKER = UUID(int=3)
 _CONNECTION = UUID(int=4)
 _DIGEST = "b" * 64
@@ -108,6 +118,40 @@ class _Channel:
         yield check
 
 
+class _SharedLock:
+    """A reader/writer lock as Postgres's advisory lock: shared holders run together, and
+    an exclusive taker waits for them."""
+
+    def __init__(self) -> None:
+        self.readers = 0
+        self.writer = False
+        self.changed = asyncio.Condition()
+
+    @asynccontextmanager
+    async def shared(self):
+        async with self.changed:
+            await self.changed.wait_for(lambda: not self.writer)
+            self.readers += 1
+        try:
+            yield
+        finally:
+            async with self.changed:
+                self.readers -= 1
+                self.changed.notify_all()
+
+    @asynccontextmanager
+    async def exclusive(self):
+        async with self.changed:
+            await self.changed.wait_for(lambda: not self.writer and not self.readers)
+            self.writer = True
+        try:
+            yield
+        finally:
+            async with self.changed:
+                self.writer = False
+                self.changed.notify_all()
+
+
 class _Setup:
     """A writer, the routes file, the approval, the linked account and the registry,
     each faked; the proof, the plan, the evidence and the row encoding run for real."""
@@ -123,9 +167,11 @@ class _Setup:
         self.approval: WorkerApproval | None = WorkerApproval(7, LIVE, False, True)
         self.account: AccountState | None = AccountState(9, True, None)
         self.account_reads: list[tuple] = []
+        self.approval_scopes: list[str] = []
         self.free = AsyncMock()
         self.inserted: list[dict[str, Any]] = []
-        self.states: list[tuple] = []
+        self.knowledge = _SharedLock()
+        self.locked_reads: list[str] = []
         self.leases: list[tuple[str, str]] = []
         self.caller_checks: list[tuple[str, str]] = []
         for module in (preview, register, setup_source):
@@ -138,9 +184,11 @@ class _Setup:
         monkeypatch.setattr(setup_source.source_ops, "_require_source_namespace", AsyncMock())
         monkeypatch.setattr(setup_source.source_ops, "_require_no_erasure", AsyncMock())
         monkeypatch.setattr(setup_source.source_ops, "_require_free", self.free)
-        monkeypatch.setattr(setup_source.pg, "enabled", lambda: False)
         monkeypatch.setattr(register.source_ops, "sources_lease", self._lease)
-        monkeypatch.setattr(register.source_store, "write_state", self._write_state)
+        monkeypatch.setattr(setup_source.row_lock, "scope_transaction", self._transaction)
+        monkeypatch.setattr(setup_source, "namespace_erasing", AsyncMock(return_value=False))
+        monkeypatch.setattr(setup_source.approvals, "current_on", self._approval_on)
+        monkeypatch.setattr(setup_source.accounts, "reader_account_on", self._account_on)
         monkeypatch.setattr(source_store, "_default_client", lambda: self)
 
     async def _writer(self, auth, org, namespace) -> str:
@@ -150,12 +198,8 @@ class _Setup:
         return self.subject
 
     async def _approval(self, key):
-        assert (key.org, key.namespace, key.worker_id, key.profile_digest) == (
-            "org",
-            "team",
-            _WORKER,
-            _DIGEST,
-        )
+        assert (key.org, key.worker_id, key.profile_digest) == ("org", _WORKER, _DIGEST)
+        self.approval_scopes.append(key.namespace)
         return self.approval
 
     async def _account(self, org, namespace, owner, worker, connection):
@@ -167,8 +211,31 @@ class _Setup:
         self.leases.append((org, namespace))
         yield
 
-    async def _write_state(self, org, namespace, name, **fields) -> None:
-        self.states.append((org, namespace, name, fields))
+    @asynccontextmanager
+    async def _transaction(self, org, namespace):
+        """The namespace's knowledge lock held shared for the transaction."""
+        async with self.knowledge.shared():
+            yield SimpleNamespace(org=org, namespace=namespace)
+
+    async def _approval_on(self, conn, key, *, lock=False):
+        assert lock and (conn.org, conn.namespace) == (key.org, key.namespace)
+        self.locked_reads.append("approval")
+        return await self._approval(key)
+
+    async def _account_on(self, conn, org, namespace, owner, worker, connection, *, lock=False):
+        assert lock and (conn.org, conn.namespace) == (org, namespace)
+        self.locked_reads.append("account")
+        return await self._account(org, namespace, owner, worker, connection)
+
+    async def erase_owner(self) -> bool:
+        """Owner erasure as `_erase_worker_owners` runs it: the account goes under the
+        knowledge lock taken exclusively, then a scan deletes the owner's worker rows.
+        Whether the scan found one."""
+        async with self.knowledge.exclusive():
+            self.account = None
+        found = [row for row in self.inserted if row["owner_subject"] == "alice"]
+        self.inserted = [row for row in self.inserted if row not in found]
+        return bool(found)
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         assert table == source_store.TABLE
@@ -201,7 +268,7 @@ async def test_a_preview_proves_every_identity_through_the_callers_account(setup
     assert scope.approval_generation == 7 and scope.selection_generation == 1
     assert 0 < result.expires_at - int(time.time()) <= MAX_SELECTION_GRANT_AGE_SECONDS
     # A preview writes nothing.
-    assert not setup.inserted and not setup.states and not setup.leases
+    assert not setup.inserted and not setup.leases and not setup.locked_reads
 
 
 @pytest.mark.asyncio
@@ -211,7 +278,7 @@ async def test_a_registration_writes_the_previewed_source_and_answers_its_id(set
     assert result.status == "ok" and result.name == "handbook"
     assert set(result.model_dump(exclude_none=True)) == {"status", "source_id", "name"}
     assert setup.leases == [("org", "team")]
-    assert setup.states == [("org", "team", "handbook", {"state_value": "", "detail": {}})]
+    assert setup.locked_reads == ["approval", "account"]
     [row] = setup.inserted
     assert (row["org"], row["namespace"], row["name"]) == ("org", "team", "handbook")
     assert row["source_id"] == str(result.source_id) and row["active"] is True
@@ -476,15 +543,11 @@ async def test_evidence_from_one_collection_does_not_register_in_another(
     setup, monkeypatch
 ) -> None:
     previewed = await setup.preview()
-
-    async def approval(key):
-        return setup.approval
-
-    monkeypatch.setattr(setup_source.approvals, "current", approval)
     result = await setup.register(previewed, namespace="other")
     assert result.status == "stale"
     assert ("org", "other") in setup.caller_checks
     assert setup.account_reads[-1][:2] == ("org", "other")
+    assert setup.approval_scopes[-1] == "other"
     assert not setup.inserted
 
 
@@ -602,3 +665,142 @@ def test_the_setup_ops_need_a_writer_with_a_whole_namespace_token() -> None:
     assert not register_op.idempotent and register_op.audit
     assert {preview_op.name, register_op.name} <= NARROW_REFUSED_OPS
     assert preview_op.maturity == register_op.maturity == "experimental"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_erasure_that_deleted_the_account_first_refuses_the_registration(
+    setup,
+) -> None:
+    previewed = await setup.preview()
+    assert not await setup.erase_owner()
+    assert (await setup.register(previewed)).status == "denied"
+    assert not setup.inserted
+
+
+@pytest.mark.asyncio
+async def test_an_owner_erasure_during_the_registration_waits_for_the_row_and_finds_it(
+    setup, monkeypatch
+) -> None:
+    previewed = await setup.preview()
+    erasures: list[asyncio.Task[bool]] = []
+    write = setup.insert
+
+    async def insert(table, rows):
+        # The erasure starts while the registration holds its locks, and gets every
+        # chance to run before the row lands.
+        erasures.append(asyncio.create_task(setup.erase_owner()))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not erasures[0].done() and setup.account is not None
+        await write(table, rows)
+
+    monkeypatch.setattr(setup, "insert", insert)
+    assert (await setup.register(previewed)).status == "ok"
+    # Its scan ran after the insert, so the owner's row did not outlive the erasure.
+    assert await erasures[0] is True
+    assert setup.account is None and not setup.inserted
+
+
+@pytest.mark.asyncio
+async def test_a_writer_holding_the_account_row_answers_overloaded(setup, monkeypatch) -> None:
+    previewed = await setup.preview()
+    monkeypatch.setattr(
+        setup_source.accounts, "reader_account_on", AsyncMock(side_effect=WorkerRowBusy)
+    )
+    assert (await setup.register(previewed)).status == "overloaded"
+    assert not setup.inserted
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_the_postgres_ledger_holds_is_denied_under_the_lock(
+    setup, monkeypatch
+) -> None:
+    previewed = await setup.preview()
+    monkeypatch.setattr(setup_source, "namespace_erasing", AsyncMock(return_value=True))
+    assert (await setup.register(previewed)).status == "denied"
+    assert not setup.inserted
+
+
+def _registry(path) -> KeptCH:
+    return KeptCH(
+        path,
+        ddl("knowledge_sources"),
+        ddl("namespaces"),
+        ddl("erasure_requests"),
+        ddl("documents"),
+    )
+
+
+@pytest.fixture
+def registry(setup, monkeypatch, tmp_path):
+    """The real registry checks of `knowledge.source.add` over clickhouse-local."""
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = _registry(tmp_path)
+    for name, check in _REGISTRY_CHECKS.items():
+        monkeypatch.setattr(source_ops, name, check)
+    monkeypatch.setattr(source_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(ledger, "_default_client", lambda: ch)
+    return ch
+
+
+async def _native(ch: KeptCH, name: str, **fields: Any) -> None:
+    row = {
+        "org": "org",
+        "namespace": "team",
+        "name": name,
+        "source_id": str(UUID(int=99)),
+        "kind": "gdrive",
+        "source_kind": "gdrive",
+        "active": False,
+    }
+    await ch.insert(source_store.TABLE, [row | fields])
+
+
+@pytest.mark.asyncio
+async def test_a_worker_source_counts_in_the_personal_quota_class(
+    setup, registry, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_sources_max_per_namespace", 1)
+    monkeypatch.setattr(settings, "knowledge_connected_sources_max_per_person", 1)
+    assert (await setup.register(await setup.preview())).status == "ok"
+    stored = await source_store.get_source("org", "team", "handbook")
+    assert stored is not None and stored.credential_mode == "worker"
+    assert await source_store.active_count("org", "team", connected=True) == 1
+    assert await source_store.active_count("org", "team") == 0
+    # An administrator's shared source still has the shared quota's one slot.
+    await source_ops._require_free("org", "team", "shared")
+    # The owner's next source on their own account, worker or connected, is over the cap.
+    with pytest.raises(ValidationError) as refused:
+        await setup.preview(name="second")
+    assert refused.value.to_detail()["code"] == "SOURCE_QUOTA"
+    with pytest.raises(ValidationError):
+        await source_ops._require_free("org", "team", "connected", owner_subject="alice")
+    await source_ops._require_free("org", "team", "connected", owner_subject="bob")
+    # The per-namespace cap of that class counts the worker source too.
+    monkeypatch.setattr(settings, "knowledge_connected_sources_max_per_person", 8)
+    monkeypatch.setattr(settings, "knowledge_connected_sources_max_per_namespace", 1)
+    with pytest.raises(ValidationError):
+        await source_ops._require_free("org", "team", "connected", owner_subject="bob")
+    # The registered name is taken, as `knowledge.source.add` finds it.
+    monkeypatch.setattr(settings, "knowledge_connected_sources_max_per_namespace", 64)
+    assert (await setup.preview()).status == "name_taken"
+
+
+@pytest.mark.asyncio
+async def test_a_removed_sources_name_is_refused_as_the_add_refuses_it(setup, registry) -> None:
+    await _native(registry, "kept")
+    await registry.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, tags, actor)"
+        " VALUES ('org', 'team', 'gdrive://kept/1', ['source:kept'], {actor:String})",
+        {"actor": SYNC_WORKER_ACTOR},
+    )
+    await _native(registry, "mirrored", access="mirrored", credential_mode="connected")
+    await _native(registry, "retired", source_kind="mcp", kind="", credential_mode="worker")
+    for name, code in (("kept", "SOURCE_DOCUMENTS_KEPT"), ("mirrored", "SOURCE_NOT_SERVED")):
+        with pytest.raises(ValidationError) as refused:
+            await setup.preview(name=name)
+        assert refused.value.to_detail()["code"] == code
+    # A removed worker source keeps its name.
+    assert (await setup.preview(name="retired")).status == "name_taken"
+    assert not setup.channel.checked
