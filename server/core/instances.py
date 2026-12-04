@@ -44,7 +44,7 @@ from functools import cache
 from typing import Any
 
 from server.core import cell, cell_router, deployment_config, readiness
-from server.core.ch import query_tag, set_query_tag
+from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -218,7 +218,8 @@ async def _cell_loop(ch: Any) -> None:
     while True:
         await asyncio.sleep(float(settings.instance_heartbeat_seconds))
         try:
-            await cell_beat(ch)
+            with heartbeat_slot():
+                await cell_beat(ch)
         except Exception as error:  # noqa: BLE001 — the next tick retries a missed observation.
             log.warning("cell heartbeat failed: %s: %s", type(error).__name__, error)
 
@@ -226,7 +227,7 @@ async def _cell_loop(ch: Any) -> None:
 async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
     """Write the workers child's first cell heartbeat, then refresh it every interval
     in the returned task; a failed first write raises, so the child does not boot."""
-    with query_tag(QUERY_TAG):
+    with query_tag(QUERY_TAG), heartbeat_slot():
         await cell_beat(ch)
     return asyncio.create_task(_cell_loop(ch), name="loom-worker-cell-heartbeat")
 
@@ -344,30 +345,31 @@ async def tick(ch: Any, *, leader: bool) -> None:
     reads (the workers lease), compare this process with the published configuration
     and, on the leader, publish this one when the deployment has moved to it and sweep
     old keys. Never raises."""
-    live: list[dict[str, Any]] | None = None
-    try:
-        await beat(ch)
-        live = await read_live(ch)
-    except Exception as e:  # noqa: BLE001 — a missed beat must not stop the loop
-        log.warning("instance heartbeat failed: %s: %s", type(e).__name__, e)
-    if live is not None:  # the beat reached ClickHouse
+    with heartbeat_slot():
+        live: list[dict[str, Any]] | None = None
         try:
-            await _on_beat(ch)
-        except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
-            log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
-    try:
-        await cell_beat(ch)
-    except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
-        log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
-    await deployment_config.check(ch)
-    if leader and live is not None:
-        await deployment_config.publish(ch, live=live, published_by=_label)
-        await _prune(ch)  # each table's sweep catches its own failure
+            await beat(ch)
+            live = await read_live(ch)
+        except Exception as e:  # noqa: BLE001 — a missed beat must not stop the loop
+            log.warning("instance heartbeat failed: %s: %s", type(e).__name__, e)
+        if live is not None:  # the beat reached ClickHouse
+            try:
+                await _on_beat(ch)
+            except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
+                log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
+        try:
+            await cell_beat(ch)
+        except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
+            log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
+        await deployment_config.check(ch)
+        if leader and live is not None:
+            await deployment_config.publish(ch, live=live, published_by=_label)
+            await _prune(ch)  # each table's sweep catches its own failure
 
 
 async def publish_config(ch: Any) -> None:
     """The leader's publish at boot or on winning the lease (`tick` retries it)."""
-    with query_tag(QUERY_TAG):
+    with query_tag(QUERY_TAG), heartbeat_slot():
         try:
             live = await read_live(ch)
         except Exception as e:  # noqa: BLE001 — the next beat retries
@@ -418,7 +420,7 @@ async def stop(ch: Any) -> None:
 
     try:
         async with asyncio.timeout(STOP_S):
-            with query_tag(QUERY_TAG), statement_timeout(STOP_S):
+            with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():
                 await beat(ch, stopped=True)
     except Exception as e:  # noqa: BLE001 — shutdown goes on; the row ages out
         log.warning("instance row not marked stopped: %s: %s", type(e).__name__, e)
