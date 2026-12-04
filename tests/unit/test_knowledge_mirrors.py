@@ -6,6 +6,7 @@ census that keeps a name with a live mirror from being taken
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -325,6 +326,7 @@ def test_erasure_re_verify_reports_what_a_mirror_still_holds(
     row = {
         "id": "e1", "org": ORG, "scope_type": "namespace", "scope_value": "team",
         "purge": False, "attempts": 1, "steps_completed": [], "failure_reason": "x",
+        "requested_at": datetime(2026, 3, 4, 5, 6, 7),
     }  # fmt: skip
 
     async def _failed(**_: Any) -> list[dict[str, Any]]:

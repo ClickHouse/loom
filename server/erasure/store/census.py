@@ -19,7 +19,12 @@ from typing import Any
 
 from server.core import object_store, pg
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
+from server.erasure.store.mutations import (
+    namespaces_of,
+    ns_list_predicate,
+    purge_mode,
+    recorded_at,
+)
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
     LABEL_ACTOR,
@@ -28,6 +33,7 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_READER_BEFORE,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -324,6 +330,16 @@ _CENSUS: tuple[Substrate, ...] = (
         UID,
         "memory_exposures.delete",
         "memory_exposures.delete",
+    ),
+    # Which revision of an item a read's answer carried: the namespace's items, and in
+    # the user scope the reads the user made (as the end user or the token's subject)
+    # before the erasure was recorded. The user's later calls keep adding rows.
+    Substrate(
+        "loom.read_receipts",
+        "1",
+        RECEIPT_READER_BEFORE,
+        "read_receipts.delete",
+        "read_receipts.delete",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
@@ -990,6 +1006,8 @@ async def table_residue(
         # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
+        # Where the count of the user's read receipts stops (`RECEIPT_READER_BEFORE`).
+        params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the
     # live ones.

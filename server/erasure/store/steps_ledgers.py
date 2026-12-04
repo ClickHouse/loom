@@ -26,6 +26,7 @@ from server.erasure.store.predicates import (
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_READER,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
@@ -216,6 +217,38 @@ async def delete_memory_exposures_by_user(
 ) -> int:
     return await delete_scoped(
         "loom.memory_exposures", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+    )
+
+
+# Read receipts: which revision of which item a read's answer carried, and who read it.
+# A namespace's go with the namespace that holds the items; a user's are the reads the
+# user made. Both deletes are lightweight in every mode: a namespace's or a reader's rows
+# sit in every monthly part, so a mutation would rewrite the whole table.
+async def delete_read_receipts_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await delete_scoped(
+        "loom.read_receipts",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+        lightweight=True,
+    )
+
+
+async def delete_read_receipts_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The receipts of reads made under any of `spellings`, the user's id and its other
+    spellings."""
+    return await delete_scoped(
+        "loom.read_receipts",
+        org=org,
+        scope_where=RECEIPT_READER,
+        params={"spellings": list(spellings)},
+        ch=ch,
+        lightweight=True,
     )
 
 

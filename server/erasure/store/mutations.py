@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.core.ch_names import split_table
+from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.predicates import NS_EQ, NS_IN
 from server.erasure.store.rows import MutationRow
@@ -93,6 +94,30 @@ def step_scope(step: str) -> Iterator[None]:
         yield
     finally:
         _STEP.reset(token)
+
+
+# When the erasure being counted was recorded. A user keeps making calls after asking to
+# be erased, and a table that takes a row on each of them (`loom.read_receipts`) is counted
+# up to this time: later rows are new activity, not what the erasure was asked to delete.
+_RECORDED_AT: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "loom_erasure_recorded_at", default=None
+)
+
+
+@contextlib.contextmanager
+def recorded_scope(at: datetime) -> Iterator[None]:
+    """Inside the block, `recorded_at()` is `at`: when the erasure was recorded."""
+    token = _RECORDED_AT.set(to_naive_utc_second(at))
+    try:
+        yield
+    finally:
+        _RECORDED_AT.reset(token)
+
+
+def recorded_at() -> datetime:
+    """When the erasure being counted was recorded, naive UTC to the second (now
+    outside one)."""
+    return _RECORDED_AT.get() or _now_naive().replace(microsecond=0)
 
 
 def mutation_tag(
@@ -206,8 +231,11 @@ async def run_mutation(
 # once and the bytes leave at the part's next merge
 # (`vertical_merge_optimize_lightweight_delete`). The narrow tables keep the
 # mutation: their rewrite is cheap and their bytes matter less.
+# `read_receipts` is narrow but large, and one reader's rows sit in every monthly
+# part: the mutation rewrote all of a 24M-row table for 7,000 of its rows.
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
+        "loom.read_receipts",
         "loom.memory_embeddings",
         "loom.memory_chunks",
         "loom.code_answers",

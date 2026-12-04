@@ -1,0 +1,638 @@
+"""Read receipts: a read's answer leaves a row naming the revision of each item it carried.
+
+A run that read one revision of a memory still names that revision after the next is
+written, and a replaced document's earlier read names the revision it served. The hash
+is the stored one from every op and from either table a row is read through, a governed
+definition names the shared copy it served, two writers' rows under one key each keep
+their own revision, a revision the read could not name safely reads as not recorded, no
+row holds content or query text, namespace and user erasure remove the rows, and with
+receipts off a read still answers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "sdk" / "python"))
+
+from tests.integration._eventually import eventually, overrides_adopted  # noqa: E402
+from tests.integration._resources import unique_org  # noqa: E402
+
+pytestmark = pytest.mark.asyncio
+
+ORG = unique_org("read-receipts")
+FIRST = "the nightly backup of the orders cluster runs at 02:00 UTC"
+SECOND = "the nightly backup of the orders cluster runs at 04:30 UTC"
+QUERY = "when does the nightly backup of the orders cluster run"
+
+_COLUMNS = (
+    "kind, namespace, item_key, version, content_sha256, doc_version, chunk_idx, operation,"
+    " request_id, run_id, actor, token_id, agent, user_id, session_id"
+)
+
+
+def _ns(label: str) -> str:
+    return f"rr-{label}-{uuid.uuid4().hex[:6]}"
+
+
+def _run_id(label: str) -> str:
+    return f"rr-{label}-{uuid.uuid4().hex[:8]}"
+
+
+def _receipts(ch: Any, namespace: str, org: str = ORG, **equals: Any) -> list[dict[str, Any]]:
+    """The namespace's receipts, oldest first, narrowed by column equality."""
+    where = "".join(f" AND {column} = {{{column}:String}}" for column in equals)
+    return list(
+        ch.query(
+            f"SELECT {_COLUMNS} FROM loom.read_receipts"
+            f" WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}"
+            " ORDER BY ts, item_key, chunk_idx",
+            parameters={"org": org, "ns": namespace, **equals},
+        ).named_results()
+    )
+
+
+async def _landed(ch: Any, namespace: str, org: str = ORG, **equals: Any) -> list[dict[str, Any]]:
+    """The receipts once at least one matches: a receipt is written after the answer."""
+
+    async def rows() -> list[dict[str, Any]]:
+        return _receipts(ch, namespace, org, **equals)
+
+    return await eventually(rows, description=f"a receipt of {equals or namespace} lands")
+
+
+async def _read(
+    caller: Any, op: str, run: str = "", *, request_id: str = "", **body: Any
+) -> dict[str, Any]:
+    """One op as `caller` (the body may name another namespace or agent), in `run` when
+    it names one, under `request_id` when given."""
+    payload = {"org": caller.org, "namespace": caller.namespace, "agent": caller.agent, **body}
+    headers = {"X-Loom-Run-Id": run} if run else None
+    result = await caller.transport.post_with_meta(
+        f"/v1/{op}", payload, extra_headers=headers, request_id=request_id or None
+    )
+    return result.data
+
+
+def _request_id(label: str) -> str:
+    return f"rr-{label}-{uuid.uuid4().hex[:12]}"
+
+
+async def _stored(
+    ch: Any, namespace: str, key: str, agent: str = "w", table: str = "loom.memory"
+) -> tuple[int, str]:
+    """The version and content hash of the live row under `key`, once ClickHouse holds
+    it. A shared copy stores no hash."""
+    sha = "''" if table == "loom.shared" else "toString(content_sha256)"
+    whose = "" if table == "loom.shared" else " AND agent = {agent:String}"
+
+    async def row() -> list[tuple[int, str]]:
+        return list(
+            ch.query(
+                f"SELECT version, {sha} FROM {table} FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                f" AND memory_key = {{key:String}}{whose} AND tombstoned_at IS NULL",
+                parameters={"org": ORG, "ns": namespace, "key": key, "agent": agent},
+            ).result_rows
+        )
+
+    [(version, sha256)] = await eventually(row, description=f"{table} holds {key}")
+    return int(version), str(sha256)
+
+
+async def _stored_hash(ch: Any, namespace: str, key: str) -> str:
+    return (await _stored(ch, namespace, key))[1]
+
+
+async def test_a_run_that_read_one_revision_still_names_it_after_the_next(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns, before, after = _ns("rev"), _run_id("before"), _run_id("after")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        first = await _read(a, "memory.get", before, memory_key="backup_window")
+        await a.memory.set("backup_window", SECOND, memory_type="semantic")
+        second = await _read(a, "memory.get", after, memory_key="backup_window")
+    assert second["version"] > first["version"]
+    assert second["content_sha256"] != first["content_sha256"]
+
+    [later] = await _landed(ch_client, ns, run_id=after)
+    assert (later["version"], later["content_sha256"]) == (
+        second["version"],
+        second["content_sha256"],
+    )
+    # the earlier run's receipt is the revision it read, not the key's latest
+    [earlier] = await _landed(ch_client, ns, run_id=before)
+    assert (earlier["version"], earlier["content_sha256"]) == (
+        first["version"],
+        first["content_sha256"],
+    )
+    assert (earlier["kind"], earlier["item_key"], earlier["chunk_idx"]) == (
+        "memory",
+        "backup_window",
+        -1,
+    )
+    assert (earlier["operation"], earlier["agent"]) == ("memory.get", "w")
+    assert earlier["request_id"]
+
+
+async def test_every_op_records_the_stored_hash_of_a_row(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A search hit and a key lookup of one revision carry one hash, the stored one. The
+    hash memory.get serves is of the decoded value, and differs for an object with a null
+    field: a receipt still records the stored hash."""
+    from loom import Agent
+
+    ns, run = _ns("hash"), _run_id("one")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        await a.memory.set("retention", {"days": 30, "legal_hold": None}, memory_type="semantic")
+
+        async def found() -> bool:
+            hits = await _read(a, "memory.search", run, query=QUERY, top_k=5)
+            return any(h["memory_key"] == "backup_window" for h in hits["results"])
+
+        await eventually(found, description="the search returns the fact")
+        await _read(a, "memory.get", run, memory_key="backup_window")
+        await _read(a, "memory.get", run, memory_key="retention")
+        await _read(a, "memory.bulk_get", run, memory_keys=["retention"])
+
+    stored = await _stored_hash(ch_client, ns, "backup_window")
+
+    async def both_ops() -> list[dict[str, Any]]:
+        rows = _receipts(ch_client, ns, item_key="backup_window", run_id=run)
+        return rows if {"memory.search", "memory.get"} <= {r["operation"] for r in rows} else []
+
+    rows = await eventually(both_ops, description="the search's and the lookup's receipts land")
+    hashes = {r["operation"]: r["content_sha256"] for r in rows}
+    assert hashes["memory.search"] == hashes["memory.get"] == stored
+
+    async def both_lookups() -> list[dict[str, Any]]:
+        rows = _receipts(ch_client, ns, item_key="retention", run_id=run)
+        return rows if {"memory.get", "memory.bulk_get"} <= {r["operation"] for r in rows} else []
+
+    lookups = await eventually(both_lookups, description="both lookups' receipts land")
+    assert {r["content_sha256"] for r in lookups} == {
+        await _stored_hash(ch_client, ns, "retention")
+    }
+    assert len({r["version"] for r in lookups}) == 1
+
+
+async def test_a_row_read_through_both_tables_records_its_stored_hash(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A change of expiry moves the row and its search document to different versions of
+    one content. A context pack names its rows without a version and reads them through
+    either table, so the version its receipt holds is either table's or none: the hash
+    is the content's all the same."""
+    from loom import Agent
+
+    ns = _ns("touch")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        await _read(a, "memory.touch", memory_key="backup_window", ttl_seconds=86_400)
+
+        async def packed() -> str:
+            rid = _request_id("pack")
+            out = await _read(a, "context.pack", request_id=rid, query=QUERY)
+            return rid if "02:00 UTC" in str(out) else ""
+
+        rid = await eventually(packed, description="the pack prints the fact")
+
+    stored = await _stored_hash(ch_client, ns, "backup_window")
+    [row] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
+    assert row["content_sha256"] == stored
+
+
+async def test_two_writers_rows_under_one_key_each_keep_their_own_revision(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns = _ns("two")
+    async with (
+        Agent(org=ORG, namespace=ns, agent="planner", base_url=control_plane_url) as planner,
+        Agent(org=ORG, namespace=ns, agent="builder", base_url=control_plane_url) as builder,
+    ):
+        await planner.memory.set("backup_window", FIRST, memory_type="semantic")
+        await builder.memory.set("backup_window", SECOND, memory_type="semantic")
+
+        async def both() -> str:
+            rid = _request_id("two")
+            out = await _read(planner, "memory.search", request_id=rid, agent="*", query=QUERY)
+            hits = [h for h in out["results"] if h["memory_key"] == "backup_window"]
+            return rid if len(hits) == 2 else ""
+
+        rid = await eventually(both, description="the search returns both writers' rows")
+
+    rows = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
+    assert {(r["version"], r["content_sha256"]) for r in rows} == {
+        await _stored(ch_client, ns, "backup_window", "planner"),
+        await _stored(ch_client, ns, "backup_window", "builder"),
+    }
+    assert len(rows) == 2
+
+
+ARR = {
+    "term": "ARR",
+    "aliases": ["annual recurring revenue"],
+    "body": "Yearly subscription revenue.",
+}
+ARR_CORRECTED = {**ARR, "body": "Yearly subscription revenue, net of churn and discounts."}
+ARR_KEY, ARR_QUERY = "definition/arr", "what is our ARR this year"
+
+
+async def _promote(admin: Any, namespace: str, value: dict[str, Any]) -> None:
+    """Write `namespace`'s definition and promote the revision just written."""
+    row = {"namespace": namespace, "agent": "-", "memory_key": ARR_KEY}
+    await _read(admin, "memory.set", **row, value=value, memory_type="definition")
+    got = await _read(admin, "memory.get", **row)
+    await _read(admin, "memory.promote", **row, approved_sha256=got["content_sha256"])
+
+
+async def test_a_governed_definition_names_the_shared_copy_it_served(
+    control_plane_url: str, ch_client: Any, admin: Any
+) -> None:
+    """A query that names a governed term is served the namespace's shared copy. Its
+    receipt names that copy before and after a correction, and never the reader's own
+    row under the same key, which the answer does not carry."""
+    from loom import Agent
+
+    ns = _ns("term")
+
+    async def governed_read(bot: Any, body: str) -> str:
+        """A search by `bot` that was served the definition with `body`: its request id."""
+
+        async def served() -> str:
+            rid = _request_id("term")
+            out = await _read(bot, "memory.search", request_id=rid, query=ARR_QUERY, top_k=5)
+            texts = [str(h["content_excerpt"]) for h in out["results"] if h.get("governed")]
+            return rid if any(body in text for text in texts) else ""
+
+        return await eventually(served, description=f"the search serves {body!r}")
+
+    async with Agent(org=ORG, namespace=ns, agent="bot", base_url=control_plane_url) as bot:
+        await bot.memory.set(ARR_KEY, "my own note: ARR is what a pirate says")
+        await _promote(admin, ns, ARR)
+        before = await governed_read(bot, ARR["body"])
+        first = await _stored(ch_client, ns, ARR_KEY, table="loom.shared")
+        first_hash = (await _stored(ch_client, ns, ARR_KEY, "-"))[1]
+
+        await _promote(admin, ns, ARR_CORRECTED)
+        after = await governed_read(bot, "net of churn")
+        second = await _stored(ch_client, ns, ARR_KEY, table="loom.shared")
+        second_hash = (await _stored(ch_client, ns, ARR_KEY, "-"))[1]
+
+    own = await _stored(ch_client, ns, ARR_KEY, "bot")
+    assert second[0] > first[0] and len({first_hash, second_hash, own[1]}) == 3
+    [earlier] = await _landed(ch_client, ns, request_id=before, item_key=ARR_KEY)
+    [later] = await _landed(ch_client, ns, request_id=after, item_key=ARR_KEY)
+    assert (earlier["version"], earlier["content_sha256"]) == (first[0], first_hash)
+    assert (later["version"], later["content_sha256"]) == (second[0], second_hash)
+
+
+async def test_a_receipt_names_the_run_its_requests_exposure_row_names(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A read that names a run in its body is filed under that run, and one that names
+    none under the run bound to the request: the exposure ledger's rule, so a receipt
+    and the exposure row of one request join on the run."""
+    from loom import Agent
+
+    ns, bound, named = _ns("run"), _run_id("bound"), _run_id("named")
+    by_body, by_header = _request_id("body"), _request_id("header")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await _read(
+            a,
+            "memory.set",
+            memory_key="backup_window",
+            value=FIRST,
+            memory_type="semantic",
+            run_id=named,
+        )
+
+        async def found() -> bool:
+            hits = await _read(a, "memory.search", query=QUERY, top_k=5)
+            return bool(hits["results"])
+
+        await eventually(found, description="the search returns the fact")
+        await _read(a, "memory.search", bound, request_id=by_body, query=QUERY, run_id=named)
+        await _read(a, "memory.search", bound, request_id=by_header, query=QUERY)
+
+    def exposure_run(request_id: str) -> Any:
+        async def run() -> list[str]:
+            return [
+                str(r[0])
+                for r in ch_client.query(
+                    "SELECT run_id FROM loom.memory_exposures WHERE org = {org:String}"
+                    " AND namespace = {ns:String} AND request_id = {rid:String}",
+                    parameters={"org": ORG, "ns": ns, "rid": request_id},
+                ).result_rows
+            ]
+
+        return run
+
+    for request_id, run in ((by_body, named), (by_header, bound)):
+        [row] = await _landed(ch_client, ns, request_id=request_id)
+        assert row["run_id"] == run
+        exposed = await eventually(exposure_run(request_id), description="the exposure row lands")
+        assert exposed == [run]
+
+
+async def test_a_document_read_names_the_agent_user_and_session_that_read(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns = _ns("who")
+    uri = f"doc://runbooks/backup-{uuid.uuid4().hex[:6]}"
+    user, session = f"carol-{uuid.uuid4().hex[:6]}", f"sess-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="planner", base_url=control_plane_url) as a:
+        await a.knowledge.add(FIRST, source_uri=uri, tags=["runbook"])
+        got = await _read(a, "knowledge.get", source_uri=uri, user_id=user, session_id=session)
+    [row] = await _landed(ch_client, ns, item_key=uri)
+    assert (row["kind"], row["version"]) == ("document", got["revision"])
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", user, session)
+
+
+async def test_a_hash_that_would_name_a_secret_reads_as_not_recorded(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns = _ns("high")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await _read(
+            a,
+            "memory.set",
+            memory_key="door_code",
+            value="4417",
+            memory_type="semantic",
+            sensitivity="high",
+        )
+        got = await _read(a, "memory.get", memory_key="door_code")
+    assert got["found"] is True
+    [row] = await _landed(ch_client, ns, item_key="door_code")
+    # the version is recorded; the hash of a short secret would name it
+    assert (row["version"], row["content_sha256"]) == (got["version"], "")
+
+
+async def test_a_replaced_documents_earlier_read_names_the_revision_it_served(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns, before, after = _ns("doc"), _run_id("before"), _run_id("after")
+    uri = f"doc://runbooks/backup-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.knowledge.add(FIRST, source_uri=uri, tags=["runbook"])
+
+        async def searched() -> dict[str, Any]:
+            out = await _read(a, "knowledge.search", before, query=QUERY, namespace_scope="this")
+            return out if any(h["source_uri"] == uri for h in out["results"]) else {}
+
+        hits = await eventually(searched, description="the search returns the document")
+        [hit] = [h for h in hits["results"] if h["source_uri"] == uri]
+        first = await _read(a, "knowledge.get", before, source_uri=uri)
+
+        await a.knowledge.add(SECOND, source_uri=uri, tags=["runbook"])
+
+        async def replaced() -> dict[str, Any]:
+            got = await _read(a, "knowledge.get", after, source_uri=uri)
+            return got if got["revision"] != first["revision"] else {}
+
+        second = await eventually(replaced, description="the replacement is served")
+    assert second["revision"] > first["revision"] == hit["revision"]
+
+    async def served_before() -> list[dict[str, Any]]:
+        rows = _receipts(ch_client, ns, run_id=before)
+        ops = {r["operation"] for r in rows}
+        return rows if {"knowledge.search", "knowledge.get"} <= ops else []
+
+    earlier = await eventually(served_before, description="the first run's receipts land")
+    assert {(r["kind"], r["item_key"], r["version"]) for r in earlier} == {
+        ("document", uri, first["revision"])
+    }
+    # a document receipt has no hash; its chunk is the one the hit named, -1 for the whole
+    assert {r["content_sha256"] for r in earlier} == {""}
+    by_op = {r["operation"]: r for r in earlier}
+    assert by_op["knowledge.search"]["chunk_idx"] == hit["chunk_idx"]
+    assert by_op["knowledge.get"]["chunk_idx"] == -1
+    assert all(r["doc_version"] > 0 for r in earlier)
+
+    later = await _landed(ch_client, ns, run_id=after)
+    assert {r["version"] for r in later} >= {second["revision"]}
+    # the stored versions tell the two revisions apart too
+    assert {r["doc_version"] for r in later}.isdisjoint({r["doc_version"] for r in earlier})
+
+
+async def test_no_receipt_holds_content_or_query_text(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    ns = _ns("text")
+    uri = f"doc://runbooks/backup-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        await a.knowledge.add(SECOND, source_uri=uri, tags=["runbook"])
+
+        async def read_all() -> bool:
+            hits = await _read(a, "memory.search", query=QUERY, top_k=5)
+            docs = await _read(a, "knowledge.search", query=QUERY, namespace_scope="this")
+            return bool(hits["results"]) and bool(docs["results"])
+
+        await eventually(read_all, description="both searches return something")
+        await _read(a, "memory.get", memory_key="backup_window")
+        await _read(a, "context.pack", query=QUERY)
+
+    async def both_kinds() -> list[dict[str, Any]]:
+        rows = _receipts(ch_client, ns)
+        return rows if {"memory", "document"} <= {r["kind"] for r in rows} else []
+
+    rows = await eventually(both_kinds, description="memory and document receipts land")
+    text = " ".join(str(value) for row in rows for value in row.values())
+    for private in ("02:00", "04:30", "nightly backup", "orders cluster", "when does"):
+        assert private not in text, private
+
+
+@pytest.fixture
+async def admin(control_plane_url: str, mint_test_token: Any) -> Any:
+    """The org's admin, who runs erasures (a saga's synchronous mutations outlast the
+    SDK's default timeout)."""
+    from loom import Agent
+
+    token = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    async with Agent(
+        org=ORG,
+        namespace=_ns("adm"),
+        agent="platform-admin",
+        base_url=control_plane_url,
+        timeout_s=60.0,
+        api_key=token,
+    ) as a:
+        yield a
+
+
+@pytest.mark.slow
+async def test_a_namespace_erasure_removes_the_namespaces_receipts(
+    control_plane_url: str, ch_client: Any, admin: Any
+) -> None:
+    from loom import Agent
+
+    erased, kept = _ns("gone"), _ns("kept")
+    for ns in (erased, kept):
+        async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+            await a.memory.set("backup_window", FIRST, memory_type="semantic")
+            await a.knowledge.add(SECOND, source_uri=f"doc://{ns}", tags=["runbook"])
+            await _read(a, "memory.get", memory_key="backup_window")
+            await _read(a, "knowledge.get", source_uri=f"doc://{ns}")
+
+    for ns in (erased, kept):
+
+        async def both_kinds(ns: str = ns) -> list[dict[str, Any]]:
+            rows = _receipts(ch_client, ns)
+            return rows if {"memory", "document"} <= {r["kind"] for r in rows} else []
+
+        await eventually(both_kinds, description=f"{ns}'s receipts land")
+
+    result = await admin.erasure.request_namespace(erased, requester="ops@example.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["read_receipts.delete"]["rows_affected"] >= 2
+    assert _receipts(ch_client, erased) == []
+    assert {r["kind"] for r in _receipts(ch_client, kept)} == {"memory", "document"}
+
+
+@pytest.mark.slow
+async def test_a_user_erasure_removes_the_reads_the_user_made(
+    control_plane_url: str, ch_client: Any, admin: Any
+) -> None:
+    from loom import Agent
+
+    ns = _ns("user")
+    uri = f"doc://runbooks/backup-{uuid.uuid4().hex[:6]}"
+    erased, kept = f"alice-{uuid.uuid4().hex[:6]}", f"bob-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.knowledge.add(SECOND, source_uri=uri, tags=["runbook"])
+        for user in (erased, kept):
+            await a.memory.set(f"editor_{user}", f"{user} edits in a terminal", user_id=user)
+            got = await _read(a, "memory.get", memory_key=f"editor_{user}", user_id=user)
+            assert got["found"] is True
+            # a document's input names no user: the receipt takes the request's
+            await _read(a, "knowledge.get", source_uri=uri, user_id=user)
+
+    for user in (erased, kept):
+
+        async def both_kinds(user: str = user) -> list[dict[str, Any]]:
+            rows = _receipts(ch_client, ns, user_id=user)
+            return rows if {"memory", "document"} <= {r["kind"] for r in rows} else []
+
+        await eventually(both_kinds, description=f"{user}'s receipts land")
+
+    result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["read_receipts.delete"]["rows_affected"] >= 2
+    assert _receipts(ch_client, ns, user_id=erased) == []
+    assert sorted(r["item_key"] for r in _receipts(ch_client, ns, user_id=kept)) == sorted(
+        [f"editor_{kept}", uri]
+    )
+
+
+@pytest.mark.slow
+async def test_a_user_who_keeps_reading_is_still_erased(
+    control_plane_url: str, ch_client: Any, admin: Any
+) -> None:
+    """Each read the user makes while the saga runs writes a receipt behind its step. The
+    census counts the reads from before the erasure was recorded, so the erasure completes
+    and the later receipts stay."""
+    from loom import Agent
+
+    ns = _ns("busy")
+    uri = f"doc://runbooks/backup-{uuid.uuid4().hex[:6]}"
+    user = f"carol-{uuid.uuid4().hex[:6]}"
+    before, after = _request_id("before"), _request_id("after")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.knowledge.add(SECOND, source_uri=uri, tags=["runbook"])
+        await _read(a, "knowledge.get", request_id=before, source_uri=uri, user_id=user)
+        await _landed(ch_client, ns, request_id=before)
+        erased = asyncio.Event()
+
+        async def keep_reading() -> int:
+            reads = 0
+            while not erased.is_set():
+                await _read(a, "knowledge.get", source_uri=uri, user_id=user)
+                reads += 1
+                await asyncio.sleep(0.05)
+            return reads
+
+        reader = asyncio.create_task(keep_reading())
+        try:
+            result = await admin.erasure.request_user_id(user, requester="ops@example.com")
+        finally:
+            erased.set()
+            reads = await reader
+        await _read(a, "knowledge.get", request_id=after, source_uri=uri, user_id=user)
+
+    assert reads > 0
+    assert (result["status"], result["residue_count"]) == ("completed", 0)
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["read_receipts.delete"]["rows_affected"] >= 1
+    # the read made before the erasure is gone; one made after it is the user's new activity
+    [kept] = await _landed(ch_client, ns, request_id=after)
+    assert kept["user_id"] == user
+    assert _receipts(ch_client, ns, request_id=before) == []
+
+
+@pytest_asyncio.fixture
+async def receipts_switch(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
+    """An admin client for the live setting; the override is cleared afterwards."""
+    token = os.environ.get("LOOM_API_KEY")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0, headers=headers) as c:
+        try:
+            yield c
+        finally:
+            clear = {"name": "read_receipts_enabled", "clear": True}
+            await c.post("/v1/admin/settings.set", json=clear)
+
+
+async def test_with_receipts_off_a_read_still_answers_and_writes_none(
+    control_plane_url: str, ch_client: Any, receipts_switch: httpx.AsyncClient
+) -> None:
+    from loom import Agent
+
+    ns = _ns("off")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("while_off", FIRST, memory_type="semantic")
+        await a.memory.set("while_on", SECOND, memory_type="semantic")
+
+        off = {"name": "read_receipts_enabled", "value": False}
+        assert (await receipts_switch.post("/v1/admin/settings.set", json=off)).status_code == 200
+        await overrides_adopted()
+        got = await _read(a, "memory.get", memory_key="while_off")
+        assert got["found"] is True and got["value"] == FIRST
+
+        on = {"name": "read_receipts_enabled", "clear": True}
+        assert (await receipts_switch.post("/v1/admin/settings.set", json=on)).status_code == 200
+        await overrides_adopted()
+        await _read(a, "memory.get", memory_key="while_on")
+
+    # the later read's receipt has landed, so the earlier one would have by now
+    await _landed(ch_client, ns, item_key="while_on")
+    assert _receipts(ch_client, ns, item_key="while_off") == []

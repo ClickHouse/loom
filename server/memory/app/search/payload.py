@@ -12,6 +12,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
+from server.memory.app.read_receipts import note_row
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
@@ -444,6 +445,10 @@ async def _expand_unit_bodies(
         if spent + cost <= budget:
             h.content_excerpt = text
             h.body_truncated = False
+            # The answer now carries this row's text, read after the legs: its receipt
+            # names this row's revision, not the search document's.
+            h._row_version = int(getattr(body_row, "version", 0) or 0)
+            note_row(body_row)
             spent += cost
             returned += 1
             tokens += cost

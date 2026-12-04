@@ -1153,6 +1153,7 @@
  "ratelimit_shared": "auto",
  "ratelimit_shared_path": "",
  "ratelimit_shared_slots": 16384,
+ "read_receipts_enabled": true,
  "readiness_check_timeout_s": 2.0,
  "reads_llm_free": false,
  "ready_requires_mirrors": false,

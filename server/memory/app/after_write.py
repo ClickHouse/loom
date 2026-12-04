@@ -19,6 +19,7 @@ through `server/memory/app/graph_write_marks.py`.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from collections.abc import Coroutine
 from typing import Any
@@ -32,11 +33,17 @@ _SCOPES: dict[asyncio.Task[Any], tuple[str, str]] = {}
 
 
 def schedule(
-    coro: Coroutine[Any, Any, Any], *, name: str, scope: tuple[str, str] | None = None
+    coro: Coroutine[Any, Any, Any],
+    *,
+    name: str,
+    scope: tuple[str, str] | None = None,
+    detached: bool = False,
 ) -> asyncio.Task[Any] | None:
     """Run `coro` after the response; None (and the coroutine awaited by
     nobody is closed) when no loop is running. `scope` is the (org, namespace)
-    the task writes, for `settle`."""
+    the task writes, for `settle`. `detached` runs it with an empty context: a
+    task that outlives its request and sends other requests' rows carries none
+    of the request's tag, deadline or identity."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -47,7 +54,8 @@ def schedule(
     for stale in [t for t in _TASKS if t.done() or t.get_loop() is not loop]:
         _TASKS.discard(stale)
         _SCOPES.pop(stale, None)
-    task = register_deferred_task(loop.create_task(coro, name=name))
+    context = contextvars.Context() if detached else None
+    task = register_deferred_task(loop.create_task(coro, name=name, context=context))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     if scope is not None:

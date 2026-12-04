@@ -26,6 +26,11 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
 
+Which revision of each memory row and document the run's reads carried is kept apart, in
+`loom.read_receipts` under the run's `run_id`, so it can still be told after the item
+changes ([read receipts](../architecture/read-receipts.md#reading-the-table)). `run.get`
+does not serve it.
+
 ## Budgets
 
 `run.begin` takes an optional `budget_usd` (model spend) and `budget_seconds` (how long the run may take). `run.get`
@@ -408,3 +413,5 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   a deciding run relied on.
 - [Memory architecture](../architecture/memory-architecture.md) — the usage-event fold
   and the tables behind it.
+- [Read receipts](../architecture/read-receipts.md) — the revision of each item a run's
+  reads carried.

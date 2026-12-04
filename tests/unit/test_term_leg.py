@@ -45,9 +45,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert strong is False
         return [names(r) for r in state.get("listed", state["rows"])[:limit]]
 
-    async def definition_values(org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+    async def definition_values(
+        org: str, namespace: str, keys: list[str]
+    ) -> dict[str, tuple[str, int]]:
         state["values_read"].append(sorted(keys))
-        return {r["memory_key"]: r["value"] for r in state["rows"] if r["memory_key"] in keys}
+        return {
+            r["memory_key"]: (r["value"], int(r.get("version", 1)))
+            for r in state["rows"]
+            if r["memory_key"] in keys
+        }
 
     async def source_reasons(
         org: str, namespace: str, defs: list[Any], *, strong: bool, max_value_chars: int
@@ -65,6 +71,28 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def _keys(query: str, excluded: frozenset[str] = frozenset()) -> tuple[str, list[str]]:
     leg = await term_leg._read("o", "n", query, set(excluded), None, "m")
     return leg.status, [h.memory_key for h in leg.hits]
+
+
+async def test_a_governed_hit_carries_and_notes_the_shared_copy_it_serves(
+    store: dict[str, Any],
+) -> None:
+    """The receipt of a governed hit names the shared copy, not another row of the key."""
+    from server.memory.app import read_receipts
+    from server.memory.domain.read_receipts import MEMORY, Noted, Notes
+    from server.memory.domain.trust import live_sha256
+
+    row = {**_row("definition/arr", "ARR"), "version": 41}
+    store["rows"] = [row]
+    notes: Notes = {}
+    token = read_receipts._notes.set(notes)
+    try:
+        leg = await term_leg._read("o", "n", "what is ARR", set(), None, "m")
+    finally:
+        read_receipts._notes.reset(token)
+    [hit] = leg.hits
+    assert (hit.version, hit._row_version) == (0, 41)
+    stored = Noted(41, live_sha256(None, row["value"]))
+    assert notes == {(MEMORY, "n", "definition/arr"): {41: stored}}
 
 
 async def test_a_query_naming_no_term_reads_no_source(store: dict[str, Any]) -> None:

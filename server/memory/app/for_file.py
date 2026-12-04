@@ -22,6 +22,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import relocated
+from server.memory.app.read_receipts import note_selected
 from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -94,7 +95,7 @@ SELECT
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
     memory_id, conflict_with, source_resource_id,
-    verified_by, verified_sha256, content_sha256,
+    verified_by, verified_sha256, content_sha256, version, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -696,6 +697,7 @@ async def _rows_for(
     # of each slice's own top `lim` are the namespace's
     if ids:
         found = found + await query_all_sliced(ch, _LINKED_SQL, params | {"linked": ids}, "linked")
+    note_selected(namespace, found)
     unique = {
         (
             str(r["memory_id"]),
@@ -983,6 +985,7 @@ async def _read_own(
                 "links": held,
             }
         )
+    note_selected("", rows)  # each row carries its namespace
     return _supersede_order(sorted(rows, key=_order_key))
 
 

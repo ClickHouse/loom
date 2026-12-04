@@ -144,6 +144,14 @@ async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
     return n + await ledger_steps.delete_search_misses_by_user(org, spellings)
 
 
+async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
+    """The receipts of the user's reads: as the end user, or as the token's subject under
+    any spelling the directory ties to the user."""
+    return await ledger_steps.delete_read_receipts_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
     """The user's code links, erased under the link worker's queue lease, which every
     cursor write is under: no pass then publishes a cursor it read before the erasure."""
@@ -309,6 +317,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
+    ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -334,6 +343,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
+    ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),

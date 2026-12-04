@@ -191,6 +191,17 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A receipt of a read the user made: as the end user the read ran as, or as the token's
+# subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
+# columns keep the case the token gave them, so both are lower-cased here.
+RECEIPT_READER = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    " OR has({spellings:Array(String)}, lowerUTF8(actor)))"
+)
+# What a census counts of them: the reads stamped before the second the erasure was
+# recorded in (`mutations.recorded_at`). The step deletes every one it finds; a user who
+# is still reading writes more behind it, and those are not the erasure's to delete.
+RECEIPT_READER_BEFORE = f"({RECEIPT_READER} AND ts < {{recorded_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"

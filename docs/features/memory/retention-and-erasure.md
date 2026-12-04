@@ -28,7 +28,8 @@ A row leaves the served set only when:
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
 Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
-`loom.memory_exposures`, `loom.code_search_trace` and `loom.code_search_outcome` 180 days;
+`loom.memory_exposures`, `loom.read_receipts`, `loom.code_search_trace` and
+`loom.code_search_outcome` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
@@ -149,6 +150,21 @@ A `user_id` erasure removes the verbatim chunks stamped with the user, and the c
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
 those as the writer's too. Chunks stamped with another user stay.
+
+A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
+erasure those of the namespace's items
+([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
+the table's 180-day TTL:
+
+- another reader's receipt of a row the user wrote, with the row's key, version and
+  content hash (the hash of a high-sensitivity row is never stored);
+- a receipt of a read that was in flight when the erasure finished;
+- receipts of reads made from an erased namespace of another namespace's items.
+
+A user who keeps reading after asking to be erased writes new receipts. The erasure
+deletes the receipts it finds and checks those stamped before it was recorded, so the
+later reads do not fail it; their receipts expire with the table or leave with the
+user's next erasure.
 
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them

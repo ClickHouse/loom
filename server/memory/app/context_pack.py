@@ -32,6 +32,7 @@ from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import note_row
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
@@ -443,6 +444,8 @@ async def _pack_startup_recall(st: _PackState) -> None:
     hits = list(by_key.values())[:k]
     if not hits:
         return
+    for h in hits:
+        note_row(h.row)  # the revision this recall read
 
     evidence = [
         EvidenceItem(
