@@ -187,9 +187,11 @@ failed: `failing`, how many, and `sample`, at most 5 of them (`{namespace, name,
 status}`), the latest failure first, with `status` `failed`, `rate_limited` or
 `credential_invalid`. It counts only the sources every reader of their namespace sees,
 never a mirrored or a person's connected one. It is read under the same rule as the
-request counts, and `sources.read` answers in the same words. It leaves out the
-collections the caller holds no grant for, since an org admin reaches a collection only
-through a grant (a platform admin reads every one). A failing document source is never
+request counts, and `sources.read` answers in the same words; it is also `unread` when
+the caller's collection grants could not be read within
+`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
+grant for, since an org admin reaches a collection only through a grant (a platform
+admin reads every one). A failing document source is never
 an incident and never by itself makes `status` `degraded`: a revoked credential is its
 org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
 worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A

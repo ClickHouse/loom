@@ -505,8 +505,8 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
 @pytest.mark.asyncio
 async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatch) -> None:
     """An org admin reaches a collection only through a grant, so the sources of the
-    others are neither counted nor named; a platform admin reads every collection. Each
-    caller's answer is its own: it is never served from another caller's read."""
+    others are neither counted nor named; a platform admin reads every collection. A
+    caller is never served the read of a wider reach: one with the same reach shares it."""
     monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=["col-board"]))
     ch = _ch(monkeypatch, sources=_FAILING)
 
