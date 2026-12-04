@@ -189,6 +189,12 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,
   `memory.timeline`, `facts.*`, `memory.record.query`, `procedure.list`,
   `knowledge.synthesize`, `knowledge.query`, and code answers that print memories.
+- **A document read under a read scope that does not resolve.** `knowledge.search` and
+  `knowledge.get` take no `user_id` or `session_id`, so a call cannot complete the scope
+  of an `own_session` token, or of an `own_user` token with no `read_user_id`. The read
+  is served and its answer gets no receipt: each answer that carries an item logs
+  `read receipts of <handler> not recorded`
+  ([checking that receipts are written](#checking-that-receipts-are-written)).
 - **A read made while receipts are not written**: `read_receipts_enabled` is off, a
   live replica is older than the table's migration or the process has no recent read of
   the replica list (see [rolling upgrades](#rolling-upgrades)), the process's queue is
@@ -222,11 +228,15 @@ names no agent has `agent` `-`.
 
 Five ops have no user or session field in their input, and all but `search.query` no
 agent field: `knowledge.search`, `knowledge.get`, `search.query`, `memory.get_by_id` and
-`memory.for_file`. A read through one of them is filed by its transport:
-
-- Over HTTP, under the agent, user and session the request's body named.
-- Over MCP, under the token's read scope when the token is pinned to a user, else under
-  no user and the connection's id, whatever the call's arguments name.
+`memory.for_file`. A read through one of them is filed under the agent, user and session
+the request names: in its body over HTTP, and in the op's arguments over MCP (under
+`loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
+A token pinned to a user is filed as that user, whatever the request names, where its
+read scope resolves ([what gets none](#what-gets-none)). A request with a named consumer
+(the token's `consumer` claim, else the request's `consumer`, which the assistant toolset
+sets to `loom-assistant`) is filed under that consumer as its `agent` on the four ops
+with no agent field, whatever agent it names, and on `search.query` when its input names
+no agent; the op ledger row of the same request names the agent the request names.
 
 A read that names no user has `user_id` `-`: the token's subject is in `actor`, so reads
 made as an end user stay apart from reads a token of the same name made. A request that
