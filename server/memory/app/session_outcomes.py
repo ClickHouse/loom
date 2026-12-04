@@ -5,8 +5,10 @@ Two passes, both offline, both default-off, both bounded per pass:
   1. LABEL. Every recent session summary that carries no outcome yet is read
      by a cheap model and labelled positive / negative / unclear with a
      confidence and a one-line reason, into `loom.session_outcomes_by_user`
-     (source="judged"). A client that closes a run with an outcome writes
-     the same row itself (source="client") and wins under FINAL.
+     (source="judged"). The model also reads the goal and final response of
+     the session's run; a session whose run is still active waits for it and
+     takes no slot of the pass. A client that closes a run with an outcome
+     writes the same row itself (source="client") and wins under FINAL.
 
   2. CONTRAST. Every confidently negative session that has no reflection yet
      is paired with its nearest confidently positive neighbour in the same
