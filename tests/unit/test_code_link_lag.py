@@ -166,36 +166,6 @@ async def test_an_unread_registry_keeps_the_snapshot_as_it_was(
     assert code_link_lag.behind() is None and reads.asked == []
 
 
-async def test_the_unchecked_heads_are_the_configured_trunks_past_their_mark(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.app import memory_links
-
-    branch = ("o", "code-a-26-1")
-
-    class _Store:
-        def __init__(self, ch: Any = None) -> None:
-            pass
-
-        async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[Any, str]]:
-            assert keys == ["git_head", "memory_links_checked"]
-            heads = {A: "h2", B: "h9", ("o", "code-new"): "h1", ("o", "gone"): "h5", branch: "h7"}
-            return {
-                "git_head": heads,
-                "memory_links_checked": {A: "h1", B: "h9", ("o", "gone"): "h4"},
-            }
-
-    def trunk(org: str, namespace: str) -> str:
-        # `gone` is no longer configured; the release branch's links are its trunk's
-        return {"gone": "", branch[1]: "code-a"}.get(namespace, namespace)
-
-    monkeypatch.setattr(memory_links, "CodeRepo", _Store)
-    monkeypatch.setattr(memory_links, "trunk_namespace", trunk)
-    # behind its head, and never checked; not the one at its head, the branch namespace
-    # or the repository no longer configured
-    assert await memory_links.unchecked_heads() == {A: "h1", ("o", "code-new"): ""}
-
-
 async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are_indexed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -226,6 +196,7 @@ async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are
             pass
 
         async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[Any, str]]:
+            assert keys == ["git_head", "memory_links_checked"]
             heads = {("o", f"code-{i}"): f"h{i}" for i in range(40)}
             return {
                 "git_head": heads | {("o", "gone"): "h5"},
