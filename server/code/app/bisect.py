@@ -89,6 +89,7 @@ from server.code.domain.index.coverage_claim import is_test_file
 from server.code.domain.time_window import _iso, _parse_when
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.app import links as lk
 from server.tracker.domain import bisect as bi
@@ -116,6 +117,7 @@ async def _paths_for_symbols(
         try:
             rows = await repo.symbols_by_name(org, ns, name, limit=12)
         except Exception as e:  # noqa: BLE001 — one frame's miss is not the answer
+            degradations.partial("code_index", "frame_paths_dropped", e)
             logger.debug("bisect: symbol lookup failed for %s: %s", name, e)
             rows = []
         paths = [
@@ -208,6 +210,7 @@ async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> l
             )
         )
     except Exception as e:  # noqa: BLE001 — the graph is a bonus, not the range
+        degradations.partial("tracker", "issue_edges_dropped", e)
         logger.info("bisect: issue edges unavailable (%s)", e)
         return []
 
@@ -269,6 +272,7 @@ async def _mark_stage(
     try:
         records = await repo.pr_records_by_number(org, ns, [c.pr_number for c in pool])
     except Exception as e:  # noqa: BLE001 — the marks are a ranking prior, not the answer
+        degradations.partial("code_index", "pr_records_unread", e)
         logger.info("bisect: ledger records unread (%s)", e)
         records, stage.status = {}, "ledger_failed"
     first = bi.mark_bisect_candidates(pool, records=records, frames=frames, diff_kinds={})
@@ -315,6 +319,7 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
     try:
         stored: dict[int, Any] = await repo.merge_commits_of(org, ns, numbers)
     except Exception as e:  # noqa: BLE001 — the mirror still answers
+        degradations.partial("code_index", "merge_ledger_unread", e)
         logger.info("bisect: ledger merge commits unread (%s)", e)
         stored = {}
     cfg, _siblings = cb.repo_siblings(org, ns)
@@ -327,6 +332,7 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
                 f"refs/heads/{cfg.git_branch}" if cfg.git_branch else ""
             )
         except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
+            degradations.partial("code_index", "mirror_search_skipped", e)
             logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
     since = min((br.unix_of(c.merged_at) for c in ranked), default=0)
     got = await merge_shas.resolve(git_dir, ref, numbers, stored, since_unix=since)

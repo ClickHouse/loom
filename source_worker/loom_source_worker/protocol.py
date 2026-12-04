@@ -13,34 +13,34 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from ._syntax import MAX_METADATA_BYTES
 
-_Principal = Annotated[str, StringConstraints(min_length=1, max_length=255)]
-_Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-_Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
+Principal = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
 _Resource = Annotated[str, StringConstraints(min_length=1)]
 _MAX_GRANT_BYTES = 24_576
-_MAX_GRANT_SECONDS = 30
+MAX_GRANT_SECONDS = 30
 # A grant issued by a clock this far ahead is still fresh; expiry has no leeway.
-_ISSUER_CLOCK_LEAD_SECONDS = 2
+ISSUER_CLOCK_LEAD_SECONDS = 2
 
 
 class ReadGrantRefused(Exception):
     """The worker cannot authorize this read."""
 
 
-class _Wire(BaseModel):
+class Wire(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, strict=True)
 
 
-class ReadBinding(_Wire):
+class ReadBinding(Wire):
     worker_id: UUID
-    org: _Principal
-    namespace: _Principal
+    org: Principal
+    namespace: Principal
     source_id: UUID
-    selection_generation: _Generation
-    requester: _Principal
+    selection_generation: Generation
+    requester: Principal
     connection_id: UUID
-    connection_generation: _Generation
-    profile_digest: _Digest
+    connection_generation: Generation
+    profile_digest: Digest
     resource_id: _Resource
 
     @field_validator("resource_id")
@@ -51,28 +51,28 @@ class ReadBinding(_Wire):
         return value
 
 
-class ReadGrant(_Wire):
+class ReadGrant(Wire):
     version: Literal[1] = 1
     request_id: UUID
     operation: Literal["live", "check_access"]
     binding: ReadBinding
 
 
-class _GrantClaims(_Wire):
-    iss: _Principal
+class _GrantClaims(Wire):
+    iss: Principal
     aud: str
     iat: int
     exp: int
     grant: ReadGrant
 
 
-class ConnectionBinding(_Wire):
+class ConnectionBinding(Wire):
     worker_id: UUID
-    org: _Principal
-    owner: _Principal
+    org: Principal
+    owner: Principal
     connection_id: UUID
-    generation: _Generation
-    profile_digest: _Digest
+    generation: Generation
+    profile_digest: Digest
 
     def authorize(self, grant: ReadGrant) -> None:
         binding = grant.binding
@@ -96,19 +96,19 @@ class ConnectionBinding(_Wire):
             raise ReadGrantRefused("connection binding refused")
 
 
-def _audience(worker_id: UUID) -> str:
+def worker_audience(worker_id: UUID) -> str:
     return f"urn:loom:source-worker:{worker_id}"
 
 
 def issue_read_grant(
     grant: ReadGrant, *, issuer: str, key: Ed25519PrivateKey, lifetime_seconds: int
 ) -> str:
-    if type(lifetime_seconds) is not int or not 1 <= lifetime_seconds <= _MAX_GRANT_SECONDS:
+    if type(lifetime_seconds) is not int or not 1 <= lifetime_seconds <= MAX_GRANT_SECONDS:
         raise ValueError("invalid read grant lifetime")
     issued_at = int(time.time())
     claims = _GrantClaims(
         iss=issuer,
-        aud=_audience(grant.binding.worker_id),
+        aud=worker_audience(grant.binding.worker_id),
         iat=issued_at,
         exp=issued_at + lifetime_seconds,
         grant=grant,
@@ -130,7 +130,7 @@ def verify_read_grant(
             key,
             algorithms=["EdDSA"],
             issuer=issuer,
-            audience=_audience(worker_id),
+            audience=worker_audience(worker_id),
             options={
                 "require": ["iss", "aud", "iat", "exp", "grant"],
                 "strict_aud": True,
@@ -139,8 +139,8 @@ def verify_read_grant(
         )
         claims = _GrantClaims.model_validate_json(json.dumps(payload))
         if (
-            not 1 <= claims.exp - claims.iat <= _MAX_GRANT_SECONDS
-            or claims.iat > time.time() + _ISSUER_CLOCK_LEAD_SECONDS
+            not 1 <= claims.exp - claims.iat <= MAX_GRANT_SECONDS
+            or claims.iat > time.time() + ISSUER_CLOCK_LEAD_SECONDS
             or claims.grant.binding.worker_id != worker_id
         ):
             raise ReadGrantRefused("invalid read grant")

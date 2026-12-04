@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.code.app.index.review_brief import FAILED, NOT_BOUND, RESTRICTED, SERVED
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -117,10 +118,12 @@ async def mirror_commit_facts(
     timeout_s: float = 20.0,
 ) -> dict[str, Any] | None:
     """The same facts for a merge commit named by sha (a `merge_sha`-only
-    read with no ledger row): None when the sha is not a commit or its
-    subject names no PR."""
+    read with no ledger row): None when the mirror holds no such commit or its
+    subject names no PR. A mirror git cannot read raises."""
     from server.code.app.index import gitrepo
 
+    if not await gitrepo.holds_commit(git_dir, sha, timeout_s=timeout_s):
+        return None  # read, and no such commit: a miss, not a failed mirror
     text = await gitrepo.run(
         git_dir,
         "log",
@@ -172,8 +175,9 @@ async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[st
     a fact on the record, never a failed brief."""
     try:
         tracker_status, tracker_row = await tracker_pr_facts(org, ns, int(facts["pr_number"]))
-    except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers
+    except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers, unstored
         logger.info("review_brief: qa facts for PR %s failed: %s", facts.get("pr_number"), e)
+        degradations.partial("code.review_brief", "reviewers_unread", e)
         tracker_status, tracker_row = FAILED, {}
     title_from = "tracker" if tracker_row.get("title") else "mirror"
     if title_from == "tracker":

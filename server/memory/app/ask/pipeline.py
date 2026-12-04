@@ -65,6 +65,7 @@ from server.memory.app.ask.state import (
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.search_types import governed_after_computed
+from server.observability import degradations
 
 
 def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool:
@@ -368,18 +369,26 @@ async def _answer_with_knowledge(
     if not marked:
         return await generate(block, hits, None)
     if knowledge.mirrored:
+        # The mirrored attempt's notes are named unless a lost document discards it: then
+        # the ordinary attempt's are the answer's.
         try:
-            result = await owned_attempt(generate(block, hits, knowledge))
-            if not knowledge.fresh():
-                raise LostCorpus()
+            with degradations.scoped() as noted:
+                result = await owned_attempt(generate(block, hits, knowledge))
+                if not knowledge.fresh():
+                    raise LostCorpus()
+        except LostCorpus:
+            block, hits = await knowledge.ordinary()
+        except BaseException:
+            degradations.restore(noted)
+            raise
+        else:
+            degradations.restore(noted)  # with its held groups and `unkeepable` mark
             from server.knowledge.app import source_publication
 
             if knowledge.passages is not None:
                 for proof in knowledge.passages.publication_proofs():
                     source_publication.retain(proof)
             return result
-        except LostCorpus:
-            block, hits = await knowledge.ordinary()
     return await owned_attempt(generate(block, hits, None))
 
 

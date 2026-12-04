@@ -31,6 +31,9 @@
         "vaultTokenSecret": {
           "$ref": "#/definitions/objectName"
         },
+        "enrollmentKeySecret": {
+          "$ref": "#/definitions/objectName"
+        },
         "proxyTlsSecret": {
           "$ref": "#/definitions/objectName"
         }

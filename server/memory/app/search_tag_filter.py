@@ -13,6 +13,7 @@ from typing import Any
 
 from server.core.ch import get_client
 from server.memory.domain.search_sql import hard_tag_filter
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -92,6 +93,7 @@ async def enforce_hard_tag_filter(
         try:
             by_key = await read_row_tags(input.org, nss, [str(h.memory_key) for h in unknown])
         except Exception as e:  # noqa: BLE001 — a belt never fails a search
+            degradations.partial("memory.search", "tag_belt_unverified", e)
             log.warning(
                 "memory.search: hard tag belt read failed (kept %d rows): %s", len(unknown), e
             )

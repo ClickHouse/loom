@@ -56,6 +56,7 @@ from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.rows import next_version, version_over
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -241,6 +242,7 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
         except customer.HOLDS:
             raise  # a refusal or an unread switch, not a classifier fault
         except Exception as e:  # noqa: BLE001 — classify failure keeps the caller-supplied type
+            degradations.partial("classify", "caller_type_kept", e)
             log.warning("classify failed (non-fatal); using caller-supplied type: %s", e)
     resolved_memory_type = input.memory_type
 

@@ -54,6 +54,7 @@ from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 
@@ -137,6 +138,7 @@ async def _namespace_head(repo: CodeRepo, org: str, ns: str) -> str:
     try:
         state = await repo.all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — the mirror's ref is the fallback
+        degradations.partial("code_index", "branch_head_unread", e)
         logger.debug("blame_range: state read failed for %s: %s", ns, e)
         return ""
     return state_value(state, "git_head")
@@ -467,6 +469,7 @@ async def _ledger_leg(
     ok = True
     for res in results:
         if isinstance(res, BaseException):
+            degradations.partial("code_index", "merge_ledger_unread", res)  # beside `failed`
             logger.info("blame_range: ledger read failed: %s", res)
             ok = False
             continue
@@ -573,11 +576,14 @@ async def _symbol_and_comments(
         repo.review_comments_for(org, ns, [path], limit=120, humans_only=True),
         return_exceptions=True,
     )
-    rows: list[dict[str, Any]] = [] if isinstance(got[0], BaseException) else list(got[0])
-    comments: list[dict[str, Any]] = [] if isinstance(got[1], BaseException) else list(got[1])
-    for name, res in (("functions", got[0]), ("review comments", got[1])):
+    halves: list[list[dict[str, Any]]] = []
+    for name, res in (("enclosing_function", got[0]), ("review_comments", got[1])):
         if isinstance(res, BaseException):
+            degradations.partial("code_index", f"{name}_unread", res)
             logger.info("blame_range: %s read failed: %s", name, res)
+            res = []
+        halves.append(list(res))
+    rows, comments = halves
     sym = intro.enclosing_symbol(rows, start, end)
     return (dict(sym) if sym else {}), comments
 
@@ -641,6 +647,7 @@ async def _issue_titles(
         items = await repo.items_by_number(org, ns, nums)
     except Exception as e:  # noqa: BLE001 — a promotion source, not a leg
         logger.info("blame_range: issue titles unread: %s", e)
+        degradations.partial("tracker", "issue_titles_unread", e)
         return {}
     return {n: str(r.get("title") or "") for n, r in items.items()}
 
@@ -916,6 +923,7 @@ async def _indexed(repo: CodeRepo, org: str, ns: str, path: str) -> bool:
     try:
         return path in await repo.live_paths_present(org, ns, [path])
     except Exception as e:  # noqa: BLE001 — a fact for the verdict, not a leg
+        degradations.partial("code_index", "path_presence_unread", e)
         logger.debug("blame_range: live_paths_present failed: %s", e)
         return False
 

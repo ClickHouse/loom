@@ -12,6 +12,7 @@ from server.code.app import index_status, repos
 from server.code.app import ingest as refresh_mod
 from server.code.app.index import registry as reg_mod
 from server.code.domain.index.repos import RepoConfig
+from server.code.store import index as cr
 from server.operations.base import Role
 from server.settings import settings
 
@@ -54,6 +55,12 @@ class _FakeRepo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return "a" * 40 if key == "git_head" else ""
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        pass
+
+    # the real method, bound to this fake
+    refresh_coverage = cr.CodeRepo.refresh_coverage
 
     async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
         return {

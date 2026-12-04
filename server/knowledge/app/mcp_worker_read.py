@@ -7,9 +7,10 @@ import hashlib
 import math
 import ssl
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 
 import httpx
@@ -18,9 +19,24 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from server.core.diagnostics import private_work
+from server.knowledge.domain.mcp_worker_setup import SELECTION_PARALLELISM
 from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerFailure
 
-_LIVE_PATH = "/v1/live"
+WorkerOperation = Literal["live", "check_access"]
+_PATHS: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/check-access"}
+_ENROLLMENT_PATH = "/v1/enroll"
+# not a setting: bounds the signed enrollment response and its JSON envelope
+_MAX_ENROLLMENT_BODY = 8192 + 64
+# not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
+_ENROLLMENT_CAPACITY = 2
+# Access checks have slots apart from live reads, so neither refuses the other here: one
+# selection proof reserves its share for its whole run, and stored-copy checks have theirs.
+_PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
+_STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
+# The request slots each share holds on one channel.
+type _Share = Literal["live", "proof", "stored", "enroll"]
+# not a setting: the fixed check-access answer (ids, a digest, a time), with margin
+_MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
 _CLOCK_SKEW_S = 1
 # not a setting: the live text limit, the worker's own `content_bytes` ceiling.
@@ -77,6 +93,7 @@ class _Issued:
 
 def _issue(
     scope: WorkerReadScope,
+    operation: WorkerOperation,
     *,
     issuer: str,
     signing_key: Ed25519PrivateKey,
@@ -98,7 +115,7 @@ def _issue(
             "exp": expires_at,
             "grant": {
                 "version": 1,
-                "operation": "live",
+                "operation": operation,
                 "request_id": str(request_id),
                 "binding": binding,
             },
@@ -132,13 +149,46 @@ class WorkerReading(BaseModel):
     document: WorkerDocument = Field(repr=False)
 
 
+class WorkerAccess(BaseModel):
+    """A check-access answer: the digest of the bytes the worker read, never the bytes."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    status: Literal["ok"]
+    request_id: UUID
+    fetched_at: int
+    content_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] = Field(repr=False)
+    document: None
+
+
+class ProofCheck(Protocol):
+    """A selection proof's access check, as `WorkerReadChannel.selection_proof` yields it."""
+
+    async def __call__(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerAccess: ...
+
+
+def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
+    if reading.request_id != issued.request_id or not (
+        issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
+    ):
+        raise WorkerReadRefused("denied")
+
+
+def _validate_access(payload: bytearray, issued: _Issued) -> WorkerAccess:
+    try:
+        access = WorkerAccess.model_validate_json(payload)
+    except ValidationError:
+        raise WorkerReadRefused("denied") from None
+    _answers(access, issued)
+    return access
+
+
 def _validate_reading(payload: bytearray, scope: WorkerReadScope, issued: _Issued) -> WorkerReading:
     try:
         reading = WorkerReading.model_validate_json(payload)
-        if reading.request_id != issued.request_id or not (
-            issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
-        ):
-            raise WorkerReadRefused("denied")
+        _answers(reading, issued)
         if reading.document.resource_id != scope.resource_id:
             raise WorkerReadRefused("denied")
         content = reading.document.text.encode("utf-8")
@@ -185,8 +235,14 @@ class WorkerReadChannel:
         self._key = signing_key
         self._seconds = grant_seconds
         self._maximum = max_response_bytes
-        self._max_inflight = max_inflight
-        self._inflight = 0
+        self._slots: dict[_Share, int] = {
+            "live": max_inflight,
+            "proof": _PROOF_SLOTS,
+            "stored": _STORED_CHECK_SLOTS,
+            "enroll": _ENROLLMENT_CAPACITY,
+        }
+        self._busy: dict[_Share, int] = dict.fromkeys(self._slots, 0)
+        self._proving = False
         self._client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
@@ -194,7 +250,9 @@ class WorkerReadChannel:
             timeout=grant_seconds,
             verify=tls or True,
             limits=httpx.Limits(
-                max_connections=max_inflight,
+                max_connections=(
+                    max_inflight + _PROOF_SLOTS + _STORED_CHECK_SLOTS + _ENROLLMENT_CAPACITY
+                ),
                 max_keepalive_connections=max_inflight,
             ),
         )
@@ -202,11 +260,16 @@ class WorkerReadChannel:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def _post(self, token: str) -> bytearray:
-        url = self._origin.copy_with(path=_LIVE_PATH)
+    async def _post(
+        self, path: str, token: str, *, maximum: int, json_object: bool = False
+    ) -> bytearray:
+        url = self._origin.copy_with(path=path)
         headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
+        body = b"{}" if json_object else None
+        if json_object:
+            headers["Content-Type"] = "application/json"
         data = bytearray()
-        async with self._client.stream("POST", url, headers=headers) as response:
+        async with self._client.stream("POST", url, headers=headers, content=body) as response:
             if response.status_code != 200:
                 # A server error is the worker or its proxy failing, not a refusal.
                 other: WorkerFailure = "unavailable" if response.status_code >= 500 else "denied"
@@ -217,32 +280,106 @@ class WorkerReadChannel:
             ):
                 raise WorkerReadRefused("denied")
             async for chunk in response.aiter_raw():
-                if len(data) + len(chunk) > self._maximum:
+                if len(data) + len(chunk) > maximum:
                     raise WorkerReadRefused("unsupported")
                 data.extend(chunk)
         return data
+
+    async def request_enrollment(self, worker_id: UUID, token: str) -> bytearray:
+        """Send an enrollment grant; its own small pool share keeps live reads unblocked."""
+        if worker_id != self._worker_id or not token.isascii() or not 1 <= len(token) <= 8192:
+            raise WorkerReadRefused("denied")
+        try:
+            with self._slot("enroll"), private_work():
+                async with asyncio.timeout(self._seconds):
+                    return await self._post(
+                        _ENROLLMENT_PATH, token, maximum=_MAX_ENROLLMENT_BODY, json_object=True
+                    )
+        except (TimeoutError, httpx.TimeoutException):
+            raise WorkerReadRefused("timeout") from None
+        except httpx.HTTPError:
+            raise WorkerReadRefused("unavailable") from None
+
+    @contextmanager
+    def _slot(self, share: _Share) -> Iterator[None]:
+        """Hold one of `share`'s slots, or refuse `overloaded` when they are all taken."""
+        if self._busy[share] >= self._slots[share]:
+            raise WorkerReadRefused("overloaded")
+        self._busy[share] += 1
+        try:
+            yield
+        finally:
+            self._busy[share] -= 1
 
     async def run(
         self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
     ) -> WorkerReading:
         """Read `scope`'s resource live. The caller resolved `scope` just before this call;
         `require_current` checks it again after the worker's reply."""
-        if self._inflight >= self._max_inflight:
+        return await self._exchange(
+            scope,
+            "live",
+            "live",
+            require_current,
+            lambda payload, issued: _validate_reading(payload, scope, issued),
+        )
+
+    async def check_access(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerAccess:
+        """Confirm the requester's current upstream access to `scope`'s stored copy, without
+        its content. `require_current` checks `scope` before the request and after the reply."""
+        return await self._exchange(
+            scope, "check_access", "stored", require_current, _validate_access, check_first=True
+        )
+
+    @asynccontextmanager
+    async def selection_proof(self) -> AsyncIterator[ProofCheck]:
+        """Reserve the proof share for one selection proof's whole run, or refuse it before
+        any check is sent, so a proof never fails partway for capacity. The yielded check
+        works as `check_access` does, in that share."""
+        if self._proving:
             raise WorkerReadRefused("overloaded")
-        self._inflight += 1
+        self._proving = True
         try:
-            with private_work():
+            yield self._proof_check
+        finally:
+            self._proving = False
+
+    async def _proof_check(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerAccess:
+        return await self._exchange(
+            scope, "check_access", "proof", require_current, _validate_access, check_first=True
+        )
+
+    async def _exchange[T](
+        self,
+        scope: WorkerReadScope,
+        operation: WorkerOperation,
+        share: _Share,
+        require_current: Callable[[], Awaitable[WorkerReadScope]],
+        validate: Callable[[bytearray, _Issued], T],
+        *,
+        check_first: bool = False,
+    ) -> T:
+        try:
+            with self._slot(share), private_work():
                 async with asyncio.timeout(self._seconds):
-                    if scope.worker_id != self._worker_id:
+                    if scope.worker_id != self._worker_id or (
+                        check_first and await require_current() != scope
+                    ):
                         raise WorkerReadRefused("denied")
                     issued = _issue(
                         scope,
+                        operation,
                         issuer=self._issuer,
                         signing_key=self._key,
                         lifetime_seconds=self._seconds,
                     )
-                    payload = await self._post(issued.token)
-                    reading = _validate_reading(payload, scope, issued)
+                    maximum = self._maximum if operation == "live" else _MAX_CHECK_BODY
+                    payload = await self._post(_PATHS[operation], issued.token, maximum=maximum)
+                    reading = validate(payload, issued)
                     if await require_current() != scope:
                         raise WorkerReadRefused("denied")
                     if time.time() >= issued.expires_at:
@@ -252,5 +389,3 @@ class WorkerReadChannel:
             raise WorkerReadRefused("timeout") from None
         except httpx.HTTPError:
             raise WorkerReadRefused("unavailable") from None
-        finally:
-            self._inflight -= 1

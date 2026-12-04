@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.memory.domain.code_change import UNLINKED
 from server.memory.domain.search_types import RowKey, hit_row_key
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -103,7 +105,8 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     chunk_typed = bool(r.pop("chunk_typed", False))
     try:
         hit = _MemorySearchHit.model_validate(r)
-    except Exception:  # noqa: BLE001 — a row this build cannot read is skipped
+    except Exception as exc:  # noqa: BLE001 — a row this build cannot read is skipped
+        degradations.partial("memory.search", "parked_row_dropped", exc)
         return None
     if identity is not None:
         hit._row_identity = tuple(identity)
@@ -127,9 +130,10 @@ def encode_page(
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
     replay: bool = False,
+    degraded: Sequence[str] = (),
 ) -> str:
     """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`)."""
+    not check (`pg_validation`). `degraded`: the ranking's notes, which each page names."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -142,6 +146,8 @@ def encode_page(
     }
     if replay:
         page["replay"] = True
+    if degraded:
+        page["degraded"] = list(degraded)
     return json.dumps(
         page,
         ensure_ascii=False,
@@ -241,7 +247,8 @@ async def load_page(ch: Any, *, org: str, namespace: str, blob_key: str) -> dict
         return None
     try:
         payload = json.loads(str(row.get("content") or ""))
-    except Exception:  # noqa: BLE001 — an unreadable page blob is a miss
+    except Exception as e:  # noqa: BLE001 — an unreadable page blob is a miss
+        degradations.partial("memory.search", "page_unread", e)
         return None
     if not isinstance(payload, dict) or int(payload.get("v") or 0) != PAGE_VERSION:
         return None
