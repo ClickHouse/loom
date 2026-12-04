@@ -101,12 +101,15 @@ class DistillConfig:
     min_confidence: float = 0.7
     min_pair_similarity: float = 0.55
     model: str = ""
+    active_run_wait_hours: int = 24
 
 
 @dataclass
 class DistillResult:
     sessions_scanned: int = 0
     labelled: int = 0
+    # Sessions left for a later pass because their run is still active.
+    deferred: int = 0
     by_outcome: dict[str, int] = field(default_factory=dict)
     contrast_candidates: int = 0
     reflections_written: int = 0
@@ -306,11 +309,17 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
     runs = await session_runs(
-        [_run_identity(r) for r in rows if names_session(str(r.get("session_id") or ""))], ch=ch
+        [_run_identity(r) for r in rows if names_session(str(r.get("session_id") or ""))],
+        wait_hours=cfg.active_run_wait_hours,
+        ch=ch,
     )
     out_rows: list[dict[str, Any]] = []
     for r in rows:
         run = runs.get(_run_identity(r), {})
+        if run.get("pending"):
+            # No label yet: one written now would hide the run's ending from every later pass.
+            result.deferred += 1
+            continue
         try:
             system, user = judge_prompt(
                 str(r.get("summary_text") or ""),

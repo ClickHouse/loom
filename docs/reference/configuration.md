@@ -1263,6 +1263,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_REFLECTION_DISTILL_MAX_CONTRASTS_PER_PASS` | `int` | `10` |  | Failed sessions one pass tries to pair and distil. |
 | `LOOM_REFLECTION_DISTILL_MIN_CONFIDENCE` | `float` | `0.7` |  | A judged label below this confidence neither pairs nor is paired with. |
 | `LOOM_REFLECTION_DISTILL_MIN_PAIR_SIMILARITY` | `float` | `0.55` |  | Cosine floor between the failed and the successful summary; below it the sessions were not about the same thing. |
+| `LOOM_REFLECTION_DISTILL_ACTIVE_RUN_WAIT_HOURS` | `int` | `24` |  | Hours the labeller waits on a session whose run is still active, so the label reads how the run ended; a run active longer is judged as it stands, and 0 never waits. |
 
 ### Entity extraction
 

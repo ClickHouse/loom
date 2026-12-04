@@ -363,6 +363,40 @@ async def test_each_agent_is_judged_from_its_own_run_of_a_shared_session() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_session_whose_run_is_still_open_is_judged_after_it_completes() -> None:
+    # `pending` stands for what the statement computes from the status, the start and the wait
+    open_run = _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1)
+    stale = _ledger_run(
+        "cc", "r9", "Port the CLI", "", 8, status="active", pending=0, session_id="s9"
+    )
+    ch = RunLedgerCH([open_run, stale])
+    summaries = [
+        {**_unlabelled("s1"), "run_id": "r1"},
+        {**_unlabelled("s9"), "run_id": "r9"},
+    ]
+    ch.all_returns.append(summaries)
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    cfg = so.DistillConfig()
+    first = so.DistillResult()
+    await so.label_sessions(ch, llm, cfg, first)
+    # the open run waits and takes no label; one active past the wait is judged as it stands
+    assert [r["session_id"] for r in ch.inserted[0][1]] == ["s9"]
+    assert "## Session goal\nPort the CLI\n" in llm.calls[0][1]
+    assert first.deferred == 1 and first.labelled == 1
+    waits = {p["wait"] for _, sql, p in ch.calls if "agent_runs" in sql}
+    assert waits == {cfg.active_run_wait_hours}
+    # the completion lands; the next pass reads the same unlabelled summary and its ending
+    open_run.update(status="completed", final_response="Done. The new test passes.", pending=0)
+    ch.all_returns.append(summaries[:1])
+    second = so.DistillResult()
+    await so.label_sessions(ch, llm, cfg, second)
+    assert second.deferred == 0 and second.labelled == 1
+    assert "## Final response\nDone. The new test passes.\n" in llm.calls[1][1]
+    assert [(r["session_id"], r["run_id"]) for r in ch.inserted[1][1]] == [("s1", "r1")]
+
+
+@pytest.mark.asyncio
 async def test_label_sessions_writes_nothing_when_everything_is_labelled() -> None:
     ch = FakeCH()
     result = so.DistillResult()

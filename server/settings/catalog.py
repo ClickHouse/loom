@@ -3177,6 +3177,9 @@ class MemorySettings(BaseModel):
     # Cosine floor between the failed and the successful summary; below it the
     # sessions were not about the same thing.
     reflection_distill_min_pair_similarity: float = 0.55
+    # Hours the labeller waits on a session whose run is still active, so the label reads
+    # how the run ended; a run active longer is judged as it stands, and 0 never waits.
+    reflection_distill_active_run_wait_hours: int = Field(default=24, ge=0)
 
     # ---- entity extraction ----
     # Async LLM entity tagging of memory rows (fills `entities` for search's

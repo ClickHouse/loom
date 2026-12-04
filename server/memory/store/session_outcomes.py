@@ -18,15 +18,18 @@ OUTCOMES_TABLE = "loom.session_outcomes_by_user"
 RunIdentity = tuple[str, str, str, str, str, str]
 _IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 
+# `pending`: still active and begun within the wait, so its ending may still come.
 _RECORDED_RUNS_SQL = """
-    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response
+    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response,
+           status = 'active' AND started_at > now64(3) - INTERVAL {wait:UInt32} HOUR AS pending
     FROM loom.agent_runs FINAL
     WHERE (org, namespace, agent, user_id, session_id, run_id)
           IN {keys:Array(Tuple(String, String, String, String, String, String))}
 """
 
 _NEWEST_RUNS_SQL = """
-    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response
+    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response,
+           status = 'active' AND started_at > now64(3) - INTERVAL {wait:UInt32} HOUR AS pending
     FROM loom.agent_runs FINAL
     WHERE (org, namespace, agent, user_id, session_id)
           IN {keys:Array(Tuple(String, String, String, String, String))}
@@ -49,19 +52,22 @@ def _identity(run: dict[str, Any]) -> RunIdentity:
 
 
 async def session_runs(
-    identities: Sequence[RunIdentity], *, ch: _CHClient | None = None
+    identities: Sequence[RunIdentity], *, wait_hours: int, ch: _CHClient | None = None
 ) -> dict[RunIdentity, dict[str, Any]]:
     """The run each summary identity names, keyed by that identity: the recorded run
     when it carries the same agent, user and session, else, for "-", the newest run
-    under that agent, user and session. A run of another identity never matches."""
+    under that agent, user and session. A run of another identity never matches.
+    `pending` is set on a run still active less than `wait_hours` after it began."""
     recorded = sorted({i for i in identities if i[5] != "-"})
     unrecorded = sorted({i[:5] for i in identities if i[5] == "-"})
     ch = ch or _default_client()
     out: dict[RunIdentity, dict[str, Any]] = {}
     for ids in chunks(recorded):
-        for run in await ch.query_all(_RECORDED_RUNS_SQL, params={"keys": ids}):
+        for run in await ch.query_all(_RECORDED_RUNS_SQL, params={"keys": ids, "wait": wait_hours}):
             out[_identity(run)] = run
     for sessions in chunks(unrecorded):
-        for run in await ch.query_all(_NEWEST_RUNS_SQL, params={"keys": sessions}):
+        for run in await ch.query_all(
+            _NEWEST_RUNS_SQL, params={"keys": sessions, "wait": wait_hours}
+        ):
             out[(*_identity(run)[:5], "-")] = run
     return out

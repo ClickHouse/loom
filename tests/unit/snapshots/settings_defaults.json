@@ -1155,6 +1155,7 @@
  "ready_requires_mirrors": false,
  "recalibration_enabled": true,
  "recalibration_interval_seconds": 604800,
+ "reflection_distill_active_run_wait_hours": 24,
  "reflection_distill_enabled": false,
  "reflection_distill_interval_seconds": 3600,
  "reflection_distill_lookback_days": 14,

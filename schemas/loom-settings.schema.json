@@ -6596,6 +6596,12 @@
           "type": "integer",
           "description": "Seconds between embedder calibration probes."
         },
+        "reflection_distill_active_run_wait_hours": {
+          "default": 24,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Hours the labeller waits on a session whose run is still active, so the label reads how the run ended; a run active longer is judged as it stands, and 0 never waits."
+        },
         "reflection_distill_enabled": {
           "default": false,
           "type": "boolean",
