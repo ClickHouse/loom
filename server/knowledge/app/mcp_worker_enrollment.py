@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import jwt
@@ -22,9 +22,20 @@ _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _Counter = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 
+# `denied` covers every refusal; `overloaded` and `timeout` may be retried as they are.
+type EnrollmentFailure = Literal["denied", "overloaded", "timeout", "unavailable"]
+# The worker read failures an enrollment answers as they are; any other is `denied`.
+_WORKER_FAILURES: dict[str, EnrollmentFailure] = {
+    "overloaded": "overloaded",
+    "timeout": "timeout",
+    "unavailable": "unavailable",
+}
+
+
 class EnrollmentRefused(ValueError):
-    def __init__(self) -> None:
+    def __init__(self, reason: EnrollmentFailure = "denied") -> None:
         super().__init__("source connection enrollment unavailable")
+        self.reason: EnrollmentFailure = reason
 
 
 @dataclass(frozen=True, repr=False)
@@ -180,5 +191,8 @@ async def enroll_worker_connection(
             connection = verify_enrollment(challenge, statement, verifier=verifier)
             await consume(connection)
             return connection
-        except (ValidationError, WorkerReadRefused):
+        except ValidationError:
             raise EnrollmentRefused() from None
+        except WorkerReadRefused as error:
+            # Loom's enrollment slots and the worker's 429 are `overloaded`.
+            raise EnrollmentRefused(_WORKER_FAILURES.get(error.reason, "denied")) from None

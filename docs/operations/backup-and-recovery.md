@@ -173,11 +173,12 @@ keep the deployment stopped and rerun after resolving the cause. Owners establis
 connections again. Remote revocation is bounded and best effort after all local cleanup.
 
 A deployment holding any source worker history refuses `loom reconcile`, dry run or
-`--apply`, before it holds anything, and the script above, dry run included: this build
-cannot restore worker sources and no rerun clears the refusal; restore such a deployment
-with a build that recognizes worker sources
-([document sources](../architecture/document-sources.md)). A worker history that cannot
-be read refuses the same way, and a rerun clears it once ClickHouse answers.
+`--apply`, before it holds anything, and the script above, dry run included, and no
+rerun clears the refusal: an owner's erasure of their worker sources after the restore
+point is not in the erasure ledger, and this cleanup removes no worker row, so it would
+bring erased rows back ([document sources](../architecture/document-sources.md)). A
+worker history that cannot be read refuses the same way, and a rerun clears it once
+ClickHouse answers.
 
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)

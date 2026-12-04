@@ -4890,6 +4890,30 @@ export interface KnowledgeSourceWorkerApproveOutput {
   approval_generation?: string | null;
 }
 
+export interface KnowledgeSourceWorkerEnrollInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection whose approval the account serves. */
+  namespace: string;
+  /** Worker of the approved profile, as the operator names it. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's worker account, as the operator gave it. */
+  connection_id: string;
+  /** Exact decimal generation of that account, as the operator gave it. */
+  connection_generation: string;
+}
+
+export interface KnowledgeSourceWorkerEnrollOutput {
+  /** `ok`: the account is linked; `denied`: it cannot be linked here; `overloaded` (enrollment busy) and `timeout` may be retried; `unavailable`: this collection's p */
+  status: "ok" | "denied" | "overloaded" | "timeout" | "unavailable";
+  /** The linked account's opaque ID when `status` is `ok`. */
+  connection_id?: string | null;
+  /** Its exact decimal generation when `status` is `ok`. */
+  connection_generation?: string | null;
+}
+
 export interface WorkerProfileCursor {
   /** Worker of the last profile on the previous page. */
   worker_id: string;
@@ -11110,6 +11134,7 @@ export type OpName =
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
   | "knowledge.source.worker_approve"
+  | "knowledge.source.worker_enroll"
   | "knowledge.source.worker_profiles"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
@@ -11497,6 +11522,7 @@ export interface OpMap {
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
+  "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
@@ -11884,6 +11910,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -12104,4 +12131,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 384;
+export const GENERATED_OP_COUNT = 385;

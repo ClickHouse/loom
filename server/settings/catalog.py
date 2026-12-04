@@ -6642,6 +6642,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
     "knowledge.source.worker_approve": 400,
+    "knowledge.source.worker_enroll": 5000,
     "knowledge.source.worker_profiles": 400,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
