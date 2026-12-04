@@ -31,10 +31,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.ch_params import chunks
+from server.core.naming import names_session
 from server.llm import customer
 from server.llm.identity import reads_writer
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.domain.sensitivity import value_reads_high
+from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store.reads import session_writers
 from server.memory.store.session_outcomes import insert_outcomes
@@ -52,7 +54,12 @@ negative = it failed, gave up, or left the goal unmet;
 unclear = the digest does not say.
 Judge only from the digest. Do not reward effort; reward the goal being met."""
 
-_JUDGE_USER = """## Session digest
+# Added when the session's run recorded a goal or a final response.
+_JUDGE_RUN_NOTE = """
+The session's goal and final response count as part of the digest. Read them first:
+the goal says what the session set out to do and the final response says how it ended."""
+
+_JUDGE_USER = """{run}## Session digest
 {summary}
 
 ## Key facts recorded
@@ -111,7 +118,19 @@ class DistillResult:
 # --------------------------------------------------------------- prompts / parse
 
 
-def judge_prompt(summary: str, key_facts: list[str]) -> tuple[str, str]:
+def _run_section(title: str, text: Any, limit: int) -> str:
+    """One run text as a prompt section, empty when there is none or it reads as high.
+    Read whole: a credential the cut would split no longer reads as one."""
+    t = str(text or "").strip()
+    return f"## {title}\n{t[:limit].rstrip()}\n\n" if t and not reads_high(t) else ""
+
+
+def judge_prompt(
+    summary: str, key_facts: list[str], goal: str = "", final_response: str = ""
+) -> tuple[str, str]:
+    run = _run_section("Session goal", goal, 1000) + _run_section(
+        "Final response", final_response, 2000
+    )
     facts = (
         # A digest an earlier build wrote may still hold a high shape among its key facts.
         "\n".join(
@@ -121,8 +140,8 @@ def judge_prompt(summary: str, key_facts: list[str]) -> tuple[str, str]:
         )
         or "- (none)"
     )
-    return _JUDGE_SYSTEM, _JUDGE_USER.format(
-        summary=str(summary or "").strip()[:4000], facts=facts[:2000]
+    return _JUDGE_SYSTEM + (_JUDGE_RUN_NOTE if run else ""), _JUDGE_USER.format(
+        run=run, summary=str(summary or "").strip()[:4000], facts=facts[:2000]
     )
 
 
@@ -266,6 +285,37 @@ async def _writers(ch: Any, rows: list[Any]) -> dict[tuple[str, str, str, str, s
     return await session_writers([_session_key(r) for r in rows], ch=ch)
 
 
+_RUNS_SQL = """
+    SELECT org, namespace, user_id, session_id, goal, final_response
+    FROM loom.agent_runs FINAL
+    WHERE (org, namespace, user_id, session_id)
+          IN {keys:Array(Tuple(String, String, String, String))}
+    ORDER BY started_at DESC, run_id
+    LIMIT 1 BY org, namespace, user_id, session_id
+"""
+
+
+def _run_key(r: Any) -> tuple[str, str, str, str]:
+    org, namespace, _, user_id, session_id = _session_key(r)
+    return org, namespace, user_id, session_id
+
+
+async def _session_runs(
+    ch: Any, rows: list[Any]
+) -> dict[tuple[str, str, str, str], tuple[str, str]]:
+    """The goal and final response of each session's newest run, by (org, namespace,
+    user_id, session_id). A session with no run row, or no session id, is absent."""
+    keys = sorted({_run_key(r) for r in rows if names_session(str(r.get("session_id") or ""))})
+    found: dict[tuple[str, str, str, str], tuple[str, str]] = {}
+    for part in chunks(keys):
+        for run in await ch.query_all(_RUNS_SQL, params={"keys": part}):
+            found[_run_key(run)] = (
+                str(run.get("goal") or ""),
+                str(run.get("final_response") or ""),
+            )
+    return found
+
+
 async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
     rows = await ch.query_all(
         _UNLABELLED_SQL,
@@ -282,11 +332,14 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
     result.sessions_scanned = len(rows)
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
+    runs = await _session_runs(ch, rows)
     out_rows: list[dict[str, Any]] = []
     for r in rows:
         try:
             system, user = judge_prompt(
-                str(r.get("summary_text") or ""), list(r.get("key_facts") or [])
+                str(r.get("summary_text") or ""),
+                list(r.get("key_facts") or []),
+                *runs.get(_run_key(r), ("", "")),
             )
             with (
                 llm_stage("session_judge"),

@@ -223,6 +223,82 @@ async def test_label_sessions_judges_unlabelled_summaries_and_isolates_failures(
     )
 
 
+def _unlabelled(sid: str, user: str = "alice") -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "cc",
+        "user_id": user,
+        "session_id": sid,
+        "summary_text": "The parser was edited.",
+        "key_facts": ["The parser was edited."],
+    }
+
+
+def _run(sid: str, goal: str, final_response: str = "", user: str = "alice") -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "user_id": user,
+        "session_id": sid,
+        "goal": goal,
+        "final_response": final_response,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_the_judge_reads_the_goal_and_final_response_of_the_sessions_run() -> None:
+    ch = FakeCH()
+    ch.all_returns.append(
+        [_unlabelled("s1"), _unlabelled("s2"), _unlabelled("s3"), _unlabelled("-")]
+    )
+    ch.all_returns.append(
+        [
+            _run("s1", "Add a test for parse_args and run it", "Done. The new test passes."),
+            _run("s2", "Rename the flag"),
+        ]
+    )
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 4)
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult())
+    (system, user), (_, goal_only), (no_run_system, no_run), _ = llm.calls
+    assert "## Session goal\nAdd a test for parse_args and run it\n" in user
+    assert "## Final response\nDone. The new test passes.\n" in user
+    assert user.index("## Session goal") < user.index("## Session digest")
+    assert "final response" in system.lower() and system != so._JUDGE_SYSTEM
+    # a run still open has a goal and no result yet
+    assert "## Session goal\nRename the flag\n" in goal_only
+    assert "## Final response" not in goal_only
+    # a session with no run row, or no session id, keeps the digest-only prompt
+    assert no_run_system == so._JUDGE_SYSTEM and "## Session goal" not in no_run
+    assert "## Session goal" not in llm.calls[3][1]
+    # one read of the ledger, by the session's namespace, user and id; "-" names no session
+    _, sql, params = ch.calls[1]
+    assert "FROM loom.agent_runs FINAL" in sql and "ORDER BY started_at DESC" in sql
+    assert "LIMIT 1 BY org, namespace, user_id, session_id" in sql
+    assert params["keys"] == [("o", "n", "alice", s) for s in ("s1", "s2", "s3")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_the_judge_gets_trimmed_run_text_and_never_a_credential() -> None:
+    ch = FakeCH()
+    ch.all_returns.append([_unlabelled("s1"), _unlabelled("s2")])
+    ch.all_returns.append(
+        [
+            _run("s1", "g" * 3000, "f" * 5000),
+            _run("s2", "Charge the card 4111 1111 1111 1111", "Charged."),
+        ]
+    )
+    llm = FakeLLM(['{"outcome":"unclear","confidence":0,"reason":""}'] * 2)
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult())
+    trimmed, held = llm.calls[0][1], llm.calls[1][1]
+    assert "g" * 1000 in trimmed and "g" * 1001 not in trimmed
+    assert "f" * 2000 in trimmed and "f" * 2001 not in trimmed
+    assert "4111 1111" not in held and "## Session goal" not in held
+    assert "## Final response\nCharged.\n" in held
+
+
 @pytest.mark.asyncio
 async def test_label_sessions_writes_nothing_when_everything_is_labelled() -> None:
     ch = FakeCH()
@@ -371,6 +447,8 @@ async def test_writer_lands_one_hidden_reflection_with_its_witnesses(monkeypatch
     assert key == "reflection:contrast:bad"
     inp = captured[0]
     assert inp.memory_type == "reflection" and inp.memory_key == key and inp.session_id == "bad"
+    # under the failed session's own identity, so its user's or namespace's erasure removes it
+    assert (inp.namespace, inp.agent, inp.user_id) == ("n", "cc", "u")
     assert inp.value["supports"] == ["good"] and inp.value["contradicts"] == ["bad"]
     assert inp.value["lessons"] == ["Run the tests."] and inp.value["source"] == "contrast"
     assert inp.value["pair_similarity"] == 0.8123
