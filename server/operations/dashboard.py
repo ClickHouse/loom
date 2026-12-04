@@ -261,6 +261,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
+        "knowledge.source.worker_enroll": (
+            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+        ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),

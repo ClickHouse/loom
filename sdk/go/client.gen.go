@@ -1502,6 +1502,12 @@ type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
 // KnowledgeSourceWorkerApproveOutput is the response from knowledge.source.worker_approve.
 type KnowledgeSourceWorkerApproveOutput = wire.KnowledgeSourceWorkerApproveOutput
 
+// KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
+type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
+
+// KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
+type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
+
 // KnowledgeSourceWorkerProfilesInput is the request to knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInput
 
@@ -3235,6 +3241,12 @@ type WorkerApproveInput = wire.WorkerApproveInput
 
 // WorkerApproveOutput is a model used by Loom operations.
 type WorkerApproveOutput = wire.WorkerApproveOutput
+
+// WorkerEnrollInput is a model used by Loom operations.
+type WorkerEnrollInput = wire.WorkerEnrollInput
+
+// WorkerEnrollOutput is a model used by Loom operations.
+type WorkerEnrollOutput = wire.WorkerEnrollOutput
 
 // WorkerMode is a model used by Loom operations.
 type WorkerMode = wire.WorkerMode
@@ -5933,6 +5945,17 @@ func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeS
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerApproveOutput](s.client, ctx, "knowledge.source.worker_approve", in)
+}
+
+// SourceWorkerEnroll calls knowledge.source.worker_enroll.
+func (s KnowledgeService) SourceWorkerEnroll(ctx context.Context, in KnowledgeSourceWorkerEnrollInput) (*KnowledgeSourceWorkerEnrollOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerEnrollOutput](s.client, ctx, "knowledge.source.worker_enroll", in)
 }
 
 // SourceWorkerProfiles calls knowledge.source.worker_profiles.

@@ -183,6 +183,7 @@ module ClickHouse
         "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full].freeze, %w[org namespace name].freeze),
         "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include].freeze, %w[org namespace name].freeze),
         "knowledge.source.worker_approve" => OpSpec.new("knowledge.source.worker_approve", "knowledge", "source_worker_approve", false, false, "admin", "experimental", %w[org namespace worker_id profile_digest modes team_access expected_generation].freeze, %w[org namespace worker_id profile_digest modes expected_generation].freeze),
+        "knowledge.source.worker_enroll" => OpSpec.new("knowledge.source.worker_enroll", "knowledge", "source_worker_enroll", false, false, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, %w[org namespace worker_id profile_digest connection_id connection_generation].freeze),
         "knowledge.source.worker_profiles" => OpSpec.new("knowledge.source.worker_profiles", "knowledge", "source_worker_profiles", true, false, "admin", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[org namespace source_uri title description tags reindex].freeze, %w[org namespace source_uri].freeze),
@@ -1564,6 +1565,13 @@ module ClickHouse
         # Required: org, namespace, worker_id, profile_digest, modes, expected_generation.
         def source_worker_approve(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_approve", body, fields, request_options)
+        end
+
+        # `knowledge.source.worker_enroll` (viewer, writes, experimental).
+        # Link the caller's own operator-provisioned worker account to an approved profile.
+        # Required: org, namespace, worker_id, profile_digest, connection_id, connection_generation.
+        def source_worker_enroll(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_enroll", body, fields, request_options)
         end
 
         # `knowledge.source.worker_profiles` (admin, writes, Idempotency-Key, experimental).

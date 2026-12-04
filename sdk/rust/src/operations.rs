@@ -2185,6 +2185,25 @@ impl crate::Client {
         self.call("knowledge.source.worker_approve", &request, options)
             .await
     }
+    /// Call `knowledge.source.worker_enroll`.
+    pub async fn knowledge_source_worker_enroll(
+        &self,
+        request: crate::WorkerEnrollInput,
+    ) -> Result<crate::WorkerEnrollOutput, crate::Error> {
+        self.knowledge_source_worker_enroll_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_enroll` with per-request options and metadata.
+    pub async fn knowledge_source_worker_enroll_with_options(
+        &self,
+        request: crate::WorkerEnrollInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerEnrollOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_enroll", &request, options)
+            .await
+    }
     /// Call `connection.list`.
     pub async fn connection_list(
         &self,
