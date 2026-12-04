@@ -307,7 +307,7 @@ async def verify_id_token_without_nonce(id_token: str) -> dict[str, Any]:
 
 def in_platform_admin_group(claims: dict[str, Any]) -> bool:
     """Whether verified ID token `claims` list `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in their
-    `groups` claim, exactly. A `groups` that is not a list of names lists nothing."""
+    `groups` claim, exactly. A `groups` that is not a list lists nothing."""
     group = settings.oidc_platform_admin_group
     groups = claims.get("groups")
     return bool(group) and isinstance(groups, list) and group in groups

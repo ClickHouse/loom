@@ -153,8 +153,9 @@ For a person with no account:
 ### Platform admins
 
 A person signs in as a platform admin when `LOOM_PLATFORM_ADMINS` lists their
-verified email, or when their verified ID token's `groups` claim holds the
-group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
+verified email or the login handle of the password account they linked, or when
+their verified ID token's `groups` claim holds the group
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 
 ```bash
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin

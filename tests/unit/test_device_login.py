@@ -743,7 +743,7 @@ def test_declining_another_orgs_account_with_jit_off_is_denied_and_ends_the_gran
 
 @pytest.mark.parametrize("cleared", [False, True])
 @pytest.mark.parametrize("decision", ["link", "not_mine"])
-def test_a_sign_in_finished_on_the_link_page_keeps_the_platform_admin_group(
+def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     sso, bobs_password_account, _world, monkeypatch, decision: str, cleared: bool
 ) -> None:
     # The link page finishes from the stored sign-in, after the ID token is gone.

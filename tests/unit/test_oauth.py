@@ -572,21 +572,21 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
     assert [r.name for r in roles] == ["PLATFORM_ADMIN"]
 
 
-def _admin_grant(roles: list[str], email: str = "ada@example.com") -> dict[str, Any]:
-    return {"roles": roles, "verified_email": email}
+def _admin_grant(email: str = "ada@example.com") -> dict[str, Any]:
+    return {"roles": ["platform_admin"], "verified_email": email}
 
 
 @pytest.mark.parametrize(
     ("grant", "id_token", "claims", "want"),
     [
-        (_admin_grant(["platform_admin"]), "t", {"groups": ["admins"]}, True),
-        (_admin_grant(["platform_admin"]), "t", {"groups": ["eng"]}, False),
-        (_admin_grant(["platform_admin"]), "t", {"groups": ["admins"], "email": "eve@x.io"}, False),
-        (_admin_grant(["platform_admin"]), "", {"groups": ["admins"]}, False),  # none sent
-        (_admin_grant(["platform_admin"], ""), "t", {"groups": ["admins"], "email": ""}, False),
-        (_admin_grant(["platform_admin"]), "t", None, False),  # it fails verification
+        (_admin_grant(), "t", {"groups": ["admins"]}, True),
+        (_admin_grant(), "t", {"groups": ["eng"]}, False),
+        (_admin_grant(), "t", {"groups": ["admins"], "email": "eve@x.io"}, False),
+        (_admin_grant(), "", {"groups": ["admins"]}, False),  # none sent
+        (_admin_grant(""), "t", {"groups": ["admins"], "email": ""}, False),
+        (_admin_grant(), "t", None, False),  # it fails verification
         (
-            _admin_grant(["platform_admin"]),
+            _admin_grant(),
             "t",
             {"groups": ["admins"], "email_verified": False},
             False,
@@ -634,7 +634,7 @@ async def test_a_token_that_fails_verification_ends_the_role(
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
-    assert not await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
+    assert not await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
 
 
 async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
@@ -648,7 +648,7 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
-    assert not await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
+    assert not await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -672,7 +672,7 @@ async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     with pytest.raises(type(away)):
-        await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
+        await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
 
 
 class _RowCH:
