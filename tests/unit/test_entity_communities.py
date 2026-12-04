@@ -152,6 +152,55 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
     assert res.rows_written == 2
 
 
+class _FailingCH(_StubCH):
+    """Raises on one namespace's edge read or on its write."""
+
+    def __init__(self, fail_ns: str, fail_at: str, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.fail_ns, self.fail_at = fail_ns, fail_at
+
+    async def query_all(self, sql, params=None):
+        if self.fail_at == "read" and "sum(co_occur)" in sql and params["ns"] == self.fail_ns:
+            raise RuntimeError("edge read failed")
+        return await super().query_all(sql, params)
+
+    async def insert(self, table, rows, settings=None):
+        if self.fail_at == "write" and rows[0]["namespace"] == self.fail_ns:
+            raise RuntimeError("write failed")
+        await super().insert(table, rows, settings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_at", ["read", "write"])
+async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(fail_at: str) -> None:
+    """The namespaces come in a stable order, so one whose edge read or write raises
+    would end every pass before the namespaces after it. The failure is noted on the
+    pass and the later namespaces are still written."""
+    from server.workers import pass_context
+
+    ch = _FailingCH(
+        "a",
+        fail_at,
+        namespaces=[{"org": "o", "namespace": "a"}, {"org": "o", "namespace": "b"}],
+        edges={
+            "a": [{"entity_a": "a1", "entity_b": "a2", "w": 1}],
+            "b": [{"entity_a": "b1", "entity_b": "b2", "w": 1}],
+        },
+    )
+    ctx = pass_context.begin("entity_communities")
+    try:
+        res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+    finally:
+        pass_context.clear()
+    assert [(t, sorted(r["entity"] for r in rows)) for t, rows in ch.inserted] == [
+        ("loom.entity_communities", ["b1", "b2"])
+    ]
+    assert res.namespaces == 1 and res.rows_written == 2
+    assert res.per_namespace == {"o/b": 1}
+    assert res.failed == ["o/a"]
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("o/a", "RuntimeError")
+
+
 def test_worker_is_registered_default_off() -> None:
     from server.settings import settings
     from server.workers.registry import worker_meta
