@@ -41,8 +41,24 @@ def proof_seconds(selected: int) -> int:
     return (math.ceil(selected / SELECTION_PARALLELISM) + 1) * SELECTION_CHECK_SECONDS
 
 
+type SetupRejection = Literal[
+    "authority_unavailable",
+    "invalid_selection",
+    "selection_unverified",
+    "invalid_setup",
+    "team_unavailable",
+    "unsupported_mode",
+    "storage_unqualified",
+    "stale_preview",
+]
+
+
 class WorkerSetupRejected(ValueError):
-    """A setup input or current authority does not allow this plan."""
+    """A setup input or current authority does not allow this plan; `reason` is its code."""
+
+    def __init__(self, reason: SetupRejection) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True, repr=False)
