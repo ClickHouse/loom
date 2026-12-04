@@ -809,7 +809,9 @@ word for how sure it is:
   empty, more than one line, longer than 600 characters, `NONE` with words around it
   (as a line's first word, or in capitals as its last) or cut by the provider (at the
   output cap, by a content filter or a guardrail, as a refusal). That reply is not
-  memoized, as after a failed pick. The word `NONE` alone is the model's answer: that
+  memoized, as after a failed pick. The note is the first page's: a later page read
+  from the stored ranking has no sentence to lose and does not repeat it. The word
+  `NONE` alone is the model's answer: that
   reply is memoized. A cause call held before it is sent fails the search, as the
   pick's does.
 - **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
@@ -830,7 +832,10 @@ word for how sure it is:
   pick and the page, and cuts one still running 100 ms before the deadline. A reply
   whose cause call was skipped or cut carries the picks and the word with no sentence,
   is `partial` with `cause skipped` or `cause cut at the deadline` in `partial_reason`,
-  and is not memoized.
+  and is not memoized. A cut leaves no more than the 100 ms the risk annotation and
+  the whole-file expansion each need to start, so a reply that would carry them
+  usually goes without them too and names each as skipped; a skipped call takes no
+  time from them.
 
 The pick was measured on bug reports of public repositories that a model may know.
 About three quarters of its gain was on reports where the model could name the changed

@@ -33,6 +33,9 @@ class CodeSearchResult:
     # After a pick that said high: one sentence that states the cause, written from the
     # report and the text of the first picks; "" when the model wrote none.
     pick_cause: str = ""
+    # What a failed cause call noted in `degraded`: the first page's own, which the
+    # ranked pool does not carry to its later pages.
+    cause_noted: list[str] = dc_field(default_factory=list)
     route_agreement: float = 0.0
     calibration_explanation: str = ""
     tokens_returned: int = 0

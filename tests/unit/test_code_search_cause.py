@@ -30,7 +30,15 @@ from server.llm.client import LLMResult
 from server.llm.identity import IdentityUnread
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
-from tests.unit.test_code_search_pick import _ISSUE, _handle, _Model, _page, _picks, _search
+from tests.unit.test_code_search_pick import (
+    _ISSUE,
+    _handle,
+    _Model,
+    _page,
+    _picks,
+    _Repo,
+    _search,
+)
 
 _SENTENCE = (
     "close returns before it flushes the last part, so an upload to an empty bucket name times out."
@@ -337,6 +345,46 @@ def test_a_cause_call_that_fails_or_is_refused_keeps_the_picks_and_is_not_replay
     assert "pick_cause" not in lost and "pick_failed" not in lost["retrieval_work"]
     # the next search may get a sentence: this reply is not kept for the memo's lifetime
     assert lost["retrieval_work"]["cause_failed"] == 1 and puts == []
+
+
+def test_a_later_page_of_the_pool_does_not_repeat_a_failed_cause_calls_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note is of the first page's sentence, not of the ranking: the pool row keeps
+    what ranked it, and a page read from it loses no sentence and names no cause call."""
+    from server.code.app import search_cursor as paging
+
+    stored: dict[str, Any] = {}
+
+    async def get_pool(*_: Any) -> dict[str, Any]:
+        return {"payload": stored["p"], "indexed_commit": "c" * 40}
+
+    async def chunks(self: Any, org: str, ns: str, model: str, keys: Any) -> list[Any]:
+        return [dict(row) for row in _Repo.rows if (row["path"], row["chunk_id"]) in keys]
+
+    def page(cursor: str) -> tuple[dict[str, Any], list[str]]:
+        degradations.begin()  # each page is its own request
+        model = _Raises(RuntimeError("provider down"))
+        out, _ = _handle(monkeypatch, model, rerank="builtin:pick", noted=True, cursor=cursor)
+        assert len(model.cause_calls) == (0 if cursor else 1)
+        return out, degradations.current()
+
+    monkeypatch.setattr(paging, "enabled", lambda: True)
+    monkeypatch.setattr(paging, "encode", lambda **k: "cursor")
+    monkeypatch.setattr(paging, "decode", lambda *a, **k: {"r": "run.x", "o": 3, "t": 0})
+    monkeypatch.setattr(paging, "expired", lambda *a, **k: False)
+    monkeypatch.setattr(paging, "search_scope_digest", lambda *_: "x")
+    monkeypatch.setattr(paging, "put_pool", lambda o, n, k, payload, **kw: stored.update(p=payload))
+    monkeypatch.setattr(paging, "get_pool", get_pool)
+    monkeypatch.setattr(_Repo, "chunks_by_keys", chunks, raising=False)
+    # a leg's fallback ranked the pool; the cause call's is the first page's alone
+    ranking = "code_index: lexical_leg_dropped (DatabaseError)"
+    first, notes = page("")
+    assert first["pick_confidence"] == "high" and first["next_cursor"] == "cursor"
+    assert notes == [ranking, "llm: cause_skipped (RuntimeError)"]
+    assert stored["p"]["degraded"] == [ranking]
+    second, notes = page("cursor")
+    assert [unit["unit_id"] for unit in second["results"]] == ["a1"] and notes == [ranking]
 
 
 @pytest.mark.parametrize(

@@ -214,8 +214,9 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     )
 
     # The pool's notes: what ranked it. The risk block, the whole-file expansion and the
-    # index head are each page's own, so a later page reads them again and notes its own.
-    pool_noted = degradations.current()
+    # index head are each page's own, so a later page reads them again and notes its own;
+    # the cause sentence is the first page's, and a later page has none to lose.
+    pool_noted = [note for note in degradations.current() if note not in res.cause_noted]
     if expand_calls:
         # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
@@ -402,14 +403,13 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg, a failed pick, a failed cause sentence, a
-    # literal read its bound cut, a deadline-cut answer and one served from a fallback
-    # (`degraded`) are transient: never replay
+    # a failed history read, a failed leg, a failed pick, a literal read its bound cut, a
+    # deadline-cut answer and one served from a fallback (`degraded`) are transient: never
+    # replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
         and not res.retrieval_work.get("pick_failed")
-        and not res.retrieval_work.get("cause_failed")
         and not out.partial
         and not res.epistemic
         and degradations.keepable()

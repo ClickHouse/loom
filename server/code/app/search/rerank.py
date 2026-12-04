@@ -108,8 +108,9 @@ def _rerank_plan(
 
 # Under a request budget: what the page after the rerank keeps back, and the least a
 # cross-encoder call is started with. The pick is a model call of two to three seconds
-# and takes the model legs' floor (`MODEL_LEG_MIN_MS`), as the cause sentence does: it
-# runs after the page and keeps the same reserve back for the rest of the reply.
+# and takes the model legs' floor (`MODEL_LEG_MIN_MS`), as the cause sentence does. A
+# call cut at the reserve leaves less than the handler's late reads start with (the risk
+# block, the whole-file expansion): the reply goes without them too.
 _PAGE_RESERVE_MS = 100
 
 
@@ -404,7 +405,8 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
     call, and neither does one where none of those picks has text. Under a budget the
     call is skipped when what is left cannot pay for a model call and cut at what is
     left, as the pick is. An answer whose call was skipped, cut or lost carries no
-    sentence, like one the model could not tell the cause for."""
+    sentence, like one the model could not tell the cause for. What a lost call noted
+    is kept in `cause_noted`: it is this page's, not the ranking's."""
     result = st.result
     if result.pick_confidence != "high" or result.abstain:
         return
@@ -420,6 +422,7 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
         if left_ms < MODEL_LEG_MIN_MS:
             budget.drop("cause skipped")
             return
+    noted = degradations.current()
     with code_span("search.cause", results=len(places)):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
@@ -429,7 +432,8 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
                 budget.drop("cause cut at the deadline")
             return
     if sentence is None:
-        st.work["cause_failed"] = 1  # the call or its answer: the reply is not replayed
+        st.work["cause_failed"] = 1  # the call or its answer, which `degraded` names
+        result.cause_noted = [note for note in degradations.current() if note not in noted]
     else:
         result.pick_cause = sentence
 
