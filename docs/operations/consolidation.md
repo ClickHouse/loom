@@ -110,23 +110,26 @@ subjects: # "<org>/<subject>": rule
   Under the `newest_wins` policy, where a same-key write retires the older rows in other
   sessions too, a key is also left alone where the target holds or has held it for the
   same user in any agent or session, or, for a row with no user, for anyone. Of the rows
-  the bundle brings that would retire each other (one key under one agent, user and
-  session, across two merged namespaces too, and under `newest_wins` as far as a
-  same-key write reaches), the newest by `valid_at`, then `created_at`, lands, and the
-  receipt counts the others as `memories_superseded`. Admission may still mark a target
-  row a merged one contradicts as conflicted, and retire one: under `newest_wins`, a row
-  that states the same attribute of the same subject with another value, unless the
-  merged row is the older statement by `valid_at`, and, with the conflict resolver on,
-  one it judges the merged row updates. The source's refusals that reach the source
-  namespace refuse the rows it brings, and none is stored on the target's namespace. It
-  writes live facts only: a row in another state, or past its expiry, is left out, and
-  pins and locks are not carried. A merged row's `created_at` is the import's; its
-  validity, expiry, sensitivity and evidence are the source's. A document whose
-  `source_uri` the target namespace holds or has held is left as it is, and of two
-  namespaces merged into one, the first in the bundle brings an address both hold.
-  Admission may decline a memory (a pinned peer, or a restatement it folds into a row):
-  the receipt counts it as `memories_not_admitted`. Per-type settings, policies and the
-  guide land with a created namespace only.
+  the bundle brings that a write of one would retire (one key under one agent, user and
+  session, across two merged namespaces too, and under `newest_wins` one user's rows of
+  a key, or the rows of a key with no user), the newest by `valid_at` (its `created_at`
+  where it has none), then the first in the bundle, lands, and the receipt counts the
+  others as `memories_superseded`. Under `newest_wins` the rows with no user are written
+  first, so a named row of the same key, which a later write with no user would retire,
+  lands beside them, as the source served both. Admission may still mark a target row a
+  merged one contradicts as conflicted, and retire one: under `newest_wins`, a row that
+  states the same attribute of the same subject with another value, unless the merged
+  row is the older statement by `valid_at`, and, with the conflict resolver on, one it
+  judges the merged row updates. The source's refusals that reach the source namespace
+  refuse the rows it brings, and none is stored on the target's namespace. It writes
+  live facts only: a row in another state, or past its expiry, is left out, and pins and
+  locks are not carried. A merged row's `created_at` is the import's; its validity,
+  expiry, sensitivity and evidence are the source's. A document whose `source_uri` the
+  target namespace holds or has held is left as it is, and of two namespaces merged into
+  one, the first in the bundle brings an address both hold. Admission may decline a
+  memory (a pinned peer, or a restatement it folds into a row): the receipt counts it as
+  `memories_not_admitted`. Per-type settings, policies and the guide land with a created
+  namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names

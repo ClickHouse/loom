@@ -369,6 +369,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     plan = ("--map", str(mapping), "--expect-plan", digest[1], "--apply")
     applied = _cli("import", "--bundle", str(bundle), *plan)
     assert applied.returncode == 0, applied.stdout + applied.stderr
+    receipt = json.loads(applied.stdout[applied.stdout.rindex('{\n  "bundle"') :])
 
     for key in KEYS:
         before, after = src.get("team", key), dst.get("team-legacy", key)
@@ -404,6 +405,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("employer", "s2", "active", "the deploy window opens at nine"),
         ("city", "s1", "active", "the office is in Paris"),
     }
+    assert receipt["counts"][f"{dst_org}/team"]["memories_superseded"] == 1  # employer in s1
 
     doc = dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")
     assert (doc["found"], doc["content"], doc["title"]) == (
