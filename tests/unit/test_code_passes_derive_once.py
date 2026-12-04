@@ -514,11 +514,30 @@ async def test_a_notifier_pass_derives_the_configured_entries_once(
 
 
 class _Chunks:
-    """The chunk store of an embed pass: no namespace holds a vector to copy."""
+    """The chunk stubs of the code index, for the embed pass: the keys of those in the
+    namespaces a scan names, the rows of those keys, and what the pass asked for and
+    wrote."""
 
-    def __init__(self) -> None:
+    def __init__(self, stubs: list[dict[str, Any]]) -> None:
+        self.stubs = stubs
         self.asked: list[tuple[str, str]] = []  # (namespace asked for vectors, path)
         self.written: list[dict[str, Any]] = []
+
+    async def pending_embed_keys(
+        self, table: str, scanned: list[tuple[str, str]], *_: Any, **__: Any
+    ) -> list[dict[str, Any]]:
+        if table != "code_chunks":
+            return []
+        return [s for s in self.stubs if (s["org"], s["namespace"]) in scanned]
+
+    async def live_stub_keys(self, table: str, model: str, keys: Any, *_: Any) -> Any:
+        return keys
+
+    async def pending_embed_rows_by_keys(self, table: str, model: str, keys: Any, *_: Any) -> Any:
+        return keys
+
+    async def published_chunks_behind(self, org: str, ns: str) -> bool:
+        return False
 
     async def embeddings_for_texts(self, org: str, ns: str, *, path: str, **_: Any) -> list[Any]:
         self.asked.append((ns, path))
@@ -528,10 +547,12 @@ class _Chunks:
         return dict(live)
 
     async def insert_rows(self, table: str, rows: list[Any]) -> None:
-        self.written = rows
+        self.written += rows
 
 
 class _Embedder:
+    model_name = "test-model"
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         return [[0.5, 0.5] for _ in texts]
 
@@ -543,56 +564,83 @@ REUSING = [
 ]
 
 
-async def _embedded(monkeypatch: pytest.MonkeyPatch) -> tuple[int, _Chunks]:
-    """One embed pass over a chunk stub of each of five namespaces of org `o`: how many
-    it embedded, and the store it read and wrote."""
-    monkeypatch.setattr(settings, "code_repos_json", json.dumps(REUSING))
-    # the pass notes each namespace whose vectors landed in this process-wide set
-    monkeypatch.setattr(embed_recovery, "_unpublished", set())
-    namespaces = ("code-widgets-26-1", "code-widgets", "code-widgets-26-2", "code-gears", "code-x")
-    rows = [
-        {
-            "org": "o",
-            "namespace": ns,
-            "path": f"{ns}.py",
-            "content_hash": "h1",
-            "context_text": f"{ns}.py def f",
-            "embedding_model": "test-model",
-            "embed_attempts": 0,
-        }
-        for ns in namespaces
-    ]
-    chunks = _Chunks()
-    embedded = await embed_recovery._embed_rows(
-        chunks,
-        "code_chunks",
-        rows,
-        _Embedder(),
-        text_of=lambda r: str(r["context_text"]),
-        max_attempts=5,
-        result=embed_recovery.CodeEmbedRecoveryResult(),
+async def _embedded(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _Chunks]:
+    """One embed pass, the first of its process, over a chunk stub in each of five
+    namespaces of org `o` and one in a namespace no entry configures: its result, and
+    the store it read and wrote."""
+    from server.code.store import index as code_store
+    from server.embedding import embedder
+
+    async def no_org() -> frozenset[str]:
+        return frozenset()
+
+    async def no(*_: Any) -> bool:
+        return False
+
+    namespaces = (
+        "code-widgets-26-1",
+        "code-widgets",
+        "code-widgets-26-2",
+        "code-gears",
+        PAGE[1],
+        "code-x",
     )
-    return embedded, chunks
+    chunks = _Chunks(
+        [
+            {
+                "org": "o",
+                "namespace": ns,
+                "path": f"{ns}.py",
+                "content_hash": "h1",
+                "context_text": f"{ns}.py def f",
+                "embedding_model": "test-model",
+                "embed_attempts": 0,
+                "version": version,
+            }
+            for version, ns in enumerate(namespaces, start=1)
+        ]
+    )
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(REUSING))
+    monkeypatch.setattr(code_store, "CodeRepo", lambda: chunks)
+    monkeypatch.setattr(embedder, "get_embedder", _Embedder)
+    monkeypatch.setattr(embed_recovery.customer, "switched_off_orgs", no_org)
+    monkeypatch.setattr(embed_recovery.erasing, "being_erased", no)
+    # what a pass keeps in its process: the scan's watermark, the last full scan, and
+    # each namespace whose vectors landed
+    monkeypatch.setattr(embed_recovery, "_watermark", {})
+    monkeypatch.setattr(embed_recovery, "_full_scan_at", 0.0)
+    monkeypatch.setattr(embed_recovery, "_unpublished", set())
+    result = await embed_recovery.run_pass()
+    assert not result.errors, result.errors
+    return result, chunks
 
 
 async def test_an_embed_pass_looks_for_a_branchs_vectors_where_its_entry_says(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only an entry that names `embed_reuse_from` is looked up there; the trunk, another
-    repository and a namespace no entry is configured for are embedded outright."""
-    embedded, chunks = await _embedded(monkeypatch)
+    repository and the branch added from the page are embedded outright, and a namespace
+    no entry configures is not scanned."""
+    result, chunks = await _embedded(monkeypatch)
     assert chunks.asked == [
         ("code-widgets", "code-widgets-26-1.py"),
         ("code-widgets", "code-widgets-26-2.py"),
     ]
-    assert embedded == 5 and len(chunks.written) == 5
+    assert result.chunks_embedded == 5
+    assert [r["namespace"] for r in chunks.written] == [
+        "code-widgets-26-1",
+        "code-widgets",
+        "code-widgets-26-2",
+        "code-gears",
+        PAGE[1],
+    ]
 
 
 async def test_an_embed_pass_derives_the_configured_entries_once(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each namespace with a chunk to embed is asked for the entry that says where its
-    vectors may be copied from."""
+    """The pass lists the entries to scan, then asks each namespace with a chunk to embed
+    for the entry that says where its vectors may be copied from."""
     await _embedded(monkeypatch)
     assert derivations == [1], f"one pass derived the operator's entries {derivations[0]} times"
 
