@@ -321,8 +321,6 @@ when recall credit was not disclosed. An omitted risk label is empty in
 `SearchHit.governed` and `SearchResponse.term_leg`; `retrieval_risk` describes the
 other hits.
 
-The typed error methods and retry behavior below are available in `0.1.2`.
-
 ```rust
 use clickhouse_loom::Error;
 
@@ -487,8 +485,8 @@ and a cumulative `X-Loom-Retry-Count` starting at 0.
 A final transport failure may follow a committed write. An independent call
 generates a different idempotency key; read the result before submitting it again.
 `Client` is `Clone`, `Send` and `Sync`. Clones share the HTTP connection pool
-and rate state and can make concurrent calls. When built from this repository,
-the SDK negotiates HTTP/2 over ALPN for `https` connections and falls back to
+and rate state and can make concurrent calls. The SDK negotiates HTTP/2 over
+ALPN for `https` connections and falls back to
 HTTP/1.1. Plain `http` uses HTTP/1.1. Dropping a call future or applying an
 external timeout stops requests, retry sleeps and pacing sleeps in that future.
 There are no detached retry tasks. Cancellation does not roll back a write or
@@ -533,7 +531,7 @@ The server validates fields and authorizes every operation.
 
 ## Routes outside the op registry
 
-The SDK built from this repository provides `request` and `request_json` for
+The SDK provides `request` and `request_json` for
 routes outside the registry, such as `/v1/whoami`,
 `/v1/me/service_accounts.create` and `/v1/knowledge.upload`:
 
@@ -616,11 +614,10 @@ methods without `.await`.
 
 ## Blocking calls
 
-Enable the feature in the consuming application's `Cargo.toml`:
+Enable the feature in the consuming application:
 
-```toml
-[dependencies]
-clickhouse-loom = { path = "/path/to/loom/sdk/rust", features = ["blocking"] }
+```bash
+cargo add clickhouse-loom --features blocking
 ```
 
 ```rust
@@ -652,6 +649,7 @@ the call sequence, output and cleanup for each program:
 | [memory.rs](examples/memory.rs)                                   | Save → read → lexical search → delete → confirm absence                                  |
 | [operations.rs](examples/operations.rs)                           | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
 | [blocking.rs](examples/blocking.rs)                               | The memory, knowledge and context flow with the blocking client                          |
+| [renew_login.rs](examples/renew_login.rs)                         | Read memory using a stored login profile and its renewal credentials                     |
 | [agent_memory.rs](examples/agent_memory.rs)                       | Travel recall and grounded answers                                                       |
 | [document_search.rs](examples/document_search.rs)                 | Document citations and off-topic abstention                                              |
 | [code_lookup.rs](examples/code_lookup.rs)                         | Selected code lookup with bounded evidence                                               |

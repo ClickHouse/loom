@@ -37,7 +37,7 @@ from typing import Any, Protocol
 
 from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
-from server.core.hashing import as_valid_unicode
+from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.memory.app import after_write
 from server.memory.app.served_reads import reader
@@ -127,8 +127,12 @@ def note_memory(
     text's)."""
     notes = _open_notes()
     if notes is not None and namespace and key:
-        blank = high or redacted or not is_content_hash(sha256)
-        add_note(notes, MEMORY, namespace, key, Noted(int(version or 0), "" if blank else sha256))
+        noted = Noted(
+            int(version or 0),
+            sha256 if is_content_hash(sha256) else "",
+            withheld=high or redacted,
+        )
+        add_note(notes, MEMORY, namespace, key, noted)
 
 
 @_never_fails
@@ -161,20 +165,14 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
         key = str(row.get("memory_key") or "")
         if not key:
             continue
-        sha = row.get("content_sha256")
-        text = sha.decode("ascii", "replace") if isinstance(sha, bytes) else str(sha or "")
-        blank = (
-            row.get("redacted_at") is not None
-            or str(row.get("sensitivity") or "") == "high"
-            or not is_content_hash(text)
+        text = hash_text(row.get("content_sha256"))
+        noted = Noted(
+            int(row.get("version") or 0),
+            text if is_content_hash(text) else "",
+            withheld=row.get("redacted_at") is not None
+            or str(row.get("sensitivity") or "") == "high",
         )
-        add_note(
-            notes,
-            MEMORY,
-            str(row.get("namespace") or namespace),
-            key,
-            Noted(int(row.get("version") or 0), "" if blank else text),
-        )
+        add_note(notes, MEMORY, str(row.get("namespace") or namespace), key, noted)
 
 
 @_never_fails

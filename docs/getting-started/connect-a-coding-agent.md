@@ -62,14 +62,15 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: where
-the Loom you connect to indexes the repository, the code index's pointers arrive with a
-prompt and Loom's code search is for a task they do not cover.
-Without that block the agent rarely searches the index
+`/loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
+repository's `CLAUDE.md` that says when Loom's code search is worth a call; without that
+block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 The plugin adds recalled memory to the first prompt of a session and, where the Loom
 you connect to indexes the checkout's own repository, the code index's pointers to each
-prompt. In any other checkout it sends no prompt text to the code index.
+prompt. The pointers of a search answer say when to search, so setup writes no block
+there once its index is ready. In any other
+checkout the plugin sends no prompt text to the code index.
 `--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
 do not arrive, and
 `--config prompt_context=false` stops everything it adds to a prompt
@@ -99,7 +100,7 @@ and your token to `~/.loom/config.json` and override the MCP entry in
 `~/.codex/config.toml`, as shown in [Codex: the server](../features/integrations/codex.md#the-server).
 
 Then set Loom up in each repository you work in: in a session there, run the
-`loom-setup` skill (`$loom-setup`). It writes the
+`loom-setup` skill (`$loom-setup`). Where prompts get no code pointers it writes the
 [instruction block](../features/integrations/claude-code.md#the-instruction-block) into
 the repository's `AGENTS.md`; without it the agent rarely searches Loom's code index.
 

@@ -4,10 +4,10 @@ import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  blockPointers,
   instructionStatus,
   missingBlockMessage,
   noBlockReason,
+  promptsGetPointers,
   setupPointers,
 } from "../lib/agent-instructions.mjs";
 import {
@@ -42,7 +42,7 @@ import {
   useHooksServer,
 } from "../lib/plugin-options.mjs";
 import { pointersStatus } from "../lib/pointers-status.mjs";
-import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
+import { lastLookup } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -85,7 +85,10 @@ export async function clientStatus({
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
-  // unset outside a checkout and where setup writes no block.
+  // unset outside a checkout and where `noBlockReason` gives a reason (memory
+  // mode, a checkout no index holds). Its state is "none" where prompts get
+  // pointers and the file holds no block, which is as setup leaves it and
+  // gets no line.
   instructions,
   // What the `pointers` check reads (`pointersStatus`): the setting, the
   // checkout and the hooks' server. Unset, the check is left out.
@@ -182,7 +185,7 @@ export async function clientStatus({
     stranded ? "WARN" : "PASS",
     stranded ? `${stranded} capture job(s) older than ten minutes in ${tempDirectory}` : "no stale capture jobs",
   );
-  if (instructions) {
+  if (instructions && instructions.state !== "none") {
     const { file, state, client } = instructions;
     // The PASS line names the rule that makes Claude Code read an AGENTS.md,
     // for a person whose client follows another one.
@@ -251,7 +254,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
           ? instructionStatus(
               root,
               fixed ? "codex" : "claude-code",
-              blockPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
+              promptsGetPointers(setting, lastLookup(root, undefined, asked)),
               setting === "auto",
             )
           : undefined,

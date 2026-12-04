@@ -8,8 +8,9 @@ nothing on the write's own path, so it runs after the response: each is a few
 more inserts, seconds of them when the service's inserts are slow.
 
 `schedule` runs such a coroutine as a task of the request (it keeps the
-request's context, so its statements carry the request's `log_comment`); the
-set holds the live tasks of the running loop, and `drain()` at shutdown lets
+request's context, so its statements carry the request's `log_comment`, unless
+it is `detached`: a task that outlives the request starts with an empty one);
+the set holds the live tasks of the running loop, and `drain()` at shutdown lets
 them land before the ClickHouse client goes away. A task scheduled with a
 `scope` (org, namespace) can be waited on by a read of that namespace in the
 same process (`settle`); the other processes see a graph projection in flight

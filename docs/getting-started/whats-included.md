@@ -71,4 +71,4 @@ Python, TypeScript and Rust SDKs, and the `loom` CLI:
 [Frameworks](../features/integrations/frameworks.md) ·
 [HTTP API](../reference/http-api.md) · [Python SDK](../reference/python-sdk.md) ·
 [TypeScript SDK](../reference/typescript-sdk.md) ·
-[Rust SDK](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md) · [CLI](../reference/cli.md).
+[Rust SDK](../reference/rust-sdk.md) · [CLI](../reference/cli.md).

@@ -159,8 +159,8 @@ the table's 190-day TTL:
 - another reader's receipt of a row the user wrote, with the row's key, version and
   content hash (no hash is stored for a row that was labelled high-sensitivity when it
   was read);
-- a receipt that lands after the erasure's census: one is written half a second after
-  its answer at the earliest, and later when its process stalls or the store is slow.
+- a receipt that lands after the erasure's census: one is written within about half a
+  second of its answer, and later when its process stalls or the store is slow.
   The erasure reports `completed`, and the next erasure of the same scope deletes the
   receipt;
 - after a `namespace` erasure, receipts of reads its agents made of other namespaces'

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +38,8 @@ SHA = "a" * 64
 OTHER_SHA = "b" * 64
 MIRROR = "acl-" + "0" * 24
 STORE = "crs-" + "0" * 24
+# When a redacted row was redacted: any time, since a note reads only that it is set.
+_REDACTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 # Every op whose answer is receipted.
 RECEIPTED = {
@@ -100,6 +104,28 @@ def test_a_second_note_of_a_version_adds_what_the_first_lacked() -> None:
     add_note(notes, MEMORY, "n", "k", Noted(3, SHA))
     add_note(notes, MEMORY, "n", "k", Noted(3, OTHER_SHA))  # the first hash stays
     assert notes == {(MEMORY, "n", "k"): {3: Noted(3, SHA)}}
+
+
+@pytest.mark.parametrize("withheld_first", [False, True])
+def test_a_hash_one_note_withheld_is_not_added_by_another(withheld_first: bool) -> None:
+    """A row redacted or labelled between two reads of one version: the read that found
+    it so leaves the hash out, and the other read's hash is not recorded for it."""
+    held, withheld = Noted(3, SHA), Noted(3, withheld=True)
+    notes = _notes(
+        *(
+            (MEMORY, "n", "k", noted)
+            for noted in ([withheld, held] if withheld_first else [held, withheld])
+        ),
+        (MEMORY, "n", "k", Noted(3, OTHER_SHA)),  # nor a later read's
+    )
+    # the receipt holds the version and no hash, and nothing of the mark
+    assert revision_of(Item(MEMORY, "n", "k", 3), notes) == Noted(3)
+    assert revision_of(Item(MEMORY, "n", "k"), notes) == Noted(3)
+    assert every_noted(notes) == [(Item(MEMORY, "n", "k", 3), Noted(3))]
+    # a hash passed with the mark is dropped too
+    assert _notes((MEMORY, "n", "k", Noted(3, SHA, withheld=True))) == {
+        (MEMORY, "n", "k"): {3: Noted(3, withheld=True)}
+    }
 
 
 def test_two_stored_versions_of_one_document_revision_are_not_recorded() -> None:
@@ -1057,6 +1083,24 @@ def test_a_row_is_noted_with_its_stored_hash(written: list[list[dict[str, Any]]]
     ]
 
 
+def test_a_row_with_a_stored_hash_is_not_encoded_to_note_it() -> None:
+    """A note runs on the read's path: only a row whose stored hash is unset has its
+    value encoded, to hash it."""
+    from server.memory.domain.trust import row_content_sha256, sha256_value_json
+
+    class Value:
+        encoded = 0
+
+        def __str__(self) -> str:
+            Value.encoded += 1
+            return "v"
+
+    assert row_content_sha256(_row(value=Value())) == SHA
+    assert Value.encoded == 0
+    assert row_content_sha256(_row(value=Value(), content_sha256="")) == sha256_value_json('"v"')
+    assert Value.encoded == 1
+
+
 def test_selected_rows_are_noted_as_the_statement_read_them(
     written: list[list[dict[str, Any]]],
 ) -> None:
@@ -1194,6 +1238,173 @@ def test_search_query_receipts_the_row_a_whole_body_came_from(
     assert "_memory_hits" not in out.model_dump()
 
 
+def _serve_whole_bodies(
+    monkeypatch: pytest.MonkeyPatch,
+    hits: list[Any],
+    leg_notes: dict[str, tuple[int, str]],
+    *,
+    rows: dict[str, Any] | None = None,
+    copies: dict[str, tuple[str, int]] | None = None,
+) -> None:
+    """Answer a search that serves whole bodies with `hits`. Its legs noted `leg_notes`
+    (key: version, hash); the body read of loom.memory returns `rows` and the one of
+    loom.shared returns `copies`, each by key."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import payload
+    from server.memory.store import shared as shared_repo
+
+    async def read_rows(identity: Any, keys: list[str], **_kw: Any) -> list[Any]:
+        return [row for key, row in (rows or {}).items() if key in keys]
+
+    async def read_copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
+        return {key: copy for key, copy in (copies or {}).items() if key in keys}
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", read_rows)
+    monkeypatch.setattr(shared_repo, "shared_values", read_copies)
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        for key, (version, sha256) in leg_notes.items():
+            rr.note_memory("n", key, version=version, sha256=sha256)
+        await payload._expand_unit_bodies(hits, input)
+        return MemorySearchOutput(results=hits, embedding_model="e")
+
+    input = MemorySearchInput(org="o", namespace="n", query="q", bodies="unit")
+    _run(rr.records_receipts(rr.search_items)(handler), input)
+
+
+def _own(key: str, **fields: Any) -> Any:
+    """A hit whose leg read its row's identity: a row of loom.memory an agent wrote."""
+    hit = _hit(key, **fields)
+    hit._row_identity = ("a", "-", "-")
+    return hit
+
+
+def _shared(key: str, **fields: Any) -> Any:
+    """A hit of a promoted row: its body is its copy in loom.shared."""
+    hit = _hit(key, **fields)
+    hit._row_identity = ("_shared", "-", "-")
+    return hit
+
+
+def test_a_whole_body_is_receipted_at_the_row_or_the_shared_copy_it_was_read_from(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that serves whole bodies reads each after its legs: a row of loom.memory
+    under the hit's identity, a shared row from its copy in loom.shared. The receipt names
+    the revision that read returned; a hit the budget cut keeps its leg's."""
+    from server.memory.domain.trust import live_sha256
+
+    copy, long_copy = '"the promoted text"', '"' + "s" * 40_000 + '"'
+    own, shared, cut = _own("own", version=8), _shared("shared"), _shared("cut", version=5)
+    _serve_whole_bodies(
+        monkeypatch,
+        [own, shared, cut],
+        {"own": (8, OTHER_SHA), "cut": (5, OTHER_SHA)},  # the legs: each search document
+        rows={"own": _row(memory_key="own", value="the row's text", version=9)},
+        copies={"shared": (copy, 4), "cut": (long_copy, 6)},
+    )
+    assert (own.content_excerpt, shared.content_excerpt) == ("the row's text", "the promoted text")
+    assert cut.body_truncated is True
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "own", 9, SHA),
+        _receipt(MEMORY, "n", "shared", 4, live_sha256(None, copy)),
+        _receipt(MEMORY, "n", "cut", 5, OTHER_SHA),
+    ]
+
+
+def test_a_hit_no_body_read_served_keeps_the_revision_its_leg_noted(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body step changes a receipt only where it serves a body it read: a governed
+    hit carries the copy the term leg read, a row the body read did not return keeps its
+    clip, and a shared copy whose text reads as high is not served."""
+    governed = _hit("definition/arr", governed=True, version=9, row_version=12)
+    gone, secret = _own("gone", version=5), _shared("secret", version=3)
+    _serve_whole_bodies(
+        monkeypatch,
+        [governed, gone, secret],
+        {"definition/arr": (12, SHA), "gone": (5, SHA), "secret": (3, SHA)},
+        copies={"secret": (json.dumps({"password": "hunter2xyz"}), 4)},
+    )
+    assert (governed.content_excerpt, gone.content_excerpt, secret.content_excerpt) == ("x",) * 3
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "definition/arr", 12, SHA),  # not its search document's 9
+        _receipt(MEMORY, "n", "gone", 5, SHA),
+        _receipt(MEMORY, "n", "secret", 3, SHA),  # not the copy's version 4
+    ]
+
+
+def test_a_row_redacted_before_its_body_read_is_receipted_without_the_hash_its_leg_noted(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction between a search's legs and its body read keeps the row's version. The
+    leg noted the removed text's hash; the answer carries the redacted row."""
+    hit = _own("own", version=8)
+    redacted = _row(memory_key="own", value="[redacted]", version=8, redacted_at=_REDACTED_AT)
+    _serve_whole_bodies(monkeypatch, [hit], {"own": (8, SHA)}, rows={"own": redacted})
+    assert hit.content_excerpt == "[redacted]"
+    assert _receipts(written) == [_receipt(MEMORY, "n", "own", 8)]
+
+
+class _Evidence:
+    """Answers the two reads of a source passage: a fact's links, then the passages."""
+
+    def __init__(self, links: dict[str, str], passages: dict[str, str]) -> None:
+        self.links, self.passages = links, passages
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "loom.memory_belief_sources" in sql:
+            return [
+                {"namespace": "n", "memory_key": key, "evidence_id": eid}
+                for key, eid in self.links.items()
+            ]
+        return [{"eid": eid, "body": body} for eid, body in self.passages.items()]
+
+
+def test_a_hit_served_its_source_passage_is_receipted_as_the_fact_row_it_is(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`bodies="source"` puts the passage a fact was extracted from in the hit's text.
+    The hit is still that fact row: its receipt names the row's revision as the search
+    held it, and the passage, which has no revision, gets none."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import payload
+
+    eid = "11111111-1111-4111-8111-111111111111"
+    evidence = _Evidence({"fact": eid}, {eid: "the transcript turn the fact came from"})
+    monkeypatch.setattr(payload, "get_client", lambda: evidence)
+    hit = _hit("fact", version=7)
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        rr.note_memory("n", "fact", version=7, sha256=SHA)  # the fact leg
+        assert await payload._expand_source_bodies([hit], input) == (1, 0)
+        return MemorySearchOutput(results=[hit], embedding_model="e")
+
+    input = MemorySearchInput(org="o", namespace="n", query="q", bodies="source")
+    _run(rr.records_receipts(rr.search_items)(handler), input)
+    assert hit.content_excerpt == "the transcript turn the fact came from"
+    assert _receipts(written) == [_receipt(MEMORY, "n", "fact", 7, SHA)]
+
+
+def test_a_later_pages_hit_is_receipted_at_the_version_the_page_kept(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """A page parked for a later request keeps each hit's version and no hash, and that
+    request runs no leg: its receipt names the version and leaves the hash out."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import search_pages
+
+    back = search_pages.unparked(search_pages._parked(_own("fact", version=7)))
+    assert back is not None
+    out = MemorySearchOutput(results=[back], embedding_model="e")
+    _run(
+        _op(lambda: None, out, rr.search_items),
+        MemorySearchInput(org="o", namespace="n", query="q"),
+    )
+    assert _receipts(written) == [_receipt(MEMORY, "n", "fact", 7)]
+
+
 def test_a_document_search_receipts_each_chunk_at_its_revision(
     written: list[list[dict[str, Any]]],
 ) -> None:
@@ -1241,33 +1452,71 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 0, SHA)]
 
 
+class _Selected:
+    """Answers the columns a statement selects of one stored row, as ClickHouse does."""
+
+    def __init__(self, stored: dict[str, Any]) -> None:
+        self.stored = stored
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
+        return [{name: value for name, value in self.stored.items() if name in selected}]
+
+
+@pytest.mark.parametrize("redacted", [False, True])
 @pytest.mark.parametrize("section", ["_stack_pinned", "_stack_recent"])
 def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
-    written: list[list[dict[str, Any]]], section: str
+    written: list[list[dict[str, Any]]], section: str, redacted: bool
 ) -> None:
     """A stack's entries carry no revision: the statement that selects a pinned or a
-    recalled row notes the revision it read."""
+    recalled row notes the revision it read, and no hash of a redacted row."""
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
     from server.memory.app.served_reads import stack_keys
 
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
-
-    class _Selected:
-        """Answers the columns the statement selects, as ClickHouse does."""
-
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
-            return [{name: value for name, value in stored.items() if name in selected}]
+    stored["redacted_at"] = _REDACTED_AT if redacted else None
 
     async def handler(input: MemoryStackInput) -> Any:
         fill = stack._StackFill(budget=100)
-        await getattr(stack, section)(_Selected(), input, fill)
+        await getattr(stack, section)(_Selected(stored), input, fill)
         return SimpleNamespace(entries=fill.entries)
 
     input = MemoryStackInput(org="o", namespace="n", agent="a")
     _run(rr.records_receipts(rr.memory_rows(stack_keys))(handler), input)
-    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, SHA)]
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
+
+
+@pytest.mark.parametrize("redacted", [False, True])
+def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, redacted: bool
+) -> None:
+    """A lookup's hits carry no revision: the statement that selects the rows of a file
+    notes the revision it read, and no hash of a redacted row."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file
+    from server.memory.app.served_reads import printed_rows
+
+    stored = {
+        "memory_id": "id-k",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": '"v"',
+        "tags": [],
+        "confidence": 1.0,
+        "pinned": 0,
+        "status_text": "active",
+        "agent": "a",
+        "matched_files": ["src/a.py"],
+        "version": 6,
+        "content_sha256": SHA,
+        "redacted_at": _REDACTED_AT if redacted else None,
+    }
+    monkeypatch.setattr(for_file, "get_client", lambda: _Selected(stored))
+    input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
+    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    _run(handler, input)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
 
 
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(

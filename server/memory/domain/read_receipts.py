@@ -29,11 +29,15 @@ class Item(NamedTuple):
 
 class Noted(NamedTuple):
     """The revision a read held: a memory row's version and content hash, or a document's
-    revision and stored version. An empty hash and a zero version read as not recorded."""
+    revision and stored version. An empty hash and a zero version read as not recorded.
+    `withheld` marks a hash the read left out on purpose (a redacted or high-sensitivity
+    row): no other note of that version adds it. The mark stays in the notes and is never
+    stored."""
 
     version: int = 0
     sha256: str = ""
     doc_version: int = 0
+    withheld: bool = False
 
 
 # The revisions noted for each (kind, namespace, key), by version: one key can hold a row
@@ -49,17 +53,18 @@ _SEVERAL = -1
 
 def add_note(notes: Notes, kind: str, namespace: str, key: str, noted: Noted) -> None:
     """Keep `noted` for the item. A second note of the same version adds what the first
-    lacked: one leg reads a row's hash and another only its version."""
+    lacked: one leg reads a row's hash and another only its version. A hash either read
+    withheld stays out: the row was redacted or labelled between the two reads."""
     held = notes.setdefault((kind, namespace, key), {})
     earlier = held.get(noted.version)
-    if earlier is None:
-        held[noted.version] = noted
-    else:
-        held[noted.version] = Noted(
+    if earlier is not None:
+        noted = Noted(
             noted.version,
             earlier.sha256 or noted.sha256,
             _agreed(earlier.doc_version, noted.doc_version),
+            earlier.withheld or noted.withheld,
         )
+    held[noted.version] = noted._replace(sha256="") if noted.withheld else noted
 
 
 def _agreed(earlier: int, later: int) -> int:
@@ -70,8 +75,9 @@ def _agreed(earlier: int, later: int) -> int:
 
 
 def _stored(noted: Noted) -> Noted:
-    """`noted` as a receipt stores it: a stored version the notes disagree on is 0."""
-    return noted if noted.doc_version >= 0 else noted._replace(doc_version=0)
+    """`noted` as a receipt stores it: a stored version the notes disagree on is 0, and
+    the mark of a withheld hash is dropped."""
+    return noted._replace(doc_version=max(noted.doc_version, 0), withheld=False)
 
 
 def revision_of(item: Item, notes: Notes) -> Noted | None:
@@ -90,7 +96,7 @@ def revision_of(item: Item, notes: Notes) -> Noted | None:
     if not rows:
         return NOT_RECORDED if held else None
     if len(rows) == 1:
-        return rows[0]
+        return _stored(rows[0])
     hashes = {noted.sha256 for noted in rows}
     return Noted(0, hashes.pop()) if len(hashes) == 1 else NOT_RECORDED
 
