@@ -30,6 +30,9 @@ class CodeSearchResult:
     # What the listwise pick said of its own first result (high, medium or low); "" when
     # no pick answered.
     pick_confidence: str = ""
+    # After a pick that said high: one sentence that states the cause, written from the
+    # report and the text of the first picks; "" when the model wrote none.
+    pick_cause: str = ""
     route_agreement: float = 0.0
     calibration_explanation: str = ""
     tokens_returned: int = 0

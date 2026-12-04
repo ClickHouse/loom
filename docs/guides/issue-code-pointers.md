@@ -209,6 +209,10 @@ What the plugins do and the SDKs do not:
   asks for the listwise pick and sends the answer by the model's word
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
   The SDK method never asks for it.
+- **Print the cause sentence.** After a pick the model is confident of, the server's
+  answer can carry one sentence that states the cause (`pick_cause`), and a plugin
+  prints it as the last line of the block: `Cause: <sentence>`. An SDK's answer has no
+  pick and so no sentence: its block ends with its last pointer.
 - **The install's options.** The test line under the pointers reads the checkout, and
   `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
   no test line.
@@ -219,6 +223,9 @@ What the plugins do and the SDKs do not:
 - **Bound the wait at 2.5 seconds, 6 for a bug report it searches for.** A plugin's repository lookup
   that is not cached can end up to 1.5 s past either bound
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The cause sentence is a second model call inside the same 6 seconds: it adds about
+  one to two seconds to the wait when it runs, and the server skips it when the pick
+  left under 2.6 s of the search's deadline, so the bound does not move.
   The SDK call follows the Agent's timeout and retry policy.
 
 ## With a coding-agent plugin installed
@@ -327,6 +334,7 @@ by default, and the request keeps each one off whatever the deployment sets:
 | Concept expansion by a model                               | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` naming a model        | `llm_legs: "none"`     |
 | Reranker over the fused results                            | `rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `rerank: "none"`       |
 | Listwise pick: a model chooses among the ranked results    | `rerank: "builtin:pick"` and `LOOM_CODE_SEARCH_PICK_MODEL`    | `rerank: "none"`       |
+| Cause sentence: a model states the cause of the bug        | a listwise pick that said `high`                              | `rerank: "none"`       |
 
 To let a deployment's own settings apply, pass `server_defaults=True` in Python or
 `serverDefaults: true` in TypeScript. The request then names neither `rerank` nor
@@ -352,7 +360,8 @@ The coding-agent plugins' prompt hook sends the same two fields with its search,
 prompt it searches starts no text-generation call either. The one exception is
 [the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
 for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
-which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL` and none
+which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a
+second one for the cause sentence after a pick the model is confident of, and none
 elsewhere.
 
 ## What it costs

@@ -1332,6 +1332,15 @@ made no pick, when its inference gateway refused the pick's call for the caller,
 when the page's first unit is not the pick's first, which keeps the picked order. Any
 other prompt is searched with no pick.
 
+Under the pointers of a `high` answer the hook prints one more line, `Cause: <sentence>`,
+when the reply carries one (`pick_cause`). After a pick it is confident of, the server's
+pick model reads the request and the code of the first three picks and states in one
+sentence which definition is at fault and why
+([the cause sentence](../../architecture/code-index-architecture.md#query-patterns)). It
+reads no fix, so the sentence is a candidate to check, as the pointers are. No sentence
+leaves the block as it is: a `medium` answer, a model that could not tell from the code,
+a call the server skipped, cut or lost, and a server that sends none.
+
 - **The server names the model, and is the one switch.** Set
   `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
   makes no pick and says no word, and a bug report gets the pointers any other prompt
@@ -1341,7 +1350,13 @@ other prompt is searched with no pick.
   searches for: a named question asks for no pick and keeps
   `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as. With a pick model the prompt waits two
   to three seconds more for the model call, and the server pays for about 7,000 input
-  tokens. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that
+  tokens. The cause sentence after a `high` pick is a second call inside the same
+  bound: about one to two seconds more, for at most 6,000 characters of the request and
+  9,000 of code. The server starts it only with 2.6 s of its deadline left after the
+  pick, which with this bound is a search and a pick that ended within about 3.1 s;
+  otherwise the pointers come without the sentence. An install that wants it more
+  often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug
+  report: an install that
   set it lower to keep prompts quick, or higher for a slow link, sets this variable
   too. Set under about 2.9 s plus what the repository lookup and the search take, it
   leaves no time for a pick: the server starts one only with 2.6 s of its deadline

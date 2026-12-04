@@ -108,8 +108,8 @@ async def search(
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
     # The routes, the legs and the priors read one text. The definition leg reads the
-    # text as sent, for the names and the frames its pasted code holds, and a reranker
-    # reads the query as sent.
+    # text as sent, for the names and the frames its pasted code holds, as the cause
+    # sentence after a confident pick does, and a reranker reads the query as sent.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
     st = await _route_before_legs(
@@ -184,6 +184,7 @@ async def search(
         fused,
         query=query,
         rerank_query=asked,
+        report=as_sent,
         top_k=top_k,
         min_fan_in=min_fan_in,
         sort_by=sort_by,

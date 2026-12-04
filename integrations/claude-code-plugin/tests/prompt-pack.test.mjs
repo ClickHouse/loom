@@ -994,3 +994,40 @@ test("a picked answer is sent by the model's word: high and medium its first thr
   assert.deepEqual(sent({ ...answer("high"), retrieval_risk: "medium" }).pointers, []);
   assert.deepEqual(sent(null).pointers, []);
 });
+
+test("the cause sentence is the last line of a block built from a high pick, and of no other", () => {
+  const report = "why does the upload crash on an empty bucket name";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { topK: 4, token: "" });
+  const results = [1, 2, 3, 4].map((n) => ({
+    path: `src/upload${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `send${n}`,
+    kind: "function",
+  }));
+  const cause = "send1 reads the first character of the bucket name unchecked, so an empty name crashes the upload.";
+  const answer = (word, sentence, units = results) => ({
+    abstain: false,
+    retrieval_risk: "low",
+    results: units,
+    ...(word === undefined ? {} : { pick_confidence: word }),
+    ...(sentence === undefined ? {} : { pick_cause: sentence }),
+  });
+  const text = (res) => pointerBlock(body, res, report, { topK: 4 }).text;
+  const sure = text(answer("high"));
+  // under the three pointers, and the lines above it are the block without it, byte for byte
+  assert.equal(text(answer("high", cause)), `${sure}\nCause: ${cause}`);
+  assert.equal(sure.split("\n").length, 4);
+  // one line, whatever the reply's field holds
+  assert.equal(text(answer("high", `  ${cause.replace(", so", ",\n so")} \n`)), `${sure}\nCause: ${cause}`);
+  // no sentence (the model could not tell, the call was skipped, cut or lost, a server that sends none)
+  for (const none of ["", " \n", undefined, null, 7]) assert.equal(text(answer("high", none)), sure, String(none));
+  // any other word, and no word: the block as it is
+  for (const word of ["medium", "", undefined])
+    assert.equal(text(answer(word, cause)), text(answer(word)), String(word));
+  assert.equal(text(answer("low", cause)), "");
+  // no block, no sentence: a first pick that is no place to edit, an answer the index does not stand behind
+  const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
+  assert.equal(text(answer("high", cause, misplaced)), "");
+  assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), "");
+});

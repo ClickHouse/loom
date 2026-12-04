@@ -1068,6 +1068,24 @@ test("a picked answer carries the test line as any other does, and an unsure one
   }
 });
 
+test("a sure pick's cause sentence goes under its pointers, above the test line", async (t) => {
+  const report = "parse_record crashes on a nested record prefix that ends with a dot";
+  const cause = "parse_record joins the prefix parts with an empty last one, so a prefix that ends with a dot crashes.";
+  for (const [word, printed] of [
+    ["high", true],
+    ["medium", false],
+    ["", false],
+  ]) {
+    const replies = structuredClone(REPLIES);
+    replies["code.search"].pick_cause = cause;
+    if (word) replies["code.search"].pick_confidence = word;
+    const { ask, dir } = await contractFixture(t, replies);
+    parserCheckout(dir);
+    const block = printed ? `${POINTERS}\nCause: ${cause}` : POINTERS;
+    assert.equal(context(await ask(report)), `${block}\n${testLine(dir)}`, word);
+  }
+});
+
 test("the test line runs pytest the way the checkout does: its options and its -n form", async (t) => {
   const { ask, dir, env, replies } = await contractFixture(t, structuredClone(REPLIES));
   // The repository sets pytest's options and tells its contributors to run it in parallel.

@@ -309,7 +309,8 @@ export function searchBody(repo, prompt, { topK = 3, token } = {}) {
 }
 
 // The listwise pick: the server's pick model chooses the pointers among its ranked
-// results and says how sure it is (`pick_confidence`).
+// results and says how sure it is (`pick_confidence`). After a pick it is confident of
+// it states the cause in one sentence (`pick_cause`).
 export const PICK = "builtin:pick";
 // The most pointers a picked answer sends, whatever `topK` asks for: the model orders its
 // picks most likely first, and a session reads every pointer again on each later request.
@@ -660,8 +661,9 @@ export function pointerOf(unit) {
  * Render at most `cap` distinct pointers from this response.
  * Later prompts may need fresh evidence at the same indexed span.
  * The pointers are candidates: the text never tells the model to stop looking.
+ * `cause`, when there is one, is printed under them as a last line, `Cause: <sentence>`.
  */
-export function renderPack(res, { cap = 3, header } = {}) {
+export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   const seenSet = new Set();
   const lines = [];
   for (const u of res.results || []) {
@@ -681,6 +683,7 @@ export function renderPack(res, { cap = 3, header } = {}) {
   // these pointers are it.
   const lead =
     header || "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
+  if (cause) lines.push(`Cause: ${cause}`);
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
@@ -701,6 +704,12 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * deadline or lost, a call its inference gateway refused for the caller, and
  * a page whose first unit is not the pick's first (the server clears the word
  * there and keeps the picked order).
+ *
+ * Beside `high` the server may answer one sentence that states the cause
+ * (`pick_cause`): its pick model wrote it from the request and the code of
+ * the first picks, without sight of a fix. It is the last line of the block,
+ * on one line, and only of a block built from a `high` answer: no sentence, a
+ * server that sends none and any other word leave the block as it is.
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const word = res?.pick_confidence;
@@ -708,7 +717,8 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const cap = picked ? Math.min(topK, PICK_CAP) : topK;
   const pointers =
     accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
-  return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length }).text };
+  const cause = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }
 
 /**

@@ -1802,7 +1802,8 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         provider, model = "stub", "pick-model"
 
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            self.user = user
+            # the pick's call; the one after it, for the cause sentence, reads no candidates
+            self.user = getattr(self, "user", user)
             return LLMResult(
                 text='{"picks": [3, 1], "confidence": "high"}',
                 tokens_in=1,

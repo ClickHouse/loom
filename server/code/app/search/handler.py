@@ -369,6 +369,7 @@ async def _finish_search(
         retrieval_risk=res.retrieval_risk,  # type: ignore[arg-type]
         retrieval_confidence=res.retrieval_confidence,
         pick_confidence=res.pick_confidence,  # type: ignore[arg-type]
+        pick_cause=res.pick_cause,
         route_agreement=res.route_agreement,
         calibration_explanation=res.calibration_explanation,
         tokens_returned=res.tokens_returned,
@@ -388,12 +389,13 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg, a failed pick and a deadline-cut answer are
-    # transient: never replay
+    # a failed history read, a failed leg, a failed pick, a failed cause sentence and a
+    # deadline-cut answer are transient: never replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
         and not res.retrieval_work.get("pick_failed")
+        and not res.retrieval_work.get("cause_failed")
         and not out.partial
         and not res.epistemic
     ):
@@ -752,7 +754,8 @@ async def _page_by_research(
     )
     out.tokens_returned += history_tokens
     if offset:
-        out.pick_confidence = ""  # the pick's word is of the first unit, on the first page
+        # the pick's word and its cause sentence are of the first units, on the first page
+        out.pick_confidence = out.pick_cause = ""
     out.route = f"{out.route}+page_fallback"
     out.as_of = paging.disclose(out.as_of, page_commit="", offset=offset, fallback=reason)
     if reason == "search_scope_unrecorded":

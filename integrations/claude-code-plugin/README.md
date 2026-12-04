@@ -559,6 +559,12 @@ sent, and none when the first is no place to edit: one rule for both words, by c
 On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
 that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
 request's deadline or lost, a pick call its inference gateway refused for the caller).
+Under the pointers of a `high` answer goes one more line, `Cause: <sentence>`, when
+the server wrote one: a second call of its pick model reads the request and the code
+of the first three picks and states which definition is at fault and why. It reads
+no fix, so the sentence is a candidate to check, as the pointers are. The call adds
+about one to two seconds inside the same bound, and the server skips it when the pick
+left it under 2.6 s of the search's deadline: the pointers then come without it.
 Such a prompt has the bound `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on
 every server, which a repository lookup that is not cached can pass by up to 1.5 s on a
 slow server, and the pick is a model call of two to three seconds where the server

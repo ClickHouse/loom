@@ -1,5 +1,6 @@
 """The rerank seam: an optional cross-encoder pass over the fused head, or the
-listwise pick over the ranking's header lines, budgeted and fail-open."""
+listwise pick over the ranking's header lines and, after a confident pick, the sentence
+that states the cause; budgeted and fail-open."""
 
 from __future__ import annotations
 
@@ -27,12 +28,15 @@ async def _rerank_stage(
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
+    report: str = "",
 ) -> tuple[list[CodeUnit], frozenset[str]]:
     """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
     ranking, or its listwise pick (`_pick_units`). Fail-open; the fused order is kept on
     any failure. Returns the ranking and the ids of the units the model ordered, none
     when it did not run or failed open: it leaves their scores as they were, so a stage
-    after it that sorts by score reads the ids to keep them where it put them."""
+    after it that sorts by score reads the ids to keep them where it put them. A pick
+    that said `high` is followed by the cause sentence (`_cause_stage`), written from
+    `report`, the request's text as sent ("" = `query` is that text)."""
     rerank_endpoint, top, chars, picker = plan
     if not rerank_endpoint:
         return ranked, frozenset()
@@ -73,6 +77,8 @@ async def _rerank_stage(
     )
     prior = result.score_explanation_extra
     result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
+    if said == "high":
+        await _cause_stage(picker, report or query, ranked[:ordered], work, result)
     return ranked, frozenset(u.unit_id for u in ranked[:ordered])
 
 
@@ -104,7 +110,8 @@ def _rerank_plan(
 
 # Under a request budget: what the page after the rerank keeps back, and the least a
 # cross-encoder call is started with. The pick is a model call of two to three seconds
-# and takes the model legs' floor (`MODEL_LEG_MIN_MS`).
+# and takes the model legs' floor (`MODEL_LEG_MIN_MS`), as the cause sentence after it
+# does.
 _PAGE_RESERVE_MS = 100
 
 
@@ -328,3 +335,182 @@ async def _pick_units(
     picked = [candidates[i] for i in picks]
     ids = {u.unit_id for u in picked}
     return [*picked, *(u for u in units if u.unit_id not in ids)], len(picked), said
+
+
+# ---- the cause sentence ------------------------------------------------------------
+# What one more call reads after a pick that said `high`: the report and the index's
+# text of the first picks. The instruction, the message and the cuts are the measured
+# shape, so none is a setting.
+_CAUSE_PLACES = 3
+# The texts of the places share this many characters.
+_CAUSE_CODE_CHARS = 9000
+# Of a text over its share, the part kept from its top; the rest is kept from its end.
+_CAUSE_HEAD_SHARE = 0.6
+# A report over the first number keeps its first and its last characters.
+_CAUSE_REPORT_CHARS, _CAUSE_REPORT_HEAD, _CAUSE_REPORT_TAIL = 6000, 4000, 2000
+# The longest sentence served. The instruction asks for 30 words and a model does not
+# count them: this is room for about three times as many. A longer line is not that
+# sentence, and none is cut to fit.
+_CAUSE_MAX_CHARS = 600
+_CAUSE_NONE = re.compile(r"\W*none\W*", re.IGNORECASE)
+# The stop reasons of an answer cut at the output cap (OpenAI, Anthropic).
+_CAUSE_CUT = ("length", "max_tokens")
+
+_CAUSE_SYSTEM = (
+    "You are given a bug report and the source text of one or more definitions of the repository, "
+    "as they are now, before any fix. They are the places a search handed for this report: the "
+    "fault may be in one of them, and some may be unrelated. The fix is not shown.\n\n"
+    "Answer with one sentence that states which behaviour of which named definition is at fault "
+    "and why it produces the reported symptom.\n\n"
+    "Rules:\n"
+    "- One sentence on one line, at most 30 words: count them. Two short clauses are enough: what "
+    "the definition does wrong, and what that causes. Leave out the example values of the report "
+    "and every detail the reader does not need. A longer answer is discarded.\n"
+    "- Your whole answer is that sentence: no preamble, no second sentence, no correction or note "
+    "after it.\n"
+    "- Name the definition at fault (a function, method or class) by the name it has in the code "
+    "shown, as plain text.\n"
+    "- State the fault in the code as it is: what the definition does or fails to do, and how "
+    "that leads to the symptom. Restating the symptom alone is not an answer.\n"
+    "- Do not propose the edit: do not say what should be changed, added or removed. No code, no "
+    "backticks, no quotation marks around names.\n"
+    "- If the code shown does not let you tell which definition is at fault or why, your whole "
+    "answer is the single word NONE.\n\n"
+    "Two answers of the right form, for other bugs:\n"
+    "parse_header splits each line on every colon, so a header value that contains a colon is cut "
+    "short and validation rejects the request.\n"
+    "Cache.get returns a stored entry without checking its expiry, so stale results are served "
+    "after the timeout."
+)
+
+
+async def _cause_stage(
+    client: Any, report: str, picks: list[CodeUnit], work: dict[str, Any], result: Any
+) -> None:
+    """After a pick that said `high`: one more call of the pick's model states the cause
+    in one sentence (`_cause_sentence`), which the answer carries as `pick_cause`. Under
+    a budget it is skipped when what is left cannot pay for a model call and cut at what
+    is left, as the pick is. An answer whose call was skipped, cut or lost carries no
+    sentence, like one the model could not tell the cause for."""
+    budget = result.budget
+    left_ms = None
+    if budget is not None:
+        left_ms = budget.left_ms() - _PAGE_RESERVE_MS
+        if left_ms < MODEL_LEG_MIN_MS:
+            budget.drop("cause skipped")
+            return
+    with code_span("search.cause", results=min(len(picks), _CAUSE_PLACES)):
+        try:
+            async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
+                sentence = await _cause_sentence(client, report, picks)
+        except TimeoutError:
+            if budget is not None:
+                budget.drop("cause cut at the deadline")
+            return
+    if sentence is None:
+        work["cause_failed"] = 1  # the call or its answer: the reply is not replayed
+    else:
+        result.pick_cause = sentence
+
+
+def _cause_shares(sizes: list[int]) -> list[int]:
+    """The characters of `_CAUSE_CODE_CHARS` each text of `sizes` characters gets: an
+    equal share each, and what a short text leaves goes to the longer ones."""
+    shares, left = [0] * len(sizes), _CAUSE_CODE_CHARS
+    by_size = sorted(range(len(sizes)), key=lambda i: sizes[i])
+    for done, i in enumerate(by_size):
+        shares[i] = min(sizes[i], left // (len(sizes) - done))
+        left -= shares[i]
+    return shares
+
+
+def _cause_cut(text: str, share: int) -> str:
+    """`text` within `share` characters, by whole lines: the first `_CAUSE_HEAD_SHARE` of
+    the share from its top and the rest from its end, with one line between them that
+    counts the lines left out."""
+    if len(text) <= share:
+        return text
+    lines = text.split("\n")
+    room = max(share - 28, 0)  # less the line that counts the cut
+    head: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) + 1 > room * _CAUSE_HEAD_SHARE:
+            break
+        head.append(line)
+        used += len(line) + 1
+    tail: list[str] = []
+    for line in reversed(lines[len(head) :]):
+        if used + len(line) + 1 > room:
+            break
+        tail.append(line)
+        used += len(line) + 1
+    if not head and not tail:  # one line longer than the share
+        return text[:room] + "\n... [cut] ..."
+    gone = len(lines) - len(head) - len(tail)
+    return "\n".join([*head, f"... [{gone} lines cut] ...", *reversed(tail)])
+
+
+def _cause_user(report: str, places: list[CodeUnit]) -> str:
+    """What the cause call reads: the report between `<report>` tags, cut in its middle
+    past `_CAUSE_REPORT_CHARS`, and between `<places>` tags a `### path:lines symbol`
+    line and the index's text for each place, the texts sharing `_CAUSE_CODE_CHARS`."""
+    if len(report) > _CAUSE_REPORT_CHARS:
+        gone = len(report) - _CAUSE_REPORT_HEAD - _CAUSE_REPORT_TAIL
+        report = (
+            f"{report[:_CAUSE_REPORT_HEAD]}\n... [{gone} characters cut] ...\n"
+            f"{report[-_CAUSE_REPORT_TAIL:]}"
+        )
+    texts = [unit.body.rstrip() for unit in places]
+    shares = _cause_shares([len(text) for text in texts])
+    blocks = "\n\n".join(
+        f"### {unit.path}:{unit.start_line}-{unit.end_line} {unit.symbol}".rstrip()
+        + f"\n{_cause_cut(text, share)}"
+        for unit, text, share in zip(places, texts, shares, strict=True)
+    )
+    return f"<report>\n{report}\n</report>\n\n<places>\n{blocks}\n</places>"
+
+
+def _cause_line(text: str) -> str:
+    """The sentence of the model's answer: its first line with text, its whitespace
+    collapsed, or "" when that line is the word NONE. ValueError when the answer has no
+    such line or the line is longer than `_CAUSE_MAX_CHARS`."""
+    line = next((" ".join(row.split()) for row in text.splitlines() if row.strip()), "")
+    if not line or len(line) > _CAUSE_MAX_CHARS:
+        raise ValueError(f"not one sentence ({len(line)} characters)")
+    return "" if _CAUSE_NONE.fullmatch(line) else line
+
+
+async def _cause_sentence(client: Any, report: str, picks: list[CodeUnit]) -> str | None:
+    """One sentence that names the definition at fault and why it produces the report's
+    symptom: one call reads the report and the index's text of the first `_CAUSE_PLACES`
+    picks, without sight of any fix. "" when the model answers NONE (the code shown does
+    not let it tell) or no pick has text; None when the call fails, the inference
+    gateway refuses it for the caller or asks it to wait, or its answer is not one such
+    line."""
+    from server.observability.genai import llm_stage
+    from server.settings.budgets import llm_max_tokens
+
+    places = [unit for unit in picks[:_CAUSE_PLACES] if unit.body.strip()]
+    if not places:
+        return ""
+    try:
+        with llm_stage("code_cause"):
+            reply = await client.complete(
+                _CAUSE_SYSTEM,
+                _cause_user(report, places),
+                max_tokens=llm_max_tokens("code_cause"),
+            )
+        if reply.stop_reason in _CAUSE_CUT:
+            raise ValueError("cut at the output cap")
+        return _cause_line(reply.text)
+    except ModelCallRefused as e:
+        # As for the pick: the gateway's answer for the caller at this model, which it
+        # logged and no one retries. The search goes on with its picks.
+        logger.warning("code.search cause refused (%s); no sentence", e)
+        return None
+    except customer.HOLDS:
+        raise  # held before anything is sent, as the pick is
+    except Exception as e:  # noqa: BLE001 — fail-open: the picks are served without it
+        logger.warning("code.search cause failed (%s); no sentence", e)
+        return None

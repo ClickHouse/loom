@@ -950,6 +950,23 @@ in.
   for the caller, and one that skipped the call or cut it at the request's
   deadline. A page whose first unit is not the pick's first
   carries no word either, and keeps the picked order.
+  **The cause sentence.** After a pick that said `high`, the server makes a
+  second call of its pick model: it reads the request and the index's text
+  of the first three picks and states in one sentence which definition is
+  at fault and why (`pick_cause`). The hook prints it as the last line of
+  the block, `Cause: <sentence>`, on one line, under the pointers of a
+  `high` answer and of no other. The model reads no fix: the sentence is a
+  candidate to check, as the pointers are. A reply with no sentence leaves
+  the block as it is: the model could not tell from the code, the call
+  failed or the server's inference gateway refused it, the server skipped
+  it or cut it at the request's deadline, or the server sends none.
+  The call adds about one to two seconds to the wait when it runs, inside
+  the same bound: the server starts it only with 2,600 ms of its deadline
+  left after the pick, and cuts one still running shortly before the
+  deadline, so the pointers come back without the sentence and the bound
+  does not move. With the bound at 6,000 ms that is a search and a pick
+  that ended within about 3,100 ms; an install that wants the sentence
+  more often raises `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`.
   The search carries what is left of the prompt's bound, less 300 ms, as its
   `deadline_ms` (200 ms at least, and 60,000 at most, the most the server
   takes): the server skips a pick it has too little

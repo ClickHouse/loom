@@ -82,16 +82,22 @@ class _Embedder:
 
 
 class _Model:
-    """A provider client that answers every call with `text` and keeps what it was sent."""
+    """A provider client that answers every pick call with `text` and keeps what it was
+    sent. The call for the cause sentence after a `high` pick is answered `cause` and
+    kept apart (tests/unit/test_code_search_cause.py)."""
 
     provider, model = "stub", "pick-model"
 
-    def __init__(self, text: str) -> None:
-        self.text, self.calls = text, []
+    def __init__(self, text: str, cause: str = "NONE") -> None:
+        self.text, self.cause = text, cause
+        self.calls: list[dict[str, Any]] = []
+        self.cause_calls: list[dict[str, Any]] = []
 
     async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
-        self.calls.append({"system": system, "user": user, **kw})
-        return LLMResult(text=self.text, tokens_in=1, tokens_out=1, provider="stub", model="m")
+        pick = system == cs_rerank._PICK_SYSTEM
+        (self.calls if pick else self.cause_calls).append({"system": system, "user": user, **kw})
+        text = self.text if pick else self.cause
+        return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="stub", model="m")
 
 
 def _search(model: Any, query: str = _ISSUE, *, pick_model: str = "pick-model", **kw: Any) -> Any:
