@@ -12,6 +12,7 @@ from typing import Any
 from server.code.app.search_legs import MODEL_LEG_MIN_MS
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
+from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -292,7 +293,8 @@ async def _pick_units(
     the first `_PICK_POOL` distinct units and names those a fix most likely changes,
     most likely first, with how sure it is of them. Returns the units with the picks
     first in the model's order, how many it picked and its confidence word; the input
-    order, 0 and "" when the call fails or its reply does not parse."""
+    order, 0 and "" when the call fails, the inference gateway refuses it for the caller
+    or asks it to wait, or its reply does not parse."""
     from server.observability.genai import llm_stage
     from server.settings.budgets import llm_max_tokens
 
@@ -316,8 +318,13 @@ async def _pick_units(
                 response_format=_PICK_FORMAT,
             )
         picks, said = _parse_picks(reply.text, len(candidates))
+    except ModelCallRefused as e:
+        # The gateway's answer for the caller at the pick's model, which it logged and no
+        # one retries: it refused no other call of the search, so the search goes on.
+        logger.warning("code.search pick refused (%s); ranking kept", e)
+        return units, 0, ""
     except customer.HOLDS:
-        raise  # a refusal or an unread switch, not a provider fault
+        raise  # held before anything is sent, as the search's embedding is
     except Exception as e:  # noqa: BLE001 — fail-open keeps the ranking
         degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick failed (%s); ranking kept", e)

@@ -729,8 +729,9 @@ word for how sure it is:
   of them. Saturation spreads the units after the last pick.
 - **`pick_confidence`** in the reply is the model's word: `high` when it is confident
   its first pick is a definition the fix changes, `medium` when one of its picks
-  probably is, `low` when probably none is. A caller that sends the results on only
-  when the word is `high` sends fewer lists and fewer wrong ones. The word is of the
+  probably is, `low` when probably none is. The coding-agent plugins' prompt hook
+  sends the picks on `high` or `medium`, nothing on `low`, and a reply with no word as
+  any other answer. The word is of the
   ranking the pick handed on, its first pick first: a reply whose first result is
   another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
   `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later
@@ -744,10 +745,17 @@ word for how sure it is:
   failed or its reply was not the object asked for, and that answer is not memoized. A
   reply whose word has no candidate to be about is such a reply: `high` when its first
   number is not on the list, `high` or `medium` when none of its numbers is.
+- **So does a call the inference gateway refuses for the caller**, or asks to wait
+  ([identity headers](llm-architecture.md#identity-headers)): the gateway refused the
+  pick's model and no other call of the search, so the reply carries
+  `retrieval_work.pick_failed` and is not memoized. A call held before it is sent fails
+  the search, as it fails the search's embedding: an org whose model calls are switched
+  off, a switch or an identity that cannot be read, a call that names no customer.
 - **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
-  two to three seconds on a provider's smallest model. Under `deadline_ms` it is skipped
-  when less than 2.5 seconds are left, the floor of the search's other model calls, and
-  cut at the deadline otherwise. A namespace over its LLM cost cap makes no pick call
+  two to three seconds on a provider's smallest model. Under `deadline_ms` the server
+  starts it only with 2.6 s of its deadline left, the 2.5 s floor of the search's other
+  model calls and 100 ms kept for the page, and cuts one still running 100 ms before
+  the deadline. A namespace over its LLM cost cap makes no pick call
   and gets the answer of `rerank: "none"`. A cursor whose stored ranking is gone is
   searched again, with a second pick call.
 
