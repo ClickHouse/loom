@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from server.cli.instance_bundle import ORIGINALS, Bundle
+from server.cli.instance_bundle import Bundle, BundleError
 from server.cli.instance_export import stream_rows
 from server.cli.instance_plan import (
     MapFile,
@@ -38,6 +38,7 @@ from server.cli.instance_plan import (
     landed_row,
     plan,
 )
+from server.core.principals import USER
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -146,7 +147,7 @@ def build_plan(
             add(r["org"], r["owner_email"])
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if m.get("user_id") not in (None, "", "-"):
-            add(m["org"], f"user:{m['user_id']}")
+            add(m["org"], f"{USER}{m['user_id']}")
     links: dict[str, dict[str, list[str]]] = {}
     for link in bundle.records("sso_links"):
         links.setdefault(str(link["org"]), {}).setdefault(str(link["namespace"]), []).append(
@@ -237,10 +238,12 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     for doc in bundle.records("documents"):
         sha = doc.get("blob_path")
         if (doc["org"], doc["namespace"]) in landing and sha and not doc.get("blob_erased_at"):
-            if not (bundle.path / ORIGINALS / str(sha)).is_file():
+            try:
+                bundle.original(str(sha))
+            except BundleError as e:
                 p.problems.append(
-                    f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: the "
-                    f"bundle has no original {sha}: copy the whole bundle"
+                    f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: {e}: "
+                    "copy the whole bundle"
                 )
 
 
@@ -352,8 +355,8 @@ class _Run:
         """A row's user as the plan decided `user:<id>`; None when dropped."""
         if u in ("", "-"):
             return u
-        t = self.subject(org, f"user:{u}")
-        return None if t is None else t.removeprefix("user:")
+        t = self.subject(org, f"{USER}{u}")
+        return None if t is None else t.removeprefix(USER)
 
     async def audit(self, event: str, org: str, namespace: str, name: str, source: str) -> None:
         from server.observability import audit
@@ -388,6 +391,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
 
     from server.auth.directory import directory
     from server.auth.grant_claims import account_change
+    from server.auth.jit import JIT_TAG
     from server.auth.self_signup import refuse_empowered
     from server.core import grant_cache
     from server.identity.store import namespaces as namespaces_repo
@@ -421,6 +425,9 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
         owner = d.target if d.account else (run.subject(d.source_org, row["owner_email"]) or "")
         new = {**row, **_CLEARED, "org": d.target_org, "namespace": d.target}
         new.update(owner_email=owner or run.actor, updated_at=run.now)
+        # Single sign-on here never finishes the source's provisioning of it: that would
+        # give back an owner grant the source revoked, since revoked grants do not move.
+        new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
         if d.approval:
             new["join_policy"] = "approval"
         if not d.account:
@@ -501,21 +508,31 @@ async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -
 async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool) -> None:
     """Each live source grant under its mapped subject, by the import: on a created
     namespace, and on a merged one when the map carries its grants. Never written: a
-    dropped subject's, a subject's the source revoked, one the subject already holds at
-    that role or higher, one a target admin revoked."""
+    dropped subject's, a subject's the source revoked, one the person already holds at
+    that role or higher, one a target admin revoked from them. The person is matched as the
+    gate matches them: under every spelling the directory ties to the subject, case folded;
+    a pending request is no grant, so the source's replaces it. A grant is written under
+    the subject `grants.create` would write it under (a verified email's handle)."""
+    from server.auth.aliases import canonical_subject, spellings
+    from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
 
     by_source = {(d.source_org, d.source): d for d in decisions}
     held = await run.ch.query_all(
-        "SELECT org, namespace, subject, role, revoked_at IS NOT NULL AS revoked "
-        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
+        "SELECT org, namespace, lower(subject) AS folded, role, revoked_at IS NOT NULL AS "
+        f"revoked, ({LIVE_GRANT}) AS live FROM loom.namespace_grants FINAL "
+        "WHERE org IN {orgs:Array(String)}",
         params={"orgs": sorted({d.target_org for d in decisions})},
     )
-    have = {
-        (r["org"], r["namespace"], r["subject"]): "" if r["revoked"] else str(r["role"])
-        for r in held
-    }
+    have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
+    for r in held:
+        k = (str(r["org"]), str(r["namespace"]), str(r["folded"]))
+        if r["revoked"] or have.get(k) == "":
+            have[k] = ""
+        elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):
+            have[k] = str(r["role"])
+    spelled: dict[tuple[str, str], tuple[str, list[str]]] = {}
     rows = []
     for g in run.bundle.records("grants"):
         d = by_source.get((g["org"], g["namespace"]))
@@ -525,15 +542,23 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
         if str(g["subject"]).lower() in run.revoked:
             run.count(d, "grants_of_revoked")
             continue
-        prior = have.get((d.target_org, d.target, subject))
-        if prior == "" or (prior is not None and grant_rank(prior) >= grant_rank(g["role"])):
+        if (d.target_org, subject) not in spelled:
+            stored = await canonical_subject(d.target_org, subject)
+            every = [stored, *await spellings(d.target_org, subject)]
+            spelled[(d.target_org, subject)] = (stored, sorted({n.lower() for n in every}))
+        stored, folded = spelled[(d.target_org, subject)]
+        priors = [have.get((d.target_org, d.target, n)) for n in folded]
+        if "" in priors:
+            run.count(d, "grants_revoked_on_target")
             continue
-        have[(d.target_org, d.target, subject)] = str(g["role"])
+        if any(p is not None and grant_rank(p) >= grant_rank(g["role"]) for p in priors):
+            continue
+        have[(d.target_org, d.target, stored.lower())] = str(g["role"])
         rows.append(
             {
                 "org": d.target_org,
                 "namespace": d.target,
-                "subject": subject,
+                "subject": stored,
                 "role": g["role"],
                 "granted_at": run.now,
                 "granted_by": run.actor,
@@ -769,6 +794,15 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
             run.count(d, "memories", sum(1 for w in out.written if w.version))
 
 
+async def _authority_document(org: str, namespace: str, uri: str) -> bool:
+    """Under the Postgres authority, whether the namespace holds or has held `uri`: a
+    head committed since its last publication to ClickHouse is there only."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    return pg.enabled() and bool(await pg_documents.heads(org, namespace, [uri]))
+
+
 async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
     """Each document through `knowledge.upsert`, with its original: chunked and embedded
     by the target's embedder. A source_uri the target namespace serves or has served is
@@ -786,7 +820,9 @@ async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
             seen[(d.target_org, d.target)] = await _seen(
                 run.ch, "source_uri", d.target_org, d.target
             )
-        if doc["source_uri"] in seen[(d.target_org, d.target)]:
+        if doc["source_uri"] in seen[(d.target_org, d.target)] or await _authority_document(
+            d.target_org, d.target, doc["source_uri"]
+        ):
             run.count(d, "documents_present")
             continue
         original = None

@@ -42,9 +42,11 @@ Memories reach vector search once the embedding worker's next full pass embeds t
    With `--namespace`, the bundle carries that namespace's content, and the account rows
    its grants and owner name, so the plan can place them. Those accounts' own content
    moves with a later export that selects them, which the target reads as the same
-   landing. An org or namespace with nothing to export refuses the export. The bundle holds password hashes: it is written
-   readable by its owner only, and is copied to the target whole, the way a database
-   dump is.
+   landing. An org or namespace with nothing to export refuses the export.
+
+   A bundle holds password hashes and `high` memories: it is written readable by its
+   owner only, and is copied to the target whole, the way a database dump is. Like a
+   dump, the export writes no audit row per memory it reads.
 
 4. Plan, on the target. The dry run reads the target, prints each decision and refuses
    the plan while anything is unresolved:
@@ -103,38 +105,52 @@ subjects: # "<org>/<subject>": rule
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
-  it), and an email any target account signs in with; it proposes a new handle or the
-  target account. Mapping an account onto a target account gives that account the
+  it), an email any target account signs in with, and an email another account of the
+  bundle lands with, which single sign-on would refuse; it proposes a new handle, the
+  target account or `drop`. Mapping an account onto a target account gives that account the
   source account's content and grants: map only the same person. A single sign-on
   account has no password to prove the person, so it needs a mapping, or
   `sso_same_issuer: true` when both deployments use the same identity provider, which
-  also carries its links. An account the source revoked, by an operator or by SCIM,
-  lands with no password, email or links, and its grants stay behind: nobody signs in
-  to it, so the plan checks none of its emails.
+  also carries its links. An account single sign-on made on the source lands as one it
+  did not make on the target, so the target never gives back an owner grant the source
+  revoked. An account the source revoked, by an operator or by SCIM, lands with no
+  password, email or links, and its grants stay behind: nobody signs in to it, so the
+  plan checks none of its emails.
 - **Subjects.** A grant to an email stays a grant to that email: it admits whoever proves
   the address at sign-in on the target. A `user:` subject is kept in a target org only
   the import lands in. In one that serves others, or that two source orgs land in, it may
   name another person, so it needs `keep`, a mapping to another `user:` subject, or
-  `drop`. Its decision moves that end user's memories too; two end users of one source org
-  may not land as one. `group:`, `agent:` and `everyone` hold grants on collections only, so the plan
-  refuses one on a moved namespace until the map drops it or maps it to a target
-  subject. `sa:` subjects are dropped. Any other subject needs a mapping or `drop`.
+  `drop`. Its decision moves that end user's memories too; two end users of one source
+  org may not land as one. `group:`, `agent:` and `everyone` hold grants on collections
+  only, so the plan refuses one on a moved namespace until the map drops it or maps it
+  to a person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
+  other subject needs a mapping or `drop`.
+- **Grants.** A grant lands under the subject `grants.create` would write it under (a
+  verified email's account handle). It is left out when the person, under any spelling
+  the directory ties to the subject and in any case, already holds that role or higher
+  there, or a target admin revoked them there. A pending request is no grant: the
+  source's grant replaces it.
+- A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again
 
-An import that stops part way runs again with the same command, and plans the same
-digest. Before it creates a namespace it writes an `instance.import` audit row naming its
-source (`instance.import.merge` for a merge), and a later plan reads that row as this
-source's landing, not as a collision, while the namespace row it finds is the one the
-import wrote, with the source's `created_at`: a name someone took since is a
-collision. Once a namespace's content is written, an
-`instance.import.done` row marks it, and later runs leave that namespace alone, so what
-its owners deleted or revoked on the target since stays so. Within an unfinished
-namespace, a run writes nothing the target holds already: no memory id the namespace has
-held, deleted ones included, no document whose `source_uri` it has held, no setting,
-policy, guide revision or single sign-on link it holds in any state, and no grant its
-subject holds at that role or higher, or that was revoked. These rows live as long as the
-audit log keeps rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
+An import that stops part way runs again with the same command. It plans the same
+digest unless the target changed what the plan reads: a namespace someone created since
+in a target org only the import landed in makes that org one that serves others, and
+the dry run then shows the plan's new decisions. Before it creates a namespace it writes
+an `instance.import` audit row naming its source (`instance.import.merge` for a merge),
+and a later plan reads that row as this source's landing, not as a collision, while the
+namespace row it finds is the one the import wrote, with the source's `created_at`, and
+its owners have not deleted it: a name someone took since is a collision. Once a
+namespace's content is written, an `instance.import.done` row marks it, and later runs
+leave that namespace alone, so what its owners deleted or revoked on the target since
+stays so. Within an unfinished namespace, a run writes nothing the target holds already:
+no memory id the namespace has held, deleted ones included, no document whose
+`source_uri` it has held, no setting, policy, guide revision or single sign-on link it
+holds in any state, and no grant the person holds at that role or higher, or was revoked
+from. Under the Postgres memory authority, what the authority holds counts, its
+publication to ClickHouse owed or not. These rows live as long as the audit log keeps
+rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
 ## Related
 

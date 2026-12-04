@@ -248,6 +248,11 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     )
     p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": ["acme/alice"]})
     assert p.proposals == {"namespaces": {"acme/team": {"rename": "team-legacy"}}}
+    deleted = TargetOrg(
+        {**names, "team": {**LANDED, "active": False}}, landed.subjects, landed=marks
+    )
+    p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": ["acme/alice"]})
+    assert p.proposals == {"namespaces": {"acme/team": {"rename": "team-legacy"}}}
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=marks, done=marks)
     p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
@@ -321,3 +326,73 @@ def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
     assert len(held) == 2  # its org's and the deployment's; not another namespace's
     assert match_value(held, '"the tok-1234 key"') and match_value(held, '"a SECRET"')
     assert match_value(held, '"a secret on deploys, tok-12"') is None
+
+
+def test_two_accounts_of_the_bundle_never_land_with_one_email() -> None:
+    """Single sign-on refuses an email two accounts hold, in any org."""
+    rows = [_account("a", "alice", "Alice@X"), _account("b", "alice", "alice@x")]
+    rules = {"orgs": {"a": "t", "b": "t"}, "subjects": {"b/alice": {"claim": "alice-b"}}}
+    p = _plan(rows, targets={"t": EMPTY}, rules=rules, subjects={})
+    assert any("its email is also 'a/alice''s" in s for s in p.problems)
+    assert p.proposals == {"subjects": {"b/alice": "drop"}}
+    rules["subjects"]["b/alice"] = "drop"
+    assert _plan(rows, targets={"t": EMPTY}, rules=rules, subjects={}).problems == []
+
+
+def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name() -> None:
+    rows = [_account("acme", "alice", "a@x"), _ns("acme", "team", "alice")]
+    target = TargetOrg({}, frozenset({"group:eng", "everyone", "carla"}))
+    typo = _plan(rows, target=target, rules={"namespaces": {"acme/teem": "skip"}})
+    assert typo.problems == ["namespaces.acme/teem: names nothing in this bundle"]
+    for rules, named in (
+        ({"subjects": {"acme/alice": "group:eng"}}, "group:eng"),  # an account onto one
+        ({"subjects": {"acme/bob@x": "everyone"}}, "everyone"),
+    ):
+        p = _plan(rows, subjects={"bob@x"}, target=target, rules=rules)
+        assert len(p.problems) == 1 and repr(named) in p.problems[0], p.problems
+    fine = {"subjects": {"acme/bob@x": "carla"}}
+    assert _plan(rows, subjects={"bob@x"}, target=target, rules=fine).problems == []
+
+
+async def test_a_resume_counts_what_the_postgres_authority_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a head committed since its last publication is in the
+    authority only, deleted ones too: a resumed import counts them as written."""
+    from server.cli import instance_import as imp
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+    from server.memory.store import pg_memory
+
+    heads = [
+        {
+            "memory_id": f"m{i}",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": f"k{i}",
+        }
+        for i in range(3)
+    ]
+
+    async def held_in(org: str, ns: str, *, after: Any = None, limit: int = 5000) -> Any:
+        key = lambda h: (h["agent"], h["user_id"], h["session_id"], h["memory_key"])  # noqa: E731
+        return [h for h in heads if after is None or key(h) > after][:2]  # pages of two
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        if " AS v " in sql:
+            yield {"v": "m-ch"}
+        else:
+            yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch"}
+
+    async def document_heads(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        return {u: object() for u in uris if u == "held.md"}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "held_in", held_in)
+    monkeypatch.setattr(pg_documents, "heads", document_heads)
+    monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    assert await imp._seen(None, "memory_id", "o", "n") == {"m-ch", "m0", "m1", "m2"}
+    assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
+    assert await imp._authority_document("o", "n", "held.md")
+    assert not await imp._authority_document("o", "n", "new.md")

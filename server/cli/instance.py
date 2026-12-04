@@ -159,7 +159,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         # The target orgs are declared, and a recording cell records them, only to write a
         # reviewed plan.
         await check_acceptance(orgs=target_orgs)
-        receipt = await apply(ch, bundle, p, rules, targets)
+        try:
+            receipt = await apply(ch, bundle, p, rules, targets)
+        except BundleError as e:  # a file changed since the dry run read it
+            raise SystemExit(f"{e}: the import stopped part way; run it again") from None
         print(json.dumps(receipt, indent=2, default=str))
         return 0
 

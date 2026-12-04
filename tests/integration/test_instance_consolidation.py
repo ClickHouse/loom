@@ -3,7 +3,8 @@ moves into another that already has an account, a grant subject and a namespace 
 source's names. The dry run refuses until the map settles each; the apply lands them under
 the mapped names with every field of the source rows, merges a namespace into the
 target's without touching a key the target holds or storing the source's refusals there,
-and leaves the target's own rows alone. An account the source revoked lands with no way to
+carries its grants past a request to join but never past a revocation, and leaves the
+target's own rows alone. An account the source revoked lands with no way to
 sign in to it. Running it again, finished or resumed part way, writes nothing."""
 
 from __future__ import annotations
@@ -136,6 +137,8 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         blob_content_type="text/markdown",
     )
     src.op("namespace.register", namespace="notes", owner_email="alice")
+    for subject in ("erin@src.test", "dave@src.test"):
+        src.op("grants.create", namespace="notes", subject=subject, role="viewer")
     src.op(
         "memory.set",
         namespace="notes",
@@ -202,6 +205,20 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     dst.op("namespace.register", namespace="team", owner_email="alice")
     dst.op("grants.create", namespace="team", subject="bob", role="viewer")
     dst.set("team", KEYS[0], "the target's own rule")
+    # On its team erin asked to join, which grants nothing, and a revocation spelled
+    # otherwise is dave's.
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {"org": dst_org, "namespace": "team", "role": "viewer", "granted_at": now}
+    row |= {"granted_by": "test-suite", "version": 1}
+    await ch.insert(
+        "loom.namespace_grants",
+        [
+            {**row, "subject": "erin@src.test", "status": "pending", "revoked_at": None}
+            | {"pending_since": now},
+            {**row, "subject": "Dave@Src.Test", "status": "active", "revoked_at": now}
+            | {"pending_since": None},
+        ],
+    )
 
     bundle = tmp_path / "bundle"
     out = _cli("export", "--org", src_org, "--out", str(bundle))
@@ -224,7 +241,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             f"{src_org}/test-suite": "drop",
         },
     }
-    proposals["namespaces"][f"{src_org}/notes"] = {"merge": "team"}
+    proposals["namespaces"][f"{src_org}/notes"] = {"merge": "team", "grants": True}
     mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}, **proposals}))
     dry = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
     assert dry.returncode == 0, dry.stdout + dry.stderr
@@ -282,14 +299,20 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     ]
     grants = await ch.query_all(
         "SELECT namespace, subject, role FROM loom.namespace_grants FINAL "
-        "WHERE org = {org:String} AND revoked_at IS NULL ORDER BY namespace, subject" + SEQ,
+        "WHERE org = {org:String} AND revoked_at IS NULL AND status = 'active' "
+        "ORDER BY namespace, subject" + SEQ,
         params={"org": dst_org},
     )
     assert [tuple(r.values()) for r in grants if r["namespace"] == "team-legacy"] == [
         ("team-legacy", "alice-legacy", "writer"),
         ("team-legacy", "bob-legacy", "viewer"),
     ]
-    assert {r["subject"] for r in grants if r["namespace"] == "team"} == {"bob", "test-suite"}
+    # The merge carries erin's grant past her request; dave's revocation stands.
+    assert {r["subject"]: r["role"] for r in grants if r["namespace"] == "team"} == {
+        "bob": "viewer",
+        "erin@src.test": "viewer",
+        "test-suite": "admin",
+    }
     assert await resolve_identity_for_email(f"{CAROL}@src.test") is None
     state = await _state(ch, dst)
     created = ("alice-legacy", "bob-legacy", CAROL, "team-legacy")
