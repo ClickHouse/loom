@@ -32,8 +32,8 @@ export interface KnowledgeSource {
   name: string;
   kind: string;
   /** "shared", "connected" or "crawl"; a later build may write another, which this one
-   *  serves no action for but Retire; the dashboard offers none yet for a worker
-   *  source. */
+   *  serves no action for but Retire; the server serves only removal for a worker
+   *  source, and the dashboard offers none. */
   credential_mode: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
