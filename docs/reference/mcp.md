@@ -269,8 +269,9 @@ What a client gets with and without a plugin is in
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token and `namespace` and `agent` from the caller's
   default workspace; explicit arguments win. The default workspace is a namespace of the
-  caller's own org, so a call that names another org and no `namespace` gets none and
-  fails validation naming `namespace`. `code.*` calls resolve to the code plane
+  caller's own org, so a call that names another org and no `namespace` gets none: an
+  op whose `namespace` is required fails validation naming it, and one whose `namespace`
+  is optional runs org-wide in that org. `code.*` calls resolve to the code plane
   instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
@@ -278,7 +279,9 @@ What a client gets with and without a plugin is in
   over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
-  fan-out cap.
+  fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
+  one named after the caller first, and fails validation naming `namespace` when it
+  reaches none there.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on

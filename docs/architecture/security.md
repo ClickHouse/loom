@@ -953,7 +953,9 @@ provisioned. The personal-namespace auto-claim passes over a name in use to its 
 name, a workload trust's exchange refuses an agent name in use, and a first write's
 auto-registration names no owner on a name in use (rows a read or a run leaves aside,
 `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts), so
-only an admin of the name completes the registration, a writer that is one included. The
+only an admin of the name completes the registration, a writer that is one included. It
+names none either for a token of another org (a platform administrator's,
+`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to own. The
 exchange sets aside the rows a request writes about itself under the name it names
 (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
 lookup of an agent's name before its first exchange does not take the name from the

@@ -188,9 +188,11 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     page park, the exposures and the ledger row follow it): the namespace the
     defaults filled in moves to the caller's home among the fan-out set. The
     set is memory-kind only, so a caller whose saved default is a code
-    namespace lands on its first memory namespace. An explicit namespace is
+    namespace lands on its first memory namespace. A search in another org has
+    no default there, so it addresses its first namespace of that org's fan-out
+    whatever its scope, and none when it reaches none. An explicit namespace is
     never rewritten (the gate refuses it if it must)."""
-    if arguments.get("namespace_scope") != "all_mine":
+    if arguments.get("namespace_scope") != "all_mine" and arguments.get("namespace"):
         return
     from server.auth.fanout import resolve_fanout
 
@@ -686,7 +688,9 @@ async def _bind_caller_identity(
         # when the read acts in the caller's org (its code scope or plane may be another's).
         arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    if op.name == SEARCH_OP and filled_ns:
+    if op.name == SEARCH_OP and (
+        filled_ns or not (in_home_org or present(arguments.get("namespace")))
+    ):
         await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is

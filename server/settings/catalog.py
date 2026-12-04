@@ -153,9 +153,9 @@ class AuthSettings(BaseModel):
     # Comma-separated login handles and emails promoted to platform_admin: a
     # person listed reads, writes and administers every standard namespace of
     # every org (not restricted namespaces, nor repository writes) with no grant
-    # there, and every admin route. A handle matches a password account's subject; an
-    # email matches only an IdP-verified (OIDC) email, never the unverified
-    # self-signup address. Empty = no platform admins.
+    # there, and passes every admin route. A handle matches a password account's
+    # subject; an email matches only an IdP-verified (OIDC) email, never the
+    # unverified self-signup address. Empty = no platform admins.
     platform_admins: str = ""
 
     @property

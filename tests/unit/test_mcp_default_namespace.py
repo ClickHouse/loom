@@ -407,3 +407,38 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
     body = result["structuredContent"]
     assert body["code"] == "VALIDATION_FAILED"
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
+
+
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize(
+    ("fanout", "namespace"), [(("team-a", "HOME"), "HOME"), (("team-a",), "team-a"), ((), None)]
+)
+def test_a_search_naming_another_org_addresses_that_orgs_fanout(
+    monkeypatch: pytest.MonkeyPatch, who: str, fanout: tuple[str, ...], namespace: str | None
+) -> None:
+    """`loom_search` takes no namespace (the screen drops one), so a search naming another
+    org searches the caller's namespaces there, its home first, and none it does not reach."""
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+    from server.transport.mcp_auth import _screen_tool_call
+
+    asked: list[str] = []
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    home = auth.subject.split("@")[0]  # the namespace named after the caller
+    fanout = tuple(home if ns == "HOME" else ns for ns in fanout)
+    namespace = home if namespace == "HOME" else namespace
+
+    async def _fanout(org: str, *a: Any, **k: Any) -> Any:
+        asked.append(org)
+        return SimpleNamespace(namespaces=fanout)
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    args: dict[str, Any] = {"org": "acme", "namespace": "alice", "query": "q"}
+    req = {"params": {"name": "loom_search", "arguments": args}}
+    assert asyncio.run(_screen_tool_call(req, auth)) is None
+    assert "namespace" not in args
+    for scope in ("all_mine", "this"):
+        asked.clear()
+        bound = _bind(monkeypatch, "search.query", {**args, "namespace_scope": scope}, auth)
+        assert (bound["org"], bound.get("namespace"), asked) == ("acme", namespace, ["acme"])
