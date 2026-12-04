@@ -35,10 +35,11 @@ async def being_erased(org: str, namespace: str) -> bool:
 
 async def _pass_begun_before(recorded: datetime) -> str:
     """A code worker whose newest pass row finished an interval (none after a failure) before
-    `recorded`, so its next pass may have begun by then, and whose deadline is not past. An
-    enabled one with no finished row (its first pass, while a supervisor reports) counts the same
-    way from `recorded`; a
-    status store that cannot be read refuses, retryably, since nothing is then known."""
+    the erasure, so its next pass may have begun by then, and whose deadline is not past. An
+    enabled one with no finished row (its first pass, while a supervisor reports) counts the
+    same way. `recorded` is the second the erasure was recorded in, so a pass due anywhere in
+    that second counts as begun before it. A status store that cannot be read refuses,
+    retryably, since nothing is then known."""
     from server.workers import registry, status_store
 
     try:
@@ -51,20 +52,20 @@ async def _pass_begun_before(recorded: datetime) -> str:
         ) from e
     rows = [r for r in all_rows if r.get("trigger") != "manual"]
     newest = {r["worker"]: r for r in sorted(rows, key=lambda r: r.get("pass_finished") or "")}
-    now = datetime.now(UTC)
+    now, by = datetime.now(UTC), recorded + timedelta(seconds=1)  # recorded before `by`
     for name, row in sorted(newest.items()):
         if not name.startswith("code_") or name in _ENTRY_LOCKED or not row["pass_finished"]:
             continue
         rest = row.get("interval_s") if row.get("status") in ("ok", "idle", "partial") else 0
         began_by = datetime.fromisoformat(row["pass_finished"]) + timedelta(seconds=rest or 0)
-        if began_by <= recorded and now < recorded + timedelta(seconds=row["deadline_s"] or 0):
+        if began_by < by and now < by + timedelta(seconds=row["deadline_s"] or 0):
             return str(name)
     if not rows:  # no supervisor reports here, so no worker can be in its first pass
         return ""
     finished = {n for n, r in newest.items() if r.get("pass_finished")}
     for spec in registry.enabled_workers():
         if spec.name.startswith("code_") and spec.name not in _ENTRY_LOCKED | finished:
-            if now < recorded + timedelta(seconds=spec.deadline_seconds()):
+            if now < by + timedelta(seconds=spec.deadline_seconds()):
                 return spec.name
     return ""
 

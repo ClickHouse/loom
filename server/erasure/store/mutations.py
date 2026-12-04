@@ -107,7 +107,7 @@ _RECORDED: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def recorded_scope(at: datetime) -> Iterator[None]:
-    """Inside the block, `recorded()` is `at`: when the erasure was recorded."""
+    """Inside the block, `recorded()` is the second of `at`: when the erasure was recorded."""
     token = _RECORDED.set(as_aware_utc(at))
     try:
         yield
@@ -116,8 +116,10 @@ def recorded_scope(at: datetime) -> Iterator[None]:
 
 
 def recorded() -> datetime:
-    """When the erasure being run or counted was recorded (now outside one)."""
-    return _RECORDED.get() or _now_naive().replace(tzinfo=UTC)
+    """The second the erasure being run or counted was recorded in, as its ledger row
+    holds it, so its first run and a resume read one value (the current second outside
+    one)."""
+    return (_RECORDED.get() or _now_naive().replace(tzinfo=UTC)).replace(microsecond=0)
 
 
 def recorded_at() -> datetime:

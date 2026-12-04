@@ -481,7 +481,8 @@ flowchart LR
   the org; the delete waits up to `LOOM_ERASURE_MUTATION_WAIT_S`. When a user erasure
   fails with `BACKEND_TIMEOUT` at `read_receipts.delete` or at `verify.residue`, raise
   `LOOM_CH_TIMEOUT_DDL_S` (a restart; a deployment that set it to 0 sets a positive
-  value, since the counts otherwise stop at the 30 s read deadline) and resume the erasure
+  value, since the counts otherwise stop at the read deadline, `LOOM_CH_TIMEOUT_READ_S`)
+  and resume the erasure
   ([abandoned sagas](../features/memory/retention-and-erasure.md#abandoned-sagas)).
 
 A receipt is written half a second after its answer at the earliest, and later when its

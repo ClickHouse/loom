@@ -113,6 +113,21 @@ async def test_a_pass_in_flight_refuses_the_purge_until_it_ends(world: _World) -
     assert world.purged == [["code-a"]]
 
 
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_first_run_and_a_resume_hold_the_same_passes(world: _World, resumed: bool) -> None:
+    """The first run binds the time the erasure was recorded at and a resume the ledger's,
+    which holds it to the second. Both read that second: a pass due within it holds the
+    purge and one due after it does not."""
+    second = world.recorded.replace(microsecond=0)
+    world.recorded = second if resumed else second.replace(microsecond=900_000)
+    world.ingest_row(second + timedelta(seconds=0.5 - 120))  # its next pass: in the second
+    with pytest.raises(OverloadedError, match="code_ingest pass that began before"):
+        await _purge(world)
+    world.rows.clear()
+    world.ingest_row(second + timedelta(seconds=1.5 - 120))  # its next pass: after it
+    assert await _purge(world) == 7
+
+
 @pytest.mark.parametrize(
     ("lease", "says"),
     [("scip_entry:o/code-a", "entry lock"), ("code_refresh:o/code-a", "code.refresh")],
