@@ -12,9 +12,9 @@ and a fix whose every branch row is settled (covered / not_affected exact)
 is skipped until its window closes. The leg stops cleanly at `budget_s`
 and says where; a QA miss on one fix, or a read its answer fell back on,
 writes nothing for it (a night of `unknown` rows would overwrite a day of
-verdicts) and the next fix runs. A note about one branch's read
-(`backport.BRANCH_NOTES`) is no such read: that branch's row claims only what the reads
-that answered show, and replaces its previous verdict.
+verdicts) and the next fix runs. A note `backport.BRANCH_NOTES` lists is no such read:
+that branch's row claims only what the reads that answered show, and replaces its
+previous verdict.
 Rows are inserted in batches, never one fix at a time. Restricted trunks
 are skipped: the table would hold the private record's titles.
 """
@@ -249,8 +249,8 @@ async def collect_fixes(
 
 
 async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
-    """The fix's composed read, and the notes it made apart from the pass's, except a
-    note about one branch's read (`BRANCH_NOTES`)."""
+    """The fix's composed read, and the notes it made apart from the pass's, except one
+    `BRANCH_NOTES` lists."""
     from server.code.app.backport import BRANCH_NOTES, BackportGapRequest
 
     with degradations.scoped():
@@ -283,8 +283,8 @@ async def compute_fix(
     """One fix's composed read → its table rows; [] when the fix could not be
     read, its tracker record did not answer, or a read it fell back on left a
     smaller answer (a night of unknowns must not overwrite verdicts), counted on
-    the result either way. A note about one branch's read (`BRANCH_NOTES`) does not
-    count: that branch's row is written as the read left it. A read that fell back is
+    the result either way. A note `BRANCH_NOTES` lists does not count: that
+    branch's row is written as the read left it. A read that fell back is
     retried once while the pass is before `deadline` (on the monotonic clock; None: no
     bound); one that falls back again is a failure of the pass (`note_failure`), so a
     fix that falls back every night builds the worker's failure streak."""
