@@ -221,6 +221,7 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
         )
         self.release_live = asyncio.Event()
         self.live_started = asyncio.Event()
+        self.checks = 0
 
     async def _answer(self, request: httpx.Request) -> httpx.Response:
         claims = jwt.decode(
@@ -232,7 +233,7 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
             self.live_started.set()
             await self.release_live.wait()
             return httpx.Response(503)
-        self.checks = getattr(self, "checks", 0) + 1
+        self.checks += 1
         await asyncio.sleep(0.01)  # two checks overlap
         body = {
             "status": "ok",
@@ -296,7 +297,6 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
     async def test_a_second_proof_is_refused_before_any_check(self):
         channel = self._channel(max_inflight=1)
         async with channel.selection_proof():
-            self.checks = 0
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await self._prove(channel, 4)
             self.assertEqual(self.checks, 0)

@@ -463,7 +463,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(channel._busy["stored"], 2)
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await stored()
-            # Proofs and live reads keep their own slots while stored checks are full.
+            # Proofs keep their own slots while stored checks are full.
             async with channel.selection_proof() as check:
                 proof = asyncio.create_task(check(self.scope, require_current=self._authorized))
                 await self._until(arrived, paths, 3)
