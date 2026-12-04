@@ -1367,21 +1367,29 @@ def test_exactly_the_recall_ops_are_receipted() -> None:
     assert receipted == RECEIPTED == set(_answers())
 
 
-def test_an_mcp_sessions_run_labels_the_receipted_ops_that_take_a_run() -> None:
-    """Over MCP the session's run is bound for an op whose input has `run_id`, and for
-    `search.query`. A receipt of any other receipted op is filed under no run there, as
-    its op ledger row is: the design page names these ops."""
+def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
+    """Over MCP the session's run is bound for an op whose input has `run_id`, and by
+    name for a receipted op whose input has none. A receipt is filed under the label of
+    its request and cannot take one later, so no receipted op is left without it: the
+    design page names the ops labelled by name."""
     from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.mcp_runs import takes_run
+    from server.transport.mcp_runs import _LABELLED_READS, takes_run
 
-    unlabelled = {name for name in RECEIPTED if not takes_run(OPERATIONS_BY_NAME[name])}
-    assert unlabelled == {
-        "memory.get_by_id",
-        "memory.for_file",
-        "procedure.match",
-        "knowledge.search",
-        "knowledge.get",
-    }
+    ops = OPERATIONS_BY_NAME
+    assert {name for name in RECEIPTED if not takes_run(ops[name])} == set()
+    without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
+    assert (
+        without_field
+        == _LABELLED_READS
+        == {
+            "search.query",
+            "knowledge.search",
+            "knowledge.get",
+            "memory.get_by_id",
+            "memory.for_file",
+            "procedure.match",
+        }
+    )
 
 
 @pytest.mark.parametrize("name", sorted(RECEIPTED))

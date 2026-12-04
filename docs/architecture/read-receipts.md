@@ -222,10 +222,10 @@ one client's reads; the exposure row of the same request has `-`.
 The run is the one every ledger files the request under (`ledger_run_for` in
 `server/observability/run_context.py`): the request's own `run_id` when it carries one,
 else the run bound to the request: the `X-Loom-Run-Id` header, or over MCP the session's
-run, for the ops that run labels ([reading the table](#reading-the-table) names them).
-A receipt, the op ledger row and the exposure row of one request therefore name one run.
-A read's `run_id` also filters the rows it reads, so a read that filters on another run's
-rows is filed under that run.
+run, which labels every receipted op ([reading the table](#reading-the-table) names the
+calls it does not reach). A receipt, the op ledger row and the exposure row of one
+request therefore name one run. A read's `run_id` also filters the rows it reads, so a
+read that filters on another run's rows is filed under that run.
 
 A run opened over MCP with `run.begin` has an id of its own that no read carries, so its
 row names the session's run in `metadata.session_run` (`_begin_metadata` in
@@ -308,11 +308,13 @@ WITH run AS (
     FROM loom.agent_runs FINAL
     WHERE org = {org:String} AND namespace = {namespace:String} AND run_id = {run:String}
 )
-SELECT namespace, kind, item_key, version, content_sha256, min(ts) AS first_read
+SELECT namespace, kind, item_key, content_sha256,
+       arraySort(groupUniqArray(version)) AS versions, min(ts) AS first_read
 FROM loom.read_receipts
 WHERE org = {org:String} AND run_id = (SELECT session_run FROM run)
   AND ts >= (SELECT opened FROM run) AND ts <= (SELECT closed FROM run)
-GROUP BY namespace, kind, item_key, version, content_sha256
+GROUP BY namespace, kind, item_key, content_sha256,
+         if(content_sha256 = '', version, 0)
 ORDER BY first_read
 ```
 
@@ -322,16 +324,20 @@ over HTTP has its reads under its own id.
 - **Count revisions, not rows.** `request_id` is the caller's when the caller sends one,
   so it is not unique, and a request sent again writes its rows again. One content can
   be recorded under several versions (the row's, its search document's, 0), so group on
-  the hash where there is one and on the version where there is none, as the statement
-  above does.
+  the hash where there is one and on the version where there is none, as the two
+  statements above do.
 - **Never ask for `run_id = '-'` alone.** It is every read made outside a run. A
   statement that filters on a run prunes by month and org and then tests the bloom
   filter on what is left.
-- **Over MCP, not every read has the session's run.** The session's run labels an op
-  whose input has a `run_id` field, and `search.query`. A `knowledge.search`, `knowledge.get`,
-  `memory.get_by_id`, `memory.for_file` or `procedure.match` of the same session is
-  filed under `-`, as its op ledger row is; find it by `session_id`
-  ([the receipt row](#the-receipt-row)).
+- **Over MCP, every receipted read of a session has the session's run.** The session's
+  run labels an op whose input has a `run_id` field and, by name, each receipted op
+  whose input has none: `search.query`, `knowledge.search`, `knowledge.get`,
+  `memory.get_by_id`, `memory.for_file` and `procedure.match` (`_LABELLED_READS` in
+  `server/transport/mcp_runs.py`). The op ledger row of each such call carries the same
+  run. Two kinds of call are filed otherwise: a call of the assistant toolset, under the
+  answer it serves, and a call that sends no `Mcp-Session-Id`, under `-`. A run opened
+  with `run.begin` is read through the session's run its row names, as the statement
+  above does.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
