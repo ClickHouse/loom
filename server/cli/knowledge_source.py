@@ -85,7 +85,9 @@ def _register_worker_setup(ssub: Any) -> None:
         "List the provisioned source worker profiles and the collection's approval of each",
     )
     _common(p_profiles, _COLLECTION)
-    p_profiles.add_argument("--limit", type=int, default=None, help="Profiles per page, 1-50")
+    p_profiles.add_argument(
+        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
+    )
     p_profiles.add_argument(
         "--after-json", default=None, help="The previous page's next_page, as JSON"
     )
