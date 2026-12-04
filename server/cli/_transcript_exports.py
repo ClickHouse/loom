@@ -143,6 +143,8 @@ def _normalize_turn_timestamps(
                 ts = (
                     min(conv_ms, first_known_ms - one_ms) if first_known_ms is not None else conv_ms
                 )
+            elif first_known_ms is not None:
+                ts = first_known_ms - one_ms
         elif prev_ts is not None and ts <= prev_ts:
             ts = prev_ts + one_ms
         if ts is not None:
@@ -174,7 +176,8 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
     title = str(conv.get("name") or "").strip() or "(untitled)"
     conv_ts = _parse_iso_ts(conv.get("created_at"))
     turns: list[ExportTurn] = []
-    for i, msg in enumerate(conv.get("chat_messages") or []):
+    raw_messages = conv.get("chat_messages")
+    for i, msg in enumerate(raw_messages if isinstance(raw_messages, list) else []):
         if not isinstance(msg, dict):
             continue
         sender = str(msg.get("sender") or "").lower()
@@ -197,6 +200,19 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
     )
 
 
+def _node_create_time(node: dict[str, Any]) -> float:
+    msg = node.get("message")
+    if not isinstance(msg, dict):
+        return 0.0
+    parsed = _parse_epoch_ts(msg.get("create_time"))
+    return parsed.timestamp() if parsed is not None else 0.0
+
+
+def _has_mapped_child(node: dict[str, Any], mapping: dict[str, Any]) -> bool:
+    children = node.get("children")
+    return isinstance(children, list) and any(isinstance(c, str) and c in mapping for c in children)
+
+
 def _chatgpt_active_nodes(
     mapping: dict[str, Any], current_node: Any
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -208,17 +224,13 @@ def _chatgpt_active_nodes(
         leaves = [
             (nid, n)
             for nid, n in mapping.items()
-            if isinstance(n, dict)
-            and not any(isinstance(c, str) and c in mapping for c in (n.get("children") or []))
+            if isinstance(n, dict) and not _has_mapped_child(n, mapping)
         ]
         candidates = leaves or [(nid, n) for nid, n in mapping.items() if isinstance(n, dict)]
         if candidates:
             target = max(
                 candidates,
-                key=lambda pair: (
-                    float((pair[1].get("message") or {}).get("create_time") or 0.0),
-                    pair[0],
-                ),
+                key=lambda pair: (_node_create_time(pair[1]), pair[0]),
             )[0]
     if target is None:
         return []
@@ -274,7 +286,8 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
         meta = msg.get("metadata")
         if isinstance(meta, dict) and meta.get("is_visually_hidden_from_conversation"):
             continue
-        role = str((msg.get("author") or {}).get("role") or "").lower()
+        author = msg.get("author")
+        role = str(author.get("role") or "").lower() if isinstance(author, dict) else ""
         if role not in ("user", "assistant"):
             continue
         content = _chatgpt_msg_text(msg)

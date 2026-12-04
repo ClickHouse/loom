@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import urllib.request
 import zipfile
 from datetime import UTC, datetime, timedelta
@@ -346,7 +347,7 @@ def test_noninteractive_import_requires_select_or_filter(
 ) -> None:
     src = tmp_path / "claude.zip"
     _make_zip(src, _claude_export())
-    monkeypatch.setattr(shell.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(
         urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
@@ -563,3 +564,73 @@ def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: P
     assert turns[0].ts < turns[1].ts < turns[2].ts
     ordered_like_ch = sorted(turns, key=lambda t: (t.ts, t.msg_id))
     assert [t.msg_id for t in ordered_like_ch] == ["msg-z1", "msg-z2", "msg-a3"]
+
+
+def test_leading_none_ts_without_conv_ts_and_guardrails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    t_known = 1_739_200_000.000
+    export = [
+        {
+            "id": "gpt-no-conv-ts\x1b[31m",
+            "title": "No conv ts",
+            "create_time": None,
+            "mapping": {
+                "n1": {
+                    "id": "n1",
+                    "parent": None,
+                    "children": "bad-children-type",
+                    "message": {
+                        "id": "m1",
+                        "author": {"role": "user"},
+                        "create_time": None,
+                        "content": {"content_type": "text", "parts": ["Lead without ts"]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": [],
+                    "message": {
+                        "id": "m2",
+                        "author": {"role": "assistant"},
+                        "create_time": t_known,
+                        "content": {"content_type": "text", "parts": ["Known ts reply"]},
+                    },
+                },
+            },
+        }
+    ]
+    src = tmp_path / "no_conv_ts.zip"
+    _make_zip(src, export)
+    _, convs = read_export_zip(src)
+    turns = convs[0].turns
+    assert turns[0].ts is not None and turns[1].ts is not None
+    assert turns[0].ts < turns[1].ts
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+    assert shell._cmd_ingest_transcript(_args(src, select="1", dry_run=True)) == 0
+    assert r"gpt-no-conv-ts\x1b[31m" in capsys.readouterr().out
+
+    multi_src = tmp_path / "claude_multi.zip"
+    _make_zip(multi_src, _claude_export())
+    assert shell._cmd_ingest_transcript(_args(multi_src, select="all", thread_id="one")) == 4
+    assert "--thread-id" in capsys.readouterr().err
+
+    bad_claude = tmp_path / "bad_claude.zip"
+    _make_zip(
+        bad_claude,
+        [
+            _claude_export()[0],
+            {
+                "uuid": "c_bad",
+                "name": "Bad",
+                "created_at": "2025-02-10T00:00:00Z",
+                "chat_messages": 123,
+            },
+        ],
+    )
+    _, bad_convs = read_export_zip(bad_claude)
+    assert len(bad_convs) == 1

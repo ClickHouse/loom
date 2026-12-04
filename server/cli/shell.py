@@ -277,12 +277,18 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         return 4
     if not picked:
         return 0
+    if args.thread_id and len(picked) > 1:
+        print(
+            "ERROR: --thread-id can only be used when importing a single conversation",
+            file=sys.stderr,
+        )
+        return 4
 
     if args.dry_run:
         total_turns = sum(len(c.turns) for c in picked)
         print(f"would ingest {total_turns} turns across {len(picked)} {fmt} conversation(s)")
         for c in picked:
-            tid = args.thread_id or c.conv_id
+            tid = sanitize_display_title(args.thread_id or c.conv_id)
             print(f"  {tid} ({len(c.turns)} turns): {sanitize_display_title(c.title)}")
         return 0
 
