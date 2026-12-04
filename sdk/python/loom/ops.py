@@ -9268,7 +9268,7 @@ class ConversationImportInput(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     tokens: NotRequired[int]
     ts: NotRequired[Optional[str]]
-    source_class: NotRequired[Literal["", "imported"]]
+    source_class: NotRequired[Literal["imported"]]
 
 
 class ConversationImportBody(TypedDict, total=False):
@@ -9287,7 +9287,7 @@ class ConversationImportBody(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     tokens: NotRequired[int]
     ts: NotRequired[Optional[str]]
-    source_class: NotRequired[Literal["", "imported"]]
+    source_class: NotRequired[Literal["imported"]]
 
 
 class ConversationListInput(TypedDict, total=False):

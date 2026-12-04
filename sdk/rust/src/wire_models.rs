@@ -18643,8 +18643,6 @@ pub enum ConversationImportInputRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ConversationImportInputSourceClass {
-    #[serde(rename = "")]
-    Empty,
     #[serde(rename = "imported")]
     Imported,
 }

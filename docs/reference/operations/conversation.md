@@ -156,7 +156,7 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored on the message; read back by `get` and `list`. |
 | `tokens` | `int` | `0` | Token count the caller reports for the message, stored as given; 0 = not reported. |
 | `ts` | `datetime \| None` | `None` | Optional message timestamp (UTC); when omitted, the server stamps now. |
-| `source_class` | `Literal['', 'imported']` | `'imported'` | Provenance class for the turn ("" for live capture, "imported" for imports). |
+| `source_class` | `Literal['imported']` | `'imported'` | Provenance class for imported turns (always "imported"). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

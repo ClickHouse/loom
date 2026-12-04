@@ -287,7 +287,7 @@ async def handle_conversation_import(
     input: ConversationImportInput,
 ) -> ConversationAppendOutput:
     """Import one historical turn with explicit timestamp, retention check, and provenance."""
-    return await _append_turn(input, ts=input.ts, source_class=input.source_class)
+    return await _append_turn(input, ts=input.ts, source_class="imported")
 
 
 class EmbeddedTurn(NamedTuple):

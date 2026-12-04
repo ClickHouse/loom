@@ -726,6 +726,7 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
             "content": "imported historical turn",
             "ts": recent_ts.isoformat(),
             "source_class": "imported",
+            "metadata": {"source_class": "observed"},
         },
         idempotency_key=uuid.uuid4().hex,
     )
@@ -752,6 +753,7 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
             "content": "imported historical turn",
             "ts": recent_ts.isoformat(),
             "source_class": "imported",
+            "metadata": {"source_class": "observed"},
         },
         idempotency_key=uuid.uuid4().hex,
     )
@@ -776,7 +778,7 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
 
     params = {"org": agent.org, "ns": agent.namespace, "tid": tid}
     msg_rows = ch_client.query(
-        "SELECT msg_id FROM loom.conversations FINAL "
+        "SELECT msg_id FROM loom.conversations "
         "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}",
         parameters=params,
     ).result_rows

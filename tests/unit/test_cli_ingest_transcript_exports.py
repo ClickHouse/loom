@@ -333,6 +333,7 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
             content="note",
             ts=recent,
             source_class="imported",
+            metadata={"source_class": "observed"},
         )
     )
     assert out_ok.stored is True

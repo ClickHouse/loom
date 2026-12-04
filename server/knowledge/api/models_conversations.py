@@ -68,8 +68,8 @@ class ConversationImportInput(ConversationAppendInput):
 
     # Optional message timestamp (UTC); when omitted, the server stamps now.
     ts: datetime | None = None
-    # Provenance class for the turn ("" for live capture, "imported" for imports).
-    source_class: Literal["", "imported"] = "imported"
+    # Provenance class for imported turns (always "imported").
+    source_class: Literal["imported"] = "imported"
 
 
 class ConversationAppendOutput(BaseModel):
