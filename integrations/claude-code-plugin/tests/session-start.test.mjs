@@ -1146,7 +1146,7 @@ test("a session that turns the prompt's context off hears about the block what o
     // What the setup and status scripts read is the install's answer, not this session's.
     assert.equal(installPointers({ tmp: home }), "on");
   }
-  // Nor is one at the default setting, whose prompts get the pointers in this indexed checkout.
+  // A session at the default setting hears nothing either: its prompts get the pointers in this indexed checkout.
   const auto = checkout(t);
   const silent = await startSession(loom.url, auto.dir, auto.home, { env: { ...PLUGIN, LOOM_PROMPT_CONTEXT: "off" } });
   assert.doesNotMatch(silent, /instruction block/);

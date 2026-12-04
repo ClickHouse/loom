@@ -490,8 +490,8 @@ search answer: the checkout then has neither search pointers nor the block, and 
 `prompt_context` off the hook sends nothing for any prompt: the session has pointers
 only where a pipeline put them in the prompt before it started the agent. For a prompt
 without that line no line of the instruction file names the search, and nothing the hook
-adds to a prompt names `loom_code_edit_context`. The tool listing and the `loom-code`
-skill name both, and the agent rarely acts on those alone.
+adds to a prompt names `loom_code_edit_context`. The tool listing names both and the
+`loom-code` skill names the search, and the agent rarely acts on those alone.
 
 Setup reads the `prompt_pack` option of the last session that started with the plugin,
 since Claude Code gives a skill's shell no install option. Codex and a hand-wired client

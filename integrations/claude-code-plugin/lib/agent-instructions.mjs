@@ -23,8 +23,8 @@
 // memory question and a search answer the index does not rate low-risk, and
 // every prompt of a session with `prompt_context` off unless what started it
 // put the pointers in the prompt. Nothing the hook sends names the read of
-// several definitions. Only the tool listing and the `loom-code` skill name
-// them, which an agent rarely acts on alone.
+// several definitions. Only the tool listing names it, which an agent rarely
+// acts on alone.
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
