@@ -142,7 +142,8 @@ Platform admins are the verified emails listed in `LOOM_PLATFORM_ADMINS`.
 The provider can never grant admin. A platform admin's session reaches every
 namespace of every org but a restricted namespace, a repository, a mirror and a
 code store, whatever its token names and with no grant there; those keep their
-own rules ([namespace access](../guides/tokens-and-grants.md#namespace-access)).
+own rules ([namespace access](../guides/tokens-and-grants.md#namespace-access)). A
+third-party MCP client the person signs in to Loom holds no such reach.
 
 ## Bots and CI
 

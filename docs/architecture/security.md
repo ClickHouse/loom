@@ -292,6 +292,8 @@ authenticated call, from `gates.authorize` in both transports:
    administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
    namespace of every org that reaches this step but a repository, whatever its claims
    name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its writes.
+   A third-party client's sign-in session (an OAuth session that is not Loom's own,
+   `first_party` false) has none of this authority.
    For a read, a repository is an entry this process's configuration or registry
    snapshot holds (`NamespaceDirectory.code_entry`). For a write, it is also a namespace
    with an active registry row read at the write (`NamespaceDirectory.is_repository`), so
@@ -321,7 +323,11 @@ what it covers as a claim, its own org's repositories at the token's role. At th
 scoped, delegated and impersonated tokens keep their claims: their authority is what a
 principal handed on, not the principal's own. A restricted namespace (step 3), a
 repository's writes, a collection and a mirror or code store keep their own rules, which
-run before step 8 or exclude it.
+run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
+and its sources' administration included, as they are for a `*` claim in its own org.
+A third-party client's session gets none of it: Loom gives such a session nothing that
+outlives it (it registers no bot and links no sign-in), and an admin reach over every
+org would let it grant lasting access anywhere.
 
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for

@@ -52,7 +52,7 @@ class IdentityDirectory:
 
         try:
             return await repo_registry.registered(org, namespace)
-        except Exception as e:  # a failed registry read is raised as ClassificationUnavailable
+        except Exception as e:  # any read failure must refuse the write, not fail the request
             log.warning(
                 "repository registry read failed for %s/%s: %s",
                 log_value(org),

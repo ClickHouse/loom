@@ -1187,6 +1187,13 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
         "asserted",
         "semantic",
     )
+    # The first write registered the name with no owner: it is the other org's to own.
+    where = {"org": seed.org, "namespace": write["namespace"]}
+    r = _post(control_plane_url, admin, "namespace.get", where)
+    assert r.status_code == 200, r.text[:200]
+    got = r.json()
+    assert (got["found"], got["owner_email"], got["active"]) == (True, "", True), r.text[:300]
+    assert "auto-registered" in got["tags"], r.text[:300]
 
 
 def test_error_bodies_do_not_echo_canaries(control_plane_url, seed, tokens) -> None:

@@ -231,6 +231,29 @@ async def test_an_ns_write_claim_still_bounds_platform_writes(repository):
         await authz.check_authorized(auth, Role.WRITER, ORG, STANDARD)
 
 
+async def test_no_grant_caps_platform_writes_inside_the_ns_write_claim(repository, monkeypatch):
+    monkeypatch.setattr(
+        grant_cache,
+        "grant_map",
+        AsyncMock(return_value=grant_cache.GrantMap({STANDARD: grant_rank("viewer")})),
+    )
+    auth = replace(_admin(write_namespaces=(STANDARD,)), namespaces=("personal", STANDARD))
+    await authz.check_authorized(auth, Role.WRITER, ORG, STANDARD)
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(auth, Role.WRITER, ORG, "elsewhere")
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER, Role.ADMIN])
+@pytest.mark.parametrize("cross_org", [False, True])
+async def test_a_third_party_clients_session_gets_no_platform_reach(repository, role, cross_org):
+    """A third-party MCP client's sign-in session (`first_party` false) keeps its claim
+    and grants; Loom's own sessions (the dashboard, `loom login`) keep platform reach."""
+    session = replace(_admin(), session_id="family-1", org="other" if cross_org else ORG)
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(session, role, ORG, STANDARD)
+    await authz.check_authorized(replace(session, first_party=True), role, ORG, STANDARD)
+
+
 @pytest.mark.parametrize("role", [Role.ADMIN, Role.ORG_ADMIN])
 @pytest.mark.parametrize("level", ["standard", "restricted"])
 async def test_namespace_and_org_admin_still_need_repository_access(repository, role, level):

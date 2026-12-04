@@ -150,8 +150,10 @@ class EndUserIssuer:
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
-    # Comma-separated login handles and emails promoted to platform_admin
-    # (org-wide visibility). A handle matches a password account's subject; an
+    # Comma-separated login handles and emails promoted to platform_admin: a
+    # person listed reads, writes and administers every standard namespace of
+    # every org (not restricted namespaces, nor repository writes) with no grant
+    # there, and every admin route. A handle matches a password account's subject; an
     # email matches only an IdP-verified (OIDC) email, never the unverified
     # self-signup address. Empty = no platform admins.
     platform_admins: str = ""
@@ -4381,9 +4383,8 @@ class NamespaceSettings(BaseModel):
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
     # inserts one: owner = token subject (none on a name already in use or from
-    # a token of another org),
-    # `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a
-    # TTL). No ALTER.
+    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),

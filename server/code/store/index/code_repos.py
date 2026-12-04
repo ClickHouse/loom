@@ -60,7 +60,7 @@ class CodeReposMixin(CodeRepoBase):
         )
         return row
 
-    async def code_repo_active(self, org: str, ns: str) -> bool:
+    async def is_registered_repository(self, org: str, ns: str) -> bool:
         """Whether the namespace holds an active registry row, one point read. A
         maintainer's access row names no repository: the snapshot leaves it out too."""
         row: dict[str, Any] | None = await self._ch.query_one(

@@ -374,7 +374,7 @@ async def _check_authorized_claims(
         # Platform authority covers what the claim does not: no grant caps it, as none
         # caps `*`. A known grant that admits the call below leaves it unasked.
         covered = covered or (
-            not (cap is None and isinstance(known_grant, Role) and known_grant >= required_role)
+            not _grant_admits(cap, known_grant, required_role)
             and await _platform_covers(auth, required_role, org, namespace)
         )
     else:
@@ -641,6 +641,12 @@ def _platform_repository_read(
     )
 
 
+def _grant_admits(cap: int | None, known_grant: Role | None | _Unknown, role: Role) -> bool:
+    """Whether the grant a caller handed in admits `role` at the grant step: one the
+    claim's cap does not override (`_grant_role`)."""
+    return cap is None and isinstance(known_grant, Role) and known_grant >= role
+
+
 async def _platform_covers(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
@@ -650,15 +656,19 @@ async def _platform_covers(
     collections, delegated tokens and restricted namespaces have gone to their own checks.
 
     For a read, a repository is a configured or snapshot entry (`code_entry`), so the
-    read check of a member write (`member_writes`) stays the grant's. A write
-    also reads the registry row now, and is not covered when that read fails (the
-    refusal is unverified) or the token carries `ns_write`. A blank, `-` or `*` org is
-    no tenant."""
+    read check of a member write (`member_writes`) stays the grant's. A write also reads
+    the registry row at the call, and is not covered when that read fails (the refusal
+    is unverified) or falls outside the token's `ns_write` claim. A blank, `-` or `*` org
+    is no tenant. A third-party client's sign-in session gets none of it: like
+    `_only_a_person`, Loom gives such a session nothing that outlives it, and an admin
+    reach over every org would let it grant lasting access anywhere."""
     if org in ORG_FREE or not is_own_platform_admin(auth):
+        return False
+    if auth.session_id and not auth.first_party:
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)
-    if auth.write_namespaces:
+    if auth.write_namespaces and not auth.can_write(org, namespace):
         return False
     try:
         return not await directory().is_repository(org, namespace)

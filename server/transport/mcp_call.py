@@ -646,17 +646,18 @@ async def _bind_caller_identity(
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
     explicit_agent = bool(arguments.get("agent"))
-    # A blank or "-" namespace names none, as the gates read it. The default namespace
-    # is one of the caller's own org: a call naming another org gets none, and fails
-    # validation naming `namespace` unless it names one.
+    # A call takes the default namespace when it names none (a blank or "-" names none,
+    # as the gates read it) and acts in the caller's own org: the default is one of that
+    # org's, so a call naming another org gets none and fails validation naming
+    # `namespace` unless it names one.
     in_home_org = present(arguments.get("org")) in (None, (defaults or {}).get("org"))
-    unnamed = not present(arguments.get("namespace")) and in_home_org
+    takes_default_ns = not present(arguments.get("namespace")) and in_home_org
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
         bool(defaults and defaults["namespace"])
         and "namespace" in op.input_model.model_fields
-        and unnamed
+        and takes_default_ns
         and not op.name.startswith("code.")
     )
     if defaults and not op.name.startswith("code."):
@@ -664,14 +665,14 @@ async def _bind_caller_identity(
         for k, v in defaults.items():
             # A blank or "-" org names none, as the gates read it.
             if k == "namespace":
-                missing = unnamed
+                missing = takes_default_ns
             elif k == "org":
                 missing = not present(arguments.get(k))
             else:
                 missing = not arguments.get(k)
             if v and k in field_names and missing:
                 arguments[k] = v
-    if op.name == SEARCH_OP and defaults and not defaults["namespace"] and unnamed:
+    if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
     _scope_arguments(op.name, arguments, defaults, explicit_agent)
