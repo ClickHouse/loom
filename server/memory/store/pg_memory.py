@@ -45,6 +45,7 @@ from server.memory.domain.redaction_lineage import (
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     IdentityKey,
+    KeyInNamespace,
     MemoryRow,
     _hydrate,
     identity_key,
@@ -2091,12 +2092,12 @@ async def held_in(
     org: str,
     namespace: str,
     *,
-    after: tuple[str, str, str, str] | None = None,
+    after: KeyInNamespace | None = None,
     limit: int = 5000,
 ) -> list[dict[str, Any]]:
-    """A page of every head of a namespace, deleted ones included, as its memory id and
-    (agent, user_id, session_id, memory_key), in key order after `after`: what the
-    namespace holds or has held, its publication to ClickHouse owed or not."""
+    """A page of every head of a namespace, deleted ones included, as its (agent, user_id,
+    session_id, memory_key), in key order after `after`: what the namespace holds or has
+    held, its publication to ClickHouse owed or not."""
     if pg.unstorable((org, namespace)):
         return []
     args: list[Any] = [org, namespace, limit]
@@ -2105,7 +2106,7 @@ async def held_in(
         args += list(after)
         where += " AND (agent, user_id, session_id, memory_key) > ($4, $5, $6, $7)"
     rows = await pg.fetch(
-        "SELECT memory_id::text AS memory_id, agent, user_id, session_id, memory_key "
+        "SELECT agent, user_id, session_id, memory_key "
         f"FROM loom.memory_current WHERE {where} "
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,

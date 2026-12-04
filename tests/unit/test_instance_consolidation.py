@@ -235,8 +235,9 @@ def test_an_email_another_account_signs_in_with_refuses_the_claim() -> None:
     rows = [_account("acme", "bob", "Bob@X")]
     p = _plan(rows, signs_in={"bob@x": ["other/bob"]})
     assert p.proposals == {"subjects": {"acme/bob": "drop"}}  # another org: never mapped
+    # Nothing proves robert's contact email: the proposal hands bob's content to no one.
     p = _plan(rows, signs_in={"bob@x": ["acme/robert"]})
-    assert p.proposals == {"subjects": {"acme/bob": "robert"}}
+    assert p.proposals == {"subjects": {"acme/bob": "drop"}} and "'acme/robert'" in p.problems[0]
     # Its single sign-on links land with it under the same issuer: each email counts.
     links = {"acme": {"bob": ["bob.old@x"]}}
     p = _plan(rows, signs_in={"bob.old@x": ["other/b"]}, links=links)
@@ -286,7 +287,17 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         landed=dict.fromkeys(marks, AT),
     )
     p = _plan(rows, subjects=subjects, target=signed_up, signs_in={"alice@x": ["acme/alice"]})
-    assert p.proposals == {"subjects": {"acme/alice": "alice", "acme/user:7": "drop"}}
+    assert p.proposals == {"subjects": {"acme/alice": "drop", "acme/user:7": "drop"}}
+    # The landing is still the import's, but under another handle than the map's now.
+    moved = {"acme/alice": {"claim": "alice-2"}}
+    p = _plan(
+        rows,
+        subjects=subjects,
+        target=landed,
+        signs_in={"alice@x": ["acme/alice"]},
+        rules={"subjects": moved},
+    )
+    assert any("already signs in to 'acme/alice'" in s for s in p.problems), p.problems
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=dict.fromkeys(marks, AT), done=marks)
     p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
@@ -371,6 +382,22 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     assert any("the source revoked 'c@x'" in s for s in mapped.problems)
 
 
+def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_first() -> None:
+    """An earlier bundle landed it as one that signs in: a later plan says so until the
+    target revokes it, whose revocation also ends what it signed in to since."""
+    rows = [_account("acme", "carol", "c@x")]
+    marks = dict.fromkeys([("carol", f"{SOURCE}/acme/carol")], AT)
+    claimable = {"carol": {**LANDED, "password_hash": True}}
+    target = TargetOrg(claimable, frozenset({"carol"}), landed=marks)
+    p = _plan(rows, target=target, signs_in={"c@x": ["acme/carol"]}, revoked={"carol"})
+    assert any("revoke-token --subject carol" in s for s in p.problems), p.problems
+    revoked = TargetOrg(claimable, frozenset({"carol"}), landed=marks, revoked=frozenset({"carol"}))
+    assert _plan(rows, target=revoked, revoked={"carol"}).problems == []
+    # A run resumed on a landing of the revoked account: it signs nobody in.
+    resumed = TargetOrg({"carol": LANDED}, frozenset({"carol"}), landed=marks)
+    assert _plan(rows, target=resumed, revoked={"carol"}).problems == []
+
+
 def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
     d = NsDecision("acme", "notes", "acme", "team", "merge")
     patterns = [
@@ -423,25 +450,20 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     from server.core import pg
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
+    from server.memory.store.rows import key_in_namespace
 
     heads = [
-        {
-            "memory_id": f"m{i}",
-            "agent": "a",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": f"k{i}",
-        }
-        for i in range(3)
+        {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": f"k{i}"} for i in range(3)
     ]
 
     async def held_in(org: str, ns: str, *, after: Any = None, limit: int = 5000) -> Any:
-        key = lambda h: (h["agent"], h["user_id"], h["session_id"], h["memory_key"])  # noqa: E731
-        return [h for h in heads if after is None or key(h) > after][:2]  # pages of two
+        return [h for h in heads if after is None or key_in_namespace(h) > after][
+            :2
+        ]  # pages of two
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
         if " AS v " in sql:
-            yield {"v": "m-ch"}
+            yield {"v": "ch.md"}
         else:
             yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch"}
 
@@ -452,7 +474,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(pg_memory, "held_in", held_in)
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    assert await imp._seen(None, "memory_id", "o", "n") == {"m-ch", "m0", "m1", "m2"}
+    assert await imp._seen(None, "o", "n") == {"ch.md"}
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
     assert await imp._authority_documents("o", "n", ["held.md", "new.md"]) == {"held.md"}
 
@@ -513,3 +535,102 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
         instance._cmd_import(args)
+
+
+async def test_a_landing_holds_to_the_created_at_its_audit_row_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The source row was created again since an earlier run recorded the landing: the
+    apply tests the target's row, and writes the one it still owes, by the recorded
+    created_at, as the plan does."""
+    from contextlib import asynccontextmanager, nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import directory, grant_claims
+    from server.cli import instance_import as imp
+    from server.core import grant_cache
+    from server.identity.store import namespaces as repo
+
+    held: list[Any] = []
+    written: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def change(*_: Any, **__: Any) -> Any:
+        yield
+
+    async def fetch_row(*_: Any, **__: Any) -> Any:
+        return held[0] if held else None
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return False
+
+    async def typed(ch: Any, table: str, rows: list[Any]) -> Any:
+        return rows
+
+    async def insert(table: str, rows: list[Any], **_: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(grant_claims, "account_change", change)
+    monkeypatch.setattr(repo, "fetch_row", fetch_row)
+    monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=nothing))
+    monkeypatch.setattr(grant_cache, "changed", nothing)
+    monkeypatch.setattr(imp, "_typed", typed)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    target = TargetOrg({}, frozenset(), landed={("team", f"{SOURCE}/acme/team"): AT})
+    run: Any = SimpleNamespace(
+        key=lambda o, n: f"{SOURCE}/{o}/{n}",
+        targets={"acme": target},
+        audit=nothing,
+        subject=lambda o, s: s,
+        actor="process:cli:instance",
+        now=datetime(2026, 2, 1),
+        ch=SimpleNamespace(insert=insert),
+        count=lambda *_: None,
+    )
+    d = NsDecision("acme", "team", "acme", "team", "create")
+    again = {**_ns("acme", "team", "alice"), "created_at": "2026-01-01T00:00:00Z"}
+    await imp._land(run, d, again)  # the row it still owes
+    assert [r["created_at"] for r in written] == [AT]
+    held.append(LANDED)
+    await imp._land(run, d, again)  # the row it wrote
+    assert len(written) == 1
+    held[0] = {**LANDED, "created_at": datetime(2026, 1, 1)}
+    with pytest.raises(SystemExit, match="in use on the target"):
+        await imp._land(run, d, again)  # a row someone registered since
+
+
+async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Someone wrote a key into the created namespace before the rerun: its source head,
+    whose memory id differs, is not written over it."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memories") as sink:
+        for k in ("k1", "k2"):
+            head = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": k}
+            sink.write({"org": "acme", "namespace": "n", "memory_id": f"src-{k}", **head})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    written: list[str] = []
+    counted: list[str] = []
+
+    async def held_keys(ch: Any, org: str, ns: str) -> set[tuple[str, str, str, str]]:
+        return {("a", "-", "-", "k1")}
+
+    async def write(run: Any, d: Any, rows: list[dict[str, Any]]) -> None:
+        written.extend(r["memory_key"] for r in rows)
+
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
+    monkeypatch.setattr(imp, "_write_memories", write)
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=None,
+        held={},
+        user_id=lambda o, u: u,
+        count=lambda d, what, n=1: counted.append(what),
+    )
+    await imp._memories(run, [NsDecision("acme", "n", "acme", "n", "create")])
+    assert written == ["k2"] and counted == ["memories_the_target_holds"]

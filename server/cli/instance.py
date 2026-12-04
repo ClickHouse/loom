@@ -76,8 +76,8 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_plan(bundle: Any, p: Any) -> None:
-    from server.cli.instance_import import carried
+def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
+    from server.cli.instance_import import carried, source_key
     from server.cli.instance_plan import proposal_yaml
 
     content = carried(bundle)
@@ -85,11 +85,14 @@ def _print_plan(bundle: Any, p: Any) -> None:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
         joins = " (self-join needs approval: the target org serves others)" if d.approval else ""
-        rows = (
-            " (its row only: a bundle that selects it brings its content)"
-            if d.action != "skip" and (d.source_org, d.source) not in content
-            else ""
-        )
+        if d.action == "skip":
+            rows = ""
+        elif (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done:
+            rows = " (an earlier run finished it: skipped)"
+        elif (d.source_org, d.source) not in content:
+            rows = " (its row only: a bundle that selects it brings its content)"
+        else:
+            rows = ""
         print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{rows}")
     for s in p.subjects:
         to = f" → {s.target}" if s.action in ("map", "claim") else ""
@@ -149,7 +152,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
         targets, signs_in = await load_target(ch, target_orgs)
         p = build_plan(bundle, rules, targets, signs_in)
         await check(ch, bundle, p, targets)
-        _print_plan(bundle, p)
+        _print_plan(bundle, p, targets)
         if p.problems:
             return 1
         if args.dry_run:

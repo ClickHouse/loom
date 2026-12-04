@@ -149,15 +149,19 @@ class _SectionSink:
 
 @dataclass(frozen=True)
 class Bundle:
-    """A complete bundle, its files checked against the manifest when opened."""
+    """A complete bundle, its files checked against the manifest when each run opens it:
+    the checks find an unfinished or damaged copy. The bundle is its operator's own
+    directory (0700), so a file changed while a run reads it is their change."""
 
     path: Path
     manifest: dict[str, Any]
+    digest: str  # the manifest's SHA-256, of the bytes read: names it in a plan and a receipt
 
     @classmethod
     def open(cls, path: Path) -> Bundle:
         try:
-            manifest = json.loads((path / MANIFEST).read_text())
+            raw = (path / MANIFEST).read_bytes()
+            manifest = json.loads(raw)
         except FileNotFoundError:
             raise BundleError(
                 f"{path} has no {MANIFEST}: the export did not finish, or this is not a bundle"
@@ -180,12 +184,7 @@ class Bundle:
                 raise BundleError(f"{path / file} is missing") from None
             if (sha, size) != (s["sha256"], s["bytes"]):
                 raise BundleError(f"{path / file} differs from the manifest")
-        return cls(path, manifest)
-
-    @property
-    def digest(self) -> str:
-        """The manifest's SHA-256: names this bundle in a plan and a receipt."""
-        return hashlib.sha256((self.path / MANIFEST).read_bytes()).hexdigest()
+        return cls(path, manifest, hashlib.sha256(raw).hexdigest())
 
     def rows(self, name: str) -> int:
         return int(self.manifest["sections"].get(name, {}).get("rows", 0))

@@ -24,6 +24,14 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
 # SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
 _SCIM = "\\0scim:"
+# The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
+# case (grants fold case).
+REVOKED = (
+    f"SELECT lower(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
+    "FROM loom.revoked_tokens FINAL "
+    f"WHERE lower(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
+    "AND issued_before IS NULL AND expires_at > now()"
+)
 # A knowledge source's copy that the source, registered again, writes again: it keeps only
 # its own copies up to date (`source_sync.ours`). A recording source lists its last weeks
 # only and its transcripts are settled when written, so its copies move.
@@ -243,18 +251,9 @@ async def _identity_sections(
         """,
         p,
     )
-    # An account the source revoked outright, by an operator or by SCIM and under any
-    # case (grants fold case), lands with no password.
-    await _table(
-        w,
-        ch,
-        "revoked",
-        f"SELECT lower(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
-        "FROM loom.revoked_tokens FINAL "
-        f"WHERE lower(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
-        "AND issued_before IS NULL AND expires_at > now()",
-        {**p, "lowered": sorted({s.lower() for s in p["subjects"]})},
-    )
+    # An account the source revoked lands with no password.
+    lowered = sorted({s.lower() for s in p["subjects"]})
+    await _table(w, ch, "revoked", REVOKED, {**p, "lowered": lowered})
 
 
 Counts = dict[str, dict[str, dict[str, int]]]  # org → namespace → section → rows

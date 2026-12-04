@@ -40,6 +40,22 @@ KEYS = ("deploys", "oncall")
 ORIGINAL = b"# Runbook\nRestart with make restart.\n"
 # What a restore owns on a row it writes: everything else is the source's.
 RESTORED = {"version", "version_text", "actor", "source_class"}
+# What `knowledge.upsert` owns on the document it writes, and the source's record of how it
+# extracted it, which stays behind: everything else is the source's.
+DOC_OWNED = {
+    "org",
+    "namespace",
+    "doc_id",
+    "version",
+    "ingested_at",
+    "actor",
+    "source_class",
+    "format",
+    "artifact_sha256",
+    "parser",
+    "coverage",
+    "ingestion_id",
+}
 SEQ = " SETTINGS select_sequential_consistency = 1"
 # Org-wide regex refusals, 289 RE2 instructions each: together past half of a scope's 3000,
 # so a rerun that counted the stored ones twice would refuse.
@@ -350,12 +366,16 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         "# Runbook\nRestart the service.",
         "Runbook",
     )
-    blob = await ch.query_one(
-        "SELECT blob_path FROM loom.documents FINAL WHERE org = {org:String} "
-        "AND namespace = 'team-legacy' AND source_uri = 'runbook.md'" + SEQ,
-        params={"org": dst_org},
+    runbook = (
+        "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = 'runbook.md'" + SEQ
     )
-    assert blob is not None and blob["blob_path"] == hashlib.sha256(ORIGINAL).hexdigest()
+    src_doc = await ch.query_one(runbook, params={"org": src_org, "ns": "team"})
+    dst_doc = await ch.query_one(runbook, params={"org": dst_org, "ns": "team-legacy"})
+    assert src_doc is not None and dst_doc is not None
+    assert dst_doc["blob_path"] == hashlib.sha256(ORIGINAL).hexdigest()
+    assert {k for k in src_doc if src_doc[k] != dst_doc[k]} <= DOC_OWNED
+    assert (dst_doc["actor"], dst_doc["source_class"]) == ("process:cli:instance", "imported")
 
     accounts = await ch.query_all(
         "SELECT namespace, owner_email, contact_email, password_hash, join_policy "

@@ -13,8 +13,9 @@ A created namespace receives its memories as a restore does (every column,
 `source_class=imported`, the importing command as `actor`); a merged one through
 `memory.bulk_set`, with its admission, for keys the target namespace never held.
 Documents go through `knowledge.upsert` with their originals, so the target's embedder
-embeds them; memories are embedded by the embedding worker's next full pass. Every model
-call is made for the target org.
+embeds them; `memory.bulk_set` embeds a merged namespace's memories as it writes them, and
+the embedding worker's next full pass a created one's. Every model call is made for the
+target org.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
-from server.cli.instance_export import stream_rows
+from server.cli.instance_export import REVOKED, stream_rows
 from server.cli.instance_plan import (
     MapFile,
     NsDecision,
@@ -39,6 +40,7 @@ from server.cli.instance_plan import (
     plan,
 )
 from server.core.principals import USER
+from server.memory.store.rows import key_in_namespace
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -91,6 +93,10 @@ async def load_target(
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
+    lowered = sorted({str(r["name"]).lower() for r in landings})
+    gone = frozenset(
+        str(r["subject"]) for r in await ch.query_all(REVOKED, params={"lowered": lowered})
+    )
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -120,6 +126,7 @@ async def load_target(
             },
             merged=pairs(MERGED),
             done=pairs(DONE),
+            revoked=gone,
         )
     signs_in: dict[str, list[str]] = {}
     async for r in stream_rows(
@@ -408,13 +415,13 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
         if (d.target, key) not in target.merged:
             await run.audit(MERGED, d.target_org, d.target, d.target, key)
         return
-    landed = (d.target, key) in target.landed
+    recorded = target.landed.get((d.target, key))
     in_use = SystemExit(f"{d.target_org}/{d.target} is in use on the target: plan again")
     async with account_change(d.target_org, d.target):
         existing = await namespaces_repo.fetch_row(d.target_org, d.target, ch=run.ch)
         if existing is not None:
             # An earlier run's row, or a name someone took since its audit row: the plan's test.
-            if not landed_row(existing, target.landed.get((d.target, key))):
+            if not landed_row(existing, recorded):
                 raise in_use
             return
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
@@ -426,14 +433,14 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
                 raise SystemExit(
                     f"{d.target_org}/{d.target} holds access on the target: plan again"
                 ) from None
-        if not landed:
+        if recorded is None:
             # The row's created_at tells a later plan this landing's row from one a name
             # registered since has, whichever bundle it reads.
-            created = str(row["created_at"])
-            await run.audit(LANDED, d.target_org, d.target, d.target, key, created_at=created)
+            recorded = str(row["created_at"])
+            await run.audit(LANDED, d.target_org, d.target, d.target, key, created_at=recorded)
         owner = d.target if d.account else (run.subject(d.source_org, row["owner_email"]) or "")
         new = {**row, **_CLEARED, "org": d.target_org, "namespace": d.target}
-        new.update(owner_email=owner or run.actor, updated_at=run.now)
+        new.update(owner_email=owner or run.actor, updated_at=run.now, created_at=recorded)
         # Single sign-on here never finishes the source's provisioning of it: that would
         # give back an owner grant the source revoked, since revoked grants do not move.
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
@@ -613,21 +620,17 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
             await run.ch.insert("loom.sso_links", await _typed(run.ch, "sso_links", links))
 
 
-async def _seen(ch: Any, column: str, org: str, namespace: str) -> set[str]:
-    """Every memory id or document source_uri the namespace has held, deleted ones too."""
-    table = "memory" if column == "memory_id" else "documents"
-    seen = {
+async def _seen(ch: Any, org: str, namespace: str) -> set[str]:
+    """Every document source_uri the namespace has held, deleted ones too."""
+    return {
         str(r["v"])
         async for r in stream_rows(
             ch,
-            f"SELECT DISTINCT toString({column}) AS v FROM loom.{table} "
+            "SELECT DISTINCT source_uri AS v FROM loom.documents "
             "WHERE org = {org:String} AND namespace = {ns:String}",
             {"org": org, "ns": namespace},
         )
     }
-    if column == "memory_id":
-        seen.update([str(r["memory_id"]) async for r in _authority_heads(org, namespace)])
-    return seen
 
 
 async def _authority_heads(org: str, namespace: str) -> AsyncIterator[dict[str, Any]]:
@@ -642,30 +645,31 @@ async def _authority_heads(org: str, namespace: str) -> AsyncIterator[dict[str, 
     while page := await pg_memory.held_in(org, namespace, after=after):
         for r in page:
             yield r
-        last = page[-1]
-        after = (last["agent"], last["user_id"], last["session_id"], last["memory_key"])
+        after = key_in_namespace(page[-1])
 
 
 async def _memories(run: _Run, decisions: list[NsDecision]) -> None:
+    """Each source head whose key the target namespace never held: a resumed run writes
+    nothing back over what someone wrote there since, nor a merge over the target's own."""
     by_source = {(d.source_org, d.source): d for d in decisions}
     batch: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    seen: dict[tuple[str, str], set[str]] = {}
     for m in run.bundle.records("memories"):
         d = by_source.get((m["org"], m["namespace"]))
         if d is None:
             continue
-        k = (d.source_org, d.source)
-        if d.action == "create":
-            if k not in seen:
-                seen[k] = await _seen(run.ch, "memory_id", d.target_org, d.target)
-            if m["memory_id"] in seen[k]:
-                run.count(d, "memories_present")
-                continue
         user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
         if user is None:
             run.count(d, "memories_of_dropped_users")
             continue
         m["user_id"] = user
+        t = (d.target_org, d.target)
+        if t not in run.held:  # once per target namespace: each write adds its key below
+            run.held[t] = await _held_keys(run.ch, *t)
+        if key_in_namespace(m) in run.held[t]:
+            run.count(d, "memories_the_target_holds")
+            continue
+        run.held[t].add(key_in_namespace(m))
+        k = (d.source_org, d.source)
         rows = batch.setdefault(k, [])
         rows.append(m)
         if len(rows) >= _BATCH:
@@ -716,14 +720,10 @@ async def _write_memories(run: _Run, d: NsDecision, raw: list[dict[str, Any]]) -
 
 async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, str, str]]:
     """Every (agent, user, session, key) the namespace holds or has held, a deleted one
-    included: a merge only adds keys, so it never revises the target's own fact, nor
+    included: the import only adds keys, so it never revises a fact written there, nor
     brings back one its owners deleted."""
-
-    def ident(r: Mapping[str, Any]) -> tuple[str, str, str, str]:
-        return (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-
     held = {
-        ident(r)
+        key_in_namespace(r)
         async for r in stream_rows(
             ch,
             "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory "
@@ -731,7 +731,7 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
             {"org": org, "ns": namespace},
         )
     }
-    held.update([ident(r) async for r in _authority_heads(org, namespace)])
+    held.update([key_in_namespace(r) async for r in _authority_heads(org, namespace)])
     return held
 
 
@@ -777,20 +777,11 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES, MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
-    t = (d.target_org, d.target)
-    if t not in run.held:  # once per target namespace: each write adds its keys below
-        run.held[t] = await _held_keys(run.ch, d.target_org, d.target)
-    held = run.held[t]
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for m in memories:
-        ident = (m.agent, m.user_id, m.session_id, m.memory_key)
-        if ident in held:
-            run.count(d, "memories_the_target_holds")
-            continue
         if (entry := _bulk_entry(m)) is None:
             run.count(d, "memories_not_live")
             continue
-        held.add(ident)
         groups.setdefault((m.agent, m.user_id, m.session_id), []).append(entry)
     for (agent, user_id, session_id), entries in groups.items():
         for start in range(0, len(entries), MAX_BULK_ENTRIES):
@@ -830,10 +821,7 @@ async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
     for doc in run.bundle.records("documents"):
         if (d := by_source.get((doc["org"], doc["namespace"]))) is not None:
             uris.setdefault((d.target_org, d.target), []).append(str(doc["source_uri"]))
-    seen = {
-        k: await _seen(run.ch, "source_uri", *k) | await _authority_documents(*k, v)
-        for k, v in uris.items()
-    }
+    seen = {k: await _seen(run.ch, *k) | await _authority_documents(*k, v) for k, v in uris.items()}
     for doc in run.bundle.records("documents"):
         d = by_source.get((doc["org"], doc["namespace"]))
         if d is None:

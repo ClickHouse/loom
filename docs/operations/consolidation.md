@@ -21,8 +21,11 @@ run, with their settings. To move a whole deployment onto new hosts, see
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
 cleared for the target's owners to set again. Imported memories and documents carry
-`source_class=imported` and the importing command (`process:cli:instance`) as `actor`.
-Memories reach vector search once the embedding worker's next full pass embeds them
+`source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
+document lands with its text and original; the source's record of how it extracted them
+(`format`, `parser`, `coverage` and its ingestion) stays behind. `memory.bulk_set` embeds
+a merged namespace's memories as it writes them; a created namespace's memories reach
+vector search once the embedding worker's next full pass embeds them
 (`LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS`).
 
 ## Procedure
@@ -94,40 +97,43 @@ subjects: # "<org>/<subject>": rule
   that holds data with no namespace row. Two source orgs landing in one target org may
   not bring the same name. In a target org that serves others, a namespace anyone in the
   source org could join at once lands with `join_policy: approval`, so a namespace admin
-  approves each member of the target org who asks.
-  `merge` writes into an existing namespace through `memory.bulk_set`, so the blacklist,
-  conflict surfacing, pinned peers and the skip of an unchanged restatement hold there.
-  It only adds: a key the target namespace holds or has held under the same agent, user
-  and session is left as the target has it. The source's refusals that reach the
-  source namespace refuse the rows it brings, and none is stored on the target's
-  namespace. It writes live facts only: a row in another state, or past its expiry, is
-  left out, and locks are not carried. A merged row's
-  `created_at` is the import's; its validity, expiry, sensitivity and evidence are the
-  source's. A document whose `source_uri` the target namespace already serves is left as
-  it is. Per-type settings, policies and the guide land with a created namespace only.
+  approves each member of the target org who asks. `merge` writes into an existing
+  namespace through `memory.bulk_set`, so the blacklist, conflict surfacing, pinned
+  peers and the skip of an unchanged restatement hold there. It only adds: a key the
+  target namespace holds or has held under the same agent, user and session is left as
+  the target has it. The source's refusals that reach the source namespace refuse the
+  rows it brings, and none is stored on the target's namespace. It writes live facts
+  only: a row in another state, or past its expiry, is left out, and locks are not
+  carried. A merged row's `created_at` is the import's; its validity, expiry,
+  sensitivity and evidence are the source's. A document whose `source_uri` the target
+  namespace already serves is left as it is. Per-type settings, policies and the guide
+  land with a created namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
   it), an email any target account signs in with, and an email another account of the
-  bundle lands with, which single sign-on would refuse; it proposes a new handle, the
-  target account or `drop`. Mapping an account onto a target account gives that account the
-  source account's content and grants: map only the same person. A single sign-on
-  account has no password to prove the person, so it needs a mapping, or
-  `sso_same_issuer: true` when both deployments use the same identity provider, which
-  also carries its links. An account single sign-on made on the source lands as one it
-  did not make on the target, so the target never gives back an owner grant the source
-  revoked. An account the source revoked, by an operator or by SCIM, lands with no
-  password, email or links, and its grants stay behind, the grants to its emails too:
-  nobody signs in to it, so the plan checks none of its emails.
+  bundle lands with, which single sign-on would refuse; it proposes a new handle or
+  `drop`. Mapping an account onto a target account gives that account the source
+  account's content and grants, and nothing proves a target account's contact email: map
+  only the same person. A single sign-on account has no password to prove the person, so
+  it needs a mapping, or `sso_same_issuer: true` when both deployments use the same
+  identity provider, which also carries its links. An account single sign-on made on the
+  source lands as one it did not make on the target, so the target never gives back an
+  owner grant the source revoked. An account the source revoked, by an operator or by
+  SCIM, lands with no password, email or links, and its grants stay behind, the grants
+  to its emails too: nobody signs in to it, so the plan checks none of its emails. When
+  the source revoked it after an earlier bundle landed it as an account that signs in,
+  the plan refuses until the target revokes it (`loom revoke-token --subject <handle>`),
+  which also ends the tokens and sessions it has had there since.
 - **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
   target, as on the source; it lands under the account that verified the address there,
-  if one did (see Grants). A `user:` subject is kept in a target org only
-  the import lands in. In one that serves others, or that two source orgs land in, it may
-  name another person, so it needs `keep`, a mapping to another `user:` subject, or
-  `drop`. Its decision moves that end user's memories too; two end users of one source
-  org may not land as one. `group:`, `agent:` and `everyone` hold grants on collections
-  only, so the plan refuses one on a moved namespace until the map drops it or maps it
-  to a person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
+  if one did (see Grants). A `user:` subject is kept in a target org only the import
+  lands in. In one that serves others, or that two source orgs land in, it may name
+  another person, so it needs `keep`, a mapping to another `user:` subject, or `drop`.
+  Its decision moves that end user's memories too; two end users of one source org may
+  not land as one. `group:`, `agent:` and `everyone` hold grants on collections only, so
+  the plan refuses one on a moved namespace until the map drops it or maps it to a
+  person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
   other subject needs a mapping or `drop`.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
@@ -138,26 +144,27 @@ subjects: # "<org>/<subject>": rule
 
 ## Running it again
 
-An import that stops part way runs again with the same command. It plans the same
-digest unless the target changed what the plan reads: a namespace someone created since
-in a target org only the import landed in makes that org one that serves others, and
-the dry run then shows the plan's new decisions. Before it creates a namespace it writes
-an `instance.import` audit row naming its source (`instance.import.merge` for a merge),
-and a later plan reads that row as this source's landing, not as a collision, while the
+An import that stops part way runs again with the same command. It plans the same digest
+unless the target changed what the plan reads: a namespace someone created since in a
+target org only the import landed in makes that org one that serves others, and the dry
+run then shows the plan's new decisions. Before it creates a namespace it writes an
+`instance.import` audit row naming its source (`instance.import.merge` for a merge), and
+a later plan reads that row as this source's landing, not as a collision, while the
 namespace row it finds is the one the import wrote, with the source's `created_at`, and
 its owners have not deleted it: a name someone took since is a collision. Once a
 namespace's content is written, an `instance.import.done` row marks it, and later runs
 leave that namespace alone, so what its owners deleted or revoked on the target since
 stays so. Within an unfinished namespace, a run writes nothing the target holds already:
-no memory id the namespace has held, deleted ones included, no document whose
+no memory key (agent, user, session and key) the namespace has held, deleted ones
+included, so a fact someone wrote there before the rerun stays theirs, no document whose
 `source_uri` it has held, no setting, policy, guide revision or single sign-on link it
 holds in any state, and no grant the person holds at that role or higher, or was revoked
 from. Under the Postgres memory authority, what the authority holds counts, its
 publication to ClickHouse owed or not. These rows live as long as the audit log keeps
 rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
-An erasure that runs on the target while an import is unfinished removes what the
-target holds then, and a purge leaves no row for a later run to find: as after a
+An erasure that runs on the target while an import is unfinished removes what the target
+holds then, and a purge leaves no row for a later run to find: as after a
 [restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same
 erasure again once the import finishes.
 

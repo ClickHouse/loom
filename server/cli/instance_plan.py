@@ -159,13 +159,15 @@ class TargetOrg:
     landed: Mapping[tuple[str, str], str] = field(default_factory=dict)
     merged: frozenset[tuple[str, str]] = frozenset()  # (target namespace, source) merged into
     done: frozenset[tuple[str, str]] = frozenset()  # the landings an earlier run finished
+    # The landed names the target revoked outright, lower-cased: a revocation spans orgs.
+    revoked: frozenset[str] = frozenset()
 
     def holds(self, name: str, key: str) -> bool:
         """Whether namespace `name` is still landing `key`'s: finished, or its row the one
         that landing wrote."""
-        row = self.namespaces.get(name)
         if (name, key) in self.done:
             return True
+        row = self.namespaces.get(name)
         return row is not None and landed_row(row, self.landed.get((name, key)))
 
 
@@ -331,16 +333,30 @@ class _Org:
         return True
 
 
-def _signs_in_elsewhere(o: _Org, name: str, emails: Iterable[str]) -> str:
-    """The first target account other than this source's landing of `name`, while it is
-    still the import's, that one of `emails` signs in to; '' when none."""
+def _signs_in_elsewhere(o: _Org, name: str, handle: str, emails: Iterable[str]) -> str:
+    """The first target account other than this source's landing of `name` as `handle`,
+    while it is still the import's, that one of `emails` signs in to; '' when none."""
     landed = f"{o.source}/{o.org}/{name}"
     for email in emails:
         for h in o.signs_in.get(email, []):
-            org, _, account = h.partition("/")
-            if org != o.target_org or not o.target.holds(account, landed):
+            if h != f"{o.target_org}/{handle}" or not o.target.holds(handle, landed):
                 return h
     return ""
+
+
+def _revoked_since(o: _Org, name: str, handle: str) -> bool:
+    """Whether the source revoked an account after an earlier bundle landed it as one that
+    signs in, and the target has not revoked it: only the target's revocation also ends
+    the tokens and sessions it has since."""
+    mine = f"{o.target_org}/{handle}"
+    return (
+        o.target.holds(handle, f"{o.source}/{o.org}/{name}")
+        and handle.lower() not in o.target.revoked
+        and (
+            bool((o.target.namespaces.get(handle) or {}).get("password_hash"))
+            or any(mine in held for held in o.signs_in.values())
+        )
+    )
 
 
 def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
@@ -376,14 +392,14 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     emails = {email} - {""}
     if o.rules.sso_same_issuer and not revoked:
         emails |= {e.strip().lower() for e in o.links.get(name, [])}
-    if holder := _signs_in_elsewhere(o, name, sorted(emails)):
-        org, _, account = holder.partition("/")
+    if holder := _signs_in_elsewhere(o, name, handle, sorted(emails)):
+        # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(
             f"account {name!r}: its email already signs in to {holder!r} on the target; map "
             "it there if it is the same person (same org only), or drop it",
             key,
             "subjects",
-            account if org == o.target_org else "drop",
+            "drop",
         )
         return
     if other := next((o.emails[e] for e in sorted(emails) if e in o.emails), ""):
@@ -417,6 +433,13 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             key,
             "subjects",
             {"claim": f"{handle}-legacy"},
+        )
+        return
+    if revoked and _revoked_since(o, name, handle):
+        o.problem(
+            f"account {name!r}: the source revoked it after an earlier bundle landed it, and "
+            f"{o.target_org}/{handle} still signs in on the target: revoke it there "
+            f"(`loom revoke-token --subject {handle}`), then plan again"
         )
         return
     if not o.claim_name(handle, name):
