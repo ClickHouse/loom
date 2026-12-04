@@ -391,8 +391,8 @@ does not import is the one Codex reads: setup under Claude Code writes its own i
 `CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
 `$loom-setup --remove`.
 
-Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or a
-checkout whose own repository no lookup has found in an index) the block is:
+Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or at its
+default a checkout whose own repository no lookup has found in an index) the block is:
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -427,7 +427,10 @@ callers and the tests linked to it.
 
 Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at
 its default in a checkout whose own repository is indexed, or `on`) setup writes no
-block, and removes the one it finds as `--remove` does. The prompt hook has searched the
+block, and removes the one it finds as `--remove` does. Where that deletes a `CLAUDE.md`
+that held only the block, Claude Code reads the `AGENTS.md` beside it, so a block in
+that file goes in the same run. A line that imports `AGENTS.md` stays, also where the
+removal deleted that file: it may be your own. The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
 ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). Each pointer block
 says on its first line that its paths and line ranges are candidates to check and that
@@ -435,11 +438,14 @@ a search is for a task none of them fits. A block in the instruction file would 
 that again on every request of every session, and a file setup created for it would
 bring the client's framing of an instruction file with it.
 
-Not every prompt there gets a pointer block: the hook sends none for a self-contained
-request, a local-only change or a memory question, or where the index does not rate its
-answer low-risk. For such a prompt no line of the instruction file names the search, and
-no pointer block names `loom_code_edit_context`. The tool listing and the `loom-code`
-skill name both, and the agent rarely acts on those alone.
+Not every prompt there gets a pointer block. The hook sends none, for example, for a
+self-contained request, a local-only change or a memory question, or where the index
+does not rate its answer low-risk ([what a prompt gets](#what-a-prompt-gets) has the
+rest). With `prompt_context` off it sends none for any prompt: the session has pointers
+only where a pipeline put them in the prompt before it started the agent. For a prompt
+without a pointer block no line of the instruction file names the search, and no pointer
+block names `loom_code_edit_context`. The tool listing and the `loom-code` skill name
+both, and the agent rarely acts on those alone.
 
 Setup reads the `prompt_pack` option of the last session that started with the plugin,
 since Claude Code gives a skill's shell no install option. Codex and a hand-wired client
@@ -453,7 +459,9 @@ out. Under `auto` both leave a current block alone: the block is in a file of th
 repository that a clone of it and a clone of a fork of it share, and the fork's prompts
 get no pointers. They still name a block from an older plugin or with edits, and a
 `CLAUDE.md` that holds only the block beside an `AGENTS.md`. Commit the file as the
-checkouts most of the team works in need it.
+checkouts most of the team works in need it. Setup's line names what it read: the
+`prompt_pack` setting and, under `auto`, that Loom indexes the checkout's own
+repository. Under `on` it asks no lookup whether an index holds the checkout.
 
 [`prompt_context`](#what-a-prompt-gets) changes none of this. A session that turns
 its prompt context off reads the file the repository holds, hears at SessionStart what

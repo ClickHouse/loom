@@ -200,7 +200,7 @@ async function main() {
       ? setupNotice(gitToplevel(checkoutDir(payload)), {
           client,
           pointers: promptsGetPointers(promptPointersSetting(), codeIndex.own),
-          either: promptPointersSetting() === "auto",
+          shared: promptPointersSetting() === "auto",
         })
       : "";
   process.stdout.write(

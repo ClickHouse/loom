@@ -356,7 +356,8 @@ in.
   to check and that a search is for a task none fits, so a block would say
   it again on every request. A prompt the hook sends no pointers for has no
   line there that names the search. `loom-setup` writes none there and removes the
-  one the file holds; anywhere else it writes the block. SessionStart saves
+  one the file holds, and then the one in the AGENTS.md Claude Code reads once
+  a CLAUDE.md that held only the block is gone; anywhere else it writes the block. SessionStart saves
   the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
   scripts, whose shell gets no option. Under `on` a block the file holds
   reads as one to remove: the setup line and `loom-status` say so. Under
@@ -364,7 +365,8 @@ in.
   repository and a clone of a fork of it share, and the fork's prompts get
   no pointers. `prompt_context` off changes neither the saved answer nor
   the block: the block is a committed file, and a session that silences its
-  prompts leaves it as the repository holds it.
+  prompts leaves it as the repository holds it. Such a session has pointers
+  only where its pipeline put them in the prompt.
 
 ## Hooks
 

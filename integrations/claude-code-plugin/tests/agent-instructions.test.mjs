@@ -176,8 +176,8 @@ const POINTED = [
 ].join("\n");
 
 test("where prompts get pointers a checkout holds no block: none is not missing, and one is named for removal", () => {
-  const pointed = (root, either) =>
-    setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true, either });
+  const pointed = (root, shared) =>
+    setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true, shared });
   // Nothing written yet, and a file of the team's own: nothing to say, in a session or the status check.
   const root = scratch();
   const file = path.join(root, "CLAUDE.md");
@@ -1223,8 +1223,11 @@ test("loom-setup in agent mode reads the hooks' lookup with the agent token save
   assert.equal(fs.readFileSync(tokenFile, "utf8"), saved);
 });
 
-/** What setup prints where prompts get pointers, ahead of what it did. */
-const POINTERS_SAID = "loom: prompts in this checkout get Loom's code pointers, so it needs no block: ";
+/** What setup prints where prompts get pointers, ahead of what it did: the
+ *  setting it read, and under `auto` what the last lookup found. */
+const POINTERS_SAID =
+  "loom: `prompt_pack` is `auto` and Loom indexes this checkout's own repository, so setup writes no block: ";
+const ON_SAID = "loom: `prompt_pack` is `on`, so setup writes no block: ";
 
 test("loom-setup under auto writes no block where the last lookup found the checkout's own repository indexed, and removes the one it finds", () => {
   const file = ({ root }) => path.join(root, "CLAUDE.md");
@@ -1308,6 +1311,48 @@ test("where prompts get pointers, setup stops at a file it cannot change safely 
   assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}removed the Loom block from ${agents}\n`);
   assert.equal(fs.readFileSync(agents, "utf8"), "# Rules\n");
   assert.equal(fs.readFileSync(file, "utf8"), "@AGENTS.md\n");
+  // An AGENTS.md that held only the block goes with it; the line stays, and a second run changes nothing.
+  fs.writeFileSync(agents, `${BLOCK}\n`);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}removed the Loom block from ${agents}\n`);
+  assert.equal(fs.existsSync(agents), false);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}no Loom block in ${agents}\n`);
+  assert.equal(fs.readFileSync(file, "utf8"), "@AGENTS.md\n");
+});
+
+test("where prompts get pointers, one run of setup leaves no block in a file Claude Code reads", () => {
+  const held = lookedUp(true);
+  const claude = path.join(held.root, "CLAUDE.md");
+  const agents = path.join(held.root, "AGENTS.md");
+  const removed = (file) => `${POINTERS_SAID}removed the Loom block from ${file}\n`;
+  // Each plugin's setup wrote a file that holds only the block. With the CLAUDE.md gone Claude Code reads the
+  // AGENTS.md, so its block goes in the same run.
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  fs.writeFileSync(agents, `${POINTED}\n`);
+  const both = setup(held.root, [], {}, held.tmp);
+  assert.equal(both.status, 0, both.stderr);
+  assert.equal(both.stdout, removed(claude) + removed(agents));
+  assert.deepEqual(fs.readdirSync(held.root), [".git"]);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}no Loom block in ${claude}\n`);
+  // The team's lines in that AGENTS.md stay byte for byte.
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  fs.writeFileSync(agents, `# Rules\n\n${BLOCK}\n`);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, removed(claude) + removed(agents));
+  assert.equal(fs.existsSync(claude), false);
+  assert.equal(fs.readFileSync(agents, "utf8"), "# Rules\n");
+  // An AGENTS.md setup cannot change safely stops the run after the first removal, which it has reported.
+  const two = `${BLOCK}\n\n${POINTED}\n`;
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  fs.writeFileSync(agents, two);
+  const stopped = setup(held.root, [], {}, held.tmp);
+  assert.equal(stopped.status, 1);
+  assert.equal(stopped.stdout, removed(claude));
+  assert.match(stopped.stderr, /AGENTS\.md holds 2 Loom blocks/);
+  assert.equal(fs.readFileSync(agents, "utf8"), two);
+  // `--remove` takes out the one block of the file Claude Code reads, as before.
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  fs.writeFileSync(agents, `${BLOCK}\n`);
+  assert.equal(setup(held.root, ["--remove"], {}, held.tmp).stdout, `loom: removed the Loom block from ${claude}\n`);
+  assert.equal(fs.readFileSync(agents, "utf8"), `${BLOCK}\n`);
 });
 
 test("loom-setup reads the prompt's pointers as the last session saved them, else as the environment says", () => {
@@ -1318,7 +1363,8 @@ test("loom-setup reads the prompt's pointers as the last session saved them, els
   // Claude Code: the option reaches the SessionStart hook, which saves the answer.
   const home = scratch();
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, { tmp: home });
-  assert.match(setup(root, [], {}, home).stdout, /no Loom block in/);
+  // The line names the setting: under `on` setup asks no lookup whether an index holds the checkout.
+  assert.equal(setup(root, [], {}, home).stdout, `${ON_SAID}no Loom block in ${file}\n`);
   assert.equal(fs.existsSync(file), false);
   // A session that turned off everything a prompt gets, by the option or for itself
   // alone, saved the same answer: the committed file stays without a block.

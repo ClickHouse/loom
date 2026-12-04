@@ -16,11 +16,13 @@
 // before the agent reads it (`lib/prompt-pack.mjs`), and each pointer block
 // says of itself that its lines are candidates to check and that a search is
 // for a task none fits. A block there would say that again on every request.
-// A prompt the hook sends no pointers for (a self-contained request, a
-// local-only change, a memory question, an answer the index does not rate
-// low-risk) has no line there that names the search, and no pointer block
-// names the read of several definitions: only the tool listing and the
-// `loom-code` skill name them, which an agent rarely acts on alone.
+// A prompt the hook sends no pointers for has no line there that names the
+// search: among others a self-contained request, a local-only change, a
+// memory question and an answer the index does not rate low-risk, and every
+// prompt of a session with `prompt_context` off unless what started it put
+// the pointers in the prompt. No pointer block names the read of several
+// definitions. Only the tool listing and the `loom-code` skill name them,
+// which an agent rarely acts on alone.
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -327,17 +329,17 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  machine only through a CLAUDE.md that imports it. Where prompts get the
  *  index's pointers (`pointers`: `promptsGetPointers`) setup writes no block:
  *  "none" for a file without one and "unneeded" for a file with one. With
- *  `either`, a current block there stays "current" unless it is alone in
+ *  `shared`, a current block there stays "current" unless it is alone in
  *  its CLAUDE.md: under `auto` the block follows each checkout's index, and
  *  the file is one the repository's checkouts share (a clone of it and a
  *  clone of a fork of it, whose prompts get no pointers). */
-export function instructionStatus(root, client, pointers = false, either = false) {
+export function instructionStatus(root, client, pointers = false, shared = false) {
   const file = instructionFile(root, client);
   const alone = Boolean(blockOnlyClaude(root, client));
   const state = blockState(read(file));
   if (pointers) {
     if (state === "missing") return { file, state: "none", client };
-    return { file, state: either && state === "current" && !alone ? "current" : "unneeded", client };
+    return { file, state: shared && state === "current" && !alone ? "current" : "unneeded", client };
   }
   if (alone) return { file, state: "alone", client };
   const unread = state === "current" && missingImport(root, client);
@@ -437,9 +439,9 @@ export function missingBlockMessage(status) {
  *  checkout still hears about its own; "" when the block is current, and
  *  when prompts get pointers and the file holds none. The hook writes
  *  nothing to the repository: the person runs the skill. */
-export function setupNotice(root, { client, tmp, pointers = false, either = false } = {}) {
+export function setupNotice(root, { client, tmp, pointers = false, shared = false } = {}) {
   if (!root) return "";
-  const status = instructionStatus(root, client, pointers, either);
+  const status = instructionStatus(root, client, pointers, shared);
   const { file, state } = status;
   if (state === "current" || state === "none") return "";
   const marker = tmpStatePath("setup-notice", file, { tmp });

@@ -22,10 +22,11 @@
 // last session saved it, else LOOM_PROMPT_PACK): under `on`, and under `auto`
 // where the hooks' last lookup found the checkout's own repository in an
 // index of their server. A run there takes out the block the file holds, as
-// `--remove` does. A run after the option or the index changed writes the
-// block or removes it. The `prompt_context` option changes neither. The only
-// request is an agent token's exchange, at the hooks' server, where the saved
-// one expired.
+// `--remove` does, and then the block of the AGENTS.md Claude Code reads once
+// a CLAUDE.md that held only the block is gone. A run after the option or
+// the index changed writes the block or removes it. The `prompt_context`
+// option changes neither. The only request is an agent token's exchange, at
+// the hooks' server, where the saved one expired.
 import {
   applyInstructions,
   noBlockReason,
@@ -83,17 +84,26 @@ if (args.some((a) => a !== "--remove")) {
   process.stdout.write(`loom: ${reason}: nothing written\n`);
 } else {
   try {
-    const pointers =
-      !remove &&
-      promptsGetPointers(setupPointers(process.env, installPointers()), ownIndexed(lastLookup(root, undefined, asked)));
-    const done = applyInstructions(root, {
-      client: entryIsFixed() ? "codex" : "claude-code",
-      remove: remove || pointers,
-    });
-    const why = pointers ? "prompts in this checkout get Loom's code pointers, so it needs no block: " : "";
-    process.stdout.write(
-      `loom: ${why}${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
-    );
+    const setting = setupPointers(process.env, installPointers());
+    const pointers = !remove && promptsGetPointers(setting, ownIndexed(lastLookup(root, undefined, asked)));
+    const apply = () =>
+      applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
+    // What setup read, not what a prompt gets: under `on` no lookup is asked
+    // whether an index holds the checkout, and `prompt_context` is not read.
+    const own = setting === "auto" ? " and Loom indexes this checkout's own repository" : "";
+    const why = pointers ? `\`prompt_pack\` is \`${setting}\`${own}, so setup writes no block: ` : "";
+    const say = (done) =>
+      process.stdout.write(
+        `loom: ${why}${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
+      );
+    let done = apply();
+    say(done);
+    // A removal that deleted a CLAUDE.md leaves Claude Code reading the
+    // AGENTS.md beside it: where that file holds a block too, it goes as well.
+    while (pointers && done.action === "removed") {
+      done = apply();
+      if (done.action === "removed") say(done);
+    }
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);
     process.exitCode = 1;
