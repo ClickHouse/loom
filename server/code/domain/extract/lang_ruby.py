@@ -87,6 +87,9 @@ _REQUIRES = frozenset({"require", "require_relative"})
 # the calls whose block a `def` lands in: on the receiver, or on its singleton
 _EVALS = frozenset({"class_eval", "class_exec", "module_eval", "module_exec"})
 _INSTANCE_EVALS = frozenset({"instance_eval", "instance_exec"})
+_CLASS_BUILDERS = frozenset(
+    {("Struct", "new"), ("Class", "new"), ("Module", "new"), ("Data", "define")}
+)
 _STRING_NODES = frozenset({"string", "heredoc_beginning"})
 _ESCAPES = {"\\n": "\n", "\\t": "\t", "\\\\": "\\", '\\"': '"', "\\'": "'"}
 _REQUIRE_LINE_RE = re.compile(rb"(?m)^[ \t]*require[ \t]+[\"']([^\"'\n]+)[\"']")
@@ -321,19 +324,26 @@ class _Reader:
 
     def _block_context(self, call: Any, ctx: _Context) -> _Context | None:
         """Where a `def` in the call's block lands: `define_method`'s block runs on an
-        instance, `X.class_eval`'s defines in X and `X.instance_eval`'s on X itself. None
-        for an eval on an object the file does not name."""
+        instance, `X.class_eval`'s and `X = Struct.new`'s define in X and
+        `X.instance_eval`'s on X itself. None for a class or object the file does not name."""
         names, single, instance = ctx
         method = call.child_by_field_name("method")
         if call.child_by_field_name("block") is None or method is None:
             return ctx
         name = node_text(method, self.source)
+        receiver = call.child_by_field_name("receiver")
         if name == "define_method":
             return names, single, True
+        if receiver is not None and (node_text(receiver, self.source), name) in _CLASS_BUILDERS:
+            # `Point = Struct.new(:x) do … end` defines in Point; a class no constant names
+            # holds nothing the index can name
+            parent = call.parent
+            left = parent.child_by_field_name("left") if parent.type == "assignment" else None
+            parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
+            return ((*parts,) if rooted else (*names, *parts), False, False) if parts else None
         if name not in _EVALS and name not in _INSTANCE_EVALS:
             return ctx
         on_singleton = name in _INSTANCE_EVALS
-        receiver = call.child_by_field_name("receiver")
         if receiver is None or receiver.type == "self":
             return None if instance else (names, single or on_singleton, False)
         owner = tuple(_const_parts(receiver, self.source)[0])

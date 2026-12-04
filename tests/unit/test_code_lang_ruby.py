@@ -240,6 +240,36 @@ end
     ]
 
 
+def test_a_class_built_by_a_call_holds_the_methods_of_its_block() -> None:
+    src = b"""module Geo
+  Point = Struct.new(:x, :y) do
+    def norm; end
+  end
+  Shape = Class.new(Base) { def area; end }
+  Pos = Data.define(:lat) do
+    def self.origin; end
+  end
+  Mixin = Module.new do
+    def mixed; end
+  end
+  def self.build
+    anon = Class.new do
+      def hidden; end
+    end
+  end
+end
+"""
+    # a class no constant names holds nothing the index can name
+    assert [s.qualified_name for s in parse_ruby("geo.rb", src).symbols] == [
+        "root.geo::Geo",
+        "root.geo::Geo::Point#norm",
+        "root.geo::Geo::Shape#area",
+        "root.geo::Geo::Pos.origin",
+        "root.geo::Geo::Mixin#mixed",
+        "root.geo::Geo.build",
+    ]
+
+
 def test_requires_are_include_specifiers_and_dynamic_ones_are_not() -> None:
     pf = parse_ruby("lib/billing.rb", BILLING)
     # `require_relative "x"` keeps a leading `./` so it resolves beside the file
