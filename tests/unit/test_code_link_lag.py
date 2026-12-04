@@ -194,3 +194,60 @@ async def test_the_unchecked_heads_are_the_configured_trunks_past_their_mark(
     # behind its head, and never checked; not the one at its head, the branch namespace
     # or the repository no longer configured
     assert await memory_links.unchecked_heads() == {A: "h1", ("o", "code-new"): ""}
+
+
+async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are_indexed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lag read runs on the event loop of every serving process, on the registry's
+    refresh timer. A namespace that holds no memory link is never rechecked, so its head
+    stays past its mark and every pass examines it. Deriving the operator's entries for
+    each such head costs the entries times the heads, and no request is answered until
+    the pass is done."""
+    import json
+
+    from server.code.app import memory_links
+    from server.code.domain.index import repos
+
+    # four repositories: a trunk each, and nine release branches of each
+    entries = [
+        {
+            "org": "o",
+            "namespace": f"code-{i}",
+            "repo": f"acme/r{i % 4}",
+            "git_dir": f"var/r{i % 4}.git",
+            "git_branch": "main" if i < 4 else f"26.{i}",
+        }
+        for i in range(40)
+    ]
+
+    class _Store:
+        def __init__(self, ch: Any = None) -> None:
+            pass
+
+        async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[Any, str]]:
+            heads = {("o", f"code-{i}"): f"h{i}" for i in range(40)}
+            return {
+                "git_head": heads | {("o", "gone"): "h5"},
+                "memory_links_checked": {("o", "code-1"): "h1", ("o", "code-2"): "h0"},
+            }
+
+    derived = 0
+    derive = repos._configured_from_env
+
+    def counted(config: Any, errors: dict[str, str]) -> list[Any]:
+        nonlocal derived
+        derived += 1
+        return derive(config, errors)
+
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(memory_links, "CodeRepo", _Store)
+    monkeypatch.setattr(repos, "_configured_from_env", counted)
+    # the trunks past their mark: not the one at its head, a release branch or the
+    # namespace no longer configured
+    assert await memory_links.unchecked_heads() == {
+        ("o", "code-0"): "",
+        ("o", "code-2"): "h0",
+        ("o", "code-3"): "",
+    }
+    assert derived == 1, f"the operator's entries were derived {derived} times in one pass"
