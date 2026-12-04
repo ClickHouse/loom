@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { registerNamespace, setSavedNamespace } from "../api";
+import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -75,9 +76,11 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
         },
       );
       toast(`Created ${trimmed}`, "ok");
-      // Switch to the freshly-created namespace.
+      // Switch to the freshly-created namespace, and read list_mine afresh wherever it is
+      // shown next (the picker, Namespaces in your org): it holds the new admin grant.
       setIdentity({ ...identity, namespace: trimmed });
       setSavedNamespace(trimmed);
+      invalidateShared("mine:");
       onCreated?.(trimmed);
       reset();
       onOpenChange(false);

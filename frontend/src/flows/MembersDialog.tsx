@@ -450,7 +450,8 @@ export function MembersDialog({
       open={open}
       onOpenChange={(v) => {
         if (!v) {
-          setAdding(false);
+          // The next open, if the caller keeps the dialog mounted, starts where this one did.
+          setAdding(startAdding);
           setErr(null);
         }
         onOpenChange(v);
@@ -481,7 +482,7 @@ export function MembersDialog({
             {inheritedSeen
               ? "No one is named here; who can see it comes from the collections it sits in."
               : "No members yet."}
-            {/* Open on the add field, the button it names is not shown. */}
+            {/* While the add field is open, the Add button it names is hidden. */}
             {canManage &&
               !adding &&
               ` Click ${addLabel} below to ${inheritedSeen ? "name someone here" : "invite the first one"}.`}

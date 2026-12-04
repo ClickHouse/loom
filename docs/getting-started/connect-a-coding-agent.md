@@ -10,10 +10,9 @@ tools connected to the same self-hosted server. Invite each teammate to the team
 namespace (**Invite people to this namespace** in the namespace picker, with that namespace
 picked, or **Invite** on Namespaces in your org), and each makes their own token so their
 agents can find the facts others save; a teammate without a dashboard account gets a token
-from an operator (`loom mint-token`). Install the plugin or MCP entry below; the next session can recall
-what an agent saved. What the Claude Code and Codex
-plugins send to Loom is in [data
-handling](../features/integrations/claude-code.md#data-handling). Conversation recording
+from an operator (`loom mint-token`). Install the plugin or MCP entry below; the next
+session can recall what an agent saved. What the Claude Code and Codex plugins send to
+Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
 is off by default; the namespace owner turns it on with the **Record conversations**
 switch on the dashboard's Conversations page, or with `conversation.set_logging`. To run a
 server yourself, start with the [quickstart](quickstart.md); to have your agent install a

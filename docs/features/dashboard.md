@@ -123,8 +123,8 @@ on a namespace you manage opens its members on the add field, which takes a pers
 login handle (their account menu shows it under **Signed in as**; it may be an email) or
 a service account `sa:<name>`. An email that is not a login handle reaches its owner only
 once they sign in with it through single sign-on, or an operator links it to their account.
-Until then the grant is kept as typed and reaches nobody. With sign-in on, the Tokens page links here for giving a person
-access: a token is for a tool, agent or script.
+Until then the grant is kept as typed and reaches nobody. With sign-in on, the Tokens page
+links here for giving a person access: a token is for a tool, agent or script.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -442,8 +442,8 @@ shows the same namespace.
   Library, where collections are. **Find public namespaces to join** follows your
   namespaces until you have joined one; afterwards, and while you search, it is in the
   footer. **Invite people to this namespace** in the footer opens the members of the
-  namespace in use on the add field; below admin it is unavailable, with the reason. The footer also says in one line what a
-  namespace holds: memories, code or tracker data.
+  namespace in use on the add field; below admin it is unavailable, with the reason. The
+  footer also says in one line what a namespace holds: memories, code or tracker data.
 
 ### The admin drawer
 

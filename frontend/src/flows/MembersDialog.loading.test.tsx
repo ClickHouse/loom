@@ -1,5 +1,6 @@
 /** The re-read after a member change keeps the list on screen, marked busy, instead of
  *  swapping it for a loader; the first read shows the labelled loader. */
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "../test/rtl";
 import { MembersDialog } from "./MembersDialog";
@@ -98,6 +99,27 @@ describe("MembersDialog opened on the add field", () => {
     await waitFor(() =>
       expect(field).toHaveAccessibleDescription(/^That subject is not allowed here.*A login handle is the name/),
     );
+  });
+
+  it("opens on the add field again when a caller keeps it mounted", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Reopen
+          </button>
+          <MembersDialog open={open} onOpenChange={setOpen} org="clickhouse" namespace="team" startAdding />
+        </>
+      );
+    }
+    render(<Host />);
+    await screen.findByRole("textbox", { name: /member to add/ });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(await screen.findByRole("textbox", { name: /member to add/ })).toBeInTheDocument();
   });
 
   it("names the Add button when it opens on the list", async () => {

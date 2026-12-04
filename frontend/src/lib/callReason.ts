@@ -3,8 +3,9 @@ import { OP_MIN_ROLE, RANK, type MinRole, type NamespaceOp } from "./canCall";
 import { hasAdminClaim } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
-// Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: only in-page
-// controls and the assistant's cards read it.
+// Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
+// the assistant's cards and the namespace picker's lazy panel read it, so it stays out of
+// the boot chunk.
 
 export const ROLE_LOADING = "Your role on this namespace is still loading.";
 

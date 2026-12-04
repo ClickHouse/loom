@@ -34,7 +34,7 @@ const CreateNamespaceDialog = lazy(() =>
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 
 /** What the panel's footer opens once the panel has closed: the create dialog, or the
- *  members dialog on a namespace's add field (with its kind from the panel's own read). */
+ *  members dialog on a namespace's add field (with its kind from the rows the panel shows). */
 export type PickerDialogOpen = { create: true } | { invite: string; kind?: MyNamespaceEntry["kind"] };
 
 /** The footer's dialog, drawn by the picker: the panel unmounts as it closes. */
@@ -69,14 +69,7 @@ export function PickerDialog({
       onCloseAutoFocus={toTrigger}
     />
   ) : (
-    <CreateNamespaceDialog
-      open={true}
-      onOpenChange={onOpenChange}
-      // The dialog switches to the new namespace; the next open reads list_mine afresh,
-      // with the new admin grant.
-      onCreated={() => invalidateShared("mine:")}
-      onCloseAutoFocus={toTrigger}
-    />
+    <CreateNamespaceDialog open={true} onOpenChange={onOpenChange} onCloseAutoFocus={toTrigger} />
   );
 }
 
