@@ -1150,6 +1150,47 @@ async def test_a_positive_read_is_repeated_until_it_shows_the_write(
     assert len([c for c in server.ops("memory.search") if c["run"] == run_2]) == 3
 
 
+@pytest.mark.parametrize(
+    "written,read",
+    [
+        (("memory.set", 3), "memory.definitions.list"),
+        (("memory.promote", 5), "memory.definitions.list"),
+        (("memory.promote", 5), "memory.lineage"),
+    ],
+    ids=["the lapse", "the verdict after publication", "the lineage after publication"],
+)
+async def test_the_reviewers_read_is_repeated_until_it_shows_the_write_before_it(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, written: tuple[str, int], read: str
+) -> None:
+    # The candidate is the third `memory.set`; the approval of the amended text is the
+    # fifth promotion. The reviewer's replica lags behind each for two reads.
+    server.script[written] = lambda loom: loom.lag(REVIEWER, read, 2)
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and all(checks(result).values()), checks(result)
+
+
+@pytest.mark.parametrize(
+    "from_call",
+    [("memory.proposal_decide", 3), ("memory.promote", 5)],
+    ids=["before the approval", "after the promotion"],
+)
+async def test_the_reviewers_keyed_read_is_repeated_until_it_shows_the_amended_text(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, from_call: tuple[str, int]
+) -> None:
+    held: dict[str, Any] = {}
+
+    def lag(loom: ScriptedLoom) -> None:
+        loom.lagging[(REVIEWER, "memory.get")] = [held["before"], 2]
+
+    # The curator's amendment is the fifth `memory.set`. From `from_call` on, the
+    # reviewer's next two keyed reads reach a replica that does not hold it yet.
+    server.script[("memory.set", 5)] = lambda loom: held.update(before=loom.before)
+    server.script[from_call] = lag
+    code, result = await run(kf, tmp_path / "result.json")
+    assert server.ops("memory.set")[4]["body"]["value"] == CURATION["amended"]
+    assert code == 0 and all(checks(result).values()), checks(result)
+
+
 async def test_a_read_that_never_shows_the_write_is_not_visible_in_time(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -82,7 +82,7 @@ SEARCH: dict[str, Any] = {
     "bodies": "unit",
     "retrieval_budget": "fast",
 }
-# A read that follows another token's write may reach a replica that does not hold the
+# A read that must show an earlier write may reach a replica that does not hold the
 # write yet: it is repeated for up to 10 s. An erasure is awaited for up to 120 s.
 VISIBILITY_READS, VISIBILITY_POLL_S = 21, 0.5
 ERASURE_READS, ERASURE_POLL_S = 121, 1.0
@@ -547,6 +547,12 @@ class Factory:
                 await asyncio.sleep(VISIBILITY_POLL_S)
         say(f"  {self.stage}: a read did not show the expected write within {waited} ms")
         return value, waited, False
+
+    async def shown(self, read: Callable[[], Awaitable[Any]], done: Callable[[Any], bool]) -> Any:
+        """The answer of `read` once it shows the write `done` names, or its last answer
+        when the wait is spent, which the check that follows then fails on."""
+        value, _, _ = await self.until(read, done)
+        return value
 
     def check(self, name: str, passed: bool, detail: str = "", request_id: str = "") -> bool:
         self.result["checks"].append(
@@ -1053,7 +1059,8 @@ class Factory:
         """What a reader is served while the candidate awaits review. Nothing unreviewed
         is served as governed; the two observations record today's path."""
         await self.definition_until(REVIEWER, self.held.candidate_sha256)
-        entry = await self.listed()
+        # The lapse follows the curator's write, which the list may not show at once.
+        entry = await self.shown(self.listed, lambda got: got.get("verdict") == "lapsed")
         lapsed = (entry.get("verdict"), entry.get("lapse_reason")) == ("lapsed", "changed")
         detail = f"{entry.get('verdict')} {entry.get('lapse_reason')}"
         self.check("window_definition_lapsed_changed", lapsed, detail)
@@ -1121,7 +1128,7 @@ class Factory:
             rows = got.get("proposals") or []
             return next((dict(row) for row in rows if row.get("memory_key") == key), {})
 
-        listed, _, _ = await self.until(
+        listed = await self.shown(
             lambda: self.call(REVIEWER, "memory.proposals"), lambda got: bool(entry(got))
         )
         return entry(listed)
@@ -1198,22 +1205,29 @@ class Factory:
     async def publication(self) -> None:
         """After the refused approval the reviewer reads the row again, compares it with
         the text it accepts and approves the hash of that read. The hash a refusal
-        carried is never sent back unseen."""
-        row = await self.definition(REVIEWER)
-        accepted = row.get("value") == self.fixture["curation.json"]["amended"]
-        if not self.check("reviewer_read_the_amended_text", accepted):
+        carried is never sent back unseen. A read that must show the curator's amendment
+        or the promotion is repeated until it does."""
+        amended = self.fixture["curation.json"]["amended"]
+
+        def read() -> Awaitable[dict[str, Any]]:
+            return self.definition(REVIEWER)
+
+        row = await self.shown(read, lambda got: got.get("value") == amended)
+        if not self.check("reviewer_read_the_amended_text", row.get("value") == amended):
             raise Stop("failed", "the row holds another text than the reviewer accepts")
         run_1 = self.result["runs"]["run_1"]["run_id"]
         rationale = f"Corrects the column the definition names; run {run_1} failed on it."
-        event, request_id = await self.publish(row["content_sha256"], rationale)
-        after = await self.definition(REVIEWER)
-        same = after.get("content_sha256") == row["content_sha256"] == self.held.amended_sha256
+        approved = row["content_sha256"]
+        event, request_id = await self.publish(approved, rationale)
+        after = await self.shown(read, lambda got: got.get("content_sha256") == approved)
+        same = after.get("content_sha256") == approved == self.held.amended_sha256
         self.check("published_hash_is_the_amended_hash", same)
         authored = after.get("actor") == f"process:{self.subjects[CURATOR]}"
         self.check("author_is_the_curator", authored)
-        verdict = (await self.listed()).get("verdict")
+        entry = await self.shown(self.listed, lambda got: got.get("verdict") == "governed")
+        verdict = entry.get("verdict")
         self.check("definition_governed_after_publication", verdict == "governed", str(verdict))
-        lineage = await self.lineage()
+        lineage = await self.shown(self.lineage, lambda got: got.get("promotion_event") == event)
         human = lineage.get("promoted_by") == f"human:{self.subjects[REVIEWER]}"
         self.check("promoted_by_is_the_human_reviewer", human)
         self.check("lineage_names_this_promotion", lineage.get("promotion_event") == event)
@@ -1236,7 +1250,7 @@ class Factory:
         want = [DEFINITION_KEY, PROCEDURE_KEY]
         for name, run in self.result["runs"].items():
             grade = self.fixture["expected.json"]["runs"][name]["grade"]
-            got, _, _ = await self.until(
+            got = await self.shown(
                 lambda run=run: self.call(REPORTER, "run.get", run_id=run["run_id"]),
                 lambda got, grade=grade: evidence_shown(got, grade),
             )
