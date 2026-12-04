@@ -85,3 +85,21 @@ def test_the_primary_fields_follow_the_fresh_tiers() -> None:
     _fresh_heads(st, state, "", ("python",))
     assert [(t.producer, t.primary) for t in st.compiler_tiers] == [("python", True)]
     assert (st.scip_producer, st.scip_commit, st.scip_lag) == ("python", "b" * 8, -1)
+
+
+def test_the_python_watermark_by_name_follows_the_state_too() -> None:
+    st = _cached().model_copy(update={"scip_commit_py": "0ldpy", "scip_py_lag": 4})
+    _fresh_heads(
+        st,
+        {"scip_commit": {"value": "old0"}, "scip_commit_py": {"value": "0ldpy"}},
+        "clang",
+        ("clang",),
+    )
+    assert (st.scip_commit_py, st.scip_py_lag) == ("0ldpy", 4)
+    _fresh_heads(
+        st,
+        {"scip_commit": {"value": "old0"}, "scip_commit_py": {"value": "n3wpy"}},
+        "clang",
+        ("clang",),
+    )
+    assert (st.scip_commit_py, st.scip_py_lag) == ("n3wpy", -1)

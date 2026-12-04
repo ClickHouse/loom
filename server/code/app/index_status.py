@@ -712,9 +712,9 @@ _NOT_LOOKED_UP: Any = object()
 def _fresh_heads(
     st: CodeIndexStatusOutput, state: IndexState, entry_producer: str, runs: Collection[str]
 ) -> None:
-    """The heads and compiler tiers a coverage answer is judged against, and the primary
-    tier's fields: this call's state read and the tiers the entry `runs` over its tree now.
-    A card keeps its cached lag only while its watermark is the one that lag counts from.
+    """The heads and compiler tiers a coverage answer is judged against, the primary tier's
+    fields and `scip_commit_py`: this call's state read and the tiers the entry `runs` over
+    its tree now. A lag stays only while its watermark is the one that lag counts from.
     The cached status is stale-while-revalidate: a web process not asked for an hour would
     answer its hour-old `git_head` and tiers, so one call could say a commit was covered and
     the next that it was not. An empty state (a failed read) keeps the cached ones."""
@@ -723,6 +723,8 @@ def _fresh_heads(
             setattr(st, key, value)
     if not state:
         return
+    if (py := state_value(state, "scip_commit_py")) != st.scip_commit_py:
+        st.scip_commit_py, st.scip_py_lag = py, -1
     lags = {
         t.watermark_key: t.lag
         for t in st.compiler_tiers
