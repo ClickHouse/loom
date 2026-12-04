@@ -86,6 +86,8 @@ def _print_plan(bundle: Any, p: Any) -> None:
         to = f" → {s.target}" if s.action in ("map", "claim") else ""
         note = f"  [{s.note}]" if s.note else ""
         print(f"  subject {s.source_org}/{s.subject}: {s.action}{to}{note}")
+    if n := bundle.rows("blacklist"):
+        print(f"  refusals: {n} source pattern(s), each on the namespaces above that it reaches")
     for section in ("service_accounts", "bots", "connected_accounts"):
         if n := bundle.rows(section):
             print(f"  {section}: {n} to set up again on the target (listed by --apply)")

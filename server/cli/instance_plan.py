@@ -4,8 +4,10 @@ writes nothing.
 
 A plan is refused (`Plan.problems`) rather than guessed whenever a source name could land
 on someone else's: a namespace the target already has, an account handle or email the
-target already gives to an account, a grant subject the bundle cannot place. Each problem
-names the map entry that settles it. The map file (YAML):
+target already gives to an account, a group the target org already has, a subject the
+bundle cannot place, or a principal (`everyone`, `user:`, `agent:`) that names other people
+in a target org that already serves others. Each problem names the map entry that settles
+it. The map file (YAML):
 
     orgs:                                  # source org: target org (default: same name)
       acme: acme
@@ -17,6 +19,7 @@ names the map entry that settles it. The map file (YAML):
     subjects:                              # "<org>/<subject>": rule (default: see below)
       acme/alice: u-alice-1a2b3c4d          # the same person's account on the target
       acme/bob: {claim: bob-legacy}         # a claimable account under a new handle
+      acme/user:42: keep                    # the same end user on the target
       acme/sa:ci-1a2b3c: drop
 
 An account with no rule lands as a claimable password account under its own handle: the
@@ -32,6 +35,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from server.auth.sharing import PERSONAL_ALIAS, is_collection
 from server.core.naming import (
     SSO_NAMESPACE_PREFIX,
     is_reserved_name,
@@ -41,11 +45,12 @@ from server.core.naming import (
 
 NsAction = Literal["create", "merge", "skip"]
 SubjectAction = Literal["claim", "map", "keep", "drop"]
-# Subjects that name a principal of the org, not a person's account: kept as they are.
-KEPT_PREFIXES = ("user:", "agent:", "group:")
-KEPT_SUBJECTS = frozenset({"everyone"})
-# Service accounts and bots sign with credentials the source issued: their owners make
-# new ones on the target, so their grants are not carried.
+# Principals another deployment's issuers, or the whole target org, also answer to: kept
+# as they are only while the target org serves no one else.
+ORG_RELATIVE_PREFIXES = ("user:", "agent:")
+EVERYONE = "everyone"
+# Service accounts sign with credentials the source issued: their owners make new ones on
+# the target, so their grants are not carried.
 DROPPED_PREFIXES = ("sa:",)
 
 
@@ -74,6 +79,12 @@ class MapFile:
     sso_same_issuer: bool = False
 
 
+def _flag(where: str, v: Any) -> bool:
+    if not isinstance(v, bool):
+        raise MapError(f"{where}: expected true or false")
+    return v
+
+
 def _ns_rule(key: str, raw: Any) -> NsRule:
     if raw in ("create", "skip"):
         return NsRule(raw)
@@ -81,10 +92,11 @@ def _ns_rule(key: str, raw: Any) -> NsRule:
         if set(raw) - {"rename", "merge", "grants"} or ("rename" in raw) == ("merge" in raw):
             raise MapError(f"namespaces.{key}: give one of rename or merge (and grants)")
         if "rename" in raw:
-            if raw.get("grants"):
+            if "grants" in raw:
                 raise MapError(f"namespaces.{key}: grants applies to merge only")
             return NsRule("create", str(raw["rename"]))
-        return NsRule("merge", str(raw["merge"]), bool(raw.get("grants", False)))
+        grants = _flag(f"namespaces.{key}.grants", raw.get("grants", False))
+        return NsRule("merge", str(raw["merge"]), grants)
     raise MapError(f"namespaces.{key}: expected create, skip, {{rename: …}} or {{merge: …}}")
 
 
@@ -131,7 +143,7 @@ def parse_map(raw: Any) -> MapFile:
         subjects={
             k: _subject_rule(k, v) for k, v in _keyed("subjects", raw.get("subjects")).items()
         },
-        sso_same_issuer=bool(raw.get("sso_same_issuer", False)),
+        sso_same_issuer=_flag("sso_same_issuer", raw.get("sso_same_issuer", False)),
     )
 
 
@@ -142,9 +154,11 @@ class TargetOrg:
     namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
     subjects: frozenset[str]  # every account handle and grant subject the org holds
     groups: frozenset[str]
-    # (namespace, "<deployment>/<org>/<namespace>") of each landing an earlier import
-    # recorded: a run that stopped part way is resumed, never taken for a collision.
+    # (name, "<deployment>/<org>/<name>") of each landing an earlier import recorded, a
+    # namespace's or a group's ("group:<id>"): a run that stopped part way resumes, never
+    # taken for a collision.
     landed: frozenset[tuple[str, str]] = frozenset()
+    done: frozenset[tuple[str, str]] = frozenset()  # the landings an earlier run finished
 
 
 @dataclass(frozen=True)
@@ -169,6 +183,7 @@ class SubjectDecision:
 
 @dataclass
 class Plan:
+    bundle: str  # the bundle's digest: a plan applies to the bundle it was made from
     orgs: dict[str, str]
     namespaces: list[NsDecision]
     subjects: list[SubjectDecision]
@@ -187,9 +202,11 @@ class Plan:
 
     @property
     def digest(self) -> str:
-        """Names the decisions: `--expect-plan` refuses to apply a plan that changed."""
+        """Names the decisions and the bundle: `--expect-plan` refuses to apply a plan
+        that changed."""
         body = json.dumps(
             {
+                "bundle": self.bundle,
                 "orgs": self.orgs,
                 "namespaces": [asdict(n) for n in self.namespaces],
                 "subjects": [asdict(s) for s in self.subjects],
@@ -213,7 +230,7 @@ def _name_problem(name: str) -> str | None:
         validate_namespace_name(name)
     except ValueError as e:
         return str(e)
-    if is_reserved_name(name):
+    if is_reserved_name(name) or is_collection(name) or name == PERSONAL_ALIAS:
         return f"{name!r} is a reserved name"
     return None
 
@@ -227,13 +244,15 @@ class _Org:
     target_org: str
     rules: MapFile
     target: TargetOrg
-    # Lower-cased contact email → "<org>/<account>" of every target account it reaches,
-    # in any org: single sign-on refuses an email whose accounts are in two orgs.
+    # Lower-cased email → "<org>/<account>" of every target account it signs in to, in
+    # any org: single sign-on refuses an email whose accounts are in two orgs.
     signs_in: Mapping[str, list[str]]
+    links: Mapping[str, list[str]]  # account → its single sign-on link emails
     rows: dict[str, Mapping[str, Any]]  # the source org's namespace rows by name
     selected: list[str]
     plan: Plan
-    taken: dict[str, str] = field(default_factory=dict)  # target name → source it lands from
+    taken: dict[str, str]  # target name → source it lands from, across the target org
+    shared: bool  # the target org serves others, or another source org lands in it
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
         self.plan.problems.append(f"{self.org}: {text}")
@@ -243,6 +262,10 @@ class _Org:
     def subject(self, d: SubjectDecision) -> None:
         self.plan.subjects.append(d)
 
+    def ours(self, name: str) -> bool:
+        """Whether this source's earlier run landed `name` in the target org."""
+        return (name, f"{self.source}/{self.org}/{name}") in self.target.landed
+
     def occupied(self, target: str, source: str) -> bool:
         """Whether the target holds `target` other than as this source's earlier landing."""
         return (
@@ -251,12 +274,25 @@ class _Org:
         )
 
     def claim_name(self, name: str, source: str) -> bool:
-        """Reserve `name` on the target for `source`; False (and a problem) when it is taken."""
+        """Reserve `name` in the target org for `source`; False (and a problem) when it
+        is taken, by this source org or another one landing in the same target org."""
         if (other := self.taken.get(name)) is not None:
             self.problem(f"{source} and {other} both land on namespace {name!r}")
             return False
-        self.taken[name] = source
+        self.taken[name] = f"{self.org}/{source}"
         return True
+
+
+def _signs_in_elsewhere(o: _Org, name: str, emails: Iterable[str]) -> str:
+    """The first target account other than this source's earlier landing of `name` that
+    one of `emails` signs in to; '' when none."""
+    landed = f"{o.source}/{o.org}/{name}"
+    for email in emails:
+        for h in o.signs_in.get(email, []):
+            org, _, account = h.partition("/")
+            if org != o.target_org or (account, landed) not in o.target.landed:
+                return h
+    return ""
 
 
 def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
@@ -286,22 +322,18 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     handle = rule.target if rule is not None and rule.target else name
     if o.rules.namespaces.get(key) is not None:
         o.problem(f"namespaces.{key}: an account's namespace follows its subjects entry")
-    landed = f"{o.source}/{o.org}/{name}"
-    holders = [
-        h
-        for h in (o.signs_in.get(email, []) if email else [])
-        if (h.partition("/")[2], landed) not in o.target.landed
-        or h.partition("/")[0] != o.target_org
-    ]
-    if holders:
-        org, _, account = holders[0].partition("/")
-        fix = account if org == o.target_org else "drop"
+    # Its links land too when the source used this identity provider: each email counts.
+    emails = {email} - {""}
+    if o.rules.sso_same_issuer:
+        emails |= {e.strip().lower() for e in o.links.get(name, [])}
+    if holder := _signs_in_elsewhere(o, name, sorted(emails)):
+        org, _, account = holder.partition("/")
         o.problem(
-            f"account {name!r}: {email} already signs in to {holders[0]!r} on the target; map "
+            f"account {name!r}: its email already signs in to {holder!r} on the target; map "
             "it there if it is the same person (same org only), or drop it",
             key,
             "subjects",
-            fix,
+            account if org == o.target_org else "drop",
         )
         return
     if sso and not o.rules.sso_same_issuer:
@@ -328,7 +360,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             {"claim": f"{handle}-legacy"},
         )
         return
-    if not o.claim_name(handle, key):
+    if not o.claim_name(handle, name):
         return
     o.subject(SubjectDecision(o.org, name, "claim", handle, note=email))
     o.plan.namespaces.append(
@@ -373,12 +405,13 @@ def _plan_namespace(o: _Org, name: str) -> None:
             {"rename": f"{target}-legacy"},
         )
         return
-    if o.claim_name(target, key):
+    if o.claim_name(target, name):
         o.plan.namespaces.append(NsDecision(o.org, name, o.target_org, target, "create"))
 
 
 def _plan_subject(o: _Org, subject: str) -> None:
-    """A grant subject or owner that is no account of the bundle."""
+    """A grant subject, owner, group member or memory user that is no account of the
+    bundle."""
     key = f"{o.org}/{subject}"
     rule = o.rules.subjects.get(key)
     if rule is not None:
@@ -396,17 +429,31 @@ def _plan_subject(o: _Org, subject: str) -> None:
             )
         )
         return
-    if subject.startswith("group:") and subject.removeprefix("group:") in o.target.groups:
-        o.problem(
-            f"group {subject!r} exists on the target with its own members: map the grants to "
-            "a target subject, or drop them",
-            key,
-            "subjects",
-            "drop",
-        )
+    if subject.startswith("group:"):
+        gid = subject.removeprefix("group:")
+        if gid in o.target.groups and not o.ours(subject):
+            o.problem(
+                f"group {subject!r} exists on the target with its own members: map the grants "
+                "to a target subject, or drop them",
+                key,
+                "subjects",
+                "drop",
+            )
+        else:
+            o.subject(SubjectDecision(o.org, subject, "keep", subject))
         return
-    if subject in KEPT_SUBJECTS or subject.startswith(KEPT_PREFIXES):
-        o.subject(SubjectDecision(o.org, subject, "keep", subject))
+    if subject == EVERYONE or subject.startswith(ORG_RELATIVE_PREFIXES):
+        if o.shared:
+            o.problem(
+                f"{subject!r} also names people of {o.target_org} on the target, which serves "
+                "others: keep it when it is the same people (the same end-user issuer), or "
+                "drop it",
+                key,
+                "subjects",
+                "drop",
+            )
+        else:
+            o.subject(SubjectDecision(o.org, subject, "keep", subject))
         return
     if subject.startswith(DROPPED_PREFIXES):
         o.subject(
@@ -429,42 +476,76 @@ def _plan_subject(o: _Org, subject: str) -> None:
     )
 
 
+def _check_users(o: _Org) -> None:
+    """Two end users landing as one would share each other's rows: a memory's sort key
+    holds its user, so one's row replaces the other's."""
+    seen: dict[str, str] = {}
+    for s in o.plan.subjects:
+        if s.source_org != o.org or s.action == "drop" or not s.subject.startswith("user:"):
+            continue
+        if (other := seen.get(s.target)) is not None:
+            o.problem(f"subjects {other!r} and {s.subject!r} both land as {s.target!r}")
+        seen[s.target] = s.subject
+
+
 def plan(
     *,
+    bundle: str,
     source: str,
     rules: MapFile,
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
     grant_subjects: Mapping[str, set[str]],
+    groups: Mapping[str, set[str]],
+    links: Mapping[str, Mapping[str, list[str]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[str]],
 ) -> Plan:
-    """The decisions for every source org in `selected` (org → exported namespaces).
-    `grant_subjects` is each source org's grant subjects and namespace owners; `targets`
-    the target state of each target org; `signs_in` every target account by email; `revoked`
-    the source subjects revoked outright."""
-    p = Plan(orgs={}, namespaces=[], subjects=[], problems=[], proposals={})
+    """The decisions for every source org in `selected` (org → exported namespaces) of
+    deployment `source`. `grant_subjects` is each source org's grant subjects, namespace
+    owners, group members and memory users (`user:<id>`); `groups` and `links` its group
+    ids and its accounts' single sign-on link emails; `targets` the target state of each
+    target org; `signs_in` every target account by email; `revoked` the source subjects
+    revoked outright."""
+    p = Plan(bundle=bundle, orgs={}, namespaces=[], subjects=[], problems=[], proposals={})
     by_org: dict[str, dict[str, Mapping[str, Any]]] = {}
     for r in namespace_rows:
         by_org.setdefault(str(r["org"]), {})[str(r["namespace"])] = r
+    landing: dict[str, list[str]] = {}
+    for org in selected:
+        landing.setdefault(rules.orgs.get(org, org), []).append(org)
+    taken: dict[str, dict[str, str]] = {}
+    group_from: dict[tuple[str, str], str] = {}
     for org in sorted(selected):
         target_org = rules.orgs.get(org, org)
         if bad := _name_problem(target_org):
             p.problems.append(f"orgs.{org}: {bad}")
             continue
         p.orgs[org] = target_org
+        target = targets[target_org]
+        ours = {
+            name
+            for name, key in target.landed
+            if key.startswith(f"{source}/") and key.split("/")[1] in landing[target_org]
+        }
         o = _Org(
-            source,
-            org,
-            target_org,
-            rules,
-            targets[target_org],
-            signs_in,
-            by_org.get(org, {}),
-            selected[org],
-            p,
+            source=source,
+            org=org,
+            target_org=target_org,
+            rules=rules,
+            target=target,
+            signs_in=signs_in,
+            links=links.get(org, {}),
+            rows=by_org.get(org, {}),
+            selected=selected[org],
+            plan=p,
+            taken=taken.setdefault(target_org, {}),
+            shared=len(landing[target_org]) > 1 or bool(set(target.namespaces) - ours),
         )
+        for gid in sorted(groups.get(org, set())):
+            if (other := group_from.setdefault((target_org, gid), org)) != org:
+                o.problem(f"group {gid!r} of {other} and of {org} both land in {target_org}")
         rows = o.rows
         accounts = {n for n in o.selected if is_account(rows[n])}
         for name in sorted(accounts):
@@ -475,6 +556,7 @@ def plan(
         decided = accounts | {s.subject for s in p.subjects if s.source_org == org}
         for subject in sorted(grant_subjects.get(org, set()) - decided):
             _plan_subject(o, subject)
+        _check_users(o)
         for s in p.subjects:
             if s.source_org == org and s.subject in revoked and s.action == "map":
                 o.problem(
