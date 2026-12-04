@@ -383,18 +383,19 @@ def _first_version(
     }
 
 
-def _check_copy_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
-    """Refuse a document report whose doc_id, revision or hash the version found now does
-    not hold: it was read in another copy at the address, or an older revision, and its
-    words would bind to this one. Copies can share a revision and text, never a doc_id."""
+def _check_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
+    """Refuse a report whose version, hash or doc_id the target found now does not hold: it
+    was read in another memory row or document copy at the key, or an older version, and
+    its words would bind to this one. Copies can share a revision and text, never a doc_id."""
     version, sha = int(input.target_version), input.target_sha256
-    if input.target_kind == "document" and (
-        input.target_doc_id != target.doc_id
+    if input.target_kind and (
+        (input.target_kind == "document" and input.target_doc_id != target.doc_id)
         or (version and version != target.version)
         or (sha and sha != target.sha256)
     ):
         raise PreconditionFailedError(
-            f"document {input.target_key[:200]!r} is not the revision you read; read it again"
+            f"{input.target_kind} {input.target_key[:200]!r} is not the version you read;"
+            " read it again"
         )
 
 
@@ -435,7 +436,7 @@ async def handle_knowledge_reports_submit(
         )
     if target is None:
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
-    _check_copy_read(input, target)
+    _check_read(input, target)
     row["related"] = await _linked(input.org, input.namespace, report_id, [], input.related, person)
     # What the reporter read, else what is there now.
     row["target_version"] = int(input.target_version) or target.version

@@ -397,6 +397,41 @@ def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
     assert lookups[-1] == ("mcp", "s1", False)
 
 
+def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import handlers
+
+    # bob's row under the mcp agent, which memory.get falls back to for claude-code.
+    mcp = SimpleNamespace(
+        version=100, value={"t": "$10"}, agent="mcp", user_id="bob", session_id="-"
+    )
+    rows = {"mcp": mcp}
+
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+        found = rows.get(identity.agent)
+        return found if found is not None or not wide else mcp
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    _as(monkeypatch, "alice")
+    body = {"agent": "claude-code", "user_id": "bob", "target_version": 100}
+    first = _submit(**body)
+    # claude-code then writes its own row at the key, which memory.get now finds first.
+    rows["claude-code"] = SimpleNamespace(
+        version=200, value={"t": "$12"}, agent="claude-code", user_id="bob", session_id="-"
+    )
+    for problem in ("The plan price changed in March.", "The $10 is wrong."):
+        with pytest.raises(PreconditionFailedError, match="read it again"):
+            _submit(**body, problem=problem)
+    assert [(r["agent"], r["target_version"]) for r in store.inserts] == [("mcp", 100)]
+    # Read again, the report is about the row read.
+    again = _submit(agent="claude-code", user_id="bob", target_version=200)
+    assert again.report_id != first.report_id
+    assert store.rows[again.report_id]["agent"] == "claude-code"
+
+
 def test_a_wildcard_agent_binds_the_report_to_a_row_of_its_own_user(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

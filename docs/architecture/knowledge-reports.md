@@ -64,7 +64,11 @@ user's row under another agent or session, so a memory report takes the identity
 the row the key was found in, and every later read of its target reads that row alone. An
 `agent` of `*` reads the key across users, so only a row of the body's `user_id` counts:
 another user's row answers 404, as the fallback never finds one. Any other report keeps
-the body's `agent`, `user_id` and `session_id`. Neither tuple is the reporter.
+the body's `agent`, `user_id` and `session_id`. Neither tuple is the reporter. A first
+filing whose `target_version` or `target_sha256` the row found now does not hold answers
+409 `PRECONDITION_FAILED` and writes nothing: the reporter read another row of the key,
+such as the one the fallback found before the caller's own row was written, or an older
+version, and their words would be bound to this row.
 
 `knowledge.get` answers an address with the namespace's own document, else the newest
 mirrored copy the caller may see, so the document at an address can change without any
@@ -72,10 +76,10 @@ write to it. A document report keeps the copy it was read in, `target_copy`: emp
 namespace's own document, else the mirrored copy's `<mirror>/<source id>`
 (`document_copy` in `server/knowledge/app/document_reads.py`). Every later read of its
 target reads that copy alone, so a document that appears at the same address later is
-never taken for it. A first filing is refused with 412 when the document found now is
-not the `target_doc_id` the reporter read, or holds another revision or hash than the
-body names: the reporter read another copy at the address, or an older revision, and
-their words would be bound to this one. Each copy counts revisions from 1, and two copies
+never taken for it. A first filing answers 409 `PRECONDITION_FAILED` when the document
+found now is not the `target_doc_id` the reporter read, or holds another revision or
+hash than the body names: the reporter read another copy at the address, or an older
+revision, and their words would be bound to this one. Each copy counts revisions from 1, and two copies
 can hold the same text, so neither the revision nor the hash names a copy. Every write of
 a document's text gets a new `doc_id`, so the `doc_id` does.
 
