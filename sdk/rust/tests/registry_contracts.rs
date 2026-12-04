@@ -8720,6 +8720,11 @@ fn code_search() {
         "code.search:pick_confidence"
     );
     assert_eq!(
+        encoded["pick_cause"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.search:pick_cause"
+    );
+    assert_eq!(
         encoded["route_agreement"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "code.search:route_agreement"
