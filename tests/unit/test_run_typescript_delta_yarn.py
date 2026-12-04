@@ -123,10 +123,22 @@ def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_
     repo, head, env = _workspace(tmp_path, MODERN, modern_yarn=False)
     result = _run(repo, "--full", head, env)
     assert result.returncode == 1
-    assert (
-        "yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh"
-        in result.stderr
-    )
+    assert "yarn-modern is not on PATH as an absolute path; install it with" in result.stderr
+    assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
+
+
+def test_a_yarn_modern_found_through_a_relative_path_entry_stops_and_says_so(
+    tmp_path: Path,
+) -> None:
+    repo, head, env = _workspace(tmp_path, MODERN, modern_yarn=False)
+    # The harness runs inside the checkout, so a relative entry is resolved there.
+    (repo / "relbin").mkdir()
+    (repo / "relbin" / "yarn-modern").write_text("#!/bin/sh\necho modern\n")
+    (repo / "relbin" / "yarn-modern").chmod(0o755)
+    env["PATH"] = os.pathsep.join(["relbin", env["PATH"]])
+    result = _run(repo, "--full", head, env)
+    assert result.returncode == 1
+    assert "yarn-modern is not on PATH as an absolute path" in result.stderr
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
 
 
