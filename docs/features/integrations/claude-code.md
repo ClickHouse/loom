@@ -1338,8 +1338,10 @@ when the reply carries one (`pick_cause`). After a pick it is confident of, the 
 pick model reads the request and the code of the first three picks its reply carries
 and states in one sentence which definition is at fault and why
 ([the cause sentence](../../architecture/code-index-architecture.md#query-patterns)). It
-reads no fix, so the sentence is a candidate to check, as the pointers are. No sentence
-leaves the block as it is: a `medium` answer, a model that could not tell from the code,
+reads no fix, so the sentence is a candidate to check, as the pointers are. It can name
+a definition with no pointer above it: the call reads the reply's picks, and the block
+lists only those that pass the place test, one for a range and the ranges inside it. No
+sentence leaves the block as it is: a `medium` answer, a model that could not tell from the code,
 a call the server skipped, cut or lost, and a server that sends none. The hook prints a
 sentence of at most 600 characters, the most the server serves, and drops a longer one.
 

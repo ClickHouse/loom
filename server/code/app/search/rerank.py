@@ -387,17 +387,21 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
     """After the page, for a reply that carries a pick's `high` (the window serves the
     pick's first unit first) and does not abstain: one more call of the pick's model
     states the cause in one sentence (`_cause_sentence`), which the answer carries as
-    `pick_cause`. It reads `report`, the request's text as sent, and the picks the page
-    carries, in the order and with the text `ranked` holds: the page's own units can be
-    cards with no text. Any other reply makes no call. Under a budget the call is
-    skipped when what is left cannot pay for a model call and cut at what is left, as
-    the pick is. An answer whose call was skipped, cut or lost carries no sentence, like
-    one the model could not tell the cause for."""
+    `pick_cause`. It reads `report`, the request's text as sent, and the first
+    `_CAUSE_PLACES` picks the page carries, in the order and with the text `ranked`
+    holds: the page's own units can be cards with no text. Any other reply makes no
+    call, and neither does one where none of those picks has text. Under a budget the
+    call is skipped when what is left cannot pay for a model call and cut at what is
+    left, as the pick is. An answer whose call was skipped, cut or lost carries no
+    sentence, like one the model could not tell the cause for."""
     result = st.result
     if result.pick_confidence != "high" or result.abstain:
         return
     served = st.reranked & {unit.unit_id for unit in result.units}
     picks = [unit for unit in ranked if unit.unit_id in served]
+    places = [unit for unit in picks[:_CAUSE_PLACES] if unit.body.strip()]
+    if not places:
+        return  # no call to make, so none for the budget to skip
     budget = result.budget
     left_ms = None
     if budget is not None:
@@ -405,10 +409,10 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
         if left_ms < MODEL_LEG_MIN_MS:
             budget.drop("cause skipped")
             return
-    with code_span("search.cause", results=min(len(picks), _CAUSE_PLACES)):
+    with code_span("search.cause", results=len(places)):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
-                sentence = await _cause_sentence(st.picker, report, picks)
+                sentence = await _cause_sentence(st.picker, report, places)
         except TimeoutError:
             if budget is not None:
                 budget.drop("cause cut at the deadline")
@@ -494,19 +498,15 @@ def _cause_line(text: str) -> str:
     return line
 
 
-async def _cause_sentence(client: Any, report: str, picks: list[CodeUnit]) -> str | None:
+async def _cause_sentence(client: Any, report: str, places: list[CodeUnit]) -> str | None:
     """One sentence that names the definition at fault and why it produces the report's
-    symptom: one call reads the report and the indexed chunk of each of the first
-    `_CAUSE_PLACES` of `picks`, without sight of any fix. "" when the model answers NONE
-    (the code shown does not let it tell) or no pick has text; None when the call fails,
-    the inference gateway refuses it for the caller or asks it to wait, or its answer is
-    not one such line."""
+    symptom: one call reads the report and the indexed chunk of each of `places`,
+    without sight of any fix. "" when the model answers NONE (the code shown does not
+    let it tell); None when the call fails, the inference gateway refuses it for the
+    caller or asks it to wait, or its answer is not one such line."""
     from server.observability.genai import llm_stage
     from server.settings.budgets import llm_max_tokens
 
-    places = [unit for unit in picks[:_CAUSE_PLACES] if unit.body.strip()]
-    if not places:
-        return ""
     try:
         with llm_stage("code_cause"):
             reply = await client.complete(

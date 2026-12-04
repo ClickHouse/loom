@@ -757,7 +757,10 @@ word for how sure it is:
 - **`pick_cause`** is one sentence that states the cause, beside `high` only. The call
   comes after the page is cut, for a reply that still carries `high` and does not
   abstain: a reply whose word the window dropped, and one that tells its caller not to
-  rely on its units, make no call. A second call of the pick model then reads the
+  rely on its units, make no call. Neither does a reply whose page carries no pick with
+  text among its first three, with or without time left: a short deadline does not mark
+  it `partial`.
+  A second call of the pick model then reads the
   report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
   symptom, or the word `NONE` when the code shown does not let it tell. A pick that
@@ -815,8 +818,9 @@ word for how sure it is:
 - **The cause sentence costs a second model call** for a reply that carries `high`: at
   most 6,000 characters of report and 9,000 of code in, at most 150 tokens out (the
   `code_cause` entry of `LOOM_LLM_MAX_TOKENS_OVERRIDES` changes that cap), and the time
-  of one more model call. No request field asks for the sentence or declines it: every
-  `rerank: "builtin:pick"` whose pick says `high` gets the call. The cost ledger counts
+  of one more model call. No request field asks for the sentence or declines it: a
+  `rerank: "builtin:pick"` reply gets the call when it still carries `high`, does not
+  abstain, has a pick with text on its page and has the time. The cost ledger counts
   it under its own stage, `code_cause`, apart from the pick's `code_pick`. Under
   `deadline_ms` the server starts it only with 2.6 s of the deadline left after the
   pick and the page, and cuts one still running 100 ms before the deadline. A reply

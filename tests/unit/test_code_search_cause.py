@@ -158,12 +158,15 @@ def test_the_places_share_the_code_budget_and_a_long_one_is_cut_by_whole_lines()
 def test_a_pick_with_no_text_is_not_shown_and_none_with_text_makes_no_call() -> None:
     model = _high(_SENTENCE)
     picks = [_unit(1, ""), _unit(2, "def f():\n    pass\n\n"), _unit(3, "  \n")]
-    assert asyncio.run(cs_rerank._cause_sentence(model, "r", picks)) == _SENTENCE
+    st = _served(model, picks)
+    asyncio.run(cs_rerank._cause_stage("r", picks, st))
+    assert st.result.pick_cause == _SENTENCE
     assert model.cause_calls[0]["user"].endswith(
         "<places>\n### src/m2.py:10-40\ndef f():\n    pass\n</places>"
     )
-    assert asyncio.run(cs_rerank._cause_sentence(model, "r", picks[::2])) == ""
-    assert len(model.cause_calls) == 1
+    st = _served(model, picks[::2])
+    asyncio.run(cs_rerank._cause_stage("r", picks[::2], st))
+    assert len(model.cause_calls) == 1 and st.result.pick_cause == "" and st.work == {}
 
 
 def test_the_word_none_is_an_answer_with_no_sentence(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,12 +256,29 @@ def test_a_budget_shorter_than_a_model_call_skips_the_cause_and_keeps_the_pick()
             asyncio.run(cs_rerank._cause_stage(_ISSUE, units, st))
         return st.result
 
-    # what the pick left is 100 ms short of a model call's floor and the page's reserve
+    # what the pick left is 1 ms short of a model call's floor and the page's reserve
     result = stage(2599)
     assert model.cause_calls == [] and (result.pick_confidence, result.pick_cause) == ("high", "")
     assert result.partial_reason == "deadline 6000 ms: cause skipped"
     result = stage(2600)
     assert len(model.cause_calls) == 1 and result.pick_cause == _SENTENCE and not result.partial
+
+
+@pytest.mark.parametrize("page", [[], [_unit(3, "def f3():\n    pass")], [_unit(0, " \n")]])
+def test_a_page_with_no_pick_to_read_is_not_cut_by_a_short_budget(page: list[CodeUnit]) -> None:
+    # no unit, none of the picks, a pick with no text: no call would be made with any
+    # time left, so a short budget skips none and the reply is whole
+    picks = [_unit(n, "" if n == 0 else f"def f{n}():\n    pass") for n in range(3)]
+    model = _high(_SENTENCE)
+    st = _served(model, picks, page, budget=deadline.start(6000))
+    with (
+        patch.object(deadline.Budget, "left_ms", lambda self: 0),
+        patch.object(cs_rerank, "code_span", side_effect=AssertionError("no stage to time")),
+    ):
+        asyncio.run(cs_rerank._cause_stage(_ISSUE, picks, st))
+    assert model.cause_calls == [] and st.work == {}
+    assert (st.result.pick_confidence, st.result.pick_cause) == ("high", "")
+    assert not st.result.partial and st.result.partial_reason == ""
 
 
 def test_a_cause_call_still_running_at_the_deadline_is_cut(

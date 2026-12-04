@@ -961,7 +961,11 @@ in.
   the block, `Cause: <sentence>`, on one line, under the pointers of a
   `high` answer and of no other. A sentence over 600 characters (code
   points), the most the server serves, is dropped and not cut. The model reads no fix: the
-  sentence is a candidate to check, as the pointers are. A reply with no
+  sentence is a candidate to check, as the pointers are. It is written from
+  the reply's picks and the block can list fewer of them: a pick that fails
+  the place test has no pointer, and a range and the ranges inside it send
+  one. So the sentence can name a definition that has no pointer above it.
+  A reply with no
   sentence leaves
   the block as it is: the model could not tell from the code, the call
   failed or the server's inference gateway refused it, the server skipped

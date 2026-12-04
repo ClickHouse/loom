@@ -1042,4 +1042,11 @@ test("the cause sentence is the last line of a block built from a high pick, and
   const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
   assert.equal(text(answer("high", cause, misplaced)), "");
   assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), "");
+  // The server writes the sentence from the reply's picks and the block lists those that are places:
+  // a later pick that is none (a test the prompt does not ask for) gets no pointer, and the sentence stays.
+  const tested = [results[0], { ...results[1], path: "tests/test_upload2.py" }, ...results.slice(2)];
+  const block = pointerBlock(body, answer("high", cause, tested), report, { topK: 4 });
+  assert.deepEqual(block.pointers, [results[0], results[2]]);
+  assert.equal(block.text, `${text(answer("high", undefined, tested))}\nCause: ${cause}`);
+  assert.doesNotMatch(block.text, /test_upload2/);
 });

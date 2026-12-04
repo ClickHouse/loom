@@ -564,7 +564,9 @@ Under the pointers of a `high` answer goes one more line, `Cause: <sentence>`, w
 the server wrote one: a second call of its pick model reads the request and the code
 of the first three picks its reply carries and states which definition is at fault
 and why. It reads no fix, so the sentence is a candidate to check, as the pointers
-are. The prompt waits for that call too, inside the same bound, and the server skips
+are. It can name a definition with no pointer above it: the call reads the reply's
+picks, and the block lists only those that pass the place test, one for a range and
+the ranges inside it. The prompt waits for that call too, inside the same bound, and the server skips
 it when the pick left it under 2.6 s of the search's deadline: the pointers then come
 without it.
 Such a prompt has the bound `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on
