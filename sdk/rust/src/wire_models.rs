@@ -28479,6 +28479,7 @@ pub struct WorkerProfileChoice {
     pub provisioned_team_access: bool,
     pub approved_team_access: bool,
     pub enrollment_configured: bool,
+    pub approval_active: bool,
     pub approval_generation: String,
 }
 

@@ -113,16 +113,6 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
                     )
             fetch.assert_not_awaited()
 
-    async def test_without_the_postgres_authority_a_page_is_unknown(self) -> None:
-        with (
-            patch.object(approvals.pg, "enabled", return_value=False),
-            patch.object(approvals.pg, "fetch", AsyncMock()) as fetch,
-        ):
-            self.assertIsNone(
-                await approvals.page_after("org", "team", after=None, provisioned=(), limit=1)
-            )
-        fetch.assert_not_awaited()
-
 
 def test_every_worker_mode_has_its_own_approval_bit() -> None:
     bits = approvals.MODE_BITS

@@ -4917,6 +4917,8 @@ export interface WorkerProfileChoice {
   approved_team_access: boolean;
   /** Whether the worker can enroll accounts. */
   enrollment_configured: boolean;
+  /** Whether a stored approval is active, even if the provision allows none of it. */
+  approval_active: boolean;
   /** Exact decimal approval generation to send when changing it; 0 is none. */
   approval_generation: string;
 }

@@ -120,11 +120,8 @@ async def test_a_revocation_during_the_read_answers_denied(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("authority_enabled", [False, True])
 @pytest.mark.parametrize("has_profile", [False, True])
-async def test_profile_page_distinguishes_unavailable_authority_from_missing_approval(
-    monkeypatch, authority_enabled, has_profile
-):
+async def test_the_store_is_read_even_with_nothing_provisioned(monkeypatch, has_profile):
     route = _route()
     key = (route.worker_id, _PROFILE)
     entries = ((route.worker_id, route.profiles[0], True),) if has_profile else ()
@@ -132,28 +129,67 @@ async def test_profile_page_distinguishes_unavailable_authority_from_missing_app
     directory.provisioned_page.return_value = (entries, key if has_profile else None)
     monkeypatch.setattr(setup, "current_routes", lambda: directory)
     authorize = _admin(monkeypatch)
-    monkeypatch.setattr(setup.approvals.pg, "enabled", lambda: authority_enabled)
     fetch = AsyncMock(return_value=[])
     monkeypatch.setattr(setup.approvals.pg, "fetch", fetch)
 
     result = await setup.handle_worker_profiles(WorkerProfilesInput(org="org", namespace="docs"))
 
     assert authorize.await_count == 2
-    if not authority_enabled:
-        assert result.status == "unavailable"
-        assert result.profiles == [] and result.next_page is None
-        fetch.assert_not_awaited()
-        return
-    # Even with nothing provisioned the store is read: it may hold a removed profile's.
+    # It may hold an approval of a profile the routes file removed.
     fetch.assert_awaited_once()
     assert result.status == "ok"
     if has_profile:
         (profile,) = result.profiles
         assert profile.approval_generation == "0" and profile.approved_modes == []
+        assert not profile.approval_active
         assert result.next_page is not None
         assert (result.next_page.worker_id, result.next_page.profile_digest) == key
     else:
         assert result.profiles == [] and result.next_page is None
+
+
+@pytest.mark.asyncio
+async def test_a_routes_reload_during_the_read_answers_denied(monkeypatch):
+    first, reloaded = _route(), _route()
+    _admin(monkeypatch)
+    async with open_worker_routes((first,)) as before, open_worker_routes((reloaded,)) as after:
+        served = iter((before, after))
+        monkeypatch.setattr(setup, "current_routes", lambda: next(served))
+        monkeypatch.setattr(setup.approvals, "page_after", AsyncMock(return_value={}))
+        result = await setup.handle_worker_profiles(
+            WorkerProfilesInput(org="org", namespace="docs")
+        )
+    assert result.status == "denied" and result.profiles == []
+
+
+@pytest.mark.asyncio
+async def test_an_active_approval_shows_as_active_whatever_the_provision_allows(monkeypatch):
+    approval = setup.approvals.WorkerApproval
+    one, two, three, four = (UUID(int=n) for n in (1, 2, 3, 4))
+    base = _route()
+    live = frozenset({"live"})
+    routes = tuple(
+        replace(base, worker_id=worker, profiles=(WorkerProfile("org", digest, live),))
+        for worker, digest in ((one, "a" * 64), (two, "b" * 64), (three, "c" * 64))
+    )
+    rows = {
+        (one, "a" * 64): approval(5, setup.approvals.LIVE, False, True),  # in force
+        (two, "b" * 64): approval(6, setup.approvals.SNAPSHOT, False, True),  # dormant
+        (three, "c" * 64): approval(7, 0, False, False),  # revoked
+        (four, "d" * 64): approval(8, setup.approvals.LIVE, False, True),  # profile removed
+    }
+    _admin(monkeypatch)
+    monkeypatch.setattr(setup.approvals, "page_after", _store(rows))
+    async with open_worker_routes(routes) as directory:
+        monkeypatch.setattr(setup, "current_routes", lambda: directory)
+        page = await setup.handle_worker_profiles(WorkerProfilesInput(org="org", namespace="docs"))
+    shown = [(p.approval_generation, p.approval_active, p.approved_modes) for p in page.profiles]
+    assert shown == [
+        ("5", True, ["live"]),
+        ("6", True, []),  # the provision dropped snapshot: still active, so revocable
+        ("7", False, []),
+        ("8", True, []),
+    ]
 
 
 @pytest.mark.asyncio
@@ -251,7 +287,7 @@ async def test_a_removed_profiles_approval_is_listed_in_order_to_revoke(monkeypa
             after = page.next_page
             if after is None:
                 break
-            assert page.profiles, "a next page follows only a full one"
+            assert len(page.profiles) == limit, "a next page follows only a full one"
     assert [(row.worker_id, row.approval_generation) for row in seen] == [
         (one, "0"),
         (two, "7"),

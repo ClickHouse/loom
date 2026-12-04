@@ -47,6 +47,9 @@ class WorkerProfileChoice(BaseModel):
     provisioned_team_access: bool = Field(description="Whether the operator allows team reads.")
     approved_team_access: bool = Field(description="Whether the collection approves team reads.")
     enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
+    approval_active: bool = Field(
+        description="Whether a stored approval is active, even if the provision allows none of it."
+    )
     approval_generation: _Generation = Field(
         description="Exact decimal approval generation to send when changing it; 0 is none."
     )

@@ -94,13 +94,14 @@ Two experimental operations let a collection administrator approve worker profil
 pages through the profiles the routes file provisions for the organization, up to 50 at
 a time, ordered by worker and digest. Each entry gives the provisioned modes and team
 access, the modes and team access the collection approves within that provision, whether
-the worker has an enrollment key, and the approval generation as exact decimal text,
-`0` when the collection has none. It returns opaque identifiers only, never origins,
-certificates, keys or upstream credentials. The pages also hold the collection's active
-approvals of profiles the routes file no longer provisions, in the same order, with no
-provisioned or approved modes and their stored generation, so the administrator can
-revoke them. The cursor is the last entry shown, and a next page is returned exactly
-when a provisioned profile or such an approval sorts after it.
+the worker has an enrollment key, whether the stored approval is active even when the
+provision no longer allows any of its modes, and the approval generation as exact
+decimal text, `0` when the collection has none. It returns opaque identifiers only,
+never origins, certificates, keys or upstream credentials. The pages also hold the
+collection's active approvals of profiles the routes file no longer provisions, in the
+same order, with no provisioned or approved modes and their stored generation, so the
+administrator can revoke them. The cursor is the last entry shown, and a next page is
+returned exactly when a provisioned profile or such an approval sorts after it.
 [`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to

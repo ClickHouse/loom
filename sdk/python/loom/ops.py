@@ -12602,6 +12602,7 @@ class WorkerProfileChoice(TypedDict, total=False):
     provisioned_team_access: Required[bool]
     approved_team_access: Required[bool]
     enrollment_configured: Required[bool]
+    approval_active: Required[bool]
     approval_generation: Required[str]
 
 

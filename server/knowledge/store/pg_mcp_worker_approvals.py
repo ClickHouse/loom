@@ -125,12 +125,9 @@ async def page_after(
     after: tuple[UUID, str] | None,
     provisioned: tuple[tuple[UUID, str], ...],
     limit: int,
-) -> dict[tuple[UUID, str], WorkerApproval] | None:
+) -> dict[tuple[UUID, str], WorkerApproval]:
     """Up to `limit` + 1 approvals after `after` in key order: the active ones, and any of
-    the `provisioned` keys. None without the Postgres authority, which alone holds them,
-    so no read answers a made-up "none"."""
-    if not pg.enabled():
-        return None
+    the `provisioned` keys."""
     if (
         not 1 <= limit <= MAX_WORKER_PROFILE_PAGE
         or len(provisioned) > MAX_WORKER_PROFILE_PAGE

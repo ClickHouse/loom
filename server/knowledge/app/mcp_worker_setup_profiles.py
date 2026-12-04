@@ -34,6 +34,8 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             return WorkerProfilesOutput(status="denied")
         try:
             subject = await require_worker_setup_admin(auth, input.org, input.namespace)
+            # Routes run only under the Postgres authority, fixed for the process, so they
+            # alone say whether approvals can be read.
             routes = current_routes()
             if routes is None:
                 return WorkerProfilesOutput(status="unavailable")
@@ -47,14 +49,12 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
                 raise WorkerApprovalRefused()
         except WorkerApprovalRefused:
             return WorkerProfilesOutput(status="denied")
-    if read is None:
-        return WorkerProfilesOutput(status="unavailable")
     return _page(*read, limit=input.limit)
 
 
 async def _read(
     input: WorkerProfilesInput, routes: WorkerRoutes
-) -> tuple[_Provisioned, _Stored, bool] | None:
+) -> tuple[_Provisioned, _Stored, bool]:
     after = (input.after.worker_id, input.after.profile_digest) if input.after else None
     items, more = routes.provisioned_page(input.org, after=after, limit=input.limit)
     provisioned = {
@@ -63,7 +63,7 @@ async def _read(
     stored = await approvals.page_after(
         input.org, input.namespace, after=after, provisioned=tuple(provisioned), limit=input.limit
     )
-    return None if stored is None else (provisioned, stored, more is not None)
+    return provisioned, stored, more is not None
 
 
 def _page(
@@ -102,5 +102,6 @@ def _choice(
         provisioned_team_access=team,
         approved_team_access=bool(approved_modes and approval and approval.team_access and team),
         enrollment_configured=enrolls,
+        approval_active=approval is not None and approval.active,
         approval_generation=str(approval.generation) if approval is not None else "0",
     )
