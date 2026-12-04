@@ -459,6 +459,9 @@ class MemorySearchInput(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
+    # the body budget cut is named no larger budget: its `next` is empty.
+    _no_larger_budget: bool = False
     # Shared cascade budget (_memory_search.SearchBudget) threaded through the
     # recursive fallback legs (iterative retry) so they share one
     # round/wall-clock bound. Private attr so it survives model_copy without

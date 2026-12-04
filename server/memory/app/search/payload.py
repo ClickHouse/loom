@@ -427,7 +427,6 @@ async def _expand_unit_bodies(
         row = stored.get((*_writer(h), str(h.memory_key)))
         return None if row is None else _value_text(row.value)
 
-    returned = elided = tokens = 0
     # When the query names entities, the budget buys one whole
     # body per cited entity before it buys a second body for any of them — a
     # constraint that cites three earlier steps needs all three, not the top
@@ -450,30 +449,43 @@ async def _expand_unit_bodies(
         if id(h) in row_ids:
             text = _whole_text(h)
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4)))
+    return await _spend_bodies(bodied, budget, input)
 
-    def _fills(cap: int) -> set[int]:
-        # The rows the spend fills at `cap`: in order, each that fits takes its room.
-        room, filled = cap, set()
-        for h, text, cost in bodied:
-            if text is not None and cost <= room:
-                room -= cost
-                filled.add(id(h))
-        return filled
 
-    async def _reads_high(h: Any, text: str) -> bool:
-        # loom.shared holds no label, and the sweep that labels a source row never reaches
-        # its copy, so a copy is judged by its text, as a passage is. Only a copy a fill
-        # placed is read, so a fill reads at most its budget's characters; the scan runs
-        # about a second a megabyte, and the loop gets a turn before each copy.
-        if getattr(h, "governed", None) or not is_shared_row(h):
-            return False
-        await asyncio.sleep(0)
-        return reads_high(text)
+_Bodied = list[tuple[Any, str | None, int]]  # (hit, its whole value or None, its cost)
 
-    served = _fills(budget)
+
+def _fills(bodied: _Bodied, cap: int) -> set[int]:
+    """The id() of each row the spend fills at `cap`: in order, each that fits takes its
+    room, a copy that reads as high included."""
+    room, filled = cap, set()
+    for h, text, cost in bodied:
+        if text is not None and cost <= room:
+            room -= cost
+            filled.add(id(h))
+    return filled
+
+
+async def _copy_reads_high(h: Any, text: str) -> bool:
+    """Whether `h` is a shared copy whose text holds a high shape. loom.shared holds no
+    label, and the sweep that labels a source row never reaches its copy, so a copy is
+    judged by its text, as a passage is. Only a copy a fill placed is read, so a fill reads
+    at most its budget's characters; the scan runs about a second a megabyte, and the loop
+    gets a turn before each copy."""
+    if getattr(h, "governed", None) or not is_shared_row(h):
+        return False
+    await asyncio.sleep(0)
+    return reads_high(text)
+
+
+async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:
+    """Serve each body `_fills` places at `budget`, mark the rest, and name the call that
+    reads each one cut; see `_expand_unit_bodies`. Returns (returned, elided, tokens)."""
+    returned = elided = tokens = 0
+    served = _fills(bodied, budget)
     pending: list[tuple[Any, str]] = []  # shared rows the budget cut, with their copy
     for h, text, cost in bodied:
-        if text is not None and id(h) in served and await _reads_high(h, text):
+        if text is not None and id(h) in served and await _copy_reads_high(h, text):
             text = None  # served as a copy no read returned; it keeps the room it took
         if text is None:
             # No read returned the body: say so. A clip that claims to be the whole body is an
@@ -500,10 +512,11 @@ async def _expand_unit_bodies(
             h.next = _get_call(h, input)
     if pending:
         # A shared row cut here is named a larger budget only when the same spend at the
-        # largest budget serves it whole.
-        reach = _fills(MAX_BODY_BUDGET_TOKENS)
+        # largest budget serves it whole, and never for a caller that takes no budget.
+        no_budget = getattr(input, "_no_larger_budget", False)
+        reach = set() if no_budget else _fills(bodied, MAX_BODY_BUDGET_TOKENS)
         for h, text in pending:
-            whole = id(h) in reach and not await _reads_high(h, text)
+            whole = id(h) in reach and not await _copy_reads_high(h, text)
             h.next = LARGER_BUDGET_NEXT if whole else ""
     return (returned, elided, tokens)
 

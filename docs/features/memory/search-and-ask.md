@@ -184,8 +184,9 @@ from the tags the search legs already read with each hit:
   which takes neither, `next` is empty. `memory.ask` returns its search's hits in `results`
   with that `next`; there the call to repeat is the ask, with a larger `body_budget_tokens`.
   A shared row whose copy no read returned, such as one demoted since, whose copy reads as
-  high (a credential, card number, SSN or stated PIN), or that the largest budget does not
-  reach, keeps its clip and has an empty `next`. `loom.shared` holds no sensitivity label,
+  high (a credential, card number, SSN or stated PIN), or that the same search at the
+  largest budget does not serve whole, keeps its clip and has an empty `next`. Under
+  `search.query` no larger budget is worked out. `loom.shared` holds no sensitivity label,
   so a copy is judged by its text alone, not by a label its source row is given later. A
   copy that reads as high still takes its room in the budget.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not

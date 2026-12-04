@@ -1029,22 +1029,33 @@ def test_a_record_keeps_the_text_read_from_its_own_row(search_state, monkeypatch
 
 def test_search_query_names_no_call_for_a_governed_definition_over_the_body_budget(monkeypatch):
     """memory.search names itself for a governed definition over the body budget, with the
-    same arguments and a larger `body_budget_tokens`. search.query takes neither, so there
-    the definition, a shared row, ends with the mark alone."""
+    same arguments and a larger `body_budget_tokens`. search.query takes neither: its
+    search names no larger budget, so there the definition, a shared row, ends with the
+    mark alone."""
+    from server.memory.app.loom_search import fanout
     from server.memory.app.search.payload import _expand_unit_bodies
-    from server.memory.domain.cut_mark import rest_mark
+    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, rest_mark
 
-    term = _hit("glossary/ttl", 0.9, text="TTL: " + "the time a row lives. " * 400, ns="ns")
-    term.governed = True
-    term._row_identity = (SHARED_AGENT, "-", "-")
-    settled = MemorySearchInput(
-        org="o", namespace="ns", agent="*", query="q", bodies="unit", body_budget_tokens=200
-    )
-    asyncio.run(_expand_unit_bodies([term], settled))
-    assert term.body_truncated is True and term.next.startswith("memory.search ")
-    out = MemorySearchOutput(results=[term], embedding_model="fake")
-    out._settled_input = settled
-    _memory_leg(monkeypatch, out)
+    def term() -> Any:
+        h = _hit("glossary/ttl", 0.9, text="TTL: " + "the time a row lives. " * 1000, ns="ns")
+        h.governed = True
+        h._row_identity = (SHARED_AGENT, "-", "-")
+        return h
+
+    searched = term()
+    settled = MemorySearchInput(org="o", namespace="ns", agent="*", query="q", bodies="unit")
+    asyncio.run(_expand_unit_bodies([searched], settled))
+    assert searched.body_truncated is True and searched.next == LARGER_BUDGET_NEXT
+
+    async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+        queried = term()
+        await _expand_unit_bodies([queried], inp)  # the input search.query built
+        out = MemorySearchOutput(results=[queried], embedding_model="fake")
+        out._settled_input = inp
+        return out
+
+    _stub_loom_search_legs(monkeypatch, [])
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     payload = _sections([], namespace_scope="this", bodies="unit")
     (row,) = payload["memory"]["results"]
     assert row["body_truncated"] is True and row["next"] == "" and rest_mark(row) == " [cut here]"
@@ -1055,8 +1066,8 @@ def test_search_query_names_no_call_for_a_governed_definition_on_a_later_page(
     search_state, monkeypatch
 ):
     """A later page reads its governed definitions' bodies again under `unit`, so one over
-    the budget gets memory.search's hint there too; search.query empties it, as on the
-    first page, and the definition ends with the mark alone."""
+    the budget gets memory.search's hint there too; under search.query, whose search names
+    no larger budget on any page, the definition ends with the mark alone."""
     from server.memory.app import search_pages as sp
     from server.memory.app.search import term_leg
     from server.memory.domain.cut_mark import rest_mark

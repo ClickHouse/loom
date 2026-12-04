@@ -27,7 +27,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
 from server.memory.app.loom_search.answer_first import Lead, answer_first
@@ -36,7 +36,7 @@ from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
-from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, marked
+from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 
 if TYPE_CHECKING:
@@ -398,7 +398,9 @@ async def search_sections(
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
             # every page and keeps the repository's documents.
-            memory_with_repo_decisions(mem_input, repo_namespace="" if page else repo_namespace),
+            memory_with_repo_decisions(
+                _taking_no_budget(mem_input), repo_namespace="" if page else repo_namespace
+            ),
             _run_knowledge(prepared, plan),
             search_profile(  # By words, then by meaning
                 org, namespaces, query, top_k=top_k, lexical=profile_hit_matches, scope=scope
@@ -435,7 +437,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
-            memory = _clear_budget_hints_and_dump(mem_result)
+            memory = mem_result.model_dump()
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
             }
@@ -488,16 +490,6 @@ async def search_sections(
         return payload
 
 
-def _clear_budget_hints_and_dump(result: MemorySearchOutput) -> dict[str, Any]:
-    """Empty, on `result`'s own models, the `next` of each shared row cut to the body
-    budget, then dump `result`. That `next` (`LARGER_BUDGET_NEXT`) names memory.search with
-    the same arguments, which this op does not take, so the row ends with the mark alone."""
-    for h in result.results:
-        if h.body_truncated and h.next == LARGER_BUDGET_NEXT:
-            h.next = ""
-    return result.model_dump()
-
-
 def _served_models(
     payload: dict[str, Any], models: dict[int, tuple[dict[str, Any], _MemorySearchHit]]
 ) -> list[_MemorySearchHit]:
@@ -534,6 +526,13 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _taking_no_budget(mem_input: MemorySearchInput) -> MemorySearchInput:
+    """`mem_input`, marked: this op takes no `body_budget_tokens`, so its search names no
+    larger budget for a shared row the body budget cut, on its first page or a later one."""
+    mem_input._no_larger_budget = True
+    return mem_input
 
 
 def _leg_error(leg: str, e: Exception) -> str:
