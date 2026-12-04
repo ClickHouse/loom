@@ -124,16 +124,10 @@ A subscription needs only the events that announce something a turn reads:
 | `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                    |
 | `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                               |
 
-A payload is never evidence of a deletion: a sync turn retires the document of an item
-its listing lacks only when the provider's API, read with the source's credential, says
-the item is gone from the source. A delivery requests an incremental turn. A `notion` or
-`gdrive` turn makes that check only on a complete full listing, which a delivery does
-not request: it runs on a full sync request and once a day by default
-(`knowledge_source_sync_full_interval_seconds`). Until then a page in the trash or a
-removed file keeps its document. A child page moved out of the source is still listed
-by an incremental turn. It is forgotten when the page that held it is read without it,
-and its document is retired at the next complete full listing. A `linear` turn lists
-every project whole, so any complete turn retires a removed document.
+A payload is never evidence of a deletion: a turn decides what to retire from the
+provider's API ([syncing a source](../features/knowledge.md#syncing-a-source)). A
+delivery requests an incremental turn, so a `notion` or `gdrive` document of a page in
+the trash or a removed file stays until the next complete full listing.
 
 Issue and comment events are not needed.
 
