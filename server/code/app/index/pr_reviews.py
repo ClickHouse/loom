@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.code.domain.pr_reviews import MAX_PRS
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,7 @@ async def reviews_for(
         )
     except Exception as e:  # noqa: BLE001 — reviews enrich the rows, never gate them
         logger.info("pr_reviews: read failed for %s: %s", ns, e)
+        degradations.partial("code_index", "pr_reviews_unread", e)
         return None
     return fold(list(rows), nums, per)
 

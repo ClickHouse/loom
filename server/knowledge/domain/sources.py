@@ -104,6 +104,18 @@ MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's 
 
 
 @dataclass(frozen=True)
+class WorkerSourceHistory:
+    """Raw columns of a worker row: only `mcp_worker_source.decode_worker_source`
+    decodes them, and retirement rewrites them as `store.sources._raw_columns` states."""
+
+    legacy_kind: str
+    source_kind: str
+    config_json: str
+    items_json: str
+    options_json: str
+
+
+@dataclass(frozen=True)
 class KnowledgeSource:
     """One registry row of `loom.knowledge_sources`; the credential stays sealed."""
 
@@ -114,7 +126,8 @@ class KnowledgeSource:
     # One registration's id: written once by add, carried by every later write.
     source_id: str
     # The options the source reads (`options_in`): a gdrive source's `include`, a
-    # recording source's provider and ids. The store writes `stored_config(src)`.
+    # recording source's provider and ids. A worker row's registration stays in
+    # `worker_history`. The store writes `stored_config(src)`.
     config: dict[str, Any] = field(default_factory=dict)
     # The things the source reads (`parse_items`); a row an older build wrote has them
     # filled from `config_json` by the store.
@@ -143,6 +156,7 @@ class KnowledgeSource:
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
     mirror: str = ""
@@ -562,6 +576,15 @@ def include_in(config: dict[str, Any]) -> list[str]:
     return list(config.get("include") or GDRIVE_DEFAULT_INCLUDE)
 
 
+def stored_items(raw: str) -> list[dict[str, Any]]:
+    """A row's stored items, or [] (the source's config names them)."""
+    try:
+        data = json.loads(raw or "[]")
+    except (ValueError, RecursionError):
+        return []
+    return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
+
+
 def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     """The options alone of a config, without the ids its items came from."""
     if kind == "recording":
@@ -569,15 +592,33 @@ def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     return {"include": include_in(config)} if kind == "gdrive" else {}
 
 
+def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
+    """Recognize any marker on the raw columns, as `WORKER_HISTORY` does; a partially
+    written worker row is never native."""
+    return "mcp" in (source_kind, legacy_kind) or mode == "worker"
+
+
+def is_worker_source(src: KnowledgeSource) -> bool:
+    return src.worker_history is not None or worker_source_marker(
+        src.kind, legacy_kind="", mode=src.credential_mode
+    )
+
+
 def served(src: KnowledgeSource) -> bool:
     """Whether this build serves `src`: one shown to every reader of its namespace. A
     mirrored one, or any `access` a later build writes, is that build's."""
-    return src.credential_mode == "shared" and src.access == NAMESPACE_ACCESS
+    return (
+        src.credential_mode == "shared"
+        and src.access == NAMESPACE_ACCESS
+        and not is_worker_source(src)
+    )
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source or a person's connected page/project source."""
+    if is_worker_source(src):
+        return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
@@ -606,7 +647,7 @@ def json_object(raw: str) -> dict[str, Any]:
     """A stored JSON object (a source's config, a sync state), or {} when it is not one."""
     try:
         data = json.loads(raw or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -674,6 +715,7 @@ __all__ = [
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_WORKER_ACTOR",
+    "WorkerSourceHistory",
     "check_filters",
     "config_from_items",
     "fits_id_list",
@@ -681,6 +723,7 @@ __all__ = [
     "id_list_config",
     "include_in",
     "include_mime_types",
+    "is_worker_source",
     "item_ids",
     "item_key",
     "items_from_config",
@@ -707,4 +750,5 @@ __all__ = [
     "unknown_keys",
     "unread_file_note",
     "valid_name",
+    "worker_source_marker",
 ]

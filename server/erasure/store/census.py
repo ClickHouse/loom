@@ -46,8 +46,9 @@ from server.erasure.store.predicates import (
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
-from server.erasure.store.steps_pg import PG_CENSUS, pg_residue
+from server.erasure.store.steps_pg import pg_census, pg_residue
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -860,8 +861,7 @@ async def connected_source_residue(
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND owner_subject = {owner:String} AND credential_mode = 'connected' "
-        "AND source_kind = {kind:String}",
+        f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
         params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
     )
     if row is None or "n" not in row:
@@ -869,15 +869,15 @@ async def connected_source_residue(
     return int(row["n"])
 
 
-def _pg_census() -> dict[str, str]:
-    """The Postgres authority's substrates, counted only under that authority."""
-    return PG_CENSUS if pg.enabled() else {}
+def _pg_census(scope_type: str) -> dict[str, str]:
+    """The Postgres authority's substrates a scope counts, only under that authority."""
+    return pg_census(scope_type) if pg.enabled() else {}
 
 
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
-    ClickHouse tables, then the Postgres authority's (`pg:`), counted in both scopes."""
-    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census()]
+    ClickHouse tables, then the Postgres authority's (`pg:`)."""
+    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census(scope_type)]
 
 
 # Census tables a namespace lookup leaves out: each row sits beside rows the lookup reads
@@ -912,7 +912,7 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
         step = s.owner(scope_type)
         if step is not None:
             out.setdefault(step, []).append(s.table)
-    for table, step in _pg_census().items():
+    for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
 
@@ -1074,18 +1074,20 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 
 
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
-    """Offline restore purges all account and connected-source history in this deployment."""
-    from server.core.ch import set_query_tag
+    """Offline restore purges all account and connected-source history in this deployment;
+    worker rows are counted too, so the census cannot pass while worker history exists."""
+    from server.core.ch import sequential_reads, set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
     client = ch or _default_client()
     total = 0
-    for table, predicate in (
-        ("loom.connected_accounts", "1"),
-        ("loom.knowledge_sources", "credential_mode = 'connected'"),
-    ):
-        row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
-        if row is None or "n" not in row:
-            raise RuntimeError("connected_restore_census_unavailable")
-        total += int(row["n"])
+    with sequential_reads():
+        for table, predicate in (
+            ("loom.connected_accounts", "1"),
+            ("loom.knowledge_sources", f"credential_mode = 'connected' OR {WORKER_HISTORY}"),
+        ):
+            row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
+            if row is None or "n" not in row:
+                raise RuntimeError("connected_restore_census_unavailable")
+            total += int(row["n"])
     return total

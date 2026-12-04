@@ -17,7 +17,7 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
 from server.core.hashing import hash_text
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
@@ -87,6 +87,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     heads_unchanged,
 )
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -120,48 +121,53 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
     id, content hash, pin, creation time and the carried columns per key — into `state`.
-    Fail-open: on an error `state.existing_lookup_ok` stays False."""
-    try:
-        keys = [entry.memory_key for entry in input.entries]
-        if keys:
-            import server.memory.store as memory_repo
+    Fails closed: without the live rows a batch would overwrite a read-only key, unpin a
+    pinned one and announce revisions as new writes, so a failed read refuses the batch
+    before anything is written, retryably: a coded store error passes as it is (503
+    `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is
+    a 503 `BACKEND_UNAVAILABLE`."""
+    import server.memory.store as memory_repo
 
-            # Full rows (a revision carries every column forward), with sequential
-            # consistency: the answer decides skip, pin and version per entry. Under
-            # Postgres a deleted head comes in the same read: a write goes above it too.
-            held = await memory_repo.memory_rows_by_identity_keys(
-                [
-                    (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
-                    for k in keys
-                ],
-                ch=ch,
-                sequential=True,
-                include_tombstoned=pg.enabled(),
-            )
-            rows = {key[5]: r for key, r in held.items() if r.tombstoned_at is None}
-            state.existing_rows = rows
-            state.deleted_heads = {
-                key[5]: r for key, r in held.items() if r.tombstoned_at is not None
-            }
-            state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
-            state.existing_sha = {
-                k: hash_text(r.content_sha256) for k, r in rows.items() if r.content_sha256
-            }
-            state.existing_pinned = {k: bool(r.pinned) for k, r in rows.items()}
-            state.existing_created = {k: r.created_at for k, r in rows.items() if r.created_at}
-            state.existing_carried = {
-                k: {c: getattr(r, c, None) for c in _BULK_CARRIED_COLS} for k, r in rows.items()
-            }
-            state.existing_lookup_ok = True
-    except Exception as e:  # noqa: BLE001 — writes without prior state
-        log.warning("bulk_set existing-id lookup failed (non-fatal): %s", error_summary(e))
+    try:
+        # Full rows (a revision carries every column forward), with sequential
+        # consistency: the answer decides skip, pin and version per entry. Under
+        # Postgres a deleted head comes in the same read: a write goes above it too.
+        held = await memory_repo.memory_rows_by_identity_keys(
+            [
+                (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
+                for k in (entry.memory_key for entry in input.entries)
+            ],
+            ch=ch,
+            sequential=True,
+            include_tombstoned=pg.enabled(),
+        )
+    except LoomServerError:
+        raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
+    except Exception as e:  # refused as BACKEND_UNAVAILABLE, nothing written
+        log.warning("bulk_set: live-row lookup failed: %s", error_summary(e))
+        op = "memory.append_batch" if state.strict_append else "memory.bulk_set"
+        raise BackendUnavailableError(
+            f"{op} could not read its keys' live rows; nothing was written"
+        ) from e
+    rows = {key[5]: r for key, r in held.items() if r.tombstoned_at is None}
+    state.existing_rows = rows
+    state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
+    state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
+    state.existing_sha = {
+        k: hash_text(r.content_sha256) for k, r in rows.items() if r.content_sha256
+    }
+    state.existing_pinned = {k: bool(r.pinned) for k, r in rows.items()}
+    state.existing_created = {k: r.created_at for k, r in rows.items() if r.created_at}
+    state.existing_carried = {
+        k: {c: getattr(r, c, None) for c in _BULK_CARRIED_COLS} for k, r in rows.items()
+    }
 
 
 async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, tuple[str, str]]:
     """Phase 2: content hash -> (keeper key, keeper memory_id) of the keys under
     this identity (any session, any key) whose current version is live and holds
     an entry's exact bytes; a definition is never a keeper. Empty when the scope is not
-    `identity` or the read failed."""
+    `identity` or the read failed, which is noted (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -249,6 +255,8 @@ async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, 
                 )
         except Exception as e:  # noqa: BLE001 — a dedup read never blocks an ingest
             log.warning("bulk_set identity-dedup lookup failed (non-fatal): %s", error_summary(e))
+            # the entries write unchecked, as `conflict_unchecked` does for the conflict check
+            degradations.partial("memory", "identity_dedup_unchecked", e)
     return identity_dupes
 
 
@@ -803,9 +811,8 @@ def _owes_retirement(r: dict[str, Any], retire: dict[str, tuple[Any, int]]) -> b
 def _vectors_to_retire(state: _BulkWriteState) -> dict[str, tuple[Any, int]]:
     """memory_key -> (identity key, version) of each key whose winning row (the
     highest version in the batch) lands unembedded and may have a live vector: the
-    batch embedded an earlier entry of it, the replaced version was embedded, or the
-    lookup failed and nobody knows. A row the replay left without the vector its level
-    takes lands unembedded too."""
+    batch embedded an earlier entry of it, or the replaced version was embedded. A row the
+    replay left without the vector its level takes lands unembedded too."""
     winners = kept_versions(state.memory_rows)
     batch_embedded = {str(r.get("memory_key")) for r in state.embedding_rows}
     # an earlier entry's vector is not the winner's: match the row by its version
@@ -819,7 +826,7 @@ def _vectors_to_retire(state: _BulkWriteState) -> dict[str, tuple[Any, int]]:
             continue
         prev = state.existing_rows.get(key)
         prev_embedded = prev is not None and is_embedded(prev.memory_type, prev.sensitivity)
-        if key in batch_embedded or not state.existing_lookup_ok or prev_embedded:
+        if key in batch_embedded or prev_embedded:
             out[key] = (identity_key(r), int(r["version"]))
     return out
 
@@ -1071,7 +1078,6 @@ def _bulk_record_write_metrics(input: MemoryBulkSetInput, state: _BulkWriteState
         for outcome, count in (
             ("created", state.n_created),
             ("updated", state.n_updated),
-            ("unknown", state.n_unknown),
             ("blacklisted", len(state.skipped_blacklisted)),
             ("rejected", len(state.skipped_pinned) + len(state.skipped_locked)),
             # NOT the point path's `merged` (a canonical-form conflict merge).
@@ -1334,8 +1340,6 @@ async def handle_memory_append_batch(input: MemoryAppendBatchInput) -> MemoryBul
 def _require_whole_append(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     if not state.strict_append:
         return
-    if not state.existing_lookup_ok:
-        raise ValidationError("memory.append_batch could not verify fresh keys")
     if state.existing_rows or state.deleted_heads:
         raise ValidationError("memory.append_batch keys must not already exist")
     if (
@@ -1550,9 +1554,7 @@ async def _bulk_follow_ups(
 async def _bulk_announce(state: _BulkWriteState) -> None:
     """The written rows, to the namespace's webhooks: a key that was live, or
     that an earlier entry of this batch wrote, is revised; any other is
-    written. An unchanged restatement writes no row and sends nothing. When
-    the live-key lookup failed (`existing_lookup_ok` is False) every key looks
-    new, so a revision is announced as written."""
+    written. An unchanged restatement writes no row and sends nothing."""
     seen = set(state.existing_ids)
     changes: list[tuple[EventType, dict[str, Any]]] = []
     for row in state.memory_rows:
@@ -1713,6 +1715,7 @@ async def _bulk_conflict_verdicts(
             except customer.HOLDS:
                 raise  # held, as the batch's own embeds would be: the write answers it
             except Exception as e:  # noqa: BLE001 — the fact writes unchecked
+                degradations.partial("memory", "conflict_unchecked", e)
                 log.warning("bulk_set: conflict check failed for %r: %s", entry.memory_key, e)
 
     jobs = [_one(idx, vec, prefetched.get(j)) for j, ((idx, *_), vec) in enumerate(pairs)]

@@ -32,15 +32,19 @@ function declared(script) {
   return [...new Set([...src.matchAll(/planeEnabled\("([a-z]+)"\)/g)].map((m) => m[1]))].sort();
 }
 
-test("the mode is the option, else LOOM_MODE, else both; a plane runs in its mode and in both", () => {
+test("the endpoint selects Claude's mode; other clients read LOOM_MODE", () => {
   assert.deepEqual(MODES, ["both", "memory", "code"]);
   assert.equal(pluginMode({}), "both");
-  assert.equal(pluginMode({ CLAUDE_PLUGIN_OPTION_MODE: " Code " }), "code");
   assert.equal(pluginMode({ LOOM_MODE: "memory" }), "memory");
-  // The option also picked the MCP listing, so it outranks the variable.
-  assert.equal(pluginMode({ CLAUDE_PLUGIN_OPTION_MODE: "memory", LOOM_MODE: "code" }), "memory");
+  assert.equal(
+    pluginMode({
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.example/mcp?schema_profile=plugin&mode=MEMORY",
+      LOOM_MODE: "code",
+    }),
+    "memory",
+  );
   // A value that is no mode is the default, as the server reads an unknown `?mode=`.
-  for (const v of ["", "all", "index", "${user_config.mode}"]) assert.equal(pluginMode({ LOOM_MODE: v }), "both", v);
+  for (const value of ["", "all", "index"]) assert.equal(pluginMode({ LOOM_MODE: value }), "both", value);
   const runs = (mode) => PLANES.filter((plane) => planeEnabled(plane, { LOOM_MODE: mode }));
   assert.deepEqual(runs("both"), ["memory", "code", "ledger"]);
   assert.deepEqual(runs("memory"), ["memory", "ledger"]);
@@ -101,7 +105,15 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // checkout: the server names the namespace on a code call and tags a save, so
   // the session is told neither. A memory-only connection carries no checkout,
   // and its session is told the tag.
-  for (const s of [both, unset, code]) assert.equal(s.startText + s.promptContext, "");
+  // The scope line is redundant there but may come when the headers helper's note
+  // arrives after SessionStart's short wait for it (the helper waits for the
+  // context SessionStart publishes).
+  for (const s of [both, unset, code]) {
+    assert.equal(s.promptContext, "");
+    const scopeLine =
+      /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n$/;
+    assert.ok(s.startText === "" || scopeLine.test(s.startText), s.startText);
+  }
   assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
   assert.equal(memory.promptContext, "");
 });
@@ -218,11 +230,32 @@ test("in a checkout no index holds, a session at the default sends the code requ
   ]);
   // The repository lookup, and nothing the prompt, a read, an edit or a test run asks an index.
   assert.deepEqual([...new Set(codeRequests(off).map((r) => r.op))], ["code.repos"]);
-  // The default adds no request to those: the same ops, as many times, in the same order.
-  assert.deepEqual(
-    codeRequests(auto).map((r) => r.op),
-    codeRequests(off).map((r) => r.op),
-  );
+  // The default adds no request to those: each process that looks the checkout
+  // up does so once. Whether both the hook and the headers helper ask depends
+  // on timing (the helper starts beside SessionStart, and whichever asks first
+  // fills the cache the other reads), so the count per asker is what is pinned.
+  const consumers = (s) => {
+    const byConsumer = {};
+    for (const r of codeRequests(s)) {
+      const { consumer } = JSON.parse(r.raw);
+      byConsumer[consumer] = (byConsumer[consumer] || 0) + 1;
+    }
+    return byConsumer;
+  };
+  // SessionStart and the headers helper, which start together: whichever asks
+  // first fills the cache the other reads, so either or both ask, each once.
+  const askers = new Set(["claude-code-session-start", "claude-code-mcp-headers"]);
+  const lookupsOnly = (s) => {
+    assert.deepEqual([...new Set(codeRequests(s).map((r) => r.op))], ["code.repos"]);
+    const byConsumer = consumers(s);
+    assert.ok(
+      Object.entries(byConsumer).every(([consumer, n]) => n === 1 && askers.has(consumer)),
+      JSON.stringify(byConsumer),
+    );
+  };
+
+  lookupsOnly(off);
+  lookupsOnly(auto);
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
   for (const { raw } of codeRequests(auto)) {
     const { consumer, repos, ...rest } = JSON.parse(raw);
@@ -240,10 +273,7 @@ test("in a checkout no index holds, a session at the default sends the code requ
     );
   }
   // `on` sends no search there either: its hook reads the same answer.
-  assert.deepEqual(
-    codeRequests(on).map((r) => r.op),
-    codeRequests(off).map((r) => r.op),
-  );
+  lookupsOnly(on);
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
 });
@@ -292,6 +322,6 @@ test("at the default a session sends no prompt text to an index that is not its 
 });
 
 test("the other wirings name their mode in LOOM_MODE", async () => {
-  const code = await runSession({ env: { LOOM_MODE: "code" } });
+  const code = await runSession({ owned: false, env: { LOOM_MODE: "code" } });
   assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
 });

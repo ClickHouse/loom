@@ -4377,6 +4377,21 @@ fn knowledge_source_sync_now() {
     );
 }
 #[test]
+fn knowledge_source_live() {
+    let value: clickhouse_loom::KnowledgeSourceLiveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"resource_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceLiveOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["document"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.live:document"
+    );
+}
+#[test]
 fn connection_list() {
     let value: clickhouse_loom::ConnectionListInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
@@ -6777,6 +6792,22 @@ fn ops_health() {
         encoded["worker_status"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "ops.health:worker_status"
+    );
+}
+#[test]
+fn ops_incidents() {
+    let value: clickhouse_loom::OpsIncidentsInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OpsIncidentsOutput =
+        serde_json::from_str("{\"status\":\"ok\",\"window_minutes\":1,\"requests\":\"read\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["incidents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.incidents:incidents"
     );
 }
 #[test]

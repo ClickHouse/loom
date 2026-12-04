@@ -24,6 +24,7 @@ from server.code.app.symbol.neighbours import _attach_enclosing_neighbours
 from server.code.app.symbol.resolve import _innermost, symbol_body
 from server.code.domain.units import symbol_signature
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -328,7 +329,8 @@ async def _doc_sections(
         with code_span("enclosing.sections", paths=len(paths)) as sp:
             chunks = await repo.chunk_spans_for_paths(org, ns, paths)
             span_attrs(sp, rows=sum(len(v) for v in chunks.values()))
-    except Exception:  # A section lookup failure leaves other locations usable.
+    except Exception as err:  # A section lookup failure leaves other locations usable.
+        degradations.partial("code_index", "sections_dropped", err)
         logger.warning("code.enclosing section read failed", exc_info=True)
         return {}
     return section_rows(chunks)
@@ -385,7 +387,8 @@ async def _attach_enclosing_bodies(
                 if expected := body_revisions.get(r["path"]):
                     return await symbol_body(repo, org, ns, r, expected_commit=expected)
                 return ""
-            except Exception:  # noqa: BLE001 — fail-soft: the name still ships
+            except Exception as e:  # noqa: BLE001 — fail-soft: the name still ships
+                degradations.partial("code_index", "body_unread", e)
                 logger.warning("code.enclosing body fetch failed for %s", r.get("symbol_id"))
                 return ""
 

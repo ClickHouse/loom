@@ -38,6 +38,7 @@ from server.code.app.candidates import (
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import scip_coverage_from_rows
 from server.code.store.index import SYMBOL_NOISE_PATH_RE, prefer_scip_edges
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,7 @@ async def uses_brief(
     try:
         stats = await code_fan_in.stats_for(repo, org, ns, ids)
     except Exception as e:  # noqa: BLE001 — the gate falls back to the read cap
+        degradations.partial("code_index", "fan_in_dropped", e)
         logger.debug("code.symbol uses fan-in gate skipped: %s", e)
     threshold = int(settings.code_symbol_uses_hub_fan_in)
     fan_in = hub_fan_in(stats, ids)
@@ -302,6 +304,7 @@ async def uses_brief(
         try:
             lines, truncated, skipped = await mention_leg(repo, org, ns, rows)
         except Exception as e:  # noqa: BLE001 — additive, never fatal
+            degradations.partial("code_index", "mention_leg_dropped", e)
             logger.debug("code.symbol uses mention leg failed: %s", e)
             lines, truncated, skipped = None, False, "read_failed"
         if lines is None:
@@ -315,6 +318,7 @@ async def uses_brief(
             _marked_stale(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.partial("code_index", "uses_leg_dropped", e)
         logger.debug("code.symbol uses leg failed: %s", e)
         return unread_block(), stats
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
