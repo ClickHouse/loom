@@ -985,7 +985,11 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   read last: a later bug report in that checkout asks nothing, one in
   another checkout reads that repository's row in its place, and the
   session's end writes to the key of the row kept; a read that failed or
-  came late is asked again at the next bug report. The line is made of the
+  came late is asked again at the next bug report. namespace.audit leaves
+  reads of the row's key out of its exact-key count (`HOOK_READ_KEYS` in
+  server/identity/app/namespace_audit.py; `exact_key_store` from rule
+  version 3), so the read does not bring the namespace-health line; a
+  server whose rule is older counts it. The line is made of the
   row's path and numbers and never of its text: a value that is not the
   stored sentence prints nothing. Nor does a row whose whole run is under
   60 s, or whose file the checkout does not hold. It needs the memory plane

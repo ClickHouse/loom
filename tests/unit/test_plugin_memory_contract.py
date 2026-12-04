@@ -1,8 +1,10 @@
 """The test cost hooks send requests, and read a reply, that the memory wire models serve."""
 
 import json
+from fnmatch import fnmatchcase
 from pathlib import Path
 
+from server.identity.app.namespace_audit import HOOK_READ_KEYS
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemorySetInput
 from server.memory.domain.provenance import source_class_for
 from server.operations import read_projection
@@ -36,3 +38,15 @@ def test_test_cost_requests_and_reply_match_the_memory_wire_models():
     assert stored.files == []
     # A class a request body may declare.
     assert source_class_for(default="asserted", requested=stored.source_class) == "external"
+
+
+def test_the_audit_knows_the_key_the_prompt_hook_reads():
+    """`namespace.audit` leaves the hook's read out of its exact-key gauge by the key it
+    names. A key the plugin changes fails here: the audit would count a read in every
+    session against the namespace."""
+    wire = json.loads(_WIRE.read_text())
+    key = wire["requests"]["memory.get"]["memory_key"]
+    assert key == wire["requests"]["memory.set"]["memory_key"]
+    # The pattern is a LIKE with no `_` and no escape: `%` is its only wildcard.
+    assert "_" not in HOOK_READ_KEYS and "\\" not in HOOK_READ_KEYS
+    assert fnmatchcase(key, HOOK_READ_KEYS.replace("%", "*"))
