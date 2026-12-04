@@ -4,6 +4,7 @@ timeout it sends, its output, and its exit code for each answered `status`."""
 from __future__ import annotations
 
 import argparse
+import io
 import json
 from pathlib import Path
 from typing import Any
@@ -41,8 +42,9 @@ def posted(monkeypatch: pytest.MonkeyPatch) -> Server:
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
 
     def _post(
-        base: str, op: str, body: dict[str, Any], token: str, timeout: float
+        base: str, op: str, body: dict[str, Any], token: str, timeout: float | None = None
     ) -> tuple[int, dict[str, Any]]:
+        # None: the command left `post_op`'s own default in place.
         server.append({"op": op, "body": body, "timeout": timeout})
         return 200, server.answer
 
@@ -69,7 +71,7 @@ def test_profiles_sends_the_page_size_and_cursor(posted: Server) -> None:
         {
             "op": "knowledge.source.worker_profiles",
             "body": {"org": "acme", "namespace": "docs", "limit": 5, "after": after},
-            "timeout": 90.0,
+            "timeout": None,
         }
     ]
 
@@ -187,10 +189,35 @@ def test_register_sends_the_preview_fingerprint_and_evidence(
     argv = _source_argv("worker-register", _selection(tmp_path))
     assert _run([*argv, "--team-access", "--preview-file", str(preview)]) == 0
     [sent] = posted
-    assert sent["op"] == "knowledge.source.worker_register" and sent["timeout"] == 90.0
+    assert sent["op"] == "knowledge.source.worker_register" and sent["timeout"] is None
     assert sent["body"]["selection"] == SELECTION and sent["body"]["team_access"] is True
     assert sent["body"]["fingerprint"] == "cd" * 32 and sent["body"]["evidence"] == "sealed"
     assert "selected" not in sent["body"] and "status" not in sent["body"]
+
+
+def test_register_reads_the_preview_from_stdin(
+    tmp_path: Path, posted: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # worker-preview's answer piped straight into worker-register.
+    answer = {"status": "ok", "fingerprint": "cd" * 32, "evidence": "sealed"}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(answer)))
+    argv = _source_argv("worker-register", _selection(tmp_path))
+    assert _run([*argv, "--preview-file", "-"]) == 0
+    assert posted[0]["body"]["evidence"] == "sealed"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["worker-profiles", "worker-approve", "worker-enroll", "worker-preview", "worker-register"],
+)
+def test_each_worker_command_says_in_its_own_help_that_it_is_refused(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        _parse([name, "-h"])
+    assert "answers denied until the CLI declares session protection" in " ".join(
+        capsys.readouterr().out.split()
+    )
 
 
 @pytest.mark.parametrize(

@@ -70,32 +70,42 @@ _REFUSED = " Experimental: the server answers denied until the CLI declares sess
 # A test holds the two equal: importing the op here would load its handlers.
 PREVIEW_TIMEOUT_S = PUBLISHER_WAIT_TIMEOUT_S
 
-# `_json_file`'s answer for a file it cannot read; a file holding JSON `null` reads as None.
-_UNREADABLE = object()
+_COLLECTION = "The collection (namespace)"
+
+
+def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
+    # The same text heads the command's own help, so `-h` says it is refused too.
+    text = summary + _REFUSED
+    parser: argparse.ArgumentParser = ssub.add_parser(name, help=text, description=text)
+    return parser
 
 
 def _register_worker_setup(ssub: Any) -> None:
-    p_profiles = ssub.add_parser(
+    p_profiles = _worker_parser(
+        ssub,
         "worker-profiles",
-        help="List the provisioned source worker profiles and the collection's approval of "
-        "each (knowledge.source.worker_profiles)." + _REFUSED,
+        "List the provisioned source worker profiles and the collection's approval of "
+        "each (knowledge.source.worker_profiles).",
     )
-    _common(p_profiles)
+    _common(p_profiles, _COLLECTION)
     p_profiles.add_argument("--limit", type=int, default=None, help="Profiles per page, 1-50")
     p_profiles.add_argument(
         "--after-json", default=None, help="The previous page's next_page, as JSON"
     )
     p_profiles.set_defaults(func=_cmd_worker_profiles)
-    p_approve = ssub.add_parser(
+    p_approve = _worker_parser(
+        ssub,
         "worker-approve",
-        help="Set or revoke the collection's approval of one worker profile "
-        "(knowledge.source.worker_approve)." + _REFUSED,
+        "Set or revoke the collection's approval of one worker profile "
+        "(knowledge.source.worker_approve).",
     )
-    _common(p_approve)
+    _common(p_approve, _COLLECTION)
     _profile(p_approve)
     modes = p_approve.add_mutually_exclusive_group(required=True)
     modes.add_argument(
-        "--mode", action="append", help="A mode to approve (live, snapshot, selected_refresh)"
+        "--mode",
+        action="append",
+        help="A mode to approve (live, snapshot, selected_refresh); repeatable",
     )
     modes.add_argument("--revoke", action="store_true", help="Revoke the approval")
     p_approve.add_argument("--team-access", action="store_true", help="Approve team reads")
@@ -103,29 +113,30 @@ def _register_worker_setup(ssub: Any) -> None:
         "--expected-generation", required=True, help="The approval_generation last read"
     )
     p_approve.set_defaults(func=_cmd_worker_approve)
-    p_enroll = ssub.add_parser(
+    p_enroll = _worker_parser(
+        ssub,
         "worker-enroll",
-        help="Link your own worker account to an approved profile "
-        "(knowledge.source.worker_enroll)." + _REFUSED,
+        "Link your own worker account to an approved profile (knowledge.source.worker_enroll).",
     )
-    _common(p_enroll)
+    _common(p_enroll, _COLLECTION)
     _profile(p_enroll)
     p_enroll.add_argument("--connection-id", required=True, help="Your worker account's ID")
     p_enroll.add_argument(
         "--connection-generation", required=True, help="That account's generation"
     )
     p_enroll.set_defaults(func=_cmd_worker_enroll)
-    p_preview = ssub.add_parser(
+    p_preview = _worker_parser(
+        ssub,
         "worker-preview",
-        help="Check a worker source's selection through your linked account; nothing is "
-        "written (knowledge.source.worker_preview)." + _REFUSED,
+        "Check a worker source's selection through your linked account; nothing is "
+        "written (knowledge.source.worker_preview).",
     )
     _worker_source(p_preview)
     p_preview.set_defaults(func=_cmd_worker_preview)
-    p_register = ssub.add_parser(
+    p_register = _worker_parser(
+        ssub,
         "worker-register",
-        help="Register the worker source a preview showed (knowledge.source.worker_register)."
-        + _REFUSED,
+        "Register the worker source a preview showed (knowledge.source.worker_register).",
     )
     _worker_source(p_register)
     p_register.add_argument(
@@ -136,10 +147,10 @@ def _register_worker_setup(ssub: Any) -> None:
     p_register.set_defaults(func=_cmd_worker_register)
 
 
-def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--namespace", required=True, help="The namespace the source's documents live in"
-    )
+def _common(
+    p: argparse.ArgumentParser, namespace: str = "The namespace the source's documents live in"
+) -> None:
+    p.add_argument("--namespace", required=True, help=namespace)
     p.add_argument("--org", default="", help="Default: the token's org")
     p.add_argument(
         "--server-url",
@@ -205,16 +216,21 @@ def _item_objects(values: list[str], flag: str = "--item-json") -> list[dict[str
     return out
 
 
-def _json_file(path: str, flag: str) -> Any:
-    """The file's JSON value, or `_UNREADABLE` (with the reason printed) when it holds none."""
+def _json_file(path: str, flag: str, kind: type, wrong: str) -> Any:
+    """The file's JSON value of type `kind`, or None with the reason printed: the file's
+    read error, or `wrong` for a value of another type."""
     try:
         text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-        return json.loads(text)
+        value = json.loads(text)
     except (OSError, ValueError) as e:
         # UnicodeDecodeError is a ValueError too.
         why = e.strerror if isinstance(e, OSError) else "not UTF-8 JSON"
         print(f"{flag}: cannot read {path} ({why})", file=sys.stderr)
-        return _UNREADABLE
+        return None
+    if not isinstance(value, kind):
+        print(f"{flag}: {wrong}", file=sys.stderr)
+        return None
+    return value
 
 
 def _phrase(status: int) -> str:
@@ -228,7 +244,7 @@ def _call(
     args: argparse.Namespace,
     op: str,
     body: dict[str, Any],
-    timeout: float = 90.0,
+    timeout: float | None = None,
     has_status: bool = False,
 ) -> int:
     token, source = resolve_token(args.token)
@@ -238,9 +254,12 @@ def _call(
     if not org:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
         return 2
-    status, out = post_op(
-        args.server_url, op, {"org": org, "namespace": args.namespace, **body}, token, timeout
-    )
+    request = {"org": org, "namespace": args.namespace, **body}
+    # Only a command with its own wait passes one; the rest keep `post_op`'s.
+    if timeout is None:
+        status, out = post_op(args.server_url, op, request, token)
+    else:
+        status, out = post_op(args.server_url, op, request, token, timeout)
     if status == 0:
         print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
         return 1
@@ -348,11 +367,8 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The fields preview and register share, or None when the selection is unreadable."""
-    selection = _json_file(args.selection_file, "--selection-file")
-    if selection is _UNREADABLE:
-        return None
-    if not isinstance(selection, list):
-        print("--selection-file: not a JSON list", file=sys.stderr)
+    selection = _json_file(args.selection_file, "--selection-file", list, "not a JSON list")
+    if selection is None:
         return None
     return {
         "name": args.name,
@@ -380,10 +396,11 @@ def _cmd_worker_register(args: argparse.Namespace) -> int:
     body = _worker_source_body(args)
     if body is None:
         return 2
-    preview = _json_file(args.preview_file, "--preview-file")
-    if preview is _UNREADABLE:
+    wrong = "not an ok worker-preview answer"
+    preview = _json_file(args.preview_file, "--preview-file", dict, wrong)
+    if preview is None:
         return 2
-    if not isinstance(preview, dict) or preview.get("status") != "ok":
+    if preview.get("status") != "ok":
         print("--preview-file: not an ok worker-preview answer", file=sys.stderr)
         return 2
     body["fingerprint"] = preview.get("fingerprint")
