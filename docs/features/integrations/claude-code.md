@@ -1241,12 +1241,13 @@ and set the variable.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
 - **The search starts no model call but the query's embedding and, for a bug report,
-  the pick.** The request names `llm_legs: "none"` and, for a prompt that does not read
-  as a bug report, `rerank: "none"`, as
+  the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a
+  prompt that does not read as a bug report, `rerank: "none"`, as
   [the SDK recipe](../../guides/issue-code-pointers.md) does, so a deployment whose
   defaults name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg runs
   neither for a prompt. [The pick](#model-picked-pointers-for-a-bug-report), for a bug
-  report on a server that names a pick model, is the one other model call.
+  report on a server that names a pick model, and the pick model's second call for the
+  cause sentence after a pick that said `high` are the only other model calls.
 - **`/loom:loom-status` says why pointers do or do not arrive.** Its `pointers` check
   gives the mode (`off` when `prompt_context` or the install's mode rules the pointers
   out), the option as set, whether this Loom holds the checkout's own repository,
@@ -1351,6 +1352,21 @@ made no pick, when its inference gateway refused the pick's call for the caller,
 when the page's first unit is not the pick's first, which keeps the picked order. Any
 other prompt is searched with no pick.
 
+Under the pointers of a `high` answer the hook prints one more line when the reply
+carries a sentence (`pick_cause`):
+`Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+After a pick it is confident of, the server's
+pick model reads the request and the code of the first three picks its reply carries
+and states in one sentence which definition is at fault and why
+([the cause sentence](../../architecture/code-index-architecture.md#query-patterns)). It
+reads no fix, so the sentence is a candidate to check, as the pointers are, and the
+line's label tells the session so: a model wrote the sentence and nothing checked it. It can name
+a definition with no pointer above it: the call reads the reply's picks, and the block
+lists only those that pass the place test, one for a range and the ranges inside it. A reply
+with no sentence leaves the block as it is: a `medium` answer, a model that could not tell from the code,
+a call the server skipped, cut or lost, and a server that sends none. The hook prints a
+sentence of at most 600 characters, the most the server serves, and drops a longer one.
+
 - **The server names the model, and is the one switch.** Set
   `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
   makes no pick and says no word, and a bug report gets the pointers any other prompt
@@ -1360,7 +1376,15 @@ other prompt is searched with no pick.
   searches for: a named question asks for no pick and keeps
   `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as. With a pick model the prompt waits two
   to three seconds more for the model call, and the server pays for about 7,000 input
-  tokens. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that
+  tokens. The cause sentence after a `high` pick is a second call inside the same
+  bound: the prompt waits for that call too, which reads at most 6,000 characters of
+  the request and 9,000 of code and answers in at most 150 tokens. The server starts
+  it only with 2.6 s of its deadline left after the
+  pick, which with this bound is a repository lookup, a search and a pick that ended
+  within about 3.1 s;
+  otherwise the pointers come without the sentence. An install that wants it more
+  often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug
+  report: an install that
   set it lower to keep prompts quick, or higher for a slow link, sets this variable
   too. Set under about 2.9 s plus what the repository lookup and the search take, it
   leaves no time for a pick: the server starts one only with 2.6 s of its deadline

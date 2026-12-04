@@ -12,7 +12,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-_MAX_GENERATION = 2**63 - 1  # the approval and account tables' bigint
+_MAX_GENERATION = 2**63 - 1  # not a setting: the approval and account tables' bigint
 
 
 def _bigint(value: str) -> str:

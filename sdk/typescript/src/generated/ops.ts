@@ -1813,6 +1813,7 @@ export interface CodeSearchOutput {
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
   pick_confidence?: "" | "high" | "medium" | "low";
+  pick_cause?: string;
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;

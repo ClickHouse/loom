@@ -532,11 +532,13 @@ host writes itself when a background command ends (it opens with
   checkout's own, else the `upstream` remote's, another remote's,
   a fork's parent's or the one `code_repo` names.
 - **The search starts no model call but the query's embedding and, for a bug
-  report, the pick.** The request names `llm_legs: "none"` and, for a prompt
-  that does not read as a bug report, `rerank: "none"`, so a deployment whose
+  report, the pick and its cause sentence.** The request names
+  `llm_legs: "none"` and, for a prompt that does not read as a bug report,
+  `rerank: "none"`, so a deployment whose
   defaults name a reranker or a model-backed leg runs neither for a prompt.
-  The pick, for a bug report on a server that names a pick model, is the one
-  other model call (below).
+  The pick, for a bug report on a server that names a pick model, and the
+  pick model's second call for the cause sentence after a pick that said
+  `high` are the only other model calls (below).
   The hook has only the prompt's text to search with, and no rule it can
   apply tells a list that names the code a task changes from one that does
   not: the pointers are candidates.
@@ -566,6 +568,16 @@ sent, and none when the first is no place to edit: one rule for both words, by c
 On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
 that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
 request's deadline or lost, a pick call its inference gateway refused for the caller).
+Under the pointers of a `high` answer goes one more line,
+`Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`,
+when the server wrote one: a second call of its pick model reads the request and the code
+of the first three picks its reply carries and states which definition is at fault
+and why. It reads no fix, so the sentence is a candidate to check, as the pointers
+are. It can name a definition with no pointer above it: the call reads the reply's
+picks, and the block lists only those that pass the place test, one for a range and
+the ranges inside it. The prompt waits for that call too, inside the same bound, and the server skips
+it when the pick left it under 2.6 s of the search's deadline: the pointers then come
+without it.
 Such a prompt has the bound `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on
 every server, which a repository lookup that is not cached can pass by up to 1.5 s on a
 slow server, and the pick is a model call of two to three seconds where the server
