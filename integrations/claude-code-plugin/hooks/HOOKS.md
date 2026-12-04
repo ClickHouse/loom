@@ -357,7 +357,9 @@ in.
   it again on every request. A prompt the hook sends no pointers for has no
   line there that names the search. `loom-setup` writes none there and removes the
   one the file holds, and then the one in the AGENTS.md Claude Code reads once
-  a CLAUDE.md that held only the block is gone; anywhere else it writes the block. SessionStart saves
+  a CLAUDE.md that held only the block is gone. Where prompts get no pointers
+  it writes the block, and nothing in memory mode or in a checkout a lookup
+  found in no index. SessionStart saves
   the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
   scripts, whose shell gets no option. Under `on` a block the file holds
   reads as one to remove: the setup line and `loom-status` say so. Under
@@ -518,17 +520,18 @@ in.
   the line says nothing of a file without one, and names a block the file
   holds as one setup removes; under `auto` only a block that is not the
   current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of
-  its own. Under the same limit the line names a CLAUDE.md that holds
+  its own. Where prompts get no pointers the line names, under the same
+  daily limit, a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
-  It also names a current block in an AGENTS.md that Claude Code leaves
+  Where prompts get no pointers it also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, with the file that keeps it unread: a
   CLAUDE.local.md or a CLAUDE.md above the checkout that does not import it.
   Where that file, or the path its links resolve to, is Claude Code's own
   CLAUDE.md under another spelling of HOME or CLAUDE_CONFIG_DIR, the line
-  says so. Setup adds the line that imports AGENTS.md to the root's
-  CLAUDE.md. The block names a code tool, so the line is printed only when
+  says so. Where prompts get no pointers setup adds the line that imports
+  AGENTS.md to the root's CLAUDE.md. The block names a code tool, so the line is printed only when
   this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not

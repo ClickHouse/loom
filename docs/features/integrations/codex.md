@@ -155,7 +155,9 @@ finds: each pointer block says what to do with it. Run the skill again after set
 unsetting the variable or
 once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
-checkout lacks the block it needs or holds one it does not.
+checkout lacks the block it needs. Where prompts get pointers it warns of a block the
+file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or `auto`
+only one that is not the current text.
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that

@@ -1348,7 +1348,7 @@ test("where prompts get pointers, one run of setup leaves no block in a file Cla
   assert.equal(stopped.stdout, removed(claude));
   assert.match(stopped.stderr, /AGENTS\.md holds 2 Loom blocks/);
   assert.equal(fs.readFileSync(agents, "utf8"), two);
-  // `--remove` takes out the one block of the file Claude Code reads, as before.
+  // `--remove` takes out one block, the one in the file Claude Code reads, and leaves the AGENTS.md beside it.
   fs.writeFileSync(claude, `${BLOCK}\n`);
   fs.writeFileSync(agents, `${BLOCK}\n`);
   assert.equal(setup(held.root, ["--remove"], {}, held.tmp).stdout, `loom: removed the Loom block from ${claude}\n`);
