@@ -221,8 +221,9 @@ with `memory.search(memory_type="reflection")`.
 - `run.complete(reflection=...)` writes the agent's own lesson ([runs](../runs.md)).
 - The `reflection_distill` worker (off by default; makes model calls) labels each session
   from its digest and, when the session's run recorded them, the run's goal and final
-  response. It pairs confidently failed sessions with their nearest successful ones and
-  distils the difference.
+  response. The run is the one the digest records, else the newest run of the same agent,
+  user and session. It pairs confidently failed sessions with their nearest successful ones
+  and distils the difference.
 
 ## Learnings review queue
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 from datetime import datetime
 from typing import Any
 
@@ -235,61 +236,99 @@ def _unlabelled(sid: str, user: str = "alice") -> dict[str, Any]:
     }
 
 
-def _run(sid: str, goal: str, final_response: str = "", user: str = "alice") -> dict[str, Any]:
+class RunLedgerCH(FakeCH):
+    """FakeCH whose loom.agent_runs reads match `runs` on the tuple the statement binds,
+    newest first, one per tuple under LIMIT 1 BY."""
+
+    def __init__(self, runs: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.runs = runs
+
+    async def query_all(self, sql, params=None):
+        if "FROM loom.agent_runs" not in sql:
+            return await super().query_all(sql, params)
+        flat = " ".join(sql.split())
+        self.calls.append(("all", flat, dict(params or {})))
+        cols = [c.strip() for c in re.search(r"WHERE \(([^)]*)\) IN", flat).group(1).split(",")]
+        keys = {tuple(k) for k in params["keys"]}
+        hits = [r for r in self.runs if tuple(r[c] for c in cols) in keys]
+        hits.sort(key=lambda r: r["started_at"], reverse=True)
+        if "LIMIT 1 BY" in flat:
+            firsts: dict[tuple[Any, ...], dict[str, Any]] = {}
+            for r in hits:
+                firsts.setdefault(tuple(r[c] for c in cols), r)
+            hits = list(firsts.values())
+        return [dict(r) for r in hits]
+
+
+def _ledger_run(
+    agent: str, run_id: str, goal: str, final_response: str, hour: int, **extra: Any
+) -> dict[str, Any]:
     return {
         "org": "o",
         "namespace": "n",
-        "user_id": user,
-        "session_id": sid,
+        "agent": agent,
+        "user_id": "alice",
+        "session_id": "s1",
+        "run_id": run_id,
         "goal": goal,
         "final_response": final_response,
+        "status": "completed",
+        "started_at": datetime(2026, 1, 1, hour),
+        **extra,
     }
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("qualified_sessions")
 async def test_the_judge_reads_the_goal_and_final_response_of_the_sessions_run() -> None:
-    ch = FakeCH()
-    ch.all_returns.append(
-        [_unlabelled("s1"), _unlabelled("s2"), _unlabelled("s3"), _unlabelled("-")]
+    ch = RunLedgerCH(
+        [
+            _ledger_run("cc", "r1", "Add a test for parse_args and run it", "Done. It passes.", 9),
+            # a run that closed with no final response
+            _ledger_run("cc", "r2", "Rename the flag", "", 9, session_id="s2"),
+        ]
     )
     ch.all_returns.append(
         [
-            _run("s1", "Add a test for parse_args and run it", "Done. The new test passes."),
-            _run("s2", "Rename the flag"),
+            {**_unlabelled("s1"), "run_id": "r1"},
+            {**_unlabelled("s2"), "run_id": "-"},
+            {**_unlabelled("s3"), "run_id": "-"},
+            {**_unlabelled("-"), "run_id": "-"},
         ]
     )
     llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 4)
     await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult())
     (system, user), (_, goal_only), (no_run_system, no_run), _ = llm.calls
     assert "## Session goal\nAdd a test for parse_args and run it\n" in user
-    assert "## Final response\nDone. The new test passes.\n" in user
+    assert "## Final response\nDone. It passes.\n" in user
     assert user.index("## Session goal") < user.index("## Session digest")
     assert "final response" in system.lower() and system != so._JUDGE_SYSTEM
-    # a run still open has a goal and no result yet
     assert "## Session goal\nRename the flag\n" in goal_only
     assert "## Final response" not in goal_only
     # a session with no run row, or no session id, keeps the digest-only prompt
     assert no_run_system == so._JUDGE_SYSTEM and "## Session goal" not in no_run
     assert "## Session goal" not in llm.calls[3][1]
-    # one read of the ledger, by the session's namespace, user and id; "-" names no session
-    _, sql, params = ch.calls[1]
-    assert "FROM loom.agent_runs FINAL" in sql and "ORDER BY started_at DESC" in sql
-    assert "LIMIT 1 BY org, namespace, user_id, session_id" in sql
-    assert params["keys"] == [("o", "n", "alice", s) for s in ("s1", "s2", "s3")]
+    # the recorded run by the summary's whole identity; the others' newest; "-" names none
+    (_, recorded, by_id), (_, newest, by_session) = ch.calls[1:]
+    assert "FROM loom.agent_runs FINAL" in recorded and "LIMIT" not in recorded
+    assert by_id["keys"] == [("o", "n", "cc", "alice", "s1", "r1")]
+    assert "LIMIT 1 BY org, namespace, agent, user_id, session_id" in newest
+    assert by_session["keys"] == [("o", "n", "cc", "alice", s) for s in ("s2", "s3")]
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("qualified_sessions")
 async def test_the_judge_gets_trimmed_run_text_and_never_a_credential() -> None:
-    ch = FakeCH()
-    ch.all_returns.append([_unlabelled("s1"), _unlabelled("s2")])
-    ch.all_returns.append(
+    ch = RunLedgerCH(
         [
-            _run("s1", "g" * 3000, "f" * 5000),
-            _run("s2", "Charge the card 4111 1111 1111 1111", "Charged."),
+            _ledger_run("cc", "r1", "g" * 3000, "f" * 5000, 9),
+            _ledger_run(
+                "cc", "r2", "Charge the card 4111 1111 1111 1111", "Charged.", 9, session_id="s2"
+            ),
         ]
     )
+    ch.all_returns.append([_unlabelled("s1"), _unlabelled("s2")])
     llm = FakeLLM(['{"outcome":"unclear","confidence":0,"reason":""}'] * 2)
     await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult())
     trimmed, held = llm.calls[0][1], llm.calls[1][1]
@@ -297,6 +336,30 @@ async def test_the_judge_gets_trimmed_run_text_and_never_a_credential() -> None:
     assert "f" * 2000 in trimmed and "f" * 2001 not in trimmed
     assert "4111 1111" not in held and "## Session goal" not in held
     assert "## Final response\nCharged.\n" in held
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_each_agent_is_judged_from_its_own_run_of_a_shared_session() -> None:
+    ch = RunLedgerCH(
+        [
+            _ledger_run("cc", "r1", "Fix the parser", "The parser test passes.", 9),
+            _ledger_run("codex", "r2", "Draft the release notes", "Notes drafted.", 10),
+            _ledger_run("cc", "r3", "Rename the flag", "Renamed.", 11),
+        ]
+    )
+    named = {**_unlabelled("s1"), "run_id": "r1"}
+    unnamed = {**_unlabelled("s1"), "agent": "codex", "run_id": "-"}
+    ch.all_returns.append([named, unnamed])
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult())
+    cc, codex = llm.calls[0][1], llm.calls[1][1]
+    # the run the summary records, not the session's later run under the same agent
+    assert "## Session goal\nFix the parser\n" in cc and "Rename the flag" not in cc
+    # no run recorded: the newest run under the summary's own agent
+    assert "## Session goal\nDraft the release notes\n" in codex and "Rename" not in codex
+    rows = ch.inserted[0][1]
+    assert [(r["agent"], r["run_id"]) for r in rows] == [("cc", "r1"), ("codex", "r2")]
 
 
 @pytest.mark.asyncio

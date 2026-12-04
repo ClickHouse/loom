@@ -31,15 +31,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.ch_params import chunks
-from server.core.naming import names_session
+from server.core.naming import named, names_session
 from server.llm import customer
 from server.llm.identity import reads_writer
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store.reads import session_writers
-from server.memory.store.session_outcomes import insert_outcomes
+from server.memory.store.session_outcomes import RunIdentity, insert_outcomes, session_runs
 from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
@@ -257,7 +256,7 @@ async def record_outcome(ch: Any, **fields: Any) -> None:
 
 _UNLABELLED_SQL = """
     SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent,
-           s.user_id AS user_id, s.session_id AS session_id,
+           s.user_id AS user_id, s.session_id AS session_id, s.run_id AS run_id,
            s.summary_text AS summary_text, s.key_facts AS key_facts, s.derived_from AS derived_from
     FROM loom.session_summaries AS s FINAL
     LEFT ANTI JOIN (
@@ -285,35 +284,9 @@ async def _writers(ch: Any, rows: list[Any]) -> dict[tuple[str, str, str, str, s
     return await session_writers([_session_key(r) for r in rows], ch=ch)
 
 
-_RUNS_SQL = """
-    SELECT org, namespace, user_id, session_id, goal, final_response
-    FROM loom.agent_runs FINAL
-    WHERE (org, namespace, user_id, session_id)
-          IN {keys:Array(Tuple(String, String, String, String))}
-    ORDER BY started_at DESC, run_id
-    LIMIT 1 BY org, namespace, user_id, session_id
-"""
-
-
-def _run_key(r: Any) -> tuple[str, str, str, str]:
-    org, namespace, _, user_id, session_id = _session_key(r)
-    return org, namespace, user_id, session_id
-
-
-async def _session_runs(
-    ch: Any, rows: list[Any]
-) -> dict[tuple[str, str, str, str], tuple[str, str]]:
-    """The goal and final response of each session's newest run, by (org, namespace,
-    user_id, session_id). A session with no run row, or no session id, is absent."""
-    keys = sorted({_run_key(r) for r in rows if names_session(str(r.get("session_id") or ""))})
-    found: dict[tuple[str, str, str, str], tuple[str, str]] = {}
-    for part in chunks(keys):
-        for run in await ch.query_all(_RUNS_SQL, params={"keys": part}):
-            found[_run_key(run)] = (
-                str(run.get("goal") or ""),
-                str(run.get("final_response") or ""),
-            )
-    return found
+def _run_identity(r: Any) -> RunIdentity:
+    """The summary's identity and the run it records, "-" when it records none."""
+    return (*_session_key(r), named(str(r.get("run_id") or "")) or "-")
 
 
 async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
@@ -332,14 +305,18 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
     result.sessions_scanned = len(rows)
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
-    runs = await _session_runs(ch, rows)
+    runs = await session_runs(
+        [_run_identity(r) for r in rows if names_session(str(r.get("session_id") or ""))], ch=ch
+    )
     out_rows: list[dict[str, Any]] = []
     for r in rows:
+        run = runs.get(_run_identity(r), {})
         try:
             system, user = judge_prompt(
                 str(r.get("summary_text") or ""),
                 list(r.get("key_facts") or []),
-                *runs.get(_run_key(r), ("", "")),
+                str(run.get("goal") or ""),
+                str(run.get("final_response") or ""),
             )
             with (
                 llm_stage("session_judge"),
@@ -369,6 +346,7 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
                 agent=str(r.get("agent") or "-"),
                 user_id=str(r.get("user_id") or "-"),
                 session_id=str(r["session_id"]),
+                run_id=str(run.get("run_id") or "-"),
                 outcome=outcome,
                 confidence=confidence,
                 reason=reason,
