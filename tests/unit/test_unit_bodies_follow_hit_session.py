@@ -220,6 +220,23 @@ async def test_a_shared_row_over_the_budget_keeps_its_clip_and_names_a_larger_bu
 
 
 @pytest.mark.asyncio
+async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
+    # No allowed body_budget_tokens holds a 32,500-token copy, so a larger budget reads none.
+    from server.memory.domain.cut_mark import MAX_BODY_BUDGET_TOKENS
+    from server.memory.store import shared as shared_repo
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: json.dumps("s" * (MAX_BODY_BUDGET_TOKENS * 4 + 2000)) for k in keys}
+
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    h = _hit("runbook", session_id="-")
+    h._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([h], _input(body_budget_tokens=MAX_BODY_BUDGET_TOKENS))
+    assert (h.content_excerpt, h.body_truncated, h.next) == (CLIP, True, "")
+    assert counts == (0, 1, 0)
+
+
+@pytest.mark.asyncio
 async def test_shared_rows_of_one_key_in_two_namespaces_each_get_their_own_copy(monkeypatch):
     from server.memory.store import shared as shared_repo
 

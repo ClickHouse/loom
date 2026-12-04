@@ -15,7 +15,7 @@ from server.identity.app.request_scope import request_scope
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
-from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, MAX_BODY_BUDGET_TOKENS
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
@@ -324,7 +324,8 @@ async def _expand_unit_bodies(
     row is read from its copy in loom.shared by key, since a read of its key in loom.memory
     answers with another row; a governed hit carries its whole value already. Past the
     budget a shared row keeps its clip (a governed one is cut to it) and its `next` is
-    `LARGER_BUDGET_NEXT`: no memory.get reads a copy. A record (a row of
+    `LARGER_BUDGET_NEXT`, or "" when its value is over `MAX_BODY_BUDGET_TOKENS`: no
+    memory.get reads a copy. A record (a row of
     loom.memory_records) keeps the text its leg read from its own row, as a chunk / summary /
     code hit keeps its excerpt. A hit no read answers for keeps its excerpt, marked
     body_truncated when it is as long as the write-time clip. One bulk read per distinct
@@ -462,7 +463,9 @@ async def _expand_unit_bodies(
         elided += 1
         if getattr(h, "governed", None):
             h.content_excerpt = build_excerpt(h.content_excerpt)  # it carried its whole value
-        h.next = LARGER_BUDGET_NEXT if is_shared_row(h) else _get_call(h, input)
+        # a shared value no allowed budget holds has no call that reads it
+        fits = cost <= MAX_BODY_BUDGET_TOKENS
+        h.next = LARGER_BUDGET_NEXT if is_shared_row(h) and fits else _get_call(h, input)
     return (returned, elided, tokens)
 
 

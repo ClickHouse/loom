@@ -479,7 +479,8 @@ class MemorySearchHit:
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).
     # `next` is the call that reads the rest: for a shared row over the body budget the
-    # `memory.search` hint, and empty for a shared row whose copy no read returned.
+    # `memory.search` hint, and empty for a shared row whose copy no read returned or is
+    # over the largest body budget.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when

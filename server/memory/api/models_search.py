@@ -17,6 +17,7 @@ from pydantic import (
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.cut_mark import MAX_BODY_BUDGET_TOKENS
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
 from server.operations.base import MCP_HIDDEN
@@ -333,7 +334,7 @@ class MemorySearchInput(BaseModel):
     # cites three earlier steps needs three whole traces plus the base; a
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
-    body_budget_tokens: int = Field(default=4000, ge=200, le=32000)
+    body_budget_tokens: int = Field(default=4000, ge=200, le=MAX_BODY_BUDGET_TOKENS)
     # True serves a `kind:summary` row by its first 200 characters
     # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
     # memory.get that reads that row; a decision or constraint stays whole. Default false.
@@ -684,7 +685,8 @@ class _MemorySearchHit(BaseModel):
     # budget or one no read returned, content_excerpt still the clip; under
     # `short_summaries`, a summary served by its head. `next` is the one call that reads
     # the rest: for a shared row over the body budget the `memory.search` hint, and empty
-    # for a shared row whose copy no read returned, which no call reads.
+    # for a shared row whose copy no read returned or is over the largest budget, which no
+    # call reads.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""

@@ -8,15 +8,19 @@ from __future__ import annotations
 
 from typing import Any
 
+# The largest `body_budget_tokens` memory.search takes.
+MAX_BODY_BUDGET_TOKENS = 32000
+
 # The `next` of a shared row whose whole value memory.search read but the body budget left
-# out: memory.get reads no copy in loom.shared, so the call is this search with more budget.
+# out, when the value fits MAX_BODY_BUDGET_TOKENS: memory.get reads no copy in loom.shared,
+# so the call is this search with more budget.
 LARGER_BUDGET_NEXT = "memory.search with the same arguments and a larger body_budget_tokens"
 
 
 def cut_mark(call: str) -> str:
     """What ends a row served short: the call that reads its whole record, or the cut alone
-    where `next` is empty (a shared row whose copy no read returned, and under search.query
-    any shared row)."""
+    where `next` is empty (a shared row whose copy no read returned or is over
+    MAX_BODY_BUDGET_TOKENS, and under search.query any shared row)."""
     return f" [cut here: {call} reads the whole record]" if call else " [cut here]"
 
 
