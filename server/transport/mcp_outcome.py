@@ -15,7 +15,7 @@ from server.core.naming import present
 from server.observability import genai
 from server.operations.payloads import response_field
 from server.transport._common import ledger_identity
-from server.transport.arg_check import full_response_body
+from server.transport.arg_check import response_body as http_response_body
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
@@ -129,7 +129,7 @@ async def _success_response(
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
-    result_dict = full_response_body(op, arguments, result)
+    result_dict = http_response_body(op, arguments, result)
     # An older MCP replica replays this body without bigint encoding.
     recorded_body = _coerce_bigints(result_dict, op.output_model)
 

@@ -13,7 +13,7 @@ import json
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -108,6 +108,10 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(idempotency, "check", _check)
     monkeypatch.setattr(idempotency, "store", _store)
+    from server.core import ratelimit
+
+    limiter = ratelimit.Limiter()
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
     monkeypatch.setattr("server.transport.gates._admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
@@ -144,6 +148,74 @@ class _BigOut(BaseModel):
     value: Payload[Any]
     recipe: str = "server diagnostics"
     updated_at: datetime | None = datetime(1970, 1, 1)
+
+
+@pytest.mark.parametrize("first_transport", ["http", "mcp"])
+def test_new_writer_replays_normalized_full_body_through_old_http_reader(
+    env, monkeypatch, first_transport
+):
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    payload = {"recipe": "", "created_at": "1970-01-01", "null": None, "integer": 2**60}
+
+    async def handler(inp):
+        env["ran"].append(inp.text)
+        return _BigOut(calls=1, version=1, value=payload)
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=_BigOut, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    env["http"] = TestClient(app)
+    if first_transport == "http":
+        first = _http(env, BODY, "old-http").json()
+    else:
+        first = _mcp(env, {**BODY, "explain": True}, "old-http")["structuredContent"]
+    assert first["updated_at"] is None
+
+    # The preceding HTTP build returns the stored body without conversion.
+    monkeypatch.setattr(http_mod, "arg_response_body", lambda op, args, result: result)
+    replay = _http(env, BODY, "old-http")
+    assert replay.status_code == 200
+    assert replay.headers["X-Idempotent-Replay"] == "true"
+    assert replay.json() == {
+        "calls": 1,
+        "version": 1,
+        "value": payload,
+        "recipe": "server diagnostics",
+        "updated_at": None,
+    }
+    assert env["ran"] == [BODY["text"]]
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [{"recipe": {"created_at": "1970-01-01", "integer": 2**60, "empty": None}}],
+        {"body_truncated": {"recipe": "", "empty": {}, "integer": 2**60}},
+        "scalar",
+    ],
+)
+def test_mcp_renders_annotated_union_containers_without_shaping_payloads(env, monkeypatch, items):
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    class Output(BaseModel):
+        items: list[Annotated[dict[str, Payload[Any]], "plain"]] | dict[str, Payload[Any]] | str
+        recipe: str = "server diagnostics"
+
+    async def handler(inp):
+        return Output(items=items)
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=Output, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    result = _mcp(env, BODY, "containers")
+    assert result["isError"] is False
+    assert result["structuredContent"] == {"items": items}
+    assert json.loads(result["content"][0]["text"]) == {"items": items}
 
 
 @pytest.mark.parametrize("version", [2**53 - 1, 2**53, 2**60 + 1, -(2**60 + 1)])
@@ -266,7 +338,7 @@ def test_replay_uses_the_receiving_transports_encoding(
     cached_key = idempotency.scoped_key("cross", org="o", subject="alice", operation=op.name)
     cached = env["rows"][cached_key][1]
     assert cached["version"] == (str(2**60) if first_transport == "mcp" else 2**60)
-    assert cached["updated_at"] == "1970-01-01T00:00:00"
+    assert cached["updated_at"] is None
     assert cached["recipe"] == "server diagnostics"
     assert cached["value"] == payload
     replay, hit = call(retry_transport, "cross")
@@ -279,10 +351,11 @@ def test_replay_uses_the_receiving_transports_encoding(
     assert replay["version"] == fresh["version"] == expected_version
     assert replay["value"] == fresh["value"] == payload
     for answer in (replay, fresh):
-        assert answer["updated_at"] is None
         if retry_transport == "mcp" and not explain:
+            assert "updated_at" not in answer
             assert "recipe" not in answer
         else:
+            assert answer["updated_at"] is None
             assert answer["recipe"] == "server diagnostics"
 
 

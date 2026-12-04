@@ -117,9 +117,7 @@ def lean(payload: Any, *, top: bool = False, model: Any = Any) -> Any:
             if opaque:
                 out[k] = v
                 continue
-            if not mapping and (
-                k in DIAGNOSTIC_KEYS or (k in KEEP_WHEN_SET and v is not True)
-            ):
+            if not mapping and (k in DIAGNOSTIC_KEYS or (k in KEEP_WHEN_SET and v is not True)):
                 continue
             lv = lean(v, model=child)
             if (
