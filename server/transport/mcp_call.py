@@ -52,7 +52,12 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import IDENTITY_KEYS
+from server.transport.arg_check import (
+    IDENTITY_KEYS,
+    PRIVATE_ARGUMENT_NAME_ERROR,
+    named_argument_error,
+    private_argument_names_fit,
+)
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import lean_result, search_reply_is_places
@@ -239,6 +244,13 @@ def _forbidden_result(
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
 
+async def _capture_level(op: Operation, identity: dict[str, Any]) -> str:
+    """The namespace's consent, or "off" for an op that retains no payload."""
+    if op.retains_no_payload:
+        return "off"
+    return await capture_consent.resolve_or_off(identity["org"], identity["namespace"])
+
+
 async def _call_tool(
     req_id: Any,
     params: dict[str, Any],
@@ -348,10 +360,7 @@ async def _call_tool(
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
     if span_identity is not None:
-        capture_level = await capture_consent.resolve_or_off(
-            span_identity["org"], span_identity["namespace"]
-        )
-        genai.set_capture_level(capture_level)
+        genai.set_capture_level(await _capture_level(op, span_identity))
 
     with required_call_exit(
         op_name=op.name,
@@ -781,8 +790,12 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here."""
-    from server.transport.arg_check import named_argument_error
-
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, arguments):
+        _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
+        return _ok(
+            req_id,
+            tool_error(PRIVATE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
+        )
     refused = named_argument_error(op, arguments)
     if refused is not None:
         _emit_refused(

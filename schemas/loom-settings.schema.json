@@ -3426,7 +3426,7 @@
           "default": 20.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds for local connection stops, including their source retirement writes. Owner erasure after the stops gets its own bound of this length, unless the caller holds one bound around both."
+          "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,
@@ -3852,6 +3852,32 @@
           "minimum": 180,
           "type": "integer",
           "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
+        },
+        "knowledge_source_worker_frame_timeout_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "Seconds one response frame may spend acquiring authority locks and sending. At most 1, the default; the remaining publication deadline can shorten it further."
+        },
+        "knowledge_source_worker_live_timeout_s": {
+          "default": 8.0,
+          "exclusiveMinimum": 0,
+          "maximum": 8.0,
+          "type": "number",
+          "description": "Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it."
+        },
+        "knowledge_source_worker_publication_timeout_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "maximum": 2.0,
+          "type": "number",
+          "description": "Seconds reserved after a live read for accounting and delivery. At most 2, the default: a value can only shorten it."
+        },
+        "knowledge_source_worker_routes_file": {
+          "default": "",
+          "type": "string",
+          "description": "Path to the operator's source worker routes file. Empty disables the worker directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres."
         },
         "knowledge_sources_max_per_namespace": {
           "default": 8,

@@ -24,7 +24,7 @@ from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import reader_subject, resolve_reader
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
-from server.core import leases, shielded
+from server.core import leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
@@ -42,6 +42,7 @@ from server.knowledge.domain.connected_accounts import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is_worker_source
 from server.knowledge.store import connected_accounts as store
+from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
 from server.observability import audit
 from server.operations.base import Role
@@ -519,30 +520,30 @@ async def stop_subjects(
     respect_cutoff: bool = False,
 ) -> None:
     """Revocation callers pass every spelling they covered, including repeat/error tails.
-    With `erase_owner`, an owner with worker history this build cannot erase raises
-    PreconditionFailedError after every stop and revocation."""
+    With `erase_owner`, after the accounts are stopped and their provider revocations
+    have run, it deletes by the cutoff rule the source worker accounts, enrollment
+    challenges and reader links of every owner the spellings reach
+    (`_erase_worker_owners`), then erases the stopped owners; an owner with worker
+    source history this build cannot erase raises PreconditionFailedError last."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
+    spellings: dict[tuple[str, str], list[str]] = {}
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
         if respect_cutoff:
-            wanted = set(subjects)
             known = {(account.org, account.subject) for account in found}
-            for owner_org, owner in await store.owner_identities(org=org):
-                if (owner_org, owner) in known:
-                    continue
-                spellings = await aliases.verified_spellings(owner_org, owner)
-                if wanted.intersection(spellings):
-                    # Verified ties are org-specific. Never canonicalize in one org
-                    # and then use that identity to stop rows in another org.
-                    found.extend(await store.owned([owner], org=owner_org))
+            identities = await store.owner_identities(org=org)
+            for owner_org, owner in await _alias_tied(identities, known, subjects, spellings):
+                # Verified ties are org-specific. Never canonicalize in one org
+                # and then use that identity to stop rows in another org.
+                found.extend(await store.owned([owner], org=owner_org))
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)
                 if current is not None:
                     if respect_cutoff:
-                        spellings = await aliases.verified_spellings(current.org, current.subject)
-                        cutoffs = await revocation.cutoffs(spellings)
+                        tied = await aliases.verified_spellings(current.org, current.subject)
+                        cutoffs = await revocation.cutoffs(tied)
                         since = int(current.connected_at.timestamp()) if current.connected_at else 0
                         if not any(revocation.kills(row, since) for row in cutoffs.values()):
                             continue
@@ -559,7 +560,14 @@ async def stop_subjects(
         for account, credential in ended:
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
-        await _erase_stopped_owners(subjects, found, [account for account, _ in ended], org)
+        # The Postgres worker rows go first, in their own window, so a held native
+        # erasure (WorkerHistoryHeld) cannot leave them behind, and the native erasure
+        # still runs when they fail.
+        try:
+            async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
+                await _erase_worker_owners(subjects, org, found, spellings)
+        finally:
+            await _erase_stopped_owners(subjects, found, [account for account, _ in ended], org)
 
 
 async def _erase_stopped_owners(
@@ -601,6 +609,53 @@ async def _erase_stopped_owners(
         raise WorkerHistoryHeld()
     if refused is not None:
         raise refused
+
+
+async def _alias_tied(
+    identities: list[tuple[str, str]],
+    known: set[tuple[str, str]],
+    subjects: list[str],
+    spellings: dict[tuple[str, str], list[str]],
+) -> list[tuple[str, str]]:
+    """The owners in `identities` beyond `known` that a verified alias ties to one of
+    `subjects` in their own org; each owner's spellings, once read, stay in `spellings`."""
+    wanted = set(subjects)
+    tied = []
+    for owner_org, owner in identities:
+        if (owner_org, owner) in known:
+            continue
+        if (owner_org, owner) not in spellings:
+            spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
+        if wanted.intersection(spellings[owner_org, owner]):
+            tied.append((owner_org, owner))
+    return tied
+
+
+async def _erase_worker_owners(
+    subjects: list[str],
+    org: str | None,
+    accounts: list[ConnectedAccount],
+    spellings: dict[tuple[str, str], list[str]],
+) -> None:
+    """Delete the source worker rows of each connected-account owner in `accounts`, each
+    owner named by one of `subjects`, and each owner a verified alias ties to one of
+    them in its own org, by the reactivation cutoff rule: a row written at or after the
+    owner's revocation cutoff is kept, and an unrevoked owner's are all kept."""
+    if not pg.enabled():
+        return  # the worker tables live only under the Postgres authority
+    owners = {(account.org, account.subject) for account in accounts}
+    owners.update(await worker_accounts.owners(subjects, org=org))
+    identities = await worker_accounts.owner_identities(org=org)
+    owners.update(await _alias_tied(identities, owners, subjects, spellings))
+    for owner_org, owner in sorted(owners):
+        if (owner_org, owner) not in spellings:
+            spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
+        cutoffs = list((await revocation.cutoffs(spellings[owner_org, owner])).values())
+        if not cutoffs:
+            continue
+        # An outright revocation ends every row; cutoffs end rows written before the latest.
+        before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
+        await worker_accounts.erase_subject(owner_org, owner, before=before)
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
