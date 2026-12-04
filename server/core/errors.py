@@ -117,12 +117,11 @@ class UnknownBranchError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, an erasure that landed while a `namespace.restore` ran, or an
-    owner erasure (a SCIM user delete) held back for source worker history this build
-    cannot erase. A mismatch returns the live hash so the caller can retry without a
-    separate read; for `approved_sha256`, show the current text again and approve that,
-    never resend the returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
+    landed while a `namespace.restore` ran, or a SCIM user delete held for source worker
+    history this build cannot erase. A mismatch returns the live hash so the caller can
+    retry without a separate read; for `approved_sha256`, show the current text again
+    and approve that, never resend the returned hash unseen."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
