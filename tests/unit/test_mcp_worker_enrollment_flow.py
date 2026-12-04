@@ -342,6 +342,7 @@ async def test_a_hanging_spend_after_a_cancellation_stays_cancelled(monkeypatch)
     task = asyncio.create_task(flow.link())
     async with asyncio.timeout(5):
         await asked.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(5):  # a hanging spend surfaces as TimeoutError
             await task
