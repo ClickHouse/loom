@@ -190,8 +190,7 @@ JSONEOF
   # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
   # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
   # modern lockfile is listed with the shipped `yarn-modern`, under an rc name taken from
-  # WORK's random suffix, which the repository cannot commit. Only the root pass lists
-  # workspaces (named projects clear WORKSPACES), so only it gets these settings.
+  # WORK's random suffix, which the repository cannot commit.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
     yarn_env+=(YARN_IGNORE_PATH=1)
     # A regular yarn.lock that holds `__metadata:`; a link is listed as classic.
