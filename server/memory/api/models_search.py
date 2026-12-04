@@ -179,6 +179,10 @@ class MemorySearchInput(BaseModel):
     # agent loop re-reads many of the same keys within minutes; keeping what
     # it saw lets it stop paying for them. Empty = unchanged.
     exclude_keys: list[str] = Field(default_factory=list, max_length=200)
+    # The first page's rows whose `kind:<name>` tag names one of these come first, around
+    # the rows that keep their places (rows placed by something other than rank, rows the
+    # stale-code move placed), each group in rank order; empty = rank order.
+    kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, tool tips, code-location trivia, probes, one-moment
     # status — server/memory/domain/fact_quality.py) and restatements of a
@@ -309,7 +313,7 @@ class MemorySearchInput(BaseModel):
     #               memory.get fetches the rest on demand, and is itself a
     #               recorded exposure.
     #   "none"    — keys, types and scores only.
-    #   "unit"    — the STORED VALUE, whole, filled by rank until
+    #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
     #               carry `next` (a memory.get call) with body_truncated=true.
     #               For a consumer that must reuse an exact earlier value
@@ -319,8 +323,8 @@ class MemorySearchInput(BaseModel):
     #               as code.enclosing include_body.
     #   "source"  — as "unit", then every fact hit that links to a source
     #               evidence row (memory_belief_sources → memory_evidence)
-    #               is served that passage instead, once per passage, by
-    #               rank, within body_budget_tokens (the
+    #               is served that passage instead, once per passage, in the
+    #               order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
@@ -328,6 +332,10 @@ class MemorySearchInput(BaseModel):
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
     body_budget_tokens: int = Field(default=4000, ge=200, le=32000)
+    # True serves a `kind:summary` row by its first 200 characters
+    # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
+    # memory.get that reads that row; a decision or constraint stays whole. Default false.
+    short_summaries: bool = False
     # bodies="source": 0 serves the whole linked
     # passage; N serves an N-character window centred on the span the fact
     # was extracted from (memory_belief_sources.char_start/char_end): an
@@ -442,7 +450,9 @@ class MemorySearchInput(BaseModel):
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
     # Internal: a pass (the iterative retry, loom_search's decisions pass) whose hits a
-    # parent serves; it writes no trace, exposure or recall credit of its own.
+    # parent serves; it writes no trace, exposure or recall credit of its own, and reads no
+    # `unit` or `source` body, since the parent reads every row it serves. The decisions
+    # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
     # Shared cascade budget (_memory_search.SearchBudget) threaded through the
     # recursive fallback legs (iterative retry) so they share one
@@ -537,7 +547,8 @@ class _MemorySearchHit(BaseModel):
     _row_agent: str | None = None
     _row_scope: str | None = None
     # The stored memory's (agent, user_id, session_id) as the leg read them, private and
-    # never on the wire: the code annotation reads that memory's links. None = not read.
+    # never on the wire: the code annotation reads that memory's links, and a `memory.get`
+    # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
@@ -550,8 +561,10 @@ class _MemorySearchHit(BaseModel):
     _code_links: list[dict[str, Any]] | None = None
     # Its worst readable link is changed, unresolved or missing, links are kept current
     # and nobody holds it: `code_change.rank_down` moves it unless something other than
-    # score places it (a date-ordered search spends the mark).
+    # score places it (under chronological intent the search spends the mark, no move).
     _code_ranked_down: bool = False
+    # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
+    _code_settled: bool = False
 
     memory_key: str
     memory_type: MemoryType
@@ -592,7 +605,8 @@ class _MemorySearchHit(BaseModel):
     acted_count: int | None = None
     pinned: bool | None = None
     # Final blended rank score (post-boost, mode-dependent): the number the
-    # served order follows, not a similarity. Under `rrf` it is the fused
+    # rank order follows, not a similarity; `kinds_first` serves its kinds ahead
+    # without re-scoring them. Under `rrf` it is the fused
     # 1/(k+rank) sum (≈ 0.03); under the cosine modes it is `similarity` plus
     # the itemised boosts, bounded to the pool (the identifier lift does not
     # add a flat 1.0). After an external reranker that changed the order it is
@@ -664,8 +678,11 @@ class _MemorySearchHit(BaseModel):
     # against, each with where the code is (`path`, `symbol`, `start_line`, `end_line`) and
     # what the text still calls it (`was_path`, `was_symbol`); empty for nearly every hit.
     code_moved: list[CodeLink] = Field(default_factory=list)
-    # bodies="unit": true when the whole value did not fit the budget and
-    # content_excerpt is still the clip; `next` is the one call that fetches it.
+    # True on a row served short: under `bodies` "unit" or "source", a value over the body
+    # budget or one no read returned, content_excerpt still the clip; under
+    # `short_summaries`, a summary served by its head. `next` is the one call that reads
+    # the rest, empty for a shared row other than a governed definition (whose `next` is
+    # the `memory.search` hint) or for a record, which no call reads.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
@@ -719,16 +736,17 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
-    # The ranked hits, best first; empty when nothing passed the noise floor.
+    # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
+    # empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
     # not the caller's checkout. '' when no hit names code.
     code_note: str = ""
-    # render="reader" only: the results as one prompt block ("[date] [key]
-    # (type) excerpt", ordered as memory.ask would read them) and the
-    # synthesizer's instructions, so an external reader scores what the ask
-    # reader scores on the same hits.
+    # render="reader" only: the results as memory.ask's prompt block would read them
+    # ("[date] [key] (type) excerpt", in its order), except that a row served short ends with
+    # a mark naming the call that reads the rest, where one does. The mark is
+    # `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next` is empty.
     reader_block: str = ""
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.

@@ -16,7 +16,7 @@ from typing import Any
 
 from server.memory.domain import code_change
 
-_EXCERPT_CHARS = 2000
+READER_EXCERPT_CHARS = 2000
 
 
 def _get(h: Any, name: str) -> Any:
@@ -82,7 +82,7 @@ def render_reader_block(hits: list[Any], question: str = "", *, label_namespace:
         mtype = str(_get(h, "memory_type") or "memory")
         if label_namespace and _get(h, "namespace") == label_namespace:
             mtype = f"{mtype}, {label_namespace}"
-        text = str(_get(h, "content_excerpt") or "")[:_EXCERPT_CHARS]
+        text = str(_get(h, "content_excerpt") or "")[:READER_EXCERPT_CHARS]
         code = code_change.hit_note(h)
         parts.append(f"[{_date_of(h)}] [{key}] ({mtype}){code} {text}{_restatement_note(h, keys)}")
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
