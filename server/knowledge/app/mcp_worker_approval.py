@@ -3,7 +3,6 @@ an administrator's approval within the deployment's worker provision."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -54,7 +53,6 @@ class ApprovalChange:
 
 
 # The erasure fence runs in the same authority transaction as the approval write.
-type CheckErasure = Callable[[str, str, str, Connection], Awaitable[bool]]
 
 
 def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
@@ -129,7 +127,7 @@ def write_origin(auth: AuthInfo) -> WriteOrigin:
 
 
 async def apply_worker_approval(
-    change: ApprovalChange, *, routes: WorkerRoutes | None, not_erasing: CheckErasure
+    change: ApprovalChange, *, routes: WorkerRoutes | None
 ) -> approvals.WorkerApproval:
     """Refuses the caller first, so only an administrator learns that the deployment
     provisions no workers (`WorkerSetupUnavailable`, for `routes` None)."""
@@ -140,14 +138,16 @@ async def apply_worker_approval(
         # The admin checks read stores the scope lock does not fence, and some borrow a
         # pooled connection, so they run once before it. The erasure fence, which the
         # lock does fence, runs on the transaction's own connection.
-        subject = await require_worker_setup_admin(auth, change.key.org, change.key.namespace)
+        await require_worker_setup_admin(auth, change.key.org, change.key.namespace)
         if routes is None:
             raise WorkerSetupUnavailable()
         # The routes file is in memory, so an unprovisioned change never takes the lock.
         if not _can_approve(change, routes):
             raise WorkerSetupRefused()
         async with approvals.scope_transaction(change.key) as conn:
-            if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
+            # Namespace erasure deletes a collection's approvals; an owner's or a user's
+            # erasure holds none of them, so the approving subject does not narrow this.
+            if await namespace_erasing(conn, change.key.org, change.key.namespace):
                 raise WorkerSetupRefused()
             # The approving admin is the row's writer; the approval is the collection's.
             origin = write_origin(auth)

@@ -71,10 +71,12 @@ def test_removing_an_approval_does_not_require_provisioning() -> None:
 
 @pytest.mark.asyncio
 async def test_unprotected_request_cannot_look_up_erasure_state() -> None:
-    erasure = AsyncMock()
-    with pytest.raises(WorkerSetupRefused):
-        await apply_worker_approval(_CHANGE, routes=_routes(), not_erasing=erasure)
-    erasure.assert_not_awaited()
+    erasing = AsyncMock()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(approval, "namespace_erasing", erasing)
+        with pytest.raises(WorkerSetupRefused):
+            await apply_worker_approval(_CHANGE, routes=_routes())
+    erasing.assert_not_awaited()
 
 
 class _Admin:
@@ -97,7 +99,7 @@ class _Admin:
         self.conn = Mock()
         self.saved = WorkerApproval(5, LIVE, False, True)
         self.replace_on = AsyncMock(return_value=self.saved)
-        self.erasure = AsyncMock(return_value=True)
+        self.erasing = AsyncMock(return_value=False)
 
         self.transactions = 0
 
@@ -123,17 +125,18 @@ class _Admin:
         )
         monkeypatch.setattr(approval.approvals, "scope_transaction", transaction)
         monkeypatch.setattr(approval.approvals, "replace_on", self.replace_on)
+        monkeypatch.setattr(approval, "namespace_erasing", self.erasing)
 
     async def apply(self, change: ApprovalChange = _CHANGE, *, provisioned=True) -> WorkerApproval:
         routes = _routes() if provisioned else None
-        return await apply_worker_approval(change, routes=routes, not_erasing=self.erasure)
+        return await apply_worker_approval(change, routes=routes)
 
 
 @pytest.mark.asyncio
 async def test_a_protected_admin_approves_within_the_provision(monkeypatch) -> None:
     admin = _Admin(monkeypatch)
     assert await admin.apply() is admin.saved
-    admin.erasure.assert_awaited_once_with("org", "team", "alice", admin.conn)
+    admin.erasing.assert_awaited_once_with(admin.conn, "org", "team")
     admin.replace_on.assert_awaited_once()
     args = admin.replace_on.await_args
     assert args.args == (admin.conn, _SCOPE)
@@ -165,16 +168,16 @@ async def test_each_admin_refusal_writes_nothing(monkeypatch, refusal: str) -> N
         await admin.apply()
     assert not isinstance(refused.value, WorkerApprovalStale)
     admin.replace_on.assert_not_awaited()
-    admin.erasure.assert_not_awaited()
+    admin.erasing.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_a_collection_being_erased_takes_no_approval(monkeypatch) -> None:
     admin = _Admin(monkeypatch)
-    admin.erasure.return_value = False
+    admin.erasing.return_value = True
     with pytest.raises(WorkerSetupRefused):
         await admin.apply()
-    admin.erasure.assert_awaited_once()
+    admin.erasing.assert_awaited_once()
     admin.replace_on.assert_not_awaited()
 
 
@@ -193,7 +196,7 @@ async def test_an_unprovisioned_mode_never_takes_the_lock(monkeypatch) -> None:
     with pytest.raises(WorkerSetupRefused):
         await admin.apply(replace(_CHANGE, modes=REFRESH))
     assert admin.transactions == 0
-    admin.erasure.assert_not_awaited()
+    admin.erasing.assert_not_awaited()
 
 
 @pytest.mark.asyncio

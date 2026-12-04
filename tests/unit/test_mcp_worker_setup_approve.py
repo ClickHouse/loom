@@ -8,6 +8,7 @@ import pytest
 from server.erasure.app import ledger_reads
 from server.knowledge.api.models_worker_setup import WorkerApproveInput
 from server.knowledge.app import mcp_worker_setup_approve as approve
+from server.knowledge.app.mcp_worker_approval import namespace_erasing
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
     SNAPSHOT,
@@ -48,7 +49,6 @@ async def test_an_approval_answers_its_new_exact_generation(monkeypatch) -> None
     assert change.expected_generation == 2**53 + 1
     assert change.modes == LIVE | SNAPSHOT and change.team_access
     assert apply.await_args.kwargs["routes"] is approve.current_routes()
-    assert apply.await_args.kwargs["not_erasing"] is approve._not_erasing
 
 
 @pytest.mark.asyncio
@@ -112,7 +112,7 @@ async def test_an_unfinished_namespace_erasure_fences_the_approval(
     scopes = AsyncMock(return_value=rows)
     monkeypatch.setattr(ledger_reads.pg_ledger, "open_namespace_scopes_on", scopes)
     conn = object()
-    assert await approve._not_erasing("org", "team", "alice", conn) is not erasing
+    assert await namespace_erasing(conn, "org", "team") is erasing
     scopes.assert_awaited_once_with(conn, "org", "team", 100)
 
 
