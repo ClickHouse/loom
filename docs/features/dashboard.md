@@ -124,8 +124,9 @@ login handle (their account menu shows it under **Signed in as**; it may be an e
 a service account `sa:<name>`; a collection's **Share** also takes a group `group:<id>`, an
 agent `agent:<id>` or `everyone`. An email that is not a login handle reaches its owner only
 once they sign in with it through single sign-on, or an operator links it to their account.
-Until then the grant is kept as typed and reaches nobody. With sign-in on, the Tokens page
-links here for giving a person access: a token is for a tool, agent or script.
+Until then the grant is kept as typed and reaches nobody. With sign-in on, **Settings** ›
+**Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
+agent or script.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its

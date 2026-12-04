@@ -21,7 +21,7 @@ import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
-import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { Loading, Tip, Unavailable } from "./ui";
@@ -144,6 +144,7 @@ export function NamespacePickerList({
 
   const current = identity?.namespace || "—";
   const known = rows ?? stored;
+  const currentRow = known?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
   // still loads. Only from where the open left it (the trigger, or nothing): someone who
@@ -477,17 +478,14 @@ export function NamespacePickerList({
           in the trigger above, so the label stays one line whatever its length. */}
         {known != null && current !== "—" && (
           <Unavailable
-            reason={inviteReason(whoami, known, current, {
-              unread,
-              loading: rows === null && !known.some((r) => r.namespace === current),
-            })}
+            reason={inviteReason(whoami, known, current, currentRow, { unread, loading: rows === null && !currentRow })}
           >
             <Button
               type="empty"
               htmlType="button"
               iconLeft="users"
               align="left"
-              onClick={() => onInvite(current, known.find((r) => r.namespace === current)?.kind)}
+              onClick={() => onInvite(current, currentRow?.kind)}
             >
               Invite people to this namespace
             </Button>
@@ -525,20 +523,20 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** Why Invite is unavailable on `namespace`, as its members dialog says it (`manageLine`); null for
- *  an admin of it. `loading`: the panel's own read is out and the stored rows predate the
- *  namespace (one just created), so its role is not known yet. */
+/** Why Invite is unavailable on `namespace` (its row in `known`, if any), as its members dialog
+ *  says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and
+ *  the stored rows predate the namespace (one just created), so its role is not known yet. */
 function inviteReason(
   whoami: WhoAmI | null,
   known: MyNamespaceEntry[],
   namespace: string,
+  row: MyNamespaceEntry | undefined,
   read: { unread: boolean; loading: boolean },
 ): string | null {
   if (isNamespaceAdmin(whoami, known, namespace)) return null;
-  if (read.loading) return unreadLine(true, namespace);
+  if (read.loading) return ROLE_LOADING;
   if (read.unread) return unreadLine(false, namespace);
-  const isCode = known.find((r) => r.namespace === namespace)?.kind === "code";
-  return manageLine(whoami, holdsDirectRow(known, namespace), isCode, namespace);
+  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace);
 }
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart

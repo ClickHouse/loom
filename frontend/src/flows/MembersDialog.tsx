@@ -677,7 +677,7 @@ export function MembersDialog({
                 }
                 value={newSubject}
                 onChange={(value) => setNewSubject(value)}
-                placeholder={isCollection ? "login handle, email, group:<id> or everyone" : "login handle or email"}
+                placeholder={isCollection ? "login handle, email, group:, agent: or everyone" : "login handle or email"}
                 autoFocus
                 onKeyDown={(e) => e.key === "Enter" && onAdd()}
                 {...fieldError(ADD_ERROR_ID, err)}
