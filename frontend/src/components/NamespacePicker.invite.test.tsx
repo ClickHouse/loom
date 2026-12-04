@@ -9,7 +9,11 @@ import { NamespacePicker } from "./NamespacePicker";
 // The picker offers to invite people to the namespace in use, to its admins only, and the
 // invite opens the members dialog on its add field.
 
-const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+const row = (
+  namespace: string,
+  role: MyNamespaceEntry["role"],
+  kind: MyNamespaceEntry["kind"] = "memory",
+): MyNamespaceEntry => ({
   namespace,
   role,
   status: "active",
@@ -17,8 +21,9 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
   description: "",
   joined_at: null,
   is_new: false,
+  kind,
 });
-const rows = [row("alerts", "admin"), row("team", "viewer")];
+const rows = [row("alerts", "admin"), row("team", "viewer"), row("repo-main", "admin", "code")];
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -27,9 +32,7 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
     listMine: vi.fn(async () => rows),
     listGrants: vi.fn(async () => ({
-      rows: [
-        { subject: "pat", role: "admin", status: "active", granted_at: "2026-01-01 00:00:00", granted_by: "pat" },
-      ],
+      rows: [{ subject: "pat", role: "admin", status: "active", granted_at: "2026-01-01 00:00:00", granted_by: "pat" }],
       next_cursor: null,
     })),
   };
@@ -40,14 +43,14 @@ const whoami: WhoAmI = {
   subject: "pat",
   org: "dev",
   roles: ["WRITER"],
-  namespaces: ["alerts", "team"],
+  namespaces: ["alerts", "team", "repo-main"],
 };
 
-function showPicker(namespace: string) {
+function showPicker(namespace: string, stored: MyNamespaceEntry[] | null = rows) {
   useStore.setState({
     authed: true,
     whoami,
-    myNamespaces: rows,
+    myNamespaces: stored,
     identity: { org: "dev", namespace, agent: "loom-ui" },
   });
   render(<NamespacePicker />);
@@ -63,7 +66,28 @@ describe("NamespacePicker invite", () => {
     await user.click(screen.getByRole("button", { name: /Namespace: alerts/ }));
     await user.click(await screen.findByRole("button", { name: "Invite people to this namespace" }));
     expect(await screen.findByRole("dialog", { name: /Members of alerts/ })).toBeInTheDocument();
-    expect(await screen.findByRole("textbox", { name: /member to add/ })).toHaveFocus();
+    const field = await screen.findByRole("textbox", { name: /member to add/ });
+    expect(field).toHaveFocus();
+    expect(field).toHaveAccessibleDescription(/A login handle is the name a person signs in with/);
+  });
+
+  it("gives the focus back to the picker as the dialog closes", async () => {
+    const user = userEvent.setup();
+    showPicker("alerts");
+    await user.click(screen.getByRole("button", { name: /Namespace: alerts/ }));
+    await user.click(await screen.findByRole("button", { name: "Invite people to this namespace" }));
+    await screen.findByRole("textbox", { name: /member to add/ });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: /Members of alerts/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Namespace: alerts/ })).toHaveFocus();
+  });
+
+  it("opens a repository's readers from the panel's own read when the stored list has none", async () => {
+    const user = userEvent.setup();
+    showPicker("repo-main", null);
+    await user.click(screen.getByRole("button", { name: /Namespace: repo-main/ }));
+    await user.click(await screen.findByRole("button", { name: "Invite people to this namespace" }));
+    expect(await screen.findByRole("dialog", { name: /Readers of repo-main/ })).toBeInTheDocument();
   });
 
   it("is not offered on a namespace you only read", async () => {

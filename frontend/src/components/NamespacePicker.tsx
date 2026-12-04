@@ -140,9 +140,9 @@ function NamespacePickerMenu() {
               setOpen(false);
               setDialog({ create: true });
             }}
-            onInvite={(ns) => {
+            onInvite={(ns, kind) => {
               setOpen(false);
-              setDialog({ invite: ns });
+              setDialog({ invite: ns, kind });
             }}
           />
         </Suspense>

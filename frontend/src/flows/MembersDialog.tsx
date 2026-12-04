@@ -189,6 +189,9 @@ const COLLECTION_ROLES: Array<{ value: GrantRole; label: string; desc: string }>
   },
 ];
 
+// The add field's error, which its description names too.
+const ADD_ERROR_ID = "add-member-error";
+
 const ROLES: Array<{ value: GrantRole; label: string; desc: string }> = [
   { value: "viewer", label: "Viewer", desc: "Read only" },
   { value: "writer", label: "Writer", desc: "Read and contribute memories" },
@@ -476,7 +479,9 @@ export function MembersDialog({
             {inheritedSeen
               ? "No one is named here; who can see it comes from the collections it sits in."
               : "No members yet."}
+            {/* Open on the add field, the button it names is not shown. */}
             {canManage &&
+              !adding &&
               ` Click ${addLabel} below to ${inheritedSeen ? "name someone here" : "invite the first one"}.`}
           </div>
         )}
@@ -668,8 +673,8 @@ export function MembersDialog({
                 placeholder="login handle or email"
                 autoFocus
                 onKeyDown={(e) => e.key === "Enter" && onAdd()}
-                {...fieldError("add-member-error", err)}
-                aria-describedby={err ? "add-member-error add-member-help" : "add-member-help"}
+                {...fieldError(ADD_ERROR_ID, err)}
+                aria-describedby={err ? `${ADD_ERROR_ID} add-member-help` : "add-member-help"}
               />
             </div>
             <div className="w-36 shrink-0">
@@ -690,7 +695,8 @@ export function MembersDialog({
           <p id="add-member-help" className="text-xs text-text-muted">
             A login handle is the name a person signs in with, shown in their account menu under Signed in as; it may be
             an email. Any other email reaches them only once they sign in with it through single sign-on, or an operator
-            links it to their account. A service account is <code>sa:&lt;name&gt;</code>.
+            links it to their account. A service account is <code className="code-inline text-xs">sa:&lt;name&gt;</code>
+            .
           </p>
         </div>
       )}

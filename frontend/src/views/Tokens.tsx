@@ -8,6 +8,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   createToken,
+  isAuthDisabled,
   registerNamespace,
   revokeToken,
   type CollectionEntry,
@@ -220,11 +221,18 @@ export function TokensSection({
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
           <p className="text-sm text-text-muted max-w-2xl">
             A token lets an AI tool, agent or script use Loom as you, never with more access than you have. Revoke it
-            here at any time. To give a person access, don't hand them a token:{" "}
-            <Link component="button" type="button" size="sm" onClick={() => setView("browse")}>
-              invite them to a namespace
-            </Link>
-            , and they sign in as themselves.
+            here at any time.
+            {/* With sign-in off there is no person to invite: everyone reaching the server is in. */}
+            {!isAuthDisabled() && (
+              <>
+                {" "}
+                To give a person access, don't hand them a token:{" "}
+                <Link component="button" type="button" size="sm" onClick={() => setView("browse")}>
+                  invite them to a namespace
+                </Link>
+                , and they sign in as themselves.
+              </>
+            )}
           </p>
           {!formVisible && (
             <Button ref={newTokenRef} type="primary" htmlType="button" iconLeft="plus" onClick={() => toggleForm(true)}>
