@@ -326,9 +326,10 @@ class ScriptedLoom:
         return 200, {"definitions": listed}
 
     def on_memory_lineage(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        shared = self.state["shared"][body["namespace"] + "|" + body["memory_key"]]
+        # A row that no promotion names answers with these fields empty.
+        shared = self.state["shared"].get(body["namespace"] + "|" + body["memory_key"], {})
         names = ("promoted_by", "rationale", "promotion_event", "mechanism")
-        return 200, {name: shared[name] for name in names}
+        return 200, {name: shared.get(name, "") for name in names}
 
     def on_memory_search(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         query = body["query"].lower()
@@ -1150,45 +1151,64 @@ async def test_a_positive_read_is_repeated_until_it_shows_the_write(
     assert len([c for c in server.ops("memory.search") if c["run"] == run_2]) == 3
 
 
-@pytest.mark.parametrize(
-    "written,read",
-    [
-        (("memory.set", 3), "memory.definitions.list"),
-        (("memory.promote", 5), "memory.definitions.list"),
-        (("memory.promote", 5), "memory.lineage"),
-    ],
-    ids=["the lapse", "the verdict after publication", "the lineage after publication"],
-)
-async def test_the_reviewers_read_is_repeated_until_it_shows_the_write_before_it(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, written: tuple[str, int], read: str
-) -> None:
-    # The candidate is the third `memory.set`; the approval of the amended text is the
-    # fifth promotion. The reviewer's replica lags behind each for two reads.
-    server.script[written] = lambda loom: loom.lag(REVIEWER, read, 2)
-    code, result = await run(kf, tmp_path / "result.json")
-    assert code == 0 and all(checks(result).values()), checks(result)
+# Each read that a check needs to show an earlier write: the write, the call after which
+# a replica without that write answers, who reads, and the op. The calls are counted per
+# op. `namespace.register` 1 is the reporter's and 2 the reviewer's. `memory.set` 1 is
+# revision 1, 2 the personal request, 3 the candidate and 5 the amendment.
+# `memory.promote` 1 is the first publication, 3 the reporter's refused one and 5 the
+# approval of the amended text. `memory.proposal_decide` 2 rejects and 3 accepts.
+# `run.complete` 1 closes run 1 and `run.grade` 2 grades run 2.
+REGISTER, SET = "namespace.register", "memory.set"
+PROMOTE, DECIDE = "memory.promote", "memory.proposal_decide"
+LAGS: list[tuple[str, tuple[str, int], tuple[str, int], str, str]] = [
+    ("own namespace", (REGISTER, 1), (REGISTER, 1), REPORTER, "namespace.get"),
+    ("own grant", (REGISTER, 1), (REGISTER, 1), REPORTER, "grants.list"),
+    ("team namespace", (REGISTER, 2), (REGISTER, 2), REVIEWER, "namespace.get"),
+    ("revision 1", (SET, 1), (SET, 1), REVIEWER, "memory.get"),
+    ("first verdict", (PROMOTE, 1), (PROMOTE, 1), REVIEWER, "memory.definitions.list"),
+    ("personal request", (SET, 2), (SET, 2), REPORTER, "memory.get"),
+    ("candidate", (SET, 3), (SET, 3), CURATOR, "memory.get"),
+    ("lapse", (SET, 3), (SET, 3), REVIEWER, "memory.definitions.list"),
+    ("lapse after the refusals", (SET, 3), (PROMOTE, 3), REVIEWER, "memory.definitions.list"),
+    ("rejection", (DECIDE, 2), (DECIDE, 2), REVIEWER, "memory.get"),
+    ("first promotion after review", (PROMOTE, 1), (DECIDE, 3), REVIEWER, "memory.lineage"),
+    ("amendment before the approval", (SET, 5), (DECIDE, 3), REVIEWER, "memory.get"),
+    ("amendment after the promotion", (SET, 5), (PROMOTE, 5), REVIEWER, "memory.get"),
+    ("second verdict", (PROMOTE, 5), (PROMOTE, 5), REVIEWER, "memory.definitions.list"),
+    ("second lineage", (PROMOTE, 5), (PROMOTE, 5), REVIEWER, "memory.lineage"),
+    ("reflection", ("run.complete", 1), ("run.grade", 2), REPORTER, "memory.get"),
+    ("source of the correction", (SET, 3), ("run.grade", 2), REPORTER, "memory.provenance"),
+]
 
 
 @pytest.mark.parametrize(
-    "from_call",
-    [("memory.proposal_decide", 3), ("memory.promote", 5)],
-    ids=["before the approval", "after the promotion"],
+    "written,since,subject,read", [row[1:] for row in LAGS], ids=[row[0] for row in LAGS]
 )
-async def test_the_reviewers_keyed_read_is_repeated_until_it_shows_the_amended_text(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, from_call: tuple[str, int]
+async def test_a_read_that_must_show_a_write_is_repeated_until_it_does(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    written: tuple[str, int],
+    since: tuple[str, int],
+    subject: str,
+    read: str,
 ) -> None:
     held: dict[str, Any] = {}
 
-    def lag(loom: ScriptedLoom) -> None:
-        loom.lagging[(REVIEWER, "memory.get")] = [held["before"], 2]
+    def keep(loom: ScriptedLoom) -> None:
+        held["before"] = loom.before
 
-    # The curator's amendment is the fifth `memory.set`. From `from_call` on, the
-    # reviewer's next two keyed reads reach a replica that does not hold it yet.
-    server.script[("memory.set", 5)] = lambda loom: held.update(before=loom.before)
-    server.script[from_call] = lag
+    def lag(loom: ScriptedLoom) -> None:
+        if since == written:
+            keep(loom)
+        loom.lagging[(subject, read)] = [held["before"], 2]
+
+    server.script[written] = keep
+    server.script[since] = lag
     code, result = await run(kf, tmp_path / "result.json")
-    assert server.ops("memory.set")[4]["body"]["value"] == CURATION["amended"]
     assert code == 0 and all(checks(result).values()), checks(result)
+    # Both answers without the write were served.
+    assert server.lagging[(subject, read)][1] == 0
 
 
 async def test_a_read_that_never_shows_the_write_is_not_visible_in_time(
@@ -1256,6 +1276,24 @@ async def test_a_lost_promote_response_is_recovered_by_a_read_and_never_resent(
         assert code == 1 and publication["status"] == "failed"
         assert "memory.promote got no answer" in publication["detail"]
         assert stage(result, "run_2")["status"] == "not_run"
+
+
+@pytest.mark.parametrize("promotion", [1, 5], ids=["the first publication", "the correction"])
+async def test_a_lost_promote_response_is_recovered_when_the_lineage_lags(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, promotion: int
+) -> None:
+    def lost_to_a_lagging_reader(loom: ScriptedLoom) -> None:
+        # The lineage alone names this promotion: the row held the approved hash before.
+        loom.lag(REVIEWER, "memory.lineage", 2)
+        lost(loom)
+
+    server.script[("memory.promote", promotion)] = lost_to_a_lagging_reader
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and all(checks(result).values()), checks(result)
+    assert len(server.ops("memory.promote", REVIEWER)) == 3
+    events = result["ids"]["promotion_events"]
+    assert all(events) and len(set(events)) == 2
+    assert events[-1] == server.state["shared"][f"{TEAM}|{kf.DEFINITION_KEY}"]["promotion_event"]
 
 
 # ---- a check fails when the server gets its property wrong ---------------------------------

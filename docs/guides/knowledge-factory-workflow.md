@@ -303,7 +303,9 @@ them runs in the agent host. In the example a script plays every part.
 - **After a 409 on a promotion, read the text again.** Never send `current_sha256` back
   unseen: it names text the approver has not read.
 - **A lost response to `memory.promote` is settled by a read**, never by sending it
-  again. The example reads the definitions list, the source row and the lineage.
+  again. The example reads the definitions list, the source row and the lineage until
+  they show the promotion. Only the lineage names it, by its rationale: the row held the
+  approved hash before.
 - **`grade_source` is text the caller sent.** The audit row says who graded.
 - **Run 1's fail grade stays with the key.** Grades are counted against each key a run
   relied on, so the corrected revision carries the earlier failure

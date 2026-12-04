@@ -592,6 +592,15 @@ class Factory:
             raise Stop("failed", f"not_visible_in_time: the definition as {role} reads it")
         return dict(row)
 
+    async def found(self, role: str, what: str, **fields: Any) -> dict[str, Any]:
+        """The row `role` reads by key, once the read finds it."""
+        row, _, seen = await self.until(
+            lambda: self.call(role, "memory.get", **fields), lambda got: bool(got.get("found"))
+        )
+        if not seen:
+            raise Stop("failed", f"not_visible_in_time: {what} as the {role} reads it")
+        return dict(row)
+
     async def listed(self) -> dict[str, Any]:
         """The definition's entry in the reviewer's definitions list: verdict and lapse."""
         got = await self.call(REVIEWER, "memory.definitions.list")
@@ -630,8 +639,9 @@ class Factory:
     async def publish(self, sha256: str, rationale: str) -> tuple[str, str]:
         """Approve the text with hash `sha256` in one `memory.promote`. The op is not
         idempotent, so a call that got no answer is never resent: the definitions list,
-        the source row and the lineage say whether it published. Returns the promotion
-        event and the call's request id."""
+        the source row and the lineage, read until they show the promotion or the wait
+        is spent, say whether it published. Returns the promotion event and the call's
+        request id."""
         answer = await self.send(
             REVIEWER,
             "memory.promote",
@@ -644,9 +654,21 @@ class Factory:
             return str(answer.data["promotion_event"]), answer.request_id
         if 0 < answer.status < 500:
             self.accepted(answer, "memory.promote as reviewer")
-        _, _, governed = await self.until(self.listed, lambda e: e.get("verdict") == "governed")
-        row, lineage = await self.definition(REVIEWER), await self.lineage()
-        if governed and row.get("content_sha256") == sha256 and lineage["rationale"] == rationale:
+
+        async def read() -> tuple[dict[str, Any], ...]:
+            return await self.listed(), await self.definition(REVIEWER), await self.lineage()
+
+        def published(got: tuple[dict[str, Any], ...]) -> bool:
+            entry, row, lineage = got
+            # Only the rationale names this promotion: the row held the hash before it.
+            return (
+                entry.get("verdict") == "governed"
+                and row.get("content_sha256") == sha256
+                and lineage.get("rationale") == rationale
+            )
+
+        (_, _, lineage), _, seen = await self.until(read, published)
+        if seen:
             say("  memory.promote got no answer; the reads show it published")
             return str(lineage["promotion_event"]), answer.request_id
         raise Stop("failed", f"memory.promote got no answer: {answer.text}", answer.request_id)
@@ -814,9 +836,15 @@ class Factory:
         return await self.send(role, "namespace.register", namespace=namespace, **about)
 
     async def marked(self, role: str, namespace: str) -> None:
-        got = await self.call(role, "namespace.get", namespace=namespace)
-        marked = got.get("found") is True and self.result["run"]["marker"] in got.get("tags", [])
-        self.check(REGISTERED.format(role=role), marked)
+        marker = self.result["run"]["marker"]
+
+        def tagged(got: dict[str, Any]) -> bool:
+            return got.get("found") is True and marker in got.get("tags", [])
+
+        got = await self.shown(
+            lambda: self.call(role, "namespace.get", namespace=namespace), tagged
+        )
+        self.check(REGISTERED.format(role=role), tagged(got))
 
     async def register_namespaces(self) -> None:
         """The reporter registers its own namespace first, which makes it the admin
@@ -830,10 +858,16 @@ class Factory:
             raise Stop("not_ready", detail, own.request_id)
         self.accepted(own, "namespace.register as reporter")
         await self.marked(REPORTER, self.own)
-        grants = await self.call(REPORTER, "grants.list", namespace=self.own)
-        held = [(row.get("subject"), row.get("role")) for row in grants.get("rows") or []]
-        only = held == [(self.subjects[REPORTER], "admin")]
-        self.check("reporter_holds_the_only_grant_on_its_namespace", only)
+        only = [(self.subjects[REPORTER], "admin")]
+
+        def held(got: dict[str, Any]) -> list[tuple[Any, Any]]:
+            return [(row.get("subject"), row.get("role")) for row in got.get("rows") or []]
+
+        grants = await self.shown(
+            lambda: self.call(REPORTER, "grants.list", namespace=self.own),
+            lambda got: held(got) == only,
+        )
+        self.check("reporter_holds_the_only_grant_on_its_namespace", held(grants) == only)
         probe = await self.send(CURATOR, "namespace.get", namespace=self.own)
         self.refusal("curator_reporter_namespace_refused", probe)
         self.accepted(await self.register(REVIEWER, self.team), "namespace.register as reviewer")
@@ -847,10 +881,14 @@ class Factory:
         first = self.fixture["definition.json"]
         fields = {"agent": "-", "memory_key": DEFINITION_KEY, "memory_type": "definition"}
         await self.call(REVIEWER, "memory.set", value=first, if_match_sha256="absent", **fields)
-        row = await self.definition(REVIEWER)
-        self.check("definition_revision_1_written", row.get("value") == first)
+        row = await self.shown(
+            lambda: self.definition(REVIEWER), lambda got: got.get("value") == first
+        )
+        if not self.check("definition_revision_1_written", row.get("value") == first):
+            raise Stop("failed", "the row does not hold the first definition")
         event, _ = await self.publish(row["content_sha256"], "The first approved definition.")
-        verdict = (await self.listed()).get("verdict")
+        entry = await self.shown(self.listed, lambda got: got.get("verdict") == "governed")
+        verdict = entry.get("verdict")
         self.check("definition_revision_1_published", verdict == "governed", str(verdict))
         document = self.fixture["data-dictionary.md"]
         source = {"source_uri": SOURCE_URI, "title": "Data dictionary", "content": document}
@@ -882,16 +920,11 @@ class Factory:
         session = f"kf-{self.run_id}-run-{number}"
         began = await self.call(REPORTER, "run.begin", session_id=session, goal=GOAL)
         run_id = str(began["run_id"])
-        fields = {"agent": "-", "memory_key": PROCEDURE_KEY, "label_run": run_id}
-        procedure, _, found = await self.until(
-            lambda: self.call(REPORTER, "memory.get", **fields), lambda got: bool(got.get("found"))
-        )
-        if not found:
-            raise Stop("failed", "not_visible_in_time: the procedure as the reporter reads it")
+        labelled = {"agent": "-", "memory_key": PROCEDURE_KEY, "label_run": run_id}
+        procedure = await self.found(REPORTER, "the procedure", **labelled)
         served, definition = await self.served(name, run_id, approved)
-        preference = await self.call(
-            REPORTER, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY
-        )
+        own = {"namespace": self.own, "memory_key": PERSONAL_KEY}
+        preference = await self.found(REPORTER, "the personal request", **own)
         numbers = self.fixture[f"numbers/{expected['numbers']}.json"]
         produced = weekly_report(definition, procedure["value"], preference["value"], numbers)
         report = produced["report"]
@@ -1034,7 +1067,9 @@ class Factory:
         wrote = await self.call(CURATOR, "memory.set", **candidate)
         held.candidate_sha256 = wrote["content_sha256"]
         held.document_revision = document.get("revision")
-        row = await self.definition(CURATOR)
+        row = await self.shown(
+            lambda: self.definition(CURATOR), lambda got: got.get("value") == curation["candidate"]
+        )
         self.check("candidate_written", row.get("value") == curation["candidate"])
         sourced = row.get("source_resource_id") == document.get("doc_id")
         authored = row.get("actor") == f"process:{self.subjects[CURATOR]}"
@@ -1052,7 +1087,9 @@ class Factory:
         await self.review_approvals()
         await self.review_proposal()
         await self.review_note()
-        published = (await self.lineage()).get("promotion_event") == self.held.first_event
+        first = self.held.first_event
+        lineage = await self.shown(self.lineage, lambda got: got.get("promotion_event") == first)
+        published = lineage.get("promotion_event") == first
         self.check("published_definition_unchanged_by_the_review_checks", published)
 
     async def review_window(self) -> None:
@@ -1105,8 +1142,8 @@ class Factory:
         for role in (CURATOR, REPORTER):
             answer = await self.send(role, "memory.promote", **fields, **approval)
             self.refusal(f"{role}_promote_refused", answer)
-        unchanged = await self.listed() == held.waiting
-        self.check("definitions_list_unchanged_by_refused_promotions", unchanged)
+        entry = await self.shown(self.listed, lambda got: got == held.waiting)
+        self.check("definitions_list_unchanged_by_refused_promotions", entry == held.waiting)
         curation = self.fixture["curation.json"]
         amended = await self.call(
             CURATOR,
@@ -1176,7 +1213,10 @@ class Factory:
             reason=reason,
         )
         fields = {"agent": AGENTS[CURATOR], "memory_key": PERSONAL_KEY}
-        after = await self.call(REVIEWER, "memory.get", **fields)
+        after = await self.shown(
+            lambda: self.call(REVIEWER, "memory.get", **fields),
+            lambda got: got.get("status") == "rejected",
+        )
         rejected = decided.get("decided") == 1 and after.get("status") == "rejected"
         self.check("proposal_rejected_by_the_reviewer", rejected, str(after.get("status")))
 
@@ -1259,12 +1299,17 @@ class Factory:
             read = run["graded"].get("grade") == grade and reported
             self.check(f"{name}_evidence_read", read)
         run_1 = self.result["runs"]["run_1"]["run_id"]
-        problem = await self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}")
+        problem = await self.shown(
+            lambda: self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}"),
+            lambda got: bool(got.get("found")),
+        )
         value = problem.get("value") if isinstance(problem.get("value"), dict) else {}
         recorded = bool(value.get("what_failed")) and value.get("evidence") == [DEFINITION_KEY]
         self.check("problem_recorded_by_the_reporter", recorded)
-        provenance = await self.call(
-            REPORTER, "memory.provenance", agent="-", memory_key=DEFINITION_KEY
+        source = {"agent": "-", "memory_key": DEFINITION_KEY}
+        provenance = await self.shown(
+            lambda: self.call(REPORTER, "memory.provenance", **source),
+            lambda got: got.get("source_resource_id") == self.held.doc_id,
         )
         linked = provenance.get("source_resource_id") == self.held.doc_id
         self.check("correction_names_the_source_document", linked)
