@@ -943,7 +943,6 @@ async def test_more_than_a_batch_of_tied_totals_all_fold() -> None:
 
 
 async def test_a_time_limited_tie_scan_resumes_after_handover() -> None:
-    from server.core.datetimes import UNIX_EPOCH
     from server.workers import pass_context
 
     cfg = UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
@@ -971,9 +970,15 @@ async def test_a_time_limited_tie_scan_resumes_after_handover() -> None:
             T0.replace(tzinfo=UTC),
             *usage_fold._cursor_identity(*_key(MID)),
         )
-        assert ctx.cursor  # The supervisor persists a nonempty reset for a drained scan.
+        # A drained scan saves its watermark's next second with empty digests: a cold
+        # start resumes there, with the rows this process folds next.
         ctx.resume_cursor = ctx.cursor
-        assert usage_fold._resume_after(T0.replace(tzinfo=UTC)) == (UNIX_EPOCH, "", "", "")
+        assert usage_fold._resume_after(T0.replace(tzinfo=UTC)) == (
+            T0.replace(tzinfo=UTC),
+            "",
+            "",
+            "",
+        )
     finally:
         pass_context.clear()
 
