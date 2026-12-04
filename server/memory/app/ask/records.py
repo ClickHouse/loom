@@ -7,6 +7,7 @@ import logging
 from typing import Any, cast
 
 from server.memory.app.ask.result import MemoryAskResult
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ async def _append_tracker_facts(
             if line:
                 lines.append(line)
                 keys.append(f"tracker_item:{tracker_ns}:{num}")
-    except Exception as e:  # noqa: BLE001 — additive
+    except Exception as e:  # noqa: BLE001 — additive: the answer stands without the facts
+        degradations.partial("memory.ask", "tracker_facts_dropped", e)
         logger.debug("memory.ask qa facts skipped: %s", e)
 
 
@@ -87,9 +89,11 @@ async def _gh_items_fallback_answer(
         try:
             prs = await repo.prs_by_number(code_org, code_ns, numbers)
         except Exception as e:  # noqa: BLE001 — items alone still answer
+            degradations.partial("memory.ask", "pr_history_dropped", e)
             logger.warning("memory.ask pr-history fallback failed (open): %s", e)
             prs = {}
     except Exception as e:  # noqa: BLE001 — the fallback never blocks an abstention
+        degradations.partial("memory.ask", "items_fallback_dropped", e)
         logger.warning("memory.ask gh-items fallback failed (open): %s", e)
         return None
     as_of = getattr(search_input, "as_of", None)

@@ -987,6 +987,10 @@
               "body",
               "options"
             ],
+            "source_live": [
+              "body",
+              "options"
+            ],
             "source_parse_links": [
               "body",
               "options"
@@ -1543,6 +1547,10 @@
               "options"
             ],
             "health": [
+              "body",
+              "options"
+            ],
+            "incidents": [
               "body",
               "options"
             ],

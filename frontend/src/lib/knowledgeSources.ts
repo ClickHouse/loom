@@ -32,7 +32,7 @@ export interface KnowledgeSource {
   name: string;
   kind: string;
   /** "shared", "connected" or "crawl"; a later build may write another, which this one
-   *  serves no action for but Retire. */
+   *  serves no action for but Retire, and none at all for a worker source. */
   credential_mode: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
@@ -120,7 +120,11 @@ export const SYNC_OFF = "Sync is off on this deployment: sources are stored and 
 
 /** Each kind by the store it reads, as the add form names it; a recording keeps its generic
  *  label, since stored ones may predate the Zoom-only provider. */
-const KIND_LABEL: Record<string, string> = { ...PROVIDER_LABELS, recording: "meeting transcripts" };
+const KIND_LABEL: Record<string, string> = {
+  ...PROVIDER_LABELS,
+  recording: "meeting transcripts",
+  mcp: "worker source",
+};
 
 export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ?? kind;
@@ -618,6 +622,12 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
     s.whoami?.roles,
     s.whoami?.is_service_account,
   ]);
+}
+
+/** A row a source worker owns: the server serves no action on it and shows none of its
+ *  details, and answers its kind as `mcp` whichever marker the row carries. */
+export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
+  return s.kind === "mcp";
 }
 
 /** Whether the server withheld a source's private details from this caller: every source

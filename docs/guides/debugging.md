@@ -97,14 +97,14 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 
 **Why did it abstain?** Read the `memory.search` answer itself:
 
-| Field                                     | Tells you                                                                                                      |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `abstain`, `abstain_code`                 | Which gate fired: `no_match`, `below_threshold`, `entity_absent`, `low_calibrated_confidence`, `page_expired`. |
-| `retrieval_risk`, `retrieval_confidence`  | How far the best hit is from the gates.                                                                        |
-| `calibration_explanation`                 | Which similarity gates were in force (calibrated from the embedder, or the scalar fallbacks).                  |
-| `degraded`                                | Providers that fell back on this read, and what the response did instead.                                      |
-| `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.      |
-| `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                               |
+| Field                                     | Tells you                                                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `abstain`, `abstain_code`                 | Which gate fired: `no_match`, `below_threshold`, `entity_absent`, `low_calibrated_confidence`, `page_expired`.                             |
+| `retrieval_risk`, `retrieval_confidence`  | How far the best hit is from the gates.                                                                                                    |
+| `calibration_explanation`                 | Which similarity gates were in force (calibrated from the embedder, or the scalar fallbacks).                                              |
+| `degraded`                                | What this read fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
+| `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.                                  |
+| `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                                                           |
 
 `calibration.get` shows the thresholds in effect for a namespace and which tier
 (namespace, cluster, scalar) produced them.

@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
 from server.code.app.ttl_cache import TtlCache
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.pr_overlay")
@@ -446,6 +447,7 @@ async def load_pr_overlay(
         )
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
         logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
+        degradations.partial("code_index", "pr_head_unread", e)
         head, tip, index_head = "", "", ""
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
@@ -494,17 +496,19 @@ async def load_pr_overlay(
         except gitrepo.BlobTooLarge:
             return None  # not parsed either way
 
-    await _parse_post_image(
-        repo,
-        org,
-        ns,
-        ov,
-        read=from_mirror,
-        path_prefixes=path_prefixes,
-        table_at=_table_at(index_head, generation),
-    )
-    if key and not ov.unreached:  # the next request finishes a partial one
-        _CACHE.put(key, ov)
+    with degradations.unit():
+        await _parse_post_image(
+            repo,
+            org,
+            ns,
+            ov,
+            read=from_mirror,
+            path_prefixes=path_prefixes,
+            table_at=_table_at(index_head, generation),
+        )
+        # the next request finishes a partial one, or one a failed read left smaller
+        if key and not ov.unreached and degradations.keepable():
+            _CACHE.put(key, ov)
     return ov
 
 
@@ -558,17 +562,18 @@ async def load_posted_overlay(
         text = img.files.get(path)
         return None if text is None else text.encode()
 
-    await _parse_post_image(
-        repo,
-        org,
-        ns,
-        ov,
-        read=from_request,
-        path_prefixes=path_prefixes,
-        table_at=_table_at(index_head, generation),
-    )
-    if key and not ov.unreached:
-        _CACHE.put(key, ov)
+    with degradations.unit():
+        await _parse_post_image(
+            repo,
+            org,
+            ns,
+            ov,
+            read=from_request,
+            path_prefixes=path_prefixes,
+            table_at=_table_at(index_head, generation),
+        )
+        if key and not ov.unreached and degradations.keepable():
+            _CACHE.put(key, ov)
     return ov
 
 
@@ -577,6 +582,7 @@ class _Facts(NamedTuple):
     names: frozenset[str]  # the names it defines or calls
     timed_out: bool  # its parse ran past its limits
     degraded: bool = False  # its parse failed or ran past its limits: `symbols` is not all
+    calls_failed: bool = False  # its calls could not be listed: it binds fewer edges
 
 
 # Per file, so a push that changes one file of a PR re-parses that file alone, for
@@ -589,8 +595,9 @@ _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
 )
 
 
-# (path, content digest, digest of the name-table rows its names bind to) -> edges.
-_FILE_EDGES: TtlCache[tuple[str, str, str], tuple[OverlayEdge, ...]] = TtlCache(
+# (path, content digest, digest of the name-table rows its names bind to) -> (edges,
+# whether their extraction raised, which the same file and rows do again).
+_FILE_EDGES: TtlCache[tuple[str, str, str], tuple[tuple[OverlayEdge, ...], bool]] = TtlCache(
     lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
 )
 # (org, ns, (index head, state generation), name) -> the index's definitions of that name.
@@ -718,16 +725,18 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
     if pf is None or not pf.symbols:
         return None, _Facts((), frozenset(), timed_out, bool(err))
     names = {s.name for s in pf.symbols if s.kind in ("function", "method")}
+    calls_failed = False
     try:
         names |= collect_call_names(pf)
     except Exception as e:  # noqa: BLE001 — a file whose calls cannot be listed binds nothing
         logger.debug("pr_overlay: call names of %s failed: %s", path, e)
-    return pf, _Facts(tuple(pf.symbols), frozenset(names), timed_out, bool(err))
+        calls_failed = True
+    return pf, _Facts(tuple(pf.symbols), frozenset(names), timed_out, bool(err), calls_failed)
 
 
 def _parsed_edges(
     path: str, source: bytes, table: dict[str, list[tuple[str, str, str]]]
-) -> tuple[OverlayEdge, ...] | None:
+) -> tuple[tuple[OverlayEdge, ...], bool] | None:
     """`_file_edges` of a file this request holds no parse of, whose cached facts hold
     symbols: the same content parsed within its limits, so a parse of it that fails now
     (past its limits, raised, or could not run) is the machine's, not the file's, and
@@ -740,16 +749,17 @@ def _parsed_edges(
 
 def _file_edges(
     pf: Any, path: str, source: bytes, table: dict[str, list[tuple[str, str, str]]]
-) -> tuple[OverlayEdge, ...]:
-    """The calls and inherits edges of one post-image file, from its parse `pf`."""
+) -> tuple[tuple[OverlayEdge, ...], bool]:
+    """(the calls and inherits edges of one post-image file, from its parse `pf`; whether
+    their extraction raised)."""
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 
     try:
         edges, _misses = extract_edges_and_misses(pf, table, None)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
         logger.debug("pr_overlay: edges of %s failed: %s", path, e)
-        return ()
-    return tuple(
+        return (), True
+    found = tuple(
         OverlayEdge(
             edge_kind=ed.edge_kind,
             from_symbol_id=ed.from_symbol_id,
@@ -763,6 +773,7 @@ def _file_edges(
         for ed in edges
         if ed.edge_kind in ("calls", "inherits")
     )
+    return found, False
 
 
 async def _parse_post_image(
@@ -786,6 +797,7 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = 0
+    calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source = await read(p)
         if source is None or len(source) > MAX_FILE_BYTES:
@@ -795,17 +807,19 @@ async def _parse_post_image(
         if got is None:
             ov.unreached += 1
             continue
-        pf, (symbols, file_names, file_timed_out, degraded) = got
+        pf, (symbols, file_names, file_timed_out, degraded, file_calls_failed) = got
         timed_out += file_timed_out
         failed += degraded and not file_timed_out
         if not degraded:
             ov.parsed.append(p)
+        if file_calls_failed:
+            calls_failed.add(p)
         if not symbols:
             continue
         files[p] = (source, digest, pf, symbols, file_names)
         names |= file_names
     if not files:
-        _note_left_out(ov, timed_out, failed)
+        _note_left_out(ov, timed_out, failed, len(calls_failed))
         return
     # one name-keyed read serves both questions: which post-image functions
     # the index already defines (classification) and what the files' call
@@ -838,16 +852,25 @@ async def _parse_post_image(
             if edges is None:
                 ov.unreached += 1
                 continue
-        ov.edges.extend(edges)
-    _note_left_out(ov, timed_out, failed)
+        found, edges_failed = edges
+        if edges_failed:
+            calls_failed.add(p)
+        ov.edges.extend(found)
+    _note_left_out(ov, timed_out, failed, len(calls_failed))
 
 
-def _note_left_out(ov: PrOverlay, timed_out: int, failed: int) -> None:
+def _note_left_out(ov: PrOverlay, timed_out: int, failed: int, calls_failed: int) -> None:
+    """`ov.note`: what the overlay left out. A parse past its limits or one that raised,
+    and calls the extractor could not list, fail the same way for the same content: an
+    overlay with only those is cached with this note, and `degraded` does not list them.
+    A file not reached keeps the overlay out of the cache (`load_pr_overlay`)."""
     parts = []
     if timed_out:
         parts.append(f"{timed_out} changed file(s) whose parse ran past its limits")
     if failed:
         parts.append(f"{failed} changed file(s) whose parse failed")
+    if calls_failed:
+        parts.append(f"{calls_failed} changed file(s) whose calls could not be extracted")
     if ov.unreached:
         parts.append(
             f"{ov.unreached} changed file(s) {NOT_REACHED}: the request's parse time was spent"
@@ -885,6 +908,7 @@ async def _name_table(
             got = await repo.name_candidates(org, ns, chunk)
         except Exception as e:  # noqa: BLE001 — a failed chunk adds nothing; the PR's own names still bind
             logger.info("pr_overlay: name table read failed for PR %s: %s", pr_number, e)
+            degradations.partial("code_index", "overlay_names_unread", e)
             continue
         for n in chunk:
             rows = list(got.get(n) or [])

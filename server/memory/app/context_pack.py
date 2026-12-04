@@ -58,6 +58,7 @@ from server.memory.domain.decision_statement import states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import _SearchHit
@@ -422,6 +423,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
         recent = await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
     except Exception as e:  # noqa: BLE001 — recall is best-effort
+        degradations.partial("context.pack", "startup_recall_dropped", e)
         log.warning("context.pack startup recall failed: %s", e)
         return
 
@@ -554,6 +556,7 @@ async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
             scope=request_scope(),
         )
     except Exception as e:  # noqa: BLE001 — authorship labels are best-effort; lines say by=unknown
+        degradations.partial("context.pack", "authors_unknown", e)
         log.warning("context.pack: memory authors unavailable: %s", e)
         return {}
 
@@ -678,6 +681,7 @@ async def _pack_decisions_from_hits(
         if not narrowed:
             records = await _decision_records(get_client(), input.org, input.namespace, keys)
     except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
+        degradations.partial("context.pack", "decision_records_unread", e)
         log.warning("context.pack: decision records unavailable: %s", e)
     lines: list[str] = []
     citations: list[str] = []
@@ -1052,6 +1056,7 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
     try:
         return await work
     except Exception as error:  # noqa: BLE001 — a failed optional section leaves other sections available
+        degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         return None
 
@@ -1187,6 +1192,7 @@ def _put_optional(
     try:
         put(staged)
     except Exception as error:  # noqa: BLE001 — a failed optional renderer leaves its prefix intact
+        degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         return st
     if contributions is not None and staged != st:
@@ -1294,12 +1300,16 @@ class CheckedPack:
             if self._direct is not None:
                 try:
                     direct = await self._direct.ordinary()
-                except Exception:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                    degradations.partial("context.pack", "knowledge_dropped", exc)
+                    self._direct.discard()
                     self._direct = None
             if self._stack is not None:
                 try:
                     stack = await self._stack.ordinary()
-                except Exception:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                    degradations.partial("context.pack", "memory_stack_dropped", exc)
+                    self._stack.discard()
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
             self._ordinary_ready = True
@@ -1327,12 +1337,16 @@ class CheckedPack:
                     if self._direct is not None:
                         try:
                             direct = await self._direct.current()
-                        except Exception:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                        except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                            degradations.partial("context.pack", "knowledge_dropped", exc)
+                            self._direct.discard()
                             self._direct, failed = None, True
                     if self._stack is not None:
                         try:
                             stack = await self._stack.current()
-                        except Exception:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                        except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                            degradations.partial("context.pack", "memory_stack_dropped", exc)
+                            self._stack.discard()
                             self._stack, failed = None, True
                     if failed or not self.fresh():
                         return await self._fallback()
@@ -1371,7 +1385,8 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
                 )
             )
             scopes.update(request.namespaces)
-        except Exception:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
+        except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
+            degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
     if input.include_knowledge and st.wanted("memory_stack"):
         scopes.add(input.namespace)
