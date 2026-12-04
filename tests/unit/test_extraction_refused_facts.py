@@ -6,6 +6,7 @@ write is `memory.bulk_set` stubbed to record its entries.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from server.memory.api.models_bulk import (
 from server.memory.app import pipeline
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain.refusals import fingerprint
+from server.memory.store import refusals
 
 pytestmark = pytest.mark.deleted_value_check
 
@@ -28,12 +30,12 @@ TEA = ("user_tea", "User drinks green tea.")
 
 
 class DeletedValues:
-    """The refusal policy of one scope: the fingerprints its deletions left, and whether
-    an erasure of the organization is running."""
+    """The refusal policy of one scope: the fingerprints its deletions left, and the
+    (scope_type, scope_value) of each unfinished erasure in the organization."""
 
-    def __init__(self, *values: Any, erasing: bool = False) -> None:
+    def __init__(self, *values: Any, erasures: Sequence[tuple[str, str]] = ()) -> None:
         self.patterns = {p for value in values for p in fingerprint(value)}
-        self.erasing = erasing
+        self.erasures = list(erasures)
         self.reads = 0
 
     async def query_all(
@@ -45,7 +47,9 @@ class DeletedValues:
         if "SELECT DISTINCT" in sql:
             self.reads += 1
             units = {u for kind, u, _ in self.patterns if kind == "literal" and u <= params["max"]}
-            return [{"units": u} for u in sorted(units | ({-1} if self.erasing else set()))]
+            return [
+                {"units": u, "erasure_type": "", "erasure_value": ""} for u in sorted(units)
+            ] + [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
         return [{"found": 1}] if self.patterns.intersection(params["candidates"]) else []
 
 
@@ -77,8 +81,10 @@ def write(monkeypatch: pytest.MonkeyPatch) -> _Write:
     return stub
 
 
-def _policy(monkeypatch: pytest.MonkeyPatch, *values: Any, erasing: bool = False) -> DeletedValues:
-    ch = DeletedValues(*values, erasing=erasing)
+def _policy(
+    monkeypatch: pytest.MonkeyPatch, *values: Any, erasures: Sequence[tuple[str, str]] = ()
+) -> DeletedValues:
+    ch = DeletedValues(*values, erasures=erasures)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     return ch
 
@@ -144,27 +150,61 @@ async def test_a_capture_with_no_deleted_value_is_written_after_one_policy_read(
 
 
 @pytest.mark.parametrize(
-    ("work_limit", "erasing", "error", "message"),
+    ("work_limit", "erasures", "error", "message"),
     [
-        (3, False, ValidationError, "too large to verify"),
-        (250_000, True, BackendUnavailableError, "waits for the organization's erasure"),
+        (3, [], ValidationError, "too large to verify"),
+        (250_000, [("namespace", "n")], BackendUnavailableError, "waits for an unfinished erasure"),
     ],
 )
 async def test_a_value_too_large_to_verify_and_an_erasure_in_progress_still_fail_the_write(
     monkeypatch: pytest.MonkeyPatch,
     write: _Write,
     work_limit: int,
-    erasing: bool,
+    erasures: list[tuple[str, str]],
     error: type[Exception],
     message: str,
 ) -> None:
     """Only a deletion is a decision about the fact; a check that could not finish
     refuses the write, as at the fence."""
-    _policy(monkeypatch, DELETED, erasing=erasing)
+    _policy(monkeypatch, DELETED, erasures=erasures)
     monkeypatch.setattr("server.memory.domain.refusals._WORK_LIMIT", work_limit)
     with pytest.raises(error, match=message):
         await pipeline._step_bulk_write(_state(TEA), {})
     assert write.calls == []
+
+
+@pytest.mark.parametrize(
+    ("erasures", "waits"),
+    [
+        ([("namespace", "other")], False),
+        ([("namespace_list", '["other", "else"]')], False),
+        ([("namespace", "n")], True),
+        ([("namespace", "other"), ("namespace_list", '{"namespaces": [" n "]}')], True),
+        ([("user_id", "someone-else")], True),
+        ([("namespace_list", "not json")], True),
+        ([("namespace_list", f'["other-{i}"]') for i in range(refusals._ERASURE_ROWS)], True),
+    ],
+)
+async def test_an_unfinished_erasure_holds_back_only_the_intake_it_may_reach(
+    monkeypatch: pytest.MonkeyPatch,
+    write: _Write,
+    erasures: list[tuple[str, str]],
+    waits: bool,
+) -> None:
+    """A namespace erasure holds back writes to its own namespaces. A user erasure binds
+    writers its capture finds only as it runs, so it holds back the whole organization,
+    as does a scope that cannot be read or a full page of erasures."""
+    ch = _policy(monkeypatch, DELETED, erasures=erasures)
+    if waits:
+        with pytest.raises(
+            BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
+        ):
+            await pipeline._step_bulk_write(_state(TEA), {})
+        assert write.calls == []
+    else:
+        state = await pipeline._step_bulk_write(_state(TEA), {})
+        assert write.calls == [["user_tea"]] and state.refused == []
+    assert ch.reads == 1
 
 
 async def test_a_typed_record_holding_a_deleted_value_is_listed_and_not_written(

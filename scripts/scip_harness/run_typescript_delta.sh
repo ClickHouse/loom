@@ -133,7 +133,7 @@ paths_rewrite() {
 # Everything it writes into the tree (the tsconfig paths, a named project's
 # tsconfig.scip.json and package.json stub) is undone on exit.
 index_workspace() {
-  local targets=() configs=() proj
+  local targets=() configs=() proj tracked
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
     # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
@@ -146,6 +146,15 @@ index_workspace() {
       echo ">> project $proj is not in the tree — skipped" >&2
       continue
     }
+    # A directory with no file tracked here or in a submodule has nothing the commit
+    # holds to index; untracked files, such as a stub a killed pass left behind, can
+    # keep it on disk.
+    # The assignment stops the pass under set -e when git cannot read the checkout.
+    tracked=$(git ls-files --recurse-submodules -- "$proj")
+    if [[ -z "$tracked" ]]; then
+      echo ">> project $proj has no tracked file — skipped" >&2
+      continue
+    fi
     if [[ -f "$proj/tsconfig.json" ]]; then
       targets+=("$proj")
       configs+=("$proj/tsconfig.json")

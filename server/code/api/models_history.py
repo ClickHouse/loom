@@ -89,8 +89,8 @@ class CodeBisectCandidatesInput(_CodeIdentity):
     # Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`.
     after: str = Field(default="", max_length=40)
     # A commit (hex) whose commit time on the code mirror becomes `before` when `before`
-    # is unset; a sha the mirror lacks, or holds past the namespace's indexed head, is
-    # refused with `BAD_SHA`.
+    # is unset; a namespace with no repository entry, or a sha the mirror lacks or holds
+    # past the namespace's indexed head, is refused with `BAD_SHA`.
     bad_sha: str = Field(default="", max_length=64)
     # The newest release that the caller or an upstream test observed as clean; Loom
     # does not test it, and the value wins over the issue's `clean_on`. "" = from the

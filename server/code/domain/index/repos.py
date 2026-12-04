@@ -225,20 +225,6 @@ def _scalar_repo(config: Settings) -> RepoConfig:
     )
 
 
-def default_git_dir() -> str:
-    """The scalar entry's bare clone (configured or derived from `code_repo`); '' when
-    no scalar repository is configured or `configured_repos()` does not list it (a
-    namespace added from the page skips it). The fallback of a read whose namespace has
-    no entry."""
-    base = _scalar_repo(settings)
-    listed = (
-        c
-        for c in configured_repos()
-        if c.source == "config" and (c.org, c.namespace) == (base.org, base.namespace)
-    )
-    return next((c.git_dir for c in listed), "")
-
-
 def checkout_for(cfg: RepoConfig, producer: str) -> str:
     """The working tree `producer` indexes for this entry: the entry's checkout for the
     producer it names, a sibling `<checkout>.<producer>` for any other, so two tiers
