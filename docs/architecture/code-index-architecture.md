@@ -96,9 +96,9 @@ of a namespace, and run that loop inside `repos.derived_once()`:
 - the reads behind `namespace.validate`'s code checks (`code_unlinked.unlinked`,
   `code_renames.planned`), which ask each memory for its repository's trunk.
 
-Within the block the task derives the entries once and reads a registry snapshot that
-replaces the one it read at the next call. No task reads what a block held once it has
-ended. A lookup outside a block derives them each time.
+Within the block the task derives the entries once. A registry snapshot that replaces
+the one the block read is read at the next call. No task reads what a block held once it
+has ended. A lookup outside a block derives them each time.
 
 ### A repository's branches
 

@@ -27,8 +27,10 @@ CONFIG_ENTRY_READERS = {
     "insights/app/sql_access.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
+# `_operator_entries` returns the list a `derived_once` block holds, not a copy.
 INTERNALS = {
     "_configured_from_env",
+    "_operator_entries",
     "_configured_entries",
     "_with_registry",
     "_registry_repos",
