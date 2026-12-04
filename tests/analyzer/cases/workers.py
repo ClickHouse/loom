@@ -281,7 +281,8 @@ async def _observe_extract_retire(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.workers import observe_extract as ox
 
     scope = {"org_filter": ORG, "namespace_filter": NS} if c["scoped"] else {}
-    await ox._retire_events(ox.ObserveExtractConfig(**scope), ch)
+    ox._drained_scopes.clear()  # an earlier render's empty listing ends the scan
+    await ox._retire_events(ox.ObserveExtractConfig(**scope), ch, ox.ObserveExtractResult())
 
 
 async def _resolver_cluster(ch: RecordingCH, c: dict[str, Any]) -> None:

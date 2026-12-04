@@ -148,8 +148,8 @@ def test_observe_extract_calls_for_the_agent_that_recorded_the_session(
         seen.append(await _sent())
         return SimpleNamespace(written=1, observations=1, extra_failures=[])
 
-    async def no_events(cfg: Any, ch: Any) -> int:
-        return 0
+    async def no_events(cfg: Any, ch: Any, result: Any) -> None:
+        return None
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     monkeypatch.setattr(observe_extract, "find_ready_sessions", sessions)

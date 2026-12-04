@@ -430,6 +430,10 @@ async def _distill_extras(
 
 EVENT_RETIRED_REASON = "transition event retired: context.pack leaves it out as a transcript row"
 
+# Scopes whose last listing came back short of its cap with every row retired. This build
+# writes no event, so their passes skip the scan until the process restarts.
+_drained_scopes: set[tuple[str | None, str | None]] = set()
+
 
 def _not_a_plain_event(head: MemoryRow) -> bool:
     """Whether a head is no longer an event row nobody holds: rewritten, pinned or
@@ -442,12 +446,16 @@ def _not_a_plain_event(head: MemoryRow) -> bool:
     )
 
 
-async def _retire_events(cfg: ObserveExtractConfig, ch: Any) -> int:
+async def _retire_events(cfg: ObserveExtractConfig, ch: Any, result: ObserveExtractResult) -> None:
     """Tombstone up to `cfg.max_events_retired_per_pass` stored transition event rows, the
-    reason on each, and tell the webhooks of their namespaces. Returns the rows tombstoned."""
+    reason on each, and tell the webhooks of their namespaces. A namespace that fails is a
+    failure of the pass, and the next namespace still runs."""
     import server.memory.store as memory_repo
     from server.memory.app import webhooks
 
+    scope_key = (cfg.org_filter, cfg.namespace_filter)
+    if scope_key in _drained_scopes:
+        return
     scope = ""
     params: dict[str, Any] = {
         "trace": EVENT_SOURCE_TRACE,
@@ -476,22 +484,31 @@ async def _retire_events(cfg: ObserveExtractConfig, ch: Any) -> int:
         params=params,
     )
     when = naive_utc_now()
-    retired = 0
+    failed = False
     for (org, namespace), group in itertools.groupby(
         sorted(rows, key=itemgetter("org", "namespace")), key=itemgetter("org", "namespace")
     ):
-        done = await memory_repo.tombstone_cascade_by_ids(
-            org,
-            [str(r["memory_id"]) for r in group],
-            when=when,
-            update=lambda _head: {"expire_reason": EVENT_RETIRED_REASON},
-            ch=ch,
-            namespace=namespace,
-            skip=_not_a_plain_event,
-        )
+        try:
+            done = await memory_repo.tombstone_cascade_by_ids(
+                org,
+                [str(r["memory_id"]) for r in group],
+                when=when,
+                update=lambda _head: {"expire_reason": EVENT_RETIRED_REASON},
+                ch=ch,
+                namespace=namespace,
+                skip=_not_a_plain_event,
+            )
+        except Exception as e:  # noqa: BLE001 — the next pass lists this namespace's rows again
+            log.warning(
+                "observe_extract: events in %s/%s not retired: %s", org, namespace, error_summary(e)
+            )
+            result.failures.append(f"events: {error_summary(e)}")
+            failed = True
+            continue
         await webhooks.announce([("memory.tombstoned", change) for change in done])
-        retired += len(done)
-    return retired
+        result.events_retired += len(done)
+    if len(rows) < cfg.max_events_retired_per_pass and not failed:
+        _drained_scopes.add(scope_key)
 
 
 async def run_pass(
@@ -534,8 +551,8 @@ async def run_pass(
                 result.failures.append(f"{type(e).__name__}: {e}")
                 # Keep going — one bad session shouldn't stop the pass.
         try:
-            result.events_retired = await _retire_events(cfg, ch)
-        except Exception as e:  # noqa: BLE001 — a failed retirement is retried by the next pass
+            await _retire_events(cfg, ch, result)
+        except Exception as e:  # noqa: BLE001 — a failed listing is retried by the next pass
             result.failures.append(f"events: {error_summary(e)}")
         rec.outcome = {
             "distilled_sessions": result.distilled_count,

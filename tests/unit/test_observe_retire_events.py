@@ -133,3 +133,63 @@ def test_a_failed_retirement_is_a_failure_of_the_pass_and_not_a_crash(
     result = run(_CH([{"org": "o", "namespace": "a", "memory_id": "m1"}]))
     assert result.events_retired == 0
     assert len(result.failures) == 1 and "events" in result.failures[0]
+
+
+def test_a_namespace_that_fails_leaves_the_next_one_to_retire(pass_over, monkeypatch) -> None:
+    run, tombstoned = pass_over
+
+    async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+        if namespace == "a":
+            raise RuntimeError("ch down")
+        tombstoned.append((org, namespace, list(ids), update, skip))
+        return [{"memory_id": mid, "version": 9} for mid in ids]
+
+    monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", cascade)
+    result = run(
+        _CH(
+            [
+                {"org": "o", "namespace": "a", "memory_id": "m1"},
+                {"org": "p", "namespace": "b", "memory_id": "m2"},
+            ]
+        )
+    )
+    assert [(t[1], t[2]) for t in tombstoned if t[0] != "announced"] == [("b", ["m2"])]
+    assert result.events_retired == 1
+    assert len(result.failures) == 1 and "events" in result.failures[0]
+
+
+def _event_reads(ch: _CH) -> int:
+    return sum(params.get("trace") == "observe.extract:event" for _, params in ch.queries)
+
+
+def test_a_listing_shorter_than_the_cap_ends_the_scan_for_its_scope(pass_over) -> None:
+    run, _ = pass_over
+    ch = _CH([{"org": "o", "namespace": "a", "memory_id": "m1"}])
+    scoped = ox.ObserveExtractConfig(org_filter="o")
+    run(ch, scoped)
+    run(ch, scoped)
+    assert _event_reads(ch) == 1
+    run(ch)  # another scope still reads
+    assert _event_reads(ch) == 2
+
+
+def test_a_full_listing_keeps_the_scan_going(pass_over) -> None:
+    run, _ = pass_over
+    ch = _CH([{"org": "o", "namespace": "a", "memory_id": "m1"}])
+    cfg = ox.ObserveExtractConfig(max_events_retired_per_pass=1)
+    run(ch, cfg)
+    run(ch, cfg)
+    assert _event_reads(ch) == 2
+
+
+def test_a_namespace_that_failed_keeps_the_scan_going(pass_over, monkeypatch) -> None:
+    run, _ = pass_over
+
+    async def boom(*a: Any, **k: Any):
+        raise RuntimeError("ch down")
+
+    monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", boom)
+    ch = _CH([{"org": "o", "namespace": "a", "memory_id": "m1"}])
+    run(ch)
+    run(ch)
+    assert _event_reads(ch) == 2
