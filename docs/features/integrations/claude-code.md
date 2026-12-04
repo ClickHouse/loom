@@ -1797,9 +1797,10 @@ answer: a read that fails or is slow adds nothing, and the pointers are printed 
 are. The session keeps the row it read last, with the checkout it was read in: a later
 bug report in that checkout sends no read, and one in another checkout reads that
 repository's row in its place. `namespace.audit` leaves reads of the row's key out of its
-exact-key count (`exact_key_store` from rule version 3), so the sessions that run the
-plugin do not make their namespace read as a key-value store; a server whose rule is
-older counts one read a session and checkout. Before the read is sent the hook names the
+exact-key count (`exact_key_store` from rule version 3) and the mentor out of the agent's
+exact-key reads, so the sessions that run the plugin make neither their namespace read as
+a key-value store nor their agent as one that recalls by key alone; an older server
+counts one read a session and checkout in both. Before the read is sent the hook names the
 repository from the checkout's git remote. Where no other hook of the prompt has done so,
 that is one `git config` call as a rule, bounded at 1,500 ms, and the search's answer is
 taken after it. The line is made of the row's path and numbers, so a value someone rewrote

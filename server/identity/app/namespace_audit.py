@@ -54,6 +54,7 @@ from server.memory.domain.namespace_shapes import (
     COORDINATION_SEGMENTS,
     COORDINATION_VALUE_CHARS,
     EPISODIC_BLOB_CHARS,
+    HOOK_READ_KEYS,
     STRUCTURED_TYPES,
 )
 from server.observability.consumer import INSPECTOR_CONSUMERS
@@ -127,13 +128,7 @@ _HOT_KEY = "read_key != '' AND reads >= {hot:UInt32}"
 # The key a ledger read names: the column over HTTP, the argument over MCP (whose rows
 # leave the column empty). A `memory.bulk_get` names no single key.
 _READ_KEY = "if(memory_key != '', memory_key, args['memory_key'])"
-# A coding-agent plugin's prompt hook reads a repository's test cost row by its key in a
-# session, whatever the session's agent does (`costKey` in
-# integrations/claude-code-plugin/lib/test-cost.mjs): counting that read would grade the
-# namespace by the plugin its sessions run. The hook's request names no consumer, so the
-# read is known by its key: a LIKE pattern.
-HOOK_READ_KEYS = "repo:%/test-cost/pytest"
-# An exact-key read the object-store gauge counts.
+# An exact-key read the object-store gauge counts: not a plugin hook's read of a test cost row.
 _GET = f"operation IN {_LEDGER_GETS} AND {_READ_KEY} NOT LIKE {{hook_keys:String}}"
 # The reports on a namespace: their own ledger rows say nothing about whether the window's
 # calls were recorded.

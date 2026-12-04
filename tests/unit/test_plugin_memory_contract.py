@@ -4,8 +4,8 @@ import json
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from server.identity.app.namespace_audit import HOOK_READ_KEYS
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemorySetInput
+from server.memory.domain.namespace_shapes import HOOK_READ_KEYS
 from server.memory.domain.provenance import source_class_for
 from server.operations import read_projection
 
@@ -40,10 +40,10 @@ def test_test_cost_requests_and_reply_match_the_memory_wire_models():
     assert source_class_for(default="asserted", requested=stored.source_class) == "external"
 
 
-def test_the_audit_knows_the_key_the_prompt_hook_reads():
-    """`namespace.audit` leaves the hook's read out of its exact-key gauge by the key it
-    names. A key the plugin changes fails here: the audit would count a read in every
-    session against the namespace."""
+def test_the_audit_and_the_mentor_know_the_key_the_prompt_hook_reads():
+    """`namespace.audit` and the mentor leave the hook's read out of their exact-key counts
+    by the key it names. A key the plugin changes fails here: they would count a read in
+    every session against the namespace and the session's agent."""
     wire = json.loads(_WIRE.read_text())
     key = wire["requests"]["memory.get"]["memory_key"]
     assert key == wire["requests"]["memory.set"]["memory_key"]

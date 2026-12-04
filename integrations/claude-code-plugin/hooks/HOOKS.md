@@ -986,14 +986,15 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   another checkout reads that repository's row in its place, and the
   session's end writes to the key of the row kept; a read that failed or
   came late is asked again at the next bug report. namespace.audit leaves
-  reads of the row's key out of its exact-key count (`HOOK_READ_KEYS` in
-  server/identity/app/namespace_audit.py; `exact_key_store` from rule
-  version 3), so the read does not bring the namespace-health line; a
-  server whose rule is older counts it. The line is made of the
-  row's path and numbers and never of its text: a value that is not the
-  stored sentence prints nothing. Nor does a row whose whole run is under
-  60 s, or whose file the checkout does not hold. It needs the memory plane
-  and a session that has the test report.
+  reads of the row's key out of its exact-key count (`exact_key_store`
+  from rule version 3) and the mentor out of the agent's exact-key reads
+  (`HOOK_READ_KEYS` in server/memory/domain/namespace_shapes.py), so the
+  read brings neither the namespace-health line nor the mentor's
+  `recall_by_key_only` and `reads_miss` hints; an older server counts it
+  in both. The line is made of the row's path and numbers and never of its
+  text: a value that is not the stored sentence prints nothing. Nor does a
+  row whose whole run is under 60 s, or whose file the checkout does not
+  hold. It needs the memory plane and a session that has the test report.
   **The listwise pick.** For a request that reads as a bug report (twelve
   words or more, or the vocabulary of a failure, as the search reads it) the
   search carries `rerank: "builtin:pick"`. On a server that names a pick

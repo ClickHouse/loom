@@ -495,6 +495,69 @@ def test_reliance_rules_stay_quiet_below_their_floors(monkeypatch: pytest.Monkey
     assert not ({"relied_on_chunk_ids", "relied_on_missing_keys", "reads_miss"} & codes)
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_hooks_read_of_a_test_cost_row_is_not_one_of_the_agents_exact_key_reads() -> None:
+    from server.insights.store import mentor as store
+
+    def call(operation: str, key: str = "", **args: str) -> str:
+        # A request id of its own: the table drops a repeat of an identical insert.
+        pairs = ", ".join(f"'{k}', '{v}'" for k, v in args.items())
+        return (
+            "INSERT INTO loom.agent_events (org, namespace, agent, operation, memory_key, "
+            f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', "
+            f"'{operation}', '{key}', 'request', 1, map({pairs}), generateUUIDv4(), now())"
+        )
+
+    class _Local:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            tables = [ddl("agent_events"), ddl("agent_events_private")]
+            return run([*tables, *rows], sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            found = await self.query_all(sql, params)
+            return found[0] if found else None
+
+    cost = "repo:315f533aed/test-cost/pytest"
+    rows = [
+        # One read a session over HTTP, the key in the column: no row yet, so each misses.
+        *(call("memory.get", cost, out_found="false") for _ in range(50)),
+        # Another repository's row answers.
+        *(call("memory.get", "repo:9f3c2a71be/test-cost/pytest", out_found="true") for _ in "ab"),
+        # The same key over MCP, which records it in `args`.
+        call("memory.get", memory_key=cost, out_found="false"),
+        # The agent's own reads stay counted, and so does a read that names no single key.
+        call("memory.get", "team/fact", out_found="true"),
+        call("memory.get", "team/gone", out_found="false"),
+        call("memory.bulk_get", out_found_n="4", out_missing_n="1"),
+        call("memory.search"),
+    ]
+
+    def profile(hook_keys: str | None = None) -> tuple[dict[str, int], dict[str, int], set[str]]:
+        reads = store.ProfileReads(
+            "o",
+            "ns",
+            "claude-code",
+            7 * 86400,
+            ops={"sets": (), "gets": mentor_rules.GETS, "searches": (), "packs": ()},
+            limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+            ch=_Local(),
+        )
+        if hook_keys is not None:
+            reads.params["hook_keys"] = hook_keys
+        usage, facts = asyncio.run(reads.op_counts()), asyncio.run(reads.key_reads())
+        hints = mentor_rules.evaluate_rules(usage, 50, facts, agent="claude-code", max_hints=32)
+        return usage, facts, {h.code for h in hints}
+
+    usage, facts, codes = profile()
+    assert usage == {"memory.get": 2, "memory.bulk_get": 1, "memory.search": 1}
+    assert facts == {"keys_asked": 7, "keys_missed": 2}
+    assert not ({"recall_by_key_only", "reads_miss"} & codes)
+    # Counted, the same rows are an agent that reads by key alone and misses.
+    usage, facts, codes = profile(hook_keys="no/such/key")
+    assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
+    assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
 def test_a_missing_fact_keeps_its_rule_quiet_and_lands_in_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
