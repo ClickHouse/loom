@@ -191,11 +191,14 @@ export function ProposalsPanel() {
       else toast(decision === "accept" ? "Accepted" : "Rejected", "ok");
     } catch (e) {
       toastError("Decision failed", e);
+      // No answer, so nothing is known to be decided: the review stays open with its text
+      // and the typed reason, for another try.
+      return;
     } finally {
       setBusy(false);
-      focusPanel.current = true;
-      closeReview();
     }
+    focusPanel.current = true;
+    closeReview();
     // The decided row unmounts; focus goes to the panel, and the list is read again.
     setReading(true);
     panel.current?.focus();

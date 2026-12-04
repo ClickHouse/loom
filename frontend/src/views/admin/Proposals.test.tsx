@@ -395,6 +395,35 @@ describe("ProposalsPanel", () => {
     });
   });
 
+  it("a decision that fails keeps the review open, with its text and the typed reason", async () => {
+    vi.mocked(api.decideProposals).mockRejectedValueOnce(new Error("no answer"));
+    await show([P]);
+    const dialog = await open();
+    await userEvent.type(screen.getByRole("textbox", { name: "Reason for rejecting" }), "Out of date");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Decision failed", expect.any(Error)));
+    // Nothing was decided: both decisions are offered again over the same review.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled());
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Reason for rejecting" })).toHaveValue("Out of date");
+    expect(address()).toBe(`${HOME}&key=deploy_window`);
+    // The list holds what it held, so it is not read again.
+    expect(api.listProposals).toHaveBeenCalledTimes(1);
+    // The second try sends the reason typed before the first.
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await screen.findByText("No proposals");
+    expect(api.decideProposals).toHaveBeenCalledTimes(2);
+    expect(api.decideProposals).toHaveBeenLastCalledWith(
+      SCOPE,
+      ["deploy_window"],
+      "reject",
+      { deploy_window: P.content_sha256 },
+      "Out of date",
+    );
+  });
+
   it("a key two proposals hold opens with neither decision available", async () => {
     const other = { ...P, memory_id: "m2", agent: "cursor" };
     const lone = { ...P, memory_id: "m3", memory_key: "standup_time" };
