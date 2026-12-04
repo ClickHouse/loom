@@ -1089,7 +1089,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | Stop, PreCompact, SessionEnd                                  | `loom-capture.mjs`          | crystallises the session (`observe.crystallize`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | none                                                                                                                               |
 | PreCompact, SessionEnd                                        | `loom-session-brief.mjs`    | revises the branch's session brief (`session.brief_save`, key `auto/<project>/<branch>`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `LOOM_SESSION_BRIEF=off`                                                                                                           |
 | SessionEnd                                                    | `loom-run.mjs`              | closes the run (`run.complete`, `outcome: none`, the last reply as the final response)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_RUN_LEDGER=off`                                                                                                              |
-| SessionEnd                                                    | `loom-session-memory.mjs`   | hands the session's turns to `memory.set_from_messages(defer=true)`, which extracts facts and writes the session summary, and with them one `memory.set` of what a slow whole run of one test file cost ([what a whole run costs](#what-a-whole-run-costs)); a session with under 40 bytes (UTF-8) of user and assistant text is not sent and gets neither                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_SESSION_MEMORY=off`                                                                                                          |
+| SessionEnd                                                    | `loom-session-memory.mjs`   | hands the session's turns to `memory.set_from_messages(defer=true)`, which extracts facts and writes the session summary; a session with under 40 bytes (UTF-8) of user and assistant text is not sent and gets neither. The same hand-off carries one `memory.set` of what a slow whole run of one test file cost, whether or not the turns are sent ([what a whole run costs](#what-a-whole-run-costs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_SESSION_MEMORY=off`                                                                                                          |
 
 The plugin's hooks and its MCP header helper (the script that adds the token to Loom's MCP
 requests) run `node`, `git` and `grep` on your machine: `git` reads the checkout's
@@ -1656,30 +1656,31 @@ checkout, that names one test file and nothing else to run, the hook reads the n
 cases and the seconds pytest writes at the head of the result file, and keeps them in the
 session's private state, by the file:
 
-- a whole run counts when no case failed and no more than a tenth of its cases were
-  skipped (a run on a machine where the cases skip takes less), and the costliest one of
-  each file is kept;
+- a whole run counts when no case failed, and the costliest one of each file is kept;
 - a run filtered with `-k` counts as filtered, and a file's filtered time is the middle
-  of the session's filtered runs of it that ran fewer cases than the whole file;
+  of the session's last 15 filtered runs of it that ran fewer cases than the whole file;
+- a run that skipped more than a tenth of its cases counts as neither: a run on a machine
+  where the cases skip takes less. The skipped cases are the ones pytest's summary line
+  counts, apart from the expected failures (`xfail`);
 - a run of another part of the file (a node id, `-m`, `--lf`, `--sw`, `--deselect`), a
   command with two pytest runs or two paths, and a run that only collects or prints
   (`--collect-only`, `--fixtures`) count as neither. The word after a long flag is a
   second path where the flag takes no value (`--no-header tests`): a run with such a word
   that names a Python file or a folder counts as neither too.
 
-The result file is the command's when the command's output shows pytest's summary line
-with the seconds the file holds (within a second, or a twentieth of them), and the file's
-first case is in the test file the command names. A run that outlives its shell call
-writes the file after the hook ran: it is read after the next shell command that names a
-test runner, or when the session ends. That file is the run's when pytest began the run
-that wrote it before the run's own command returned (the time the file was written, less
-the seconds it holds): a run that any later command started began after that, and its
-file counts for no run. The session has one result file, so the next pytest run that
-ends replaces it: where that run ends before a hook has read the file, the run that
-outlived its call is not counted.
+The result file is the command's when the command's output shows pytest's summary line,
+whatever it counts, with the seconds the file holds (within a second, or a twentieth of
+them), and the file's first case is in the test file the command names. A run that
+outlives its shell call writes the file after the hook ran: it is read after the next
+shell command that names a test runner, or when the session ends. That file is the run's
+when pytest began the run that wrote it before the run's own command returned (the time
+the file was written, less the seconds it holds): a run that any later command started
+began after that, and its file counts for no run. The session has one result file, so
+the next pytest run that ends replaces it: where that run ends before a hook has read
+the file, the run that outlived its call is not counted.
 
 **What is stored.** When the session ends, what it measured goes to the repository's one
-memory row, written with the session's turns (`memory.set`, key
+memory row, in the hand-off that carries the session's turns (`memory.set`, key
 `repo:<id>/test-cost/pytest`, in the session's namespace):
 
 ```text
@@ -1729,12 +1730,18 @@ What it does not do:
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not, and neither is one
   that was open together with a run of another kind of the same file;
-- a run that outlives its shell call is not counted when the session's next test command
-  is a pytest run: that run writes the same result file before any hook reads it. So a
-  whole run that went to the background is counted where it is the session's last pytest
-  run, or where a command that names a test runner and starts no pytest, such as
-  `pgrep -f pytest`, comes before the next one, and not where a `-k` run follows it at
-  once;
+- a run that outlives its shell call is not counted when the session's next pytest run
+  ends before a hook has read the result file: that run writes the same file over it. So
+  a whole run that went to the background is counted where it is the session's last
+  pytest run, or where a command that names a test runner and starts no pytest, such as
+  `pgrep -f pytest`, comes after it ended and before the next pytest run ends, and not
+  where a `-k` run follows its end at once;
+- a run that outlives its shell call has no summary line, and the result file counts an
+  expected failure (`xfail`) as skipped: such a run of a file where more than a tenth of
+  the cases are expected failures is not counted;
+- the result file of a run of the same file that something else started while a run that
+  outlived its shell call was in that call, such as a script in the background, is
+  counted as that run's when a command that is not the other run reads it;
 - a row whose file was removed stays, unprinted, until a session measures a slow whole
   run of another file;
 - the row is an ordinary memory row, so recall can serve its sentence, and two

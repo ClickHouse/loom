@@ -98,7 +98,7 @@ test("a report over the read bound is read for its head", { skip: WINDOWS }, (t)
 });
 
 test("a command's one pytest run of one test file is whole or filtered with -k", () => {
-  const whole = { path: FILE, dir: "", whole: true, seconds: null, values: [] };
+  const whole = { path: FILE, dir: "", whole: true, seconds: null, skipped: null, values: [] };
   for (const command of [
     `pytest ${FILE}`,
     `python -m pytest ${FILE} -q`,
@@ -131,6 +131,21 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
   assert.equal(fileRun(`pytest ${FILE} -q`, "........\n8000 passed in 140.21s (0:02:20)").seconds, 140.21);
   assert.equal(fileRun(`pytest ${FILE} -k parse`, "12 passed, 7988 deselected in 2.31s").seconds, 2.31);
   assert.equal(fileRun(`pytest ${FILE} -q`, "Command running in background with ID: bash_1").seconds, null);
+  // The last line of a run that ended, whatever it counts, with its skipped
+  // cases apart from the expected failures.
+  for (const [line, seconds, skipped] of [
+    ["8000 passed in 140.21s (0:02:20)", 140.21, 0],
+    ["=== 7000 passed, 100 skipped, 900 xfailed in 170.00s (0:02:50) ===", 170, 100],
+    ["1 failed, 7999 passed in 300.00s", 300, 0],
+    ["8000 deselected in 1.20s", 1.2, 0],
+    ["12 skipped in 0.31s", 0.31, 12],
+    ["3 xfailed in 0.50s", 0.5, 0],
+    ["no tests ran in 0.01s", 0.01, 0],
+    ["1 warning in 0.02s", 0.02, 0],
+  ]) {
+    const run = fileRun(`pytest ${FILE} -q`, `collected 8000 items\n${line}`);
+    assert.deepEqual([run.seconds, run.skipped], [seconds, skipped], line);
+  }
 });
 
 test("a command with two pytest runs, two paths, another selection or no run of its own is no file run", () => {
@@ -369,11 +384,17 @@ test("a report is the command's whose output shows the summary with the report's
     assert.deepEqual(runs().files[file].whole, whole(160));
     note(WHOLE_COMMAND, "7200 passed, 800 skipped in 170.00s", report({ tests: 8000, time: "170.0", skipped: 800 }));
     assert.deepEqual(runs().files[file].whole, whole(170));
+    // The report counts an expected failure as skipped and the summary does not: the cases ran.
+    const xfailed = report({ tests: 8000, time: "180.0", skipped: 1000 });
+    note(WHOLE_COMMAND, "7000 passed, 100 skipped, 900 xfailed in 180.00s", xfailed);
+    assert.deepEqual(runs().files[file].whole, whole(180));
+    // A -k run whose cases skipped is no filtered time.
+    note(FILTERED_COMMAND, "12 skipped, 7988 deselected in 0.31s", report({ tests: 12, time: "0.3", skipped: 12 }));
     // A run the option did not reach wrote no report: the one read after it is an
     // earlier run's, and its seconds are not the summary's.
     note(`PYTEST_ADDOPTS=-q pytest ${FILE} -k parse`, FILTERED_OUTPUT, report({ tests: 8000, time: "600.0" }));
     note(WHOLE_COMMAND, "8000 passed in 2.31s", report({ tests: 8000, time: "600.0" }));
-    assert.deepEqual(runs(), { files: { [file]: { whole: whole(170), filtered } } });
+    assert.deepEqual(runs(), { files: { [file]: { whole: whole(180), filtered } } });
   });
 });
 
@@ -395,11 +416,13 @@ test("a command that is no file run, or names a file that is not there, leaves n
   });
 });
 
-test("the files a session's state holds are the eight it ran last", { skip: WINDOWS }, (t) => {
+test("a session's state holds the eight files it ran last, and the last 15 filtered runs of each", {
+  skip: WINDOWS,
+}, (t) => {
   inTmp(t, (cwd, file) => {
-    const note = (name) => {
+    const note = (name, tests = 12) => {
       fs.writeFileSync(path.join(cwd, name), "");
-      const xml = report({ tests: 12, time: "2.3", file: name });
+      const xml = report({ tests, time: "2.3", file: name });
       noteCommand(SESSION, { command: `pytest ${name} -k parse -q`, output: FILTERED_OUTPUT, report: read(xml), cwd });
     };
     note(FILE);
@@ -415,6 +438,12 @@ test("the files a session's state holds are the eight it ran last", { skip: WIND
       [12, 2],
       [12, 2],
     ]);
+    // Sixteen more filtered runs of the file: the first three of its eighteen are dropped.
+    for (let tests = 1; tests <= 16; tests++) note(FILE, tests);
+    assert.deepEqual(
+      runs().files[file].filtered,
+      Array.from({ length: 15 }, (_, i) => [i + 2, 2]),
+    );
   });
 });
 
@@ -452,6 +481,12 @@ test("a later command keeps the pending run, and a report of a run that began be
     note("ps aux | grep pytest", "dev 4242 python -m pytest", null);
     note("tail -5 /tmp/pytest/out.log", "....", null);
     note("make test", "ok", null);
+    assert.deepEqual(runs(), { pending: { file, whole: true } });
+    // A run of the file that ended with no case passed or failed has ended: it
+    // is no open run of another kind, and the pending run stays.
+    note(`pytest ${FILE} -k typo`, "8000 deselected in 1.20s", report({ tests: 0, time: "1.2" }));
+    note(`pytest ${FILE} -k typo -q`, "no tests ran in 0.01s", null);
+    note(`pytest ${FILE} -k windows`, "12 skipped, 7988 deselected in 0.31s", null);
     assert.deepEqual(runs(), { pending: { file, whole: true } });
     // The run has ended by the next look: its 140 s began before its command returned.
     note("pgrep -f pytest", "", WHOLE);

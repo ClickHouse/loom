@@ -7,11 +7,11 @@
 // (lib/test-report.mjs): its first testsuite holds the case count and the
 // run's seconds. hooks/loom-test-report.mjs notes them for a command that is
 // one pytest run of one test file (`noteCommand`), in the session's private
-// state: for each file, the costliest whole run that passed and the runs
-// filtered with -k. A run that outlives its shell call writes the file after
-// that call's hook ran: a report read later is its when pytest began the run
-// that wrote it before that call returned, and the launcher reads the file
-// once more before it removes it at the session's end (`settleRun`). The
+// state: for each file, the costliest whole run that passed and its latest
+// runs filtered with -k. A run that outlives its shell call writes the file
+// after that call's hook ran: a report read later is its when pytest began
+// the run that wrote it before that call returned, and the launcher reads the
+// file once more before it removes it at the session's end (`settleRun`). The
 // file is one a session: a pytest run that ends before a hook read it
 // replaces it, and the run that outlived its call is then not counted.
 //
@@ -26,10 +26,9 @@
 // outside letters, digits and `._/-`, is over 160 characters or is changed by
 // the secret redaction is not sent.
 
-import fs from "node:fs";
 import path from "node:path";
-import { gitToplevel, hookClient, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
-import { fileRun } from "./test-gate.mjs";
+import { gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
+import { fileRun, isFile } from "./test-gate.mjs";
 import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
@@ -37,7 +36,9 @@ import { readSessionState, removeFile, sessionStatePath, writeSessionState } fro
 const MIN_WHOLE_SECONDS = 60;
 // The default timeout of one shell call under Claude Code.
 const CALL_TIMEOUT_SECONDS = 120;
-// A whole run that skipped a larger share of its cases did not run the file.
+// A run that skipped a larger share of its cases did not run them.
+// The report counts an expected failure (xfail) as skipped, the summary line
+// does not: a run that outlived its call has the report's count only.
 const MAX_SKIPPED_SHARE = 0.1;
 const MAX_PATH = 160;
 // The files whose runs a session's state holds, and the filtered runs of each.
@@ -49,9 +50,6 @@ const RUNS = "test-cost";
 // The repository's row as the session read it in the checkout at `root`:
 // `{ read, root, row }`.
 const ROW = "test-cost-row";
-
-const isFile = (file) => Boolean(fs.statSync(file, { throwIfNoEntry: false })?.isFile());
-const isFolder = (file) => Boolean(fs.statSync(file, { throwIfNoEntry: false })?.isDirectory());
 
 /** `file`, a path in the checkout, when it may be sent, else "". */
 function sendable(file) {
@@ -73,26 +71,28 @@ const apart = (seen, stored) => Math.abs(seen - stored) > Math.max(stored / 4, 2
 function located(run, cwd) {
   if (!run) return null;
   const from = [path.resolve(cwd, run.dir), path.resolve(cwd)].find((dir) => isFile(path.resolve(dir, run.path)));
-  if (!from || run.values.some((word) => isFolder(path.resolve(from, word)))) return null;
+  if (!from || run.values.some((word) => isDirectory(path.resolve(from, word)))) return null;
   return { ...run, file: path.resolve(from, run.path) };
 }
 
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
  *  report it wrote. A report whose first case is in another file is another
  *  run's (pytest names the file from its root, a folder at or above the
- *  file's). A whole run counts when no case failed and no more than
- *  `MAX_SKIPPED_SHARE` of them were skipped: one that stopped at a failure,
- *  or ran where its cases skip, took less. The file is put last, so the
- *  bound drops the one least recently run. */
+ *  file's). A run counts when no more than `MAX_SKIPPED_SHARE` of its cases
+ *  were skipped, and a whole run when no case failed either: one that ran
+ *  where its cases skip, or stopped at a failure, took less. The file is put
+ *  last, so the bound drops the one least recently run. */
 function add(state, run, cost) {
   if (!cost.file || !run.file.split(path.sep).join("/").endsWith(`/${cost.file}`)) return;
   const { [run.file]: seen = {}, ...files } = state.files || {};
-  const ran = !cost.failed && cost.skipped <= cost.tests * MAX_SKIPPED_SHARE;
-  const whole = run.whole && ran && cost.seconds > (seen.whole?.seconds ?? -1);
+  const ran = cost.skipped <= cost.tests * MAX_SKIPPED_SHARE;
+  const whole = run.whole && ran && !cost.failed && cost.seconds > (seen.whole?.seconds ?? -1);
   const next = {
     ...seen,
     ...(whole ? { whole: { tests: cost.tests, seconds: cost.seconds } } : {}),
-    ...(run.whole ? {} : { filtered: [...(seen.filtered || []), [cost.tests, cost.seconds]].slice(-MAX_SAMPLES) }),
+    ...(run.whole || !ran
+      ? {}
+      : { filtered: [...(seen.filtered || []), [cost.tests, cost.seconds]].slice(-MAX_SAMPLES) }),
   };
   if (next.whole || next.filtered) files[run.file] = next;
   state.files = Object.fromEntries(Object.entries(files).slice(-MAX_FILES));
@@ -102,7 +102,10 @@ function add(state, run, cost) {
  *  that wrote it began before the pending run's command returned: pytest
  *  began it at the time the file was written less the suite's seconds. A
  *  command that came later, whatever it is and whether or not a hook saw it,
- *  began its run after that. The pending run is then settled. */
+ *  began its run after that. A run of the file that something else started
+ *  while the pending run was in its call began before it too: its report,
+ *  read with a command that is not that run, is taken for the pending run's.
+ *  The pending run is then settled. */
 function settle(state, report) {
   const cost = report ? runCost(report.head) : null;
   if (!cost || !state.pending || report.mtimeMs - cost.time * 1000 > state.pending.at) return;
@@ -135,7 +138,8 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
     const open = Boolean(run && run.seconds === null);
     // The summary's seconds and the report's are two clocks on one run.
     const own = run && !open && cost && Math.abs(run.seconds - cost.seconds) <= Math.max(1, run.seconds / 20);
-    if (own) add(state, run, cost);
+    // The summary counts the skipped cases apart from the expected failures.
+    if (own) add(state, run, { ...cost, skipped: run.skipped });
     else settle(state, report);
     if (open) {
       const pending = state.pending;

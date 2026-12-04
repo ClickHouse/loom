@@ -747,7 +747,7 @@ export function pytestOptions(root, testPath, python, { sessionId, env } = {}) {
   return { quiet, ...known };
 }
 
-function isFile(p) {
+export function isFile(p) {
   try {
     return fs.statSync(p).isFile();
   } catch {
@@ -1362,15 +1362,22 @@ const CLUSTER = /^-[A-Za-z]+[km]/;
 const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
 // A Python file, or a test in one, as a word of a pytest command.
 const PYTHON_FILE = /\.py(?:::|$)/;
+// pytest's last line of a run that ended, whatever it counts: a run that
+// selected or ran nothing prints `8000 deselected in 1.20s`, `12 skipped in
+// 0.31s` or `no tests ran in 0.01s`.
+const LAST_LINE =
+  /\b(?:\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)|no tests ran)\b.* in [\d.]+s\b/;
 
 /**
  * The pytest run of `command` when it is the command's one pytest run,
  * started in this checkout (`ranHere`), and names one test file and nothing
- * else to run: `{ path, dir, whole, seconds, values }`, else null. `path` is
- * the file as the command spells it and `dir` the folder of the one `cd`
- * before the run, "" for none. `whole` is false for a run filtered with `-k`.
- * `seconds` is what pytest's summary line in the visible `output` shows, null
- * where the output holds none: the run did not finish inside the call.
+ * else to run: `{ path, dir, whole, seconds, skipped, values }`, else null.
+ * `path` is the file as the command spells it and `dir` the folder of the one
+ * `cd` before the run, "" for none. `whole` is false for a run filtered with
+ * `-k`. `seconds` is what pytest's last line in the visible `output` shows
+ * (`LAST_LINE`) and `skipped` the skipped cases that line counts, apart from
+ * the expected failures; both are null where the output holds no such line:
+ * the run did not finish inside the call.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1415,12 +1422,13 @@ export function fileRun(command, output = "") {
   if (values.some((word) => PYTHON_FILE.test(word))) return null;
   const summary = String(output || "")
     .split(/\r?\n/)
-    .findLast((line) => line.length < 300 && SUMMARY.test(line));
+    .findLast((line) => line.length < 300 && LAST_LINE.test(line));
   return {
     path: named[0],
     dir: cd.length ? unquoted(cd[0][1]) : "",
     whole: !words.some((word) => BY_NAME.test(word)),
     seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
+    skipped: summary ? Number(/\b(\d+) skipped\b/.exec(summary)?.[1] ?? 0) : null,
     values,
   };
 }

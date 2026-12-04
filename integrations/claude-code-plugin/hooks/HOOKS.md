@@ -1339,8 +1339,14 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`runCost`, read from the file's first 4,096 bytes, also for a file
     over the 2 MB bound). The session's private state keeps, for each of
     the eight files it ran last, the costliest whole run in which no case
-    failed and no more than a tenth of the cases were skipped, and the case
-    count and seconds of each run filtered with `-k`.
+    failed, and the case count and seconds of its last 15 runs filtered
+    with `-k`. A run that skipped more than a tenth of its cases is not
+    kept: it ran where the cases skip, and took less. The skipped cases are
+    the ones pytest's last line counts, where the command's output shows
+    it. The report counts an expected failure (`xfail`) as skipped too, and
+    a run that outlived its shell call has the report alone: such a run of
+    a file where more than a tenth of the cases are expected failures is
+    not kept.
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as
@@ -1353,25 +1359,31 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     pytest's summary line with the seconds the report holds, within a
     second or a twentieth of them, and the report's first case is in the
     file the command names: a run the option did not reach writes no
-    report, and the one read after it is an earlier run's. A run whose
-    output shows no summary may not have ended: one that outlives its
-    shell call writes the file after the hook ran. It is kept as the
-    session's pending run, with the time its command returned. Any other
-    report the hook reads is the pending run's when the run that wrote it
-    began by that time, and no run's otherwise: pytest began it at the
-    time the file was written less the seconds of its `testsuite`, and a
-    run that a later command started, by any launcher and whether or not
-    a hook ran for that command, began after it. The launcher reads the
-    report once more at SessionEnd, before it removes the file, without
-    reading a token. A run of another kind left open while one is pending
-    drops both, since one would be counted as the other. A run put in the
-    background at once returns before pytest began, and is not counted.
+    report, and the one read after it is an earlier run's. The summary is
+    pytest's last line, whatever it counts (`8000 deselected in 1.20s` and
+    `no tests ran in 0.01s` too). A run whose output shows no such line may
+    not have ended: one that outlives its shell call writes the file after
+    the hook ran. It is kept as the session's pending run, with the time its
+    command returned. Any other report the hook reads is the pending run's
+    when the run that wrote it began by that time, and no run's otherwise:
+    pytest began it at the time the file was written less the seconds of
+    its `testsuite`, and a run that a later command started, by any
+    launcher and whether or not a hook ran for that command, began after
+    it. A run of the file that something else started while the pending run
+    was in its call, such as a script in the background, began before that
+    time too: its report, read with a command that is not that run, is
+    counted as the pending run's. The launcher reads the report once more
+    at SessionEnd, before it removes the file, without reading a token. A
+    run of another kind left open while one is pending drops both, since
+    one would be counted as the other. A run put in the background at once
+    returns before pytest began, and is not counted.
     The session has one result file, and no hook runs between two
     commands: where the session's next pytest run ends before a hook has
     read the file, that run's report replaces the pending run's, which is
     then not counted.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
-    flusher, with the session's turns, where a prompt of the session read
+    flusher, beside the session's turns or alone where they are not sent,
+    where a prompt of the session read
     the row, a miss included, and its runs say something the row does not
     (`revised`). With no row, the costliest whole run is stored when it
     took 60 s or more. The row's own file is revised by the session's
