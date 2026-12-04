@@ -11,6 +11,7 @@ function answering(t, answer) {
   const bodies = [];
   const sent = t.mock.method(https, "request", (url, options, answered) => ({
     on() {},
+    destroy() {},
     end(body) {
       bodies.push(body);
       const text = Buffer.from(JSON.stringify(answer));

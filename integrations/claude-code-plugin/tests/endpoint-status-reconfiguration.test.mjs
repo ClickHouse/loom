@@ -27,7 +27,7 @@ http.request = https.request = (input, options, answered) => {
     : null;
   if (body === null) throw new Error("Unexpected operation");
   const answer = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {statusCode: 200, headers: {}});
-  return {on() {}, end: () => answered(answer)};
+  return {on() {}, destroy() {}, end: () => answered(answer)};
 };
 `;
 

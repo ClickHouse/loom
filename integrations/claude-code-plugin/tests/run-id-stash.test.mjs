@@ -321,7 +321,7 @@ test("close admission deducts preparation from the shared deadline", async (t) =
           if (op === "run.begin") now += 200;
           const body = Buffer.from('{"run_id":"r-budget"}');
           const answer = Object.assign(Readable.from([body]), { statusCode: 200, headers: {} });
-          return { on() {}, end: () => answered(answer) };
+          return { on() {}, destroy() {}, end: () => answered(answer) };
         };
         process.on("exit", () => fs.writeSync(1, JSON.stringify({ requests, now, prepared })));
         process.argv = [process.execPath, ${JSON.stringify(HOOK)}, "SessionEnd"];
