@@ -113,7 +113,7 @@ export function NamespacePickerList({
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
-  // list_mine failed: rows is empty, and no role on the namespace in use is known.
+  // list_mine failed: rows is empty, and Invite judges the namespace in use by the stored rows.
   const [unread, setUnread] = useState(false);
   // Keyed by group: "code", "tracker" or a name prefix ("team-").
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -145,7 +145,9 @@ export function NamespacePickerList({
 
   const current = identity?.namespace || "—";
   const known = rows ?? stored;
-  // A failed read leaves `rows` empty: the stored rows still say what the namespace is.
+  // A failed read leaves `rows` empty: the stored rows still say what the namespace is and the
+  // caller's role on it.
+  const roleRows = unread ? stored : known;
   const currentRow = rows?.find((r) => r.namespace === current) ?? stored?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
@@ -480,7 +482,10 @@ export function NamespacePickerList({
           in the trigger above, so the label stays one line whatever its length. */}
         {known != null && current !== "—" && (
           <Unavailable
-            reason={inviteReason(whoami, known, current, currentRow, { unread, loading: rows === null && !currentRow })}
+            reason={inviteReason(whoami, roleRows ?? [], current, currentRow, {
+              unread: unread && !currentRow,
+              loading: rows === null && !currentRow,
+            })}
           >
             <Button
               type="empty"
@@ -525,9 +530,10 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** Why Invite is unavailable on `namespace` (`row`: its row from the panel's read, else from the stored rows), as
- *  its members dialog says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and
- *  the stored rows predate the namespace (one just created), so its role is not known yet. */
+/** Why Invite is unavailable on `namespace`, as its members dialog says it (`manageLine`); null for an admin of
+ *  it. `known`: the rows its role is judged from, the stored ones after a failed read; `row`: its row in the panel's
+ *  read, else in the stored rows. `loading`: the panel's own read is out and the stored rows predate the namespace
+ *  (one just created), so its role is not known yet; `unread`: the read failed and the stored rows lack it. */
 function inviteReason(
   whoami: WhoAmI | null,
   known: MyNamespaceEntry[],

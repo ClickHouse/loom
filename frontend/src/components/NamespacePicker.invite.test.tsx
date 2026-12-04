@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
@@ -62,7 +62,10 @@ function showPicker(namespace: string, stored: MyNamespaceEntry[] | null = rows,
 }
 
 describe("NamespacePicker invite", () => {
-  beforeEach(() => invalidateShared());
+  beforeEach(() => {
+    invalidateShared();
+    vi.mocked(listMine).mockClear();
+  });
   afterEach(() => cleanup());
 
   it("opens the members dialog on the add field for a namespace you administer", async () => {
@@ -137,13 +140,36 @@ describe("NamespacePicker invite", () => {
     expect(invite).toHaveAccessibleDescription("Your role on this namespace is still loading.");
   });
 
-  it("says a failed read could not check the access", async () => {
+  it("says a failed read could not check the access to a namespace the stored rows lack", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    const user = userEvent.setup();
+    showPicker("team", [row("alerts", "admin")]);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    await waitFor(() => expect(invite).toHaveAccessibleDescription("Couldn't check your access to team."));
+  });
+
+  it("after a failed read, judges the namespace in use by the stored rows", async () => {
     vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
     const user = userEvent.setup();
     showPicker("team");
     await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
     const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
-    await waitFor(() => expect(invite).toHaveAccessibleDescription("Couldn't check your access to team."));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1));
+    await act(() => vi.mocked(listMine).mock.results[0].value.catch(() => {}));
+    expect(invite).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+  });
+
+  it("after a failed read, opens the members dialog for an admin by grant in the stored rows", async () => {
+    // The WRITER claim alone makes no admin: the stored grant does.
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    const user = userEvent.setup();
+    showPicker("alerts");
+    await user.click(screen.getByRole("button", { name: /Namespace: alerts/ }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1));
+    await act(() => vi.mocked(listMine).mock.results[0].value.catch(() => {}));
+    await user.click(screen.getByRole("button", { name: "Invite people to this namespace" }));
+    expect(await screen.findByRole("dialog", { name: /Members of alerts/ })).toBeInTheDocument();
   });
 
   it("opens a repository's readers for an admin claim when the panel's read fails", async () => {
