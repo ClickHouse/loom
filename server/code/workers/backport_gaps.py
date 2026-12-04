@@ -12,8 +12,8 @@ and a fix whose every branch row is settled (covered / not_affected exact)
 is skipped until its window closes. The leg stops cleanly at `budget_s`
 and says where; a QA miss on one fix, or a read its answer fell back on,
 writes nothing for it (a night of `unknown` rows would overwrite a day of
-verdicts) and the next fix runs. A read that made only notes `backport.BRANCH_NOTES`
-lists does not count.
+verdicts) and the next fix runs. A read that made only notes
+`backport.BRANCH_NOTES` lists does not count.
 Rows are inserted in batches, never one fix at a time. Restricted trunks
 are skipped: the table would hold the private record's titles.
 """
