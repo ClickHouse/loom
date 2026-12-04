@@ -811,7 +811,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "knowledge.reports.list",
-        true,
+        false,
         false,
         &["namespace", "org"],
         &[],

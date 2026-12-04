@@ -120,7 +120,9 @@ keeps the ones the admin may know of and filters on them before the `limit`, so 
 report about a hidden copy at the same address never empties a page. That check keeps no
 proof. The copies of the rows on the page are checked again with their proofs, so access
 to a copy the page leaves out never refuses it, and a row whose copy that second check
-no longer admits leaves the page. A `memory` filter reads no copies.
+no longer admits leaves the page. A `memory` filter reads no copies. The queue is not
+idempotent on the wire, so its answer never enters the replay cache: a stored page would
+serve mirrored addresses without their proofs, and a retry reads the queue again.
 
 ## Maintainers' actions
 

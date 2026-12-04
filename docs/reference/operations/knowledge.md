@@ -591,7 +591,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 The namespace's report queue for maintainers, newest change first.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · write · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

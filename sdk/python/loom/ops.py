@@ -2694,7 +2694,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeReportsListInput",
         "KnowledgeReportsListBody",
         "KnowledgeReportsListOutput",
-        True,
+        False,
         "admin",
         "experimental",
         200,

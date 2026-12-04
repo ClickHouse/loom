@@ -46,14 +46,15 @@ knowledge_reports_get = Operation(
     required_role=Role.VIEWER,
 )
 
-# Admin: the queue names other people's reports.
+# Admin: the queue names other people's reports. Not idempotent, so its answer never
+# enters the replay cache, which would serve mirrored addresses without their proofs.
 knowledge_reports_list = Operation(
     name="knowledge.reports.list",
     maturity="experimental",
     input_model=KnowledgeReportsListInput,
     output_model=KnowledgeReportsListOutput,
     handler=handle_knowledge_reports_list,
-    idempotent=True,
+    idempotent=False,
     required_role=Role.ADMIN,
 )
 

@@ -14,10 +14,13 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError as PydanticValidationError
 
+from server.auth import bearer
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, request_tail
+from server.core import grant_cache, idempotency, request_tail
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -952,6 +955,73 @@ def test_a_filtered_page_drops_a_copy_its_caller_stopped_knowing(
 
     monkeypatch.setattr(document_reads, "known_documents", known_documents)
     assert _list(target_key=uri) == []
+
+
+def test_a_queue_retried_with_its_key_reads_source_access_again(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.operations.registry import ALL_OPERATIONS
+    from server.settings import settings
+    from server.transport import gates
+    from server.transport import http as http_mod
+
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "maria"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    _submit(target_kind="document", target_key=uri)
+    copies.reader = "maria"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    # The replay cache, as loom.idempotency answers it.
+    replays: dict[str, Any] = {}
+
+    async def check(key: str, body_hash: str) -> idempotency.CacheResult:
+        hit = replays.get(key)
+        if hit is None:
+            return idempotency.CacheResult(hit=None, conflict=False)
+        return idempotency.CacheResult(
+            hit=idempotency.CacheHit(status_code=200, body=hit, headers={}), conflict=False
+        )
+
+    async def keep(*, idempotency_key: str, response_body: Any, **_: Any) -> None:
+        replays[idempotency_key] = response_body
+
+    async def admit(*_a: Any, **_k: Any) -> gates.Target:
+        return gates.Target(org=ORG, namespace=NS, named_namespace=NS, register_namespace=NS)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    op = next(o for o in ALL_OPERATIONS if o.name == "knowledge.reports.list")
+    monkeypatch.setattr(idempotency, "check", check)
+    monkeypatch.setattr(idempotency, "store", keep)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(
+        bearer, "authenticate_token", AsyncMock(return_value=_auth("maria", Role.ADMIN))
+    )
+    monkeypatch.setattr(http_mod, "_authorize", admit)
+    monkeypatch.setattr(http_mod, "_rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr("server.transport._common.emit_budget_violation", nothing)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    app.add_middleware(request_tail.RequestTailMiddleware)
+    client = TestClient(app)
+
+    def queue() -> Any:
+        headers = {"Authorization": "Bearer maria", "Idempotency-Key": "k1"}
+        answer = client.post(f"/v1/{op.name}", json={"org": ORG, "namespace": NS}, headers=headers)
+        assert answer.status_code == 200, answer.text
+        return [r["target_key"] for r in answer.json()["reports"]]
+
+    assert queue() == [uri]
+    # The access list drops maria: a retry with the same key reads the queue again rather
+    # than replaying an address she no longer reads.
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice"})
+    assert queue() == [""]
 
 
 @pytest.mark.parametrize("write", ["submit", "resolve"])
