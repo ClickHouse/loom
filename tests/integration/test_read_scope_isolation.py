@@ -297,6 +297,14 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "queue_ids": [uuid.uuid4().hex],
         "conversation_id": seed.conversation_id,
         "message_ids": [_saved_message_id(seed.nonce_v)],
+        # knowledge.source.worker_approve and worker_enroll name one worker profile, and
+        # an approval generation or a worker account; the gate refuses first.
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "0" * 64,
+        "modes": [],
+        "expected_generation": "0",
+        "connection_id": str(uuid.uuid4()),
+        "connection_generation": "1",
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
