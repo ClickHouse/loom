@@ -172,11 +172,24 @@ describe("NamespacePicker invite", () => {
     expect(await screen.findByRole("dialog", { name: /Members of alerts/ })).toBeInTheDocument();
   });
 
+  it("after a failed read, lists the stored rows Invite judges by", async () => {
+    // `ops` is in no claim: only the stored rows know it.
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    const user = userEvent.setup();
+    showPicker("team", [...rows, row("ops", "viewer")]);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1));
+    await act(() => vi.mocked(listMine).mock.results[0].value.catch(() => {}));
+    expect(screen.getByRole("button", { name: /\bops\b/ })).toBeInTheDocument();
+  });
+
   it("opens a repository's readers for an admin claim when the panel's read fails", async () => {
     vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
     const user = userEvent.setup();
     showPicker("repo-main", rows, { ...whoami, roles: ["ADMIN"] });
     await user.click(screen.getByRole("button", { name: /Namespace: repo-main/ }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1));
+    await act(() => vi.mocked(listMine).mock.results[0].value.catch(() => {}));
     await user.click(await screen.findByRole("button", { name: "Invite people to this namespace" }));
     expect(await screen.findByRole("dialog", { name: /Readers of repo-main/ })).toBeInTheDocument();
   });
