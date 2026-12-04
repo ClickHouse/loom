@@ -678,6 +678,7 @@ export function Browse() {
           org={identity.org}
           namespace={manageNs}
           kind={(rows?.find((r) => r.namespace === manageNs) ?? adminNs.find((r) => r.namespace === manageNs))?.kind}
+          startAdding
         />
       )}
       {settingsNs && (

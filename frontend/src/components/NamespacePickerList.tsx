@@ -1,4 +1,5 @@
 import {
+  lazy,
   useEffect,
   useId,
   useLayoutEffect,
@@ -13,15 +14,73 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, cancelNamespaceRequest, type MyNamespaceEntry } from "../api";
+import { listMine, cancelNamespaceRequest, setSavedNamespace, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
+import { isNamespaceAdmin } from "../lib/role";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { Loading, Tip } from "./ui";
+
+// Each loads when first opened.
+const CreateNamespaceDialog = lazy(() =>
+  import("../flows/CreateNamespaceDialog").then((m) => ({ default: m.CreateNamespaceDialog })),
+);
+const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
+
+/** What the panel's footer opens once the panel has closed: the create dialog, or the
+ *  members dialog on a namespace's add field. */
+export type PickerDialogOpen = { create: true } | { invite: string };
+
+/** The footer's dialog, drawn by the picker: the panel unmounts as it closes. */
+export function PickerDialog({
+  dialog,
+  onClose,
+  triggerRef,
+}: {
+  dialog: PickerDialogOpen;
+  onClose: () => void;
+  /** The picker's trigger: the invite's focus returns there, the panel's button being gone. */
+  triggerRef: RefObject<HTMLButtonElement>;
+}) {
+  const identity = useStore((s) => s.identity);
+  const setIdentity = useStore((s) => s.setIdentity);
+  const stored = useStore((s) => s.myNamespaces);
+  if (!identity) return null;
+  const onOpenChange = (v: boolean) => {
+    if (!v) onClose();
+  };
+  // The picker's Suspense holds these too.
+  return "invite" in dialog ? (
+    <MembersDialog
+      open={true}
+      onOpenChange={onOpenChange}
+      org={identity.org}
+      namespace={dialog.invite}
+      kind={stored?.find((r) => r.namespace === dialog.invite)?.kind}
+      startAdding
+      onCloseAutoFocus={(e) => {
+        e.preventDefault();
+        triggerRef.current?.focus();
+      }}
+    />
+  ) : (
+    <CreateNamespaceDialog
+      open={true}
+      onOpenChange={onOpenChange}
+      onCreated={(ns) => {
+        // Switch to the just-created namespace; the next open reads list_mine afresh,
+        // with the new admin grant.
+        setIdentity({ ...identity, namespace: ns });
+        setSavedNamespace(ns);
+        invalidateShared("mine:");
+      }}
+    />
+  );
+}
 
 /**
  * The namespace picker's open panel: the search, the list and its footer
@@ -39,6 +98,7 @@ export function NamespacePickerList({
   onPick,
   onClose,
   onCreate,
+  onInvite,
 }: {
   /** The search field, which the popover focuses as it opens. */
   inputRef: RefObject<HTMLInputElement>;
@@ -49,6 +109,8 @@ export function NamespacePickerList({
   onClose: () => void;
   /** Close the popover and open the create dialog. */
   onCreate: () => void;
+  /** Close the popover and open the members dialog on `namespace`'s add field. */
+  onInvite: (namespace: string) => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
@@ -411,6 +473,13 @@ export function NamespacePickerList({
             }}
           >
             Find public namespaces to join
+          </Button>
+        )}
+        {/* Inviting is offered where the namespace is picked, for the one in use; the name is
+          in the trigger above, so the label stays one line whatever its length. */}
+        {known != null && current !== "—" && isNamespaceAdmin(whoami, known, current) && (
+          <Button type="empty" htmlType="button" iconLeft="users" align="left" onClick={() => onInvite(current)}>
+            Invite people to this namespace
           </Button>
         )}
         <Button type="empty" htmlType="button" iconLeft="plus" align="left" onClick={onCreate}>

@@ -3,6 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -181,6 +182,7 @@ export function TokensSection({
   }, [formVisible]);
 
   const [created, setCreated] = useState<TokenCreated | null>(null);
+  const setView = useStore((s) => s.setView);
   // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
   // minutes after it was made (so a stale never-used token does not keep every later
   // visit polling forever). Sleeps while the tab is hidden.
@@ -218,7 +220,11 @@ export function TokensSection({
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
           <p className="text-sm text-text-muted max-w-2xl">
             A token lets an AI tool, agent or script use Loom as you, never with more access than you have. Revoke it
-            here at any time.
+            here at any time. To give a person access, don't hand them a token:{" "}
+            <Link component="button" type="button" size="sm" onClick={() => setView("browse")}>
+              invite them to a namespace
+            </Link>
+            , and they sign in as themselves.
           </p>
           {!formVisible && (
             <Button ref={newTokenRef} type="primary" htmlType="button" iconLeft="plus" onClick={() => toggleForm(true)}>

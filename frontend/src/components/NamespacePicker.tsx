@@ -3,6 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { markNamespaceSeen, setSavedNamespace, isAuthDisabled } from "../api";
+import type { PickerDialogOpen } from "./NamespacePickerList";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE } from "../lib/namespace";
@@ -10,14 +11,12 @@ import { Loading } from "./ui";
 import { PopoverTrigger } from "./ui/Menu";
 import { TextClamp, useClamped } from "./ui/TextClamp";
 import { Tip } from "./ui/Tooltip";
-// The create dialog loads when first opened.
-const CreateNamespaceDialog = lazy(() =>
-  import("../flows/CreateNamespaceDialog").then((m) => ({ default: m.CreateNamespaceDialog })),
-);
 // The open panel (search, list, footer) is drawn only once the picker opens: its code loads
 // on idle after first paint, or at that first open.
 const loadList = () => import("./NamespacePickerList");
 const NamespacePickerList = lazy(() => loadList().then((m) => ({ default: m.NamespacePickerList })));
+// The footer's dialogs live in the panel's module, so the shell carries none of their code.
+const PickerDialog = lazy(() => loadList().then((m) => ({ default: m.PickerDialog })));
 
 /**
  * Namespace picker — searchable, sectioned, click-to-open. A flat hover-dropdown works for
@@ -62,7 +61,7 @@ function NamespacePickerMenu() {
   const openNamespacePicker = useStore((s) => s.openNamespacePicker);
   const stored = useStore((s) => s.myNamespaces);
   const [open, setOpen] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [dialog, setDialog] = useState<PickerDialogOpen | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -139,25 +138,18 @@ function NamespacePickerMenu() {
             onClose={() => setOpen(false)}
             onCreate={() => {
               setOpen(false);
-              setCreateOpen(true);
+              setDialog({ create: true });
+            }}
+            onInvite={(ns) => {
+              setOpen(false);
+              setDialog({ invite: ns });
             }}
           />
         </Suspense>
       </Popover.Content>
-      {createOpen && (
+      {dialog && (
         <Suspense fallback={null}>
-          <CreateNamespaceDialog
-            open={createOpen}
-            onOpenChange={setCreateOpen}
-            onCreated={(ns) => {
-              // Switch to the just-created namespace; the next open reads list_mine afresh,
-              // with the new admin grant.
-              if (!identity) return;
-              setIdentity({ ...identity, namespace: ns });
-              setSavedNamespace(ns);
-              invalidateShared("mine:");
-            }}
-          />
+          <PickerDialog dialog={dialog} onClose={() => setDialog(null)} triggerRef={triggerRef} />
         </Suspense>
       )}
     </Popover>

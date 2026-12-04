@@ -174,6 +174,8 @@ interface Props {
   inherited?: InheritedAccess[] | null;
   /** Where the focus goes as the dialog closes; unset, back to the control that opened it. */
   onCloseAutoFocus?: (e: Event) => void;
+  /** Open on the add field, for an Invite button: the members list stays above it. */
+  startAdding?: boolean;
 }
 
 /** A collection holds documents: its roles say what they let one do with them. */
@@ -205,6 +207,7 @@ export function MembersDialog({
   manage,
   inherited = [],
   onCloseAutoFocus,
+  startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
   const isCode = kind === "code";
@@ -223,7 +226,7 @@ export function MembersDialog({
   const [rows, setRows] = useState<GrantEntry[] | null>(null);
   // More members followed than the pages read.
   const [cut, setCut] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startAdding);
   const [newSubject, setNewSubject] = useState("");
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
@@ -659,13 +662,14 @@ export function MembersDialog({
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <TextField
-                aria-label="Login handle, verified email or subject of the member to add"
+                aria-label="Login handle or email of the member to add"
                 value={newSubject}
                 onChange={(value) => setNewSubject(value)}
-                placeholder="login handle (sign-in namespace), verified email or service-account subject"
+                placeholder="login handle or email"
                 autoFocus
                 onKeyDown={(e) => e.key === "Enter" && onAdd()}
                 {...fieldError("add-member-error", err)}
+                aria-describedby={err ? "add-member-error add-member-help" : "add-member-help"}
               />
             </div>
             <div className="w-36 shrink-0">
@@ -681,6 +685,13 @@ export function MembersDialog({
             </div>
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
+          {/* An email no verified account holds is stored as typed and reaches nobody: say so
+              before the add, not after. */}
+          <p id="add-member-help" className="text-xs text-text-muted">
+            A login handle is the name a person signs in with, shown in their account menu under Signed in as. An email
+            reaches them only once they sign in with it through single sign-on, or an operator links it to their
+            account. A service account is <code>sa:&lt;name&gt;</code>.
+          </p>
         </div>
       )}
 
