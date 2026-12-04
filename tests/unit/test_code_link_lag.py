@@ -179,14 +179,16 @@ async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are
     from server.code.app import memory_links
     from server.code.domain.index import repos
 
-    # four repositories: a trunk each, and nine release branches of each
+    # four repositories of nine release branches and a trunk each; the trunk is neither
+    # the first nor the last entry of its repository, so the order the entries are
+    # written in does not choose it
     entries = [
         {
             "org": "o",
             "namespace": f"code-{i}",
             "repo": f"acme/r{i % 4}",
             "git_dir": f"var/r{i % 4}.git",
-            "git_branch": "main" if i < 4 else f"26.{i}",
+            "git_branch": "main" if 20 <= i < 24 else f"26.{i}",
         }
         for i in range(40)
     ]
@@ -200,7 +202,7 @@ async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are
             heads = {("o", f"code-{i}"): f"h{i}" for i in range(40)}
             return {
                 "git_head": heads | {("o", "gone"): "h5"},
-                "memory_links_checked": {("o", "code-1"): "h1", ("o", "code-2"): "h0"},
+                "memory_links_checked": {("o", "code-21"): "h21", ("o", "code-22"): "h0"},
             }
 
     derived = 0
@@ -217,8 +219,8 @@ async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are
     # the trunks past their mark: not the one at its head, a release branch or the
     # namespace no longer configured
     assert await memory_links.unchecked_heads() == {
-        ("o", "code-0"): "",
-        ("o", "code-2"): "h0",
-        ("o", "code-3"): "",
+        ("o", "code-20"): "",
+        ("o", "code-22"): "h0",
+        ("o", "code-23"): "",
     }
     assert derived == 1, f"the operator's entries were derived {derived} times in one pass"
