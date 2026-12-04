@@ -819,7 +819,8 @@ def test_a_root_files_table_keeps_its_dialect_when_an_island_narrows_by_it() -> 
             return [{"facet_kind": "dialect", "ordinal": 0, "name": name}]
 
     table = {"entries": [("rb", "root.setup::entries", "table"), ("ch", "db.ch::entries", "table")]}
-    dialects = asyncio.run(_scope_dialects_for(Repo(), "o", "n", table))  # type: ignore[arg-type]
+    repo: Any = Repo()
+    dialects = asyncio.run(_scope_dialects_for(repo, "o", "n", table))
     assert narrow_by_dialect(table, "postgres", dialects)["entries"] == [table["entries"][0]]
 
 
