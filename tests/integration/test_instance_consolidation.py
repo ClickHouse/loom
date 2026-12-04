@@ -541,7 +541,10 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     ]
     team = dst.get("team", "deploys")["version"]
 
-    assert "(its row only" not in imported(whole)
+    plan = imported(whole)
+    assert "(its row only" not in plan
+    team_line = next(ln for ln in plan.splitlines() if f"namespace {src_org}/team →" in ln)
+    assert "(an earlier run finished it: skipped)" in team_line, plan
     assert dst.get("dana", "standup")["value"] == "dana's own standup note"
     assert dst.get("team", "deploys")["version"] == team  # finished: left alone
     rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]

@@ -2094,10 +2094,10 @@ async def held_in(
     *,
     after: KeyInNamespace | None = None,
     limit: int = 5000,
-) -> list[dict[str, Any]]:
-    """A page of every head of a namespace, deleted ones included, as its (agent, user_id,
-    session_id, memory_key), in key order after `after`: what the namespace holds or has
-    held, its publication to ClickHouse owed or not."""
+) -> list[KeyInNamespace]:
+    """A page of the keys of every head of a namespace, deleted ones included, in key order
+    after `after`: what the namespace holds or has held, its publication to ClickHouse owed
+    or not."""
     if pg.unstorable((org, namespace)):
         return []
     args: list[Any] = [org, namespace, limit]
@@ -2111,7 +2111,7 @@ async def held_in(
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,
     )
-    return [dict(r) for r in rows]
+    return [(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows]
 
 
 async def unpublished_keepers(

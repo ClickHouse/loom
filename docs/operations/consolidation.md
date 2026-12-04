@@ -22,10 +22,11 @@ A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
 cleared for the target's owners to set again. Imported memories and documents carry
 `source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
-document lands with its text and original; the source's record of how it extracted them
-(`format`, `parser`, `coverage` and its ingestion) stays behind. `memory.bulk_set` embeds
-a merged namespace's memories as it writes them; a created namespace's memories reach
-vector search once the embedding worker's next full pass embeds them
+document lands with its text and original, and its `ingested_at` is the import's time;
+the source's record of how it extracted them (`format`, `parser`, `coverage`,
+`artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
+namespace's memories as it writes them; a created namespace's memories reach vector
+search once the embedding worker's next full pass embeds them
 (`LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS`).
 
 ## Procedure
@@ -123,8 +124,10 @@ subjects: # "<org>/<subject>": rule
   SCIM, lands with no password, email or links, and its grants stay behind, the grants
   to its emails too: nobody signs in to it, so the plan checks none of its emails. When
   the source revoked it after an earlier bundle landed it as an account that signs in,
-  the plan refuses until the target revokes it (`loom revoke-token --subject <handle>`),
-  which also ends the tokens and sessions it has had there since.
+  the plan refuses, whatever the map now does with it, until the target revokes that
+  account (`loom revoke-token --subject <handle>`), which also ends the tokens and
+  sessions it has had there since. The revocation reaches the handle in every org of the
+  target deployment, so check first that no other org has an account under it.
 - **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
   target, as on the source; it lands under the account that verified the address there,
   if one did (see Grants). A `user:` subject is kept in a target org only the import

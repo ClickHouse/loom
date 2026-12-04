@@ -344,19 +344,25 @@ def _signs_in_elsewhere(o: _Org, name: str, handle: str, emails: Iterable[str]) 
     return ""
 
 
-def _revoked_since(o: _Org, name: str, handle: str) -> bool:
-    """Whether the source revoked an account after an earlier bundle landed it as one that
-    signs in, and the target has not revoked it: only the target's revocation also ends
-    the tokens and sessions it has since."""
-    mine = f"{o.target_org}/{handle}"
-    return (
-        o.target.holds(handle, f"{o.source}/{o.org}/{name}")
-        and handle.lower() not in o.target.revoked
-        and (
-            bool((o.target.namespaces.get(handle) or {}).get("password_hash"))
-            or any(mine in held for held in o.signs_in.values())
-        )
-    )
+def _still_signs_in(o: _Org, name: str) -> str:
+    """The handle an earlier bundle landed source account `name` under, whichever the map
+    gives now, that still signs in on the target and that the target has not revoked;
+    '' when none. Only the target's revocation also ends the tokens and sessions it has
+    had since."""
+    key = f"{o.source}/{o.org}/{name}"
+    for handle, landing in sorted(o.target.landed):
+        mine = f"{o.target_org}/{handle}"
+        if (
+            landing == key
+            and o.target.holds(handle, key)
+            and handle.lower() not in o.target.revoked
+            and (
+                bool((o.target.namespaces.get(handle) or {}).get("password_hash"))
+                or any(mine in held for held in o.signs_in.values())
+            )
+        ):
+            return handle
+    return ""
 
 
 def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
@@ -368,6 +374,15 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     revoked = name.lower() in o.revoked
     email = "" if revoked else str(row.get("contact_email") or "").strip().lower()
     sso = not row.get("password_hash")
+    if revoked and (held := _still_signs_in(o, name)):
+        # Whatever the map does with it now: dropped or claimed again, that landing stays.
+        o.problem(
+            f"account {name!r}: the source revoked it after an earlier bundle landed it, and "
+            f"{o.target_org}/{held} still signs in on the target: revoke it there (`loom "
+            f"revoke-token --subject {held}`, which revokes {held!r} in every org of the "
+            "deployment), then plan again"
+        )
+        return
     if rule is not None and rule.action == "drop":
         o.subject(SubjectDecision(o.org, name, "drop", note="account and namespace left out"))
         o.plan.namespaces.append(NsDecision(o.org, name, o.target_org, "", "skip"))
@@ -433,13 +448,6 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             key,
             "subjects",
             {"claim": f"{handle}-legacy"},
-        )
-        return
-    if revoked and _revoked_since(o, name, handle):
-        o.problem(
-            f"account {name!r}: the source revoked it after an earlier bundle landed it, and "
-            f"{o.target_org}/{handle} still signs in on the target: revoke it there "
-            f"(`loom revoke-token --subject {handle}`), then plan again"
         )
         return
     if not o.claim_name(handle, name):

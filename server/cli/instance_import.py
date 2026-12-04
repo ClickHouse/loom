@@ -11,7 +11,8 @@ any state.
 
 A created namespace receives its memories as a restore does (every column,
 `source_class=imported`, the importing command as `actor`); a merged one through
-`memory.bulk_set`, with its admission, for keys the target namespace never held.
+`memory.bulk_set`, with its admission. Either receives only keys the target namespace
+never held.
 Documents go through `knowledge.upsert` with their originals, so the target's embedder
 embeds them; `memory.bulk_set` embeds a merged namespace's memories as it writes them, and
 the embedding worker's next full pass a created one's. Every model call is made for the
@@ -24,7 +25,7 @@ import base64
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -620,7 +621,7 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
             await run.ch.insert("loom.sso_links", await _typed(run.ch, "sso_links", links))
 
 
-async def _seen(ch: Any, org: str, namespace: str) -> set[str]:
+async def _held_uris(ch: Any, org: str, namespace: str) -> set[str]:
     """Every document source_uri the namespace has held, deleted ones too."""
     return {
         str(r["v"])
@@ -631,21 +632,6 @@ async def _seen(ch: Any, org: str, namespace: str) -> set[str]:
             {"org": org, "ns": namespace},
         )
     }
-
-
-async def _authority_heads(org: str, namespace: str) -> AsyncIterator[dict[str, Any]]:
-    """Under the Postgres authority, every head of the namespace, deleted ones included: a
-    head committed since its last publication to ClickHouse is there only."""
-    from server.core import pg
-    from server.memory.store import pg_memory
-
-    if not pg.enabled():
-        return
-    after = None
-    while page := await pg_memory.held_in(org, namespace, after=after):
-        for r in page:
-            yield r
-        after = key_in_namespace(page[-1])
 
 
 async def _memories(run: _Run, decisions: list[NsDecision]) -> None:
@@ -721,7 +707,11 @@ async def _write_memories(run: _Run, d: NsDecision, raw: list[dict[str, Any]]) -
 async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, str, str]]:
     """Every (agent, user, session, key) the namespace holds or has held, a deleted one
     included: the import only adds keys, so it never revises a fact written there, nor
-    brings back one its owners deleted."""
+    brings back one its owners deleted. Under the Postgres authority its heads count too:
+    one committed since its last publication to ClickHouse is there only."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
     held = {
         key_in_namespace(r)
         async for r in stream_rows(
@@ -731,7 +721,10 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
             {"org": org, "ns": namespace},
         )
     }
-    held.update([key_in_namespace(r) async for r in _authority_heads(org, namespace)])
+    after = None
+    while pg.enabled() and (page := await pg_memory.held_in(org, namespace, after=after)):
+        held.update(page)
+        after = page[-1]
     return held
 
 
@@ -821,7 +814,9 @@ async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
     for doc in run.bundle.records("documents"):
         if (d := by_source.get((doc["org"], doc["namespace"]))) is not None:
             uris.setdefault((d.target_org, d.target), []).append(str(doc["source_uri"]))
-    seen = {k: await _seen(run.ch, *k) | await _authority_documents(*k, v) for k, v in uris.items()}
+    seen = {
+        k: await _held_uris(run.ch, *k) | await _authority_documents(*k, v) for k, v in uris.items()
+    }
     for doc in run.bundle.records("documents"):
         d = by_source.get((doc["org"], doc["namespace"]))
         if d is None:

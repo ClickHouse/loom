@@ -391,6 +391,10 @@ def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_fi
     target = TargetOrg(claimable, frozenset({"carol"}), landed=marks)
     p = _plan(rows, target=target, signs_in={"c@x": ["acme/carol"]}, revoked={"carol"})
     assert any("revoke-token --subject carol" in s for s in p.problems), p.problems
+    # Dropped now, or claimed under another handle: the earlier landing still signs in.
+    for rule in ("drop", {"claim": "carol-2"}):
+        p = _plan(rows, target=target, revoked={"carol"}, rules={"subjects": {"acme/carol": rule}})
+        assert any("still signs in" in s for s in p.problems), (rule, p.problems)
     revoked = TargetOrg(claimable, frozenset({"carol"}), landed=marks, revoked=frozenset({"carol"}))
     assert _plan(rows, target=revoked, revoked={"carol"}).problems == []
     # A run resumed on a landing of the revoked account: it signs nobody in.
@@ -450,22 +454,15 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     from server.core import pg
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
-    from server.memory.store.rows import key_in_namespace
 
-    heads = [
-        {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": f"k{i}"} for i in range(3)
-    ]
+    heads = [("a", "-", "-", f"k{i}") for i in range(3)]
 
     async def held_in(org: str, ns: str, *, after: Any = None, limit: int = 5000) -> Any:
-        return [h for h in heads if after is None or key_in_namespace(h) > after][
-            :2
-        ]  # pages of two
+        # pages of two
+        return [h for h in heads if after is None or h > after][:2]
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        if " AS v " in sql:
-            yield {"v": "ch.md"}
-        else:
-            yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch"}
+        yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch"}
 
     async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
         return {u for u in uris if u == "held.md"}
@@ -474,7 +471,6 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(pg_memory, "held_in", held_in)
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    assert await imp._seen(None, "o", "n") == {"ch.md"}
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
     assert await imp._authority_documents("o", "n", ["held.md", "new.md"]) == {"held.md"}
 
@@ -499,7 +495,7 @@ async def test_an_original_changed_after_the_dry_run_stops_its_document(
     async def nothing(*_: Any) -> set[str]:
         return set()
 
-    monkeypatch.setattr(imp, "_seen", nothing)
+    monkeypatch.setattr(imp, "_held_uris", nothing)
     monkeypatch.setattr(imp, "_authority_documents", nothing)
     run: Any = SimpleNamespace(bundle=bundle, ch=None)
     with pytest.raises(BundleError, match="differs from its name"):
