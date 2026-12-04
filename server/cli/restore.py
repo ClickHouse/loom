@@ -122,10 +122,11 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     except Exception:  # noqa: BLE001 — unverified worker history refuses reconcile
         return "source worker history could not be verified"
     if held:
-        # No rerun of this build clears it.
+        # No rerun clears it: an owner erasure since the restore point is not in the
+        # ledger, and restore cleanup does not remove worker rows.
         return (
-            "the deployment holds source worker history, which this build cannot restore; "
-            "reconcile it with a build that recognizes worker sources"
+            "the deployment holds source worker history, which restore cleanup does not "
+            "cover: an owner erasure since the restore point would not be run again"
         )
     return ""
 
