@@ -495,21 +495,22 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         def copy():
             return channel.copy(self.scope, require_current=self._authorized)
 
-        held = [asyncio.create_task(copy()) for _ in range(2)]
-        await self._until(arrived, paths, 2)
+        # One copy in flight fills the share: the sync sends no second.
+        held = [asyncio.create_task(copy())]
+        await self._until(arrived, paths, 1)
         try:
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await copy()
             # Copies never take a live read's slot.
             live = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
-            await self._until(arrived, paths, 3)
+            await self._until(arrived, paths, 2)
             live.cancel()
             await asyncio.gather(live, return_exceptions=True)
         finally:
             for task in held:
                 task.cancel()
             await asyncio.gather(*held, return_exceptions=True)
-        self.assertEqual(paths, ["/v1/live"] * 3)
+        self.assertEqual(paths, ["/v1/live"] * 2)
 
     async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
         # The caller resolved the scope just before; the channel checks it again only

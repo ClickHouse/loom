@@ -33,9 +33,9 @@ _ENROLLMENT_CAPACITY = 2
 # selection proof reserves its share for its whole run, and stored-copy checks have theirs.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
 _STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
-# The sync reads a stored copy's content one resource at a time per source; its own share
-# keeps those reads from taking a live read's slot.
-_COPY_SLOTS = 2  # not a setting: copies in flight per worker across a process's sync turns
+# The sync's turns and their resources run one after another, so a process has at most one
+# copy in flight; its own share keeps it from taking a live read's channel slot.
+_COPY_SLOTS = 1  # not a setting: the one copy a process's sequential sync turns send
 # The request slots each share holds on one channel.
 type _Share = Literal["live", "proof", "stored", "copy", "enroll"]
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
@@ -69,7 +69,7 @@ class WorkerReadRefused(Exception):
         self.reason = reason
         # The worker said the upstream refused the account's access to the resource; any
         # other `denied`, the worker's refusal of the grant or Loom's own, says nothing of it.
-        self.upstream_access = upstream_access and reason == "denied"
+        self.upstream_access = upstream_access
 
 
 class _UpstreamDenial(BaseModel):

@@ -850,3 +850,18 @@ async def test_unselected_copies_wait_once_the_pass_is_spent(world) -> None:
     await source_sync_worker._sync_copies(world.src, {}, run, result)
     assert world.retired == [] and source_sync.TurnMark.PASS_BOUND in result.marks
     assert not world.worker.calls
+
+
+@pytest.mark.asyncio
+async def test_a_plain_denial_of_a_resource_without_a_copy_waits_its_turn(world) -> None:
+    # An older worker names no reason: the turn ends, nothing is retired, and the refused
+    # resource waits so the next turn reaches the others.
+    world.worker.refusals["doc:one"] = "denied"
+    world.worker.upstream["doc:one"] = False
+    result, _ = await world.turn()
+    assert result.status == "denied" and world.worker.calls == [("copy", "doc:one")]
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert set(entries[resource_digest("doc:one")]) == {"retry_at"}
+    world.worker.calls.clear()
+    await world.turn({source_sync_worker._COPIES: entries})
+    assert world.worker.calls == [("copy", "doc:two")] and not world.retired

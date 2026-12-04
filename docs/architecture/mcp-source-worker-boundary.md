@@ -386,18 +386,24 @@ collection's current approval of the registration's mode and the owner's worker 
 at the registered generation. Each worker request resolves that authority again as a
 live read does (`CurrentRead` with the `stored` purpose), with the owner as requester:
 before a copy request and after its reply, and for an access check also just before
-it is sent. A resource with no copy, or a selected-refresh
-one whose interval has passed, is read through the worker's live path in a share of two
-requests per worker that live reads never wait on; a reply with the stored digest writes
-nothing. Every other copy whose access was last confirmed more than half of
-`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
-returns the digest only. The oldest confirmation goes first. Copies count against the
-pass's mirror document bound; checks count against its time alone.
+it is sent. A resource with no copy, or a selected-refresh one whose interval has
+passed, is read through the worker's live path; a reply with the stored digest writes
+nothing. A process's turns run one after another, so it has at most one copy in flight,
+in a channel share of one request per worker that Loom's live reads never wait on. That
+share guards only Loom's own channel slots: on the worker, a copy and a live read take
+the same `read_limits.concurrent` and `concurrent_per_org` slots, so on a small worker a
+copy in flight can make a live read answer `overloaded`. Every other copy whose access
+was last confirmed more than half of `knowledge_source_acl_stale_seconds` ago is checked
+with `/v1/check-access`, which returns the digest only. The oldest confirmation goes
+first. Copies count against the pass's mirror document bound; checks count against its
+time alone.
 
 Only the worker's report that the upstream refused the account retires a copy: a `403`
 whose body is exactly `{"status": "denied", "reason": "upstream_access"}`, read whole
 within 256 bytes, which the worker sends only for the upstream's own HTTP 403 to the
-read ([source worker responses](../../source_worker/README.md#responses)). Even then the
+resource request itself, the `resources/read` or the mapped read's `tools/call` ([source
+worker responses](../../source_worker/README.md#responses)); a 403 to `initialize`, tool
+discovery, the GET stream or the closing `DELETE` stays a plain `denied`. Even then the
 registration, the owner's standing, the approval and the worker account are read again
 and must still hold. Any other `denied` ends the turn with every copy kept: a grant the
 worker refused (a rotated or mismatched grant key, a clock outside the grant's

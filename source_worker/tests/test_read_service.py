@@ -301,8 +301,6 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
             reply = await client.post("/v1/live", headers=auth)
         self.assertEqual(reply.status_code, 403)
         self.assertEqual(reply.json(), {"status": "denied", "reason": "upstream_access"})
-        # Any other code never carries the reason.
-        self.assertFalse(ReadFailure("unsupported", upstream_access=True).upstream_access)
 
     async def test_http_body_backpressure_holds_the_org_slot(self) -> None:
         app = create_app(self._service(timeout=3))

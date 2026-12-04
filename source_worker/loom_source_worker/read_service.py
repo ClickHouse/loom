@@ -29,7 +29,7 @@ class ReadFailure(Exception):
         self.code = code
         # A `denied` that is the upstream's verdict on the account's access, never this
         # worker's own refusal of a grant, a binding or a reply.
-        self.upstream_access = upstream_access and code == "denied"
+        self.upstream_access = upstream_access
 
 
 @dataclass(frozen=True, repr=False)

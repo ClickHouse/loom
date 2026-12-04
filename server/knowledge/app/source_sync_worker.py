@@ -336,6 +336,10 @@ class _Turn:
             # worker refused, Loom's own refusal (authority that changed meanwhile, a reply
             # that failed validation) and a worker that names no reason keep every copy.
             if not refusal.upstream_access or not await self._authority_holds():
+                if not copy.stored:
+                    # Nothing to retire, but the resource waits, so the next turn reaches
+                    # the others before it.
+                    copy.entry["retry_at"] = (asked + self._wait()).isoformat()
                 result.fail("denied", "denied")
                 return False
             if copy.stored and await sync.retire(self.src, copy.uri):

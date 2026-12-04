@@ -256,7 +256,7 @@ def _client(source: _Source, **config: Any) -> MCPSourceClient:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "code"),
-    [(401, "reconnect"), (403, "forbidden"), (408, "unavailable"), (429, "unavailable")],
+    [(401, "reconnect"), (403, "denied"), (408, "unavailable"), (429, "unavailable")],
 )
 async def test_maps_the_upstream_http_refusal(status: int, code: str, pin: list[str]) -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
@@ -1307,12 +1307,21 @@ async def test_resource_read_titles_the_document_with_its_uri(pin: list[str]) ->
 
 
 @pytest.mark.parametrize(
-    ("method", "code"), [("POST", "forbidden"), ("GET", "forbidden"), ("DELETE", "denied")]
+    ("method", "reads", "code"),
+    [
+        ("POST", True, "forbidden"),
+        ("POST", False, "denied"),
+        ("GET", True, "denied"),
+        ("DELETE", True, "denied"),
+    ],
 )
-def test_only_a_session_requests_403_is_the_upstreams_access_refusal(
-    method: str, code: str
+def test_only_the_reads_403_is_the_upstreams_access_refusal(
+    method: str, reads: bool, code: str
 ) -> None:
-    # A refused closing DELETE says nothing of the account's access to the resource.
+    # A refused initialize, discovery, stream or closing DELETE says nothing of the
+    # account's access to the resource.
     response = httpx.Response(403, request=httpx.Request(method, _ENDPOINT))
     with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
-        mcp_client._check_response(method, response, has_session=True, expects_post_reply=True)
+        mcp_client._check_response(
+            method, response, has_session=True, expects_post_reply=True, reads=reads
+        )
