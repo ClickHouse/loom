@@ -456,7 +456,10 @@ step, run with the bound its count has
   the directory ties to the user when the command runs: a spelling it has dropped since
   the erasure is not matched, and an account it has tied to the user since has its
   receipts stamped up to that second deleted as the user's. When the directory cannot
-  be read, the command counts and deletes nothing for that erasure and exits 1.
+  be read, the command counts and deletes nothing for that erasure and exits 1. The
+  count reads `user_id` and `actor` of every receipt of the org under the DDL deadline,
+  once for each erasure re-verified; with `--resume`, when the count is not zero, the
+  step's delete and a recount read them again. `--org` and `--id` narrow a run.
 - A namespace erasure: the receipts filed under the erased namespaces and stamped before
   the second the census finished in (`RECEIPT_NS_BEFORE`). A receipt stamped in that
   second or later stays: the namespace may hold other items by then. A read answered
@@ -476,8 +479,6 @@ What a run does not reach:
   read, with the clock of the process that recorded the erasure or ran its census, with
   no margin. A receipt stamped by a clock that runs ahead can fall after the bound and
   stay; one stamped by a clock that runs behind can fall before it and be deleted.
-- A user erasure's count reads `user_id` and `actor` of every receipt of the org under
-  the DDL deadline, once for each erasure re-verified; `--org` and `--id` narrow a run.
 
 ## Rolling upgrades
 

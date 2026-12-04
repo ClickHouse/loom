@@ -147,7 +147,9 @@ upgrade does not make older writers participate in those fences
    `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
    written since the erasure's census) and read receipts that landed after that census
    ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
-   counts them and exits 1 if any are left. Data written after the erasure stays.
+   counts them and exits 1 if any are left. Data written after the erasure stays. A run
+   that stops on a store error has not checked the erasures after it
+   ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`

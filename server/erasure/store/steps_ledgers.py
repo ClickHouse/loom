@@ -6,7 +6,6 @@ learnings queue and its supporters."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Sequence
 from datetime import datetime
@@ -20,6 +19,7 @@ from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
     delete_scoped,
     namespaces_of,
@@ -274,7 +274,9 @@ async def delete_read_receipts_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """The receipts of reads made under any of `spellings`, the user's id and its other
-    spellings; with `up_to_recorded`, only those a census counts."""
+    spellings; with `up_to_recorded`, only those a census counts: up to `recorded_at()`,
+    which the caller binds (`recorded_scope`). Outside one that is the present second, and
+    the step deletes every receipt of the reader."""
     where, params = _reader_receipts(spellings, up_to_recorded)
     # The sort key does not order a reader's rows, so the step's count reads every receipt
     # of the org: it takes the DDL class's deadline, as the delete after it does, where
@@ -298,18 +300,14 @@ async def count_late_read_receipts(
     """The receipts of a completed erasure's scope that its bounded step deletes. A
     namespace's count stops before `verified_at`. A user's reads `spellings` and stops at
     `recorded_at()`, which the caller binds (`recorded_scope`)."""
-    deadline: contextlib.AbstractContextManager[None]
     if scope_type == "namespace":
         where, params = _namespace_receipts(scope_value, verified_at)
         if not isinstance(scope_value, str):  # as the step's own count rewrites it
             where = ns_list_predicate(where)
             params["ns"] = [str(x) for x in scope_value]
-        deadline = contextlib.nullcontext()
     else:
         where, params = _reader_receipts(spellings, up_to_recorded=True)
-        # Every receipt of the org is read, as by the user step's count.
-        deadline = statement_timeout(class_timeout_s("ddl"))
-    with deadline:
+    with _count_deadline(scope_type):
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.read_receipts WHERE org = {{org:String}} AND {where}",
             params={"org": org, **params},

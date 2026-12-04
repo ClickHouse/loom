@@ -592,8 +592,10 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
 
     org = str(row["org"])
     scope_type, scope_value, _purge, _external = _re_verify_scope(row)
-    # Both checks stop at the census time: what the scope holds from then on is not the
-    # saga's. Without one the receipt step is the saga's own, which deletes every receipt.
+    # The orphan links and a namespace's receipts stop at the census time: what the scope
+    # holds from then on is not the saga's. A user's receipts stop at the recorded second.
+    # Without a census time the namespace receipt step is the saga's own, which deletes
+    # every receipt.
     cut = row["verified_at"]
     if cut is None:
         raise ValueError(f"erasure {row['id']} has no census time")
@@ -946,7 +948,7 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         metavar="ISO_TIMESTAMP",
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
-        "the previous build ran. "
+        "the previous build ran, and any erasure whose census a read receipt landed after. "
         "Two things are counted: their orphan row links (entity_triple_rows and "
         "entity_edge_rows rows whose memory has no live row and no row written since the "
         "census) and the read receipts that landed after the census (a namespace's stamped "
