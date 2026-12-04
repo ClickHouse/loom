@@ -691,9 +691,9 @@ def test_a_note_names_the_kind_most_common_among_the_orgs_that_failed() -> None:
     two orgs whose only source failed."""
     tally = source_sync.SourceTally()
     for i in range(7):
-        tally.handled(_source(f"a{i}"), failed="rate_limited" if i < 3 else "")
+        tally.handled(_source(f"a{i}"), kind="rate_limited" if i < 3 else "")
     for org in ("b", "c"):
-        tally.handled(dataclasses.replace(_source("x"), org=org), failed="failed")
+        tally.handled(dataclasses.replace(_source("x"), org=org), kind="failed")
     ctx = pass_context.begin(source_sync.WORKER)
     try:
         tally.note("sync", set())
@@ -707,9 +707,9 @@ def test_a_mining_note_names_the_kind_of_most_failed_documents() -> None:
     """A kind weighs the documents that failed of it, not the sources: 40 documents of
     one source failing outweigh two sources whose record write raised."""
     tally = source_sync.SourceTally()
-    tally.handled(_source("big"), 40, failed="not_run")
+    tally.handled(_source("big"), 40, kind="not_run")
     for name in ("s1", "s2"):
-        tally.handled(_source(name), failed="ConnectionError", whole=True)
+        tally.handled(_source(name), kind="ConnectionError", whole=True)
     ctx = pass_context.begin(source_sync.WORKER)
     try:
         tally.note("mining", set(), unit="documents", least=2)

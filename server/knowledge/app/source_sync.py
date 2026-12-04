@@ -216,14 +216,14 @@ class SourceTally:
     whole: bool = False
 
     def handled(
-        self, src: KnowledgeSource, n: int = 1, *, failed: str = "", whole: bool = False
+        self, src: KnowledgeSource, n: int = 1, *, kind: str = "", whole: bool = False
     ) -> None:
-        """`n` units of a source the leg handled, every one of them failing when `failed`
-        names the kind (`fail`)."""
+        """`n` units of a source the leg handled, every one of them failing when `kind`
+        names a failure's kind (`fail`)."""
         self.ran[src.org] += n
         self.whole |= whole
-        if failed:
-            self.fail(src, failed, n)
+        if kind:
+            self.fail(src, kind, n)
 
     def fail(self, src: KnowledgeSource, kind: str, n: int = 1) -> None:
         """`n` of a source's handled units failing as `kind`: an exception's class, a
@@ -571,7 +571,7 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
         return None
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
-        result.turns.handled(src, failed="SYNC_FAILED" if mirror_synced(src) else type(e).__name__)
+        result.turns.handled(src, kind="SYNC_FAILED" if mirror_synced(src) else type(e).__name__)
         if mirror_synced(src):
             _mirror_failure(src, result)
             return None
@@ -581,7 +581,7 @@ async def _sync_turn(
         return None
     if mirror_synced(src):
         # Every cause alike: a mirror's turn leaves no more than its one code.
-        result.turns.handled(src, failed="" if turn.status == "ok" else "SYNC_FAILED")
+        result.turns.handled(src, kind="" if turn.status == "ok" else "SYNC_FAILED")
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
@@ -601,7 +601,7 @@ async def _sync_turn(
     if failed and turn.status == "credential_invalid" and source_ops.credential_of(src, warn=False):
         result.refused_orgs.add(src.org)
     else:
-        result.turns.handled(src, failed=turn.status if failed else "")
+        result.turns.handled(src, kind=turn.status if failed else "")
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
@@ -1604,7 +1604,7 @@ async def _retire_removed_sources(
             result.errors.append(f"{_cursor_of(src)}: {type(e).__name__}")
             result.failed += 1
             log.warning("knowledge_source_sync: retiring %s failed: %s", _cursor_of(src), e)
-            result.retiring.handled(src, failed=type(e).__name__)
+            result.retiring.handled(src, kind=type(e).__name__)
             continue
         result.retiring.handled(src)
 
@@ -1732,7 +1732,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
             except Exception as e:  # noqa: BLE001 — one source's failed read must not stop the others
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
-                result.mining.handled(src, failed=type(e).__name__, whole=True)
+                result.mining.handled(src, kind=type(e).__name__, whole=True)
                 continue
             todo = _unmined(docs, detail)
             # A source with nothing to mine and no stale count to clear needs no write.
@@ -1765,7 +1765,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
                 log.warning("knowledge_source_sync: recording %s failed: %s", _cursor_of(src), e)
-                result.mining.handled(src, failed=type(e).__name__, whole=True)
+                result.mining.handled(src, kind=type(e).__name__, whole=True)
             continue
         stop = await _extract_source(src, docs, run, result)
 
@@ -1860,7 +1860,7 @@ async def _extract_source(
         raised = type(e).__name__
     # The documents it tried, and those that failed; a raise fails the source's whole try.
     if raised:
-        result.mining.handled(src, max(mined.tries, 1), failed=raised, whole=True)
+        result.mining.handled(src, max(mined.tries, 1), kind=raised, whole=True)
     elif mined.tries:
         result.mining.handled(src, mined.tries)
         for reason, n in mined.reasons.items():
