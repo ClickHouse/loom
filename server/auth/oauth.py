@@ -1185,7 +1185,11 @@ async def _decide_connect(f: dict[str, str]) -> Response:
         org=org,
         namespace="-",
         actor=subject,
-        subject={"client_id": pending["client_id"], "redirect_uri": pending["redirect_uri"]},
+        subject={
+            "client_id": pending["client_id"],
+            "redirect_uri": pending["redirect_uri"],
+            "roles": roles,
+        },
     )
     if answer is not None:
         return answer
@@ -1544,6 +1548,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
     if roles != ["platform_admin"] and await _still_in_admin_group(grant, id_token):
         roles = ["platform_admin"]
+    elif roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+        log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(
         {**grant, "roles": roles},
         grant["client_id"],

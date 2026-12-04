@@ -90,9 +90,10 @@ async def _discover() -> dict[str, Any]:
 
 
 # The whole IdP leg of a Loom refresh (discovery and the token call; the key
-# fetch a platform-admin group check needs comes after, under the refresh's own
-# deadline): the SDK waits longer than this for a refresh, so it never gives up
-# on one the server is still answering.
+# fetch a platform-admin group check needs comes after, under
+# `oauth._REFRESH_DEADLINE_S`, which answers a slow one 503): the SDK waits
+# longer than this for a refresh, so it never gives up on one the server is
+# still answering.
 _REFRESH_DEADLINE_S = 20
 
 

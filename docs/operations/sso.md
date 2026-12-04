@@ -166,6 +166,11 @@ members create groups, any member who creates one of that name signs in as a
 platform admin. The Okta step above and the Keycloak note below name their
 cases.
 
+Loom does not keep the group's members, but each sign-in's audit row
+(`auth.sso_signin`, `auth.device_approved`, `auth.connect_approved`) carries
+the roles it minted, so the audit log names who signed in as a platform admin
+and when.
+
 With the group set, sign-in asks for the `groups` scope where the provider's
 discovery document lists it (Okta's org authorization server needs it). With a
 custom authorization server, define the groups claim on that server and

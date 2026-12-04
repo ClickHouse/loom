@@ -410,6 +410,7 @@ async def device_approve(request: Request) -> Response:
         subject={
             "client_id": DEVICE_CLIENT_ID,
             "family": device["family"],
+            "roles": device["roles"],
             "requested_from": device["address"],
             "approved_from": client_address(request),
         },
