@@ -714,6 +714,13 @@ def _string_value(bodies: dict[int, Any], node: Any, source: bytes) -> tuple[str
     return text, interpolated
 
 
+def _string_line(bodies: dict[int, Any], node: Any) -> int:
+    """The line a string's text runs from: a heredoc's body follows the line before it,
+    which for the second heredoc of a call is the end of the first."""
+    body = bodies.get(node.start_byte) if node.type == "heredoc_beginning" else None
+    return (body if body is not None else node).start_point[0] + 1
+
+
 def _heredoc_bodies(root: Any) -> dict[int, Any]:
     """{start byte of a `<<~X` marker: its body node}. A body follows the statement that
     holds its marker, in the markers' order, so one walk pairs them."""
@@ -739,6 +746,7 @@ RUBY_ISLANDS = IslandGrammar(
     methods=RUBY_CLIENT_METHODS,
     callee=ruby_callee,
     string_value=functools.partial(_string_value, {}),
+    string_line=functools.partial(_string_line, {}),
     format_methods=frozenset({"format", "sprintf"}),
     concat_node="binary",
     assign_nodes=(("assignment", "left", "right"),),
@@ -772,7 +780,9 @@ def ruby_sql_units(pf: ParsedFile) -> CodeSqlUnits:
         bodies = _heredoc_bodies(pf.tree.root_node)
         if bodies:
             grammar = dataclasses.replace(
-                grammar, string_value=functools.partial(_string_value, bodies)
+                grammar,
+                string_value=functools.partial(_string_value, bodies),
+                string_line=functools.partial(_string_line, bodies),
             )
     return code_sql_units(pf, grammar, ruby_file_dialect(pf))
 

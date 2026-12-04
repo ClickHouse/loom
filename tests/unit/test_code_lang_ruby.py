@@ -842,6 +842,26 @@ def test_sql_a_file_runs_is_lifted_from_the_client_calls_and_literals() -> None:
     assert not any("Select a user" in i.text for i in units.islands)
 
 
+def test_each_heredoc_of_a_call_is_a_statement_on_its_own_lines() -> None:
+    src = b"""class M
+  def up
+    execute(<<~A, <<~B)
+      CREATE TABLE a1 (x int)
+    A
+      CREATE TABLE b1 (y int)
+    B
+  end
+end
+"""
+    units = ruby_sql_units(parse_ruby("m.rb", src))
+    assert [(s.name, s.start_line, s.end_line) for s in units.symbols] == [
+        ("stmt_0001", 4, 4),
+        ("stmt_0002", 6, 6),
+        ("a1", 4, 4),
+        ("b1", 6, 6),
+    ]
+
+
 def test_the_statements_join_the_parse_of_an_ingested_file() -> None:
     pf, err = parse_for_ingest("app/report.rb", SQL)
     assert err == "" and pf is not None

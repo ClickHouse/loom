@@ -78,6 +78,8 @@ class IslandGrammar:
     # the scope a file's statements are qualified by: the language's, so they class as its
     # definitions do
     scope: Callable[[str], str] = module_scope
+    # the line a string node's text runs from; a Ruby heredoc's body follows another line
+    string_line: Callable[[Any], int] = lambda n: n.start_point[0] + 1
 
 
 @dataclass
@@ -192,7 +194,7 @@ def _island(
         return None
     return Island(
         text,
-        real[0].start_point[0] + 1,
+        g.string_line(real[0]),
         via,
         interpolated or holed or formatted or bool(n_named),
         (),
