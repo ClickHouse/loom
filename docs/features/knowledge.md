@@ -684,26 +684,30 @@ the pass as failed toward the worker's failure streak only when most of the orgs
 pass serves had most of their sources in that leg fail. The worker's status row then
 reads `SourcesFailed`, with the error `sync: failed for most sources in 3 of 4 orgs
 (most often failed)`, which names the leg. The orgs the pass serves are those with a
-source it syncs, and an org the leg had nothing to do for, or that the pass bound left
-for the next pass, has not failed. Most orgs failing is an outage of what every source
-relies on, such as the store, a source's provider or the model, or a deployment where
-one org holds every source the pass syncs. Otherwise one org's failing sources, however
-many of the deployment's sources are its own, make neither the worker nor
-`ops.incidents` degraded for the other orgs. A source another copy holds counts neither
-way, and a refused credential (`credential_invalid`) of a namespace's source never
-counts: it is its org's to rotate, however many orgs hold one.
+source it syncs and those the leg ran for (such as an org whose removed source it
+retires), and an org the leg had nothing to do for, or that the pass bound left for the
+next pass, has not failed. Most orgs failing is an outage of what every source relies
+on, such as the store, a source's provider or the model, or a deployment where one org
+holds every source the pass syncs. Otherwise one org's failing sources, however many of
+the deployment's sources are its own, make neither the worker nor `ops.incidents`
+degraded for the other orgs. A source another copy holds counts neither way, and a
+refused credential (`credential_invalid`) of a namespace's source never counts: it is
+its org's to rotate, however many orgs hold one. So a refusal every org's credentials
+share is not counted either, such as a provider refusing every token exchange of a host
+whose clock is off, or stored credentials that no longer open after the server's secret
+changed without its previous one; each org's failing sources show it.
 
 The mining leg counts the documents the pass tried instead of sources: an org has failed
 when most of the documents tried for it failed, and a source whose documents could not
 be read, whose record could not be written or whose mining raised counts as failed
-tries. The leg is judged only from two documents tried in the pass, so the only document
-a pass tries failing to mine is that document's, in its source's `extract_error`. Since
-an org with nothing to mine has not failed, a model outage while fewer than half the
-orgs have changed documents is not counted toward the streak; each source's
-`extract_error` shows it. A pass that runs any mirrored turn is private, and the
-worker's streak stays as it was: while auth is on, on a deployment with an active
-mirrored source, no leg's failure reaches the streak, and the pass's status row reads
-`SYNC_FAILED`.
+tries. The leg is judged only from two documents tried in the pass, or from one source
+that failed whole, so the only document a pass tries failing to mine is that document's,
+in its source's `extract_error`. Since an org with nothing to mine has not failed, a
+model outage while fewer than half the orgs have changed documents is not counted toward
+the streak; each source's `extract_error` shows it. A pass that runs any mirrored turn
+is private, and the worker's streak stays as it was: while auth is on, on a deployment
+with an active mirrored source, no leg's failure reaches the streak, and the pass's
+status row reads `SYNC_FAILED`.
 
 ### A recording source
 

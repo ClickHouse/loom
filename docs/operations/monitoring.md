@@ -179,25 +179,26 @@ covers the org's calls only when they were: `read`; `not_permitted` when the cal
 no single org or the caller does not read the org whole; `unread` when the counts, the
 restricted set or a restricted namespace's grant could not be read.
 
-`sources` lists the org's own [document sources](../features/knowledge.md#syncing-a-source)
-whose last sync turn failed: `failing`, how many, and `sample`, at most 5 of them
-(`{namespace, name, status}`), the latest failure first, with `status` `failed`,
-`rate_limited` or `credential_invalid`. It counts only the sources every reader of their
-namespace sees, never a mirrored or a person's connected one, whose state is its mirror's.
-It is read under the same rule as the request counts, and `sources.read` answers in the
-same words. It leaves out the collections the caller holds no grant for, since an org
-admin reaches a collection only through a grant (a platform admin reads every one). A
-failing document source is never an incident and never by itself makes `status`
-`degraded`: a revoked credential is its org's to rotate, and `status` stays Loom's own
-health. The `knowledge_source_sync` worker becomes a `worker` incident after 3 failed
-passes in a row, like any worker. A pass that runs fails when it fails outright (its
-source list or registry unread, or past its deadline), or when one of its legs (the sync
-turns, the mining, the retirement of removed sources) failed for most of the sources, or
-of the documents mined, of most orgs with a source it syncs: an outage of what every
-source relies on, such as the store, a source's provider or the model, or a deployment
-where one org holds every source the pass syncs. A refused
-credential never counts toward it, and neither does a pass that runs a mirrored source's
-turn, which leaves the streak as it was (see
+`sources` lists the org's own
+[document sources](../features/knowledge.md#syncing-a-source) whose last sync turn
+failed: `failing`, how many, and `sample`, at most 5 of them (`{namespace, name,
+status}`), the latest failure first, with `status` `failed`, `rate_limited` or
+`credential_invalid`. It counts only the sources every reader of their namespace sees,
+never a mirrored or a person's connected one, whose state is its mirror's. It is read
+under the same rule as the request counts, and `sources.read` answers in the same words.
+It leaves out the collections the caller holds no grant for, since an org admin reaches
+a collection only through a grant (a platform admin reads every one). A failing document
+source is never an incident and never by itself makes `status` `degraded`: a revoked
+credential is its org's to rotate, and `status` stays Loom's own health. The
+`knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
+row, like any worker. A pass that runs fails when it fails outright (its source list or
+registry unread, or past its deadline), or when one of its legs (the sync turns, the
+mining, the retirement of removed sources) failed for most of the sources, or of the
+documents mined, of most orgs with a source it syncs or that the leg ran for: an outage
+of what every source relies on, such as the store, a source's provider or the model, or
+a deployment where one org holds every source the pass syncs. A refused credential never
+counts toward it, and neither does a pass that runs a mirrored source's turn, which
+leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test

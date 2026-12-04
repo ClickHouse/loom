@@ -349,6 +349,24 @@ def test_a_store_read_failing_for_each_orgs_only_source_notes_once(
     assert ctx.failures == _noted("mining", "ConnectionError", "2 of 2")
 
 
+def test_a_failed_store_read_of_a_deployments_only_source_notes_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two-try floor is for documents: a read of the only source's documents failing
+    every pass is the store's, and the worker's failure, however few sources there are."""
+    _sources(world, "a")
+    _turns(monkeypatch, set())
+
+    async def down(*args: Any, **kw: Any) -> Any:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", down)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("mining", "ConnectionError")
+
+
 def test_a_failed_record_write_of_each_orgs_only_source_notes_once(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
