@@ -1354,7 +1354,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (PostToolUseFailure, which Claude Code runs instead), the hook reads the result file only when a
     run wrote it since the session last saw it (its modification time or
     size changed), so a command that ran no pytest prints nothing. It reads
-    at most 2 MB, and nothing of a larger file. It prints nothing where the
+    at most 2 MB: a larger file gets no digest, and its first 4,096 bytes
+    are read for the run's cost. It prints nothing where the
     visible output already names a reason (one of pytest's `E` lines, or
     `FAILED` or `ERROR` summary lines with their messages, none of them cut:
     pytest cuts a summary line's message to 80 columns in a pipe and ends
@@ -1459,7 +1460,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`--no-header tests`), so a run with such a word that names a Python
     file or a folder is noted as nothing too. The file is the one the
     command names, from the payload's folder and the command's one `cd`,
-    where it is there.
+    where it is there. A run after a move the hook does not follow is
+    noted as nothing: a second `cd`, `pushd`, a `cd` in a subshell that
+    closed, or a `cd` to a folder written with anything but letters,
+    digits and `._/-` (a quoted or escaped name, an option, `$`, `~`).
     The report is the command's when the command's visible output shows
     pytest's summary line with the cases, the failures and the seconds
     the report holds, the seconds within a second or a twentieth of them,

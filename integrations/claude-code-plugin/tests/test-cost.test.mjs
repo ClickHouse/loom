@@ -185,6 +185,12 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
 test("a command with two pytest runs, two paths, another selection or no run of its own is no file run", () => {
   for (const command of [
     `pytest ${FILE} -q; pytest ${FILE} -k parse`,
+    // A second run with no space before it.
+    `pytest ${FILE} -q;pytest ${FILE}::test_one -q`,
+    `pytest ${FILE} -x -q||pytest ${FILE}::test_one -q`,
+    `pytest ${FILE} -q&&py.test ${FILE} -k parse`,
+    `pytest ${FILE} -q|pytest ${FILE}::test_one -q`,
+    `pytest ${FILE} -q; echo $(pytest ${FILE}::test_one -q)`,
     `pytest ${FILE} tests/test_small.py`,
     `pytest tests ${FILE}`,
     "pytest tests/",
@@ -217,6 +223,11 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `pushd pkg && pytest ${FILE}`,
     `(cd pkg && make build); pytest ${FILE}`,
     `cd "$PKG" && pytest ${FILE}`,
+    // A folder that is not written plainly: its name is cut at a space, or is an option.
+    `cd "/work/My Projects/app" && pytest ${FILE}`,
+    `cd /work/My\\ Projects/app && pytest ${FILE}`,
+    `cd 'My Projects' && pytest ${FILE}`,
+    `cd -P pkg && pytest ${FILE}`,
     // A runner started after the run writes the result file and prints the last line.
     `pytest ${FILE} -q && make test`,
     `pytest ${FILE} -q 2>&1 | tail -3; tox`,
@@ -530,6 +541,7 @@ test("a command that is no file run, or names a file that is not there, leaves n
     const note = (command, output) => noteCommand(SESSION, { command, output, report: read(WHOLE), cwd });
     note("make test", "8000 passed in 140.21s");
     note(`pytest ${FILE} -q; pytest ${FILE} -k parse`, WHOLE_OUTPUT);
+    note(`pytest ${FILE} -q;pytest ${FILE}::test_one -q`, WHOLE_OUTPUT);
     note(`pytest ${FILE} tests/test_small.py`, WHOLE_OUTPUT);
     // The word after a long flag names a folder: pytest ran it too, where the flag takes no value.
     note(`pytest ${FILE} --no-header tests`, WHOLE_OUTPUT);
@@ -537,6 +549,8 @@ test("a command that is no file run, or names a file that is not there, leaves n
     note(`pytest ${FILE} --lf -q`, WHOLE_OUTPUT);
     note("pytest tests/test_gone.py -q", WHOLE_OUTPUT);
     note(`cd elsewhere && pytest ${FILE.replace("big", "gone")} -q`, WHOLE_OUTPUT);
+    // A run in a folder whose name the command quotes is not the session folder's file of that path.
+    note(`cd "/elsewhere/My Projects/app" && pytest ${FILE} -q`, WHOLE_OUTPUT);
     assert.equal(runs(), null);
   });
 });

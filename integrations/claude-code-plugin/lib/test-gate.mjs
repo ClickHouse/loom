@@ -1325,13 +1325,16 @@ function closesParen(text) {
 // head, grep and echo, with no backquote and no redirect but one between
 // descriptors or to /dev/null. Anything else may change a file, and the
 // command's result row is later than that change. Quotes are not read, so
-// a `|` or `;` inside one ends the simple command there.
+// a `|` or `;` inside one ends the simple command there. `runs` is how many
+// of the simple commands, from the first, may be a pytest run: `fileRun`
+// allows its own and no other, since `PYTEST` does not count a run written
+// straight after `;`, `&`, `|` or `(` (`-q;pytest <file>`).
 const OUTPUT = /^\s*(?:(?:tail|head|grep|echo)(?=\s|$)|$)/;
-const onlyRuns = (tail) =>
+const onlyRuns = (tail, runs = Infinity) =>
   tail
     .replace(/\d?>(?:&\d|\s*\/dev\/null(?=[\s;&|)]|$))/g, " ")
     .split(/[;&|()\n]/)
-    .every((part) => !/[<>`]/.test(part) && (OUTPUT.test(part) || part.match(PYTEST)));
+    .every((part, at) => !/[<>`]/.test(part) && (OUTPUT.test(part) || (at < runs && part.match(PYTEST))));
 // What a command may hold before the simple command of its pytest run: `cd`,
 // `export`, `source` and `.`, with no backquote. Anything else may start
 // pytest itself (`make test`, a script), and its last line and result file
@@ -1371,6 +1374,10 @@ const CLUSTER = /^-[A-Za-z]+[km]/;
 // A run that names its own result file, or turns the result file off,
 // does not write the session's.
 const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
+// A folder as `cd` is followed to it: letters, digits and `._/-`. A quoted
+// or escaped name is cut at its space, an option (`-P`) is no folder, and
+// the shell expands `$`, `~` and a pattern.
+const PLAIN_FOLDER = /^(?!-)[\w./-]+$/;
 // A Python file, or a test in one, as a word of a pytest command.
 const PYTHON_FILE = /\.py(?:::|$)/;
 // pytest's last line of a run that ended, whatever it counts: a run that
@@ -1412,7 +1419,8 @@ const counted = (line, kinds) =>
  * its last line and its result file count the cases it got to. Nor is a run
  * that anything follows in the command but `tail`, `head`, `grep` and `echo`
  * (`onlyRuns`), a redirect to a file aside: a runner started after it
- * (`&& make test`, `; tox`) writes the session's result file and prints the
+ * (`&& make test`, `; tox`, a second pytest with no space before it, which
+ * `PYTEST` does not count) writes the session's result file and prints the
  * last line. Quotes are not read there or in the run's words (`PYTEST`), so
  * a run piped into `grep -E "passed|failed"` is none, and neither is one
  * with `-k "parse and (empty or nested)"`. Nor is a run that anything stands
@@ -1426,10 +1434,11 @@ const counted = (line, kinds) =>
  * every case; the rest run none), or a cluster of short flags that may hold
  * one. Nor is a run that does not write the session's result file
  * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
- * `cd`, `pushd`, a `cd` in a subshell that closed, or to a folder the shell
- * expands). The word after a flag that may take a value is that value and no
- * path (`BARE`); a short flag written with its value (`-rf`, `-kparse`,
- * `-n4`) takes none after it. A long flag may take none (`--no-header`), and
+ * `cd`, `pushd`, a `cd` in a subshell that closed, or to a folder that is
+ * not written plainly, `PLAIN_FOLDER`). The word after a flag that may take
+ * a value is that value and no path (`BARE`); a short flag written with its
+ * value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag may take
+ * none (`--no-header`), and
  * the word after it is then a second path: a run with such a word that names
  * a Python file is none, and the others are `values`. The caller drops a run
  * where one of them names a folder (`--no-header tests`, and `--cov src`
@@ -1442,12 +1451,12 @@ export function fileRun(command, output = "") {
   if (runs.length !== 1 || !ranHere(head) || !onlySetsUp(head)) return null;
   // Only what reads the run's output may follow it. A redirect to a file is
   // the run's own, and is left out of that reading.
-  if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "))) return null;
+  if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
   const cd = [...head.matchAll(CD)];
   const followed =
     cd.length < 2 &&
     (head.match(MOVE) || []).length === cd.length &&
-    cd.every((m) => !/^-$|[$~`*?]/.test(m[1]) && !closesParen(head.slice(m.index + m[0].length)));
+    cd.every((m) => PLAIN_FOLDER.test(m[1]) && !closesParen(head.slice(m.index + m[0].length)));
   const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
   const named = [];
   const values = [];
@@ -1474,7 +1483,7 @@ export function fileRun(command, output = "") {
   if (whole && summary && /\b\d+ deselected\b/.test(summary)) return null;
   return {
     path: named[0],
-    dir: cd.length ? unquoted(cd[0][1]) : "",
+    dir: cd.length ? cd[0][1] : "",
     whole,
     seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
     cases: summary ? counted(summary, "passed|failed|errors?|skipped|xfailed|xpassed") : null,
