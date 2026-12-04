@@ -212,8 +212,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     # The raw columns, as WORKER_HISTORY tests them: the merged kind can hide a legacy mark.
     history: WorkerSourceHistory | None = None
     if worker_source_marker(source_kind, legacy_kind, mode):
-        # Its bytes stay in history: only the live read decodes them
-        # (`mcp_worker_source.decode_worker_source`), and no maintenance path does.
+        # Config and items stay empty; the raw bytes go into `WorkerSourceHistory`.
         config, items = {}, []
         options = str(row.get("options_json") or "")
         history = WorkerSourceHistory(legacy_kind, source_kind, raw_config, raw_items, options)
