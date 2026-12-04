@@ -131,7 +131,7 @@ def _normalize_turn_timestamps(
     first_known_ms = next((_floor_ms(t.ts) for t in turns if t.ts is not None), None)
     one_ms = timedelta(milliseconds=1)
 
-    out: list[ExportTurn] = []
+    raw_ts: list[datetime | None] = []
     prev_ts: datetime | None = None
     for turn in turns:
         ts = _floor_ms(turn.ts) if turn.ts is not None else None
@@ -149,8 +149,20 @@ def _normalize_turn_timestamps(
             ts = prev_ts + one_ms
         if ts is not None:
             prev_ts = ts
-        out.append(ExportTurn(role=turn.role, content=turn.content, msg_id=turn.msg_id, ts=ts))
-    return out
+        raw_ts.append(ts)
+
+    now_ms = _floor_ms(datetime.now(UTC))
+    if raw_ts[-1] is not None and raw_ts[-1] > now_ms:
+        raw_ts[-1] = now_ms
+        for i in range(len(raw_ts) - 2, -1, -1):
+            cur, nxt = raw_ts[i], raw_ts[i + 1]
+            if cur is not None and nxt is not None and cur >= nxt:
+                raw_ts[i] = nxt - one_ms
+
+    return [
+        ExportTurn(role=turn.role, content=turn.content, msg_id=turn.msg_id, ts=ts)
+        for turn, ts in zip(turns, raw_ts, strict=True)
+    ]
 
 
 def _claude_msg_text(msg: dict[str, Any]) -> str:

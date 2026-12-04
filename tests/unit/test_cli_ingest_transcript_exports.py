@@ -634,3 +634,57 @@ def test_leading_none_ts_without_conv_ts_and_guardrails(
     )
     _, bad_convs = read_export_zip(bad_claude)
     assert len(bad_convs) == 1
+
+
+def test_normalize_timestamps_caps_at_now_without_tying(tmp_path: Path) -> None:
+    now_epoch = datetime.now(UTC).timestamp()
+    export = [
+        {
+            "id": "gpt-near-now",
+            "title": "Near now",
+            "create_time": now_epoch,
+            "current_node": "n3",
+            "mapping": {
+                "n1": {
+                    "id": "n1",
+                    "parent": None,
+                    "children": ["n2"],
+                    "message": {
+                        "id": "m-z1",
+                        "author": {"role": "user"},
+                        "create_time": now_epoch,
+                        "content": {"content_type": "text", "parts": ["Q1"]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": ["n3"],
+                    "message": {
+                        "id": "m-y2",
+                        "author": {"role": "assistant"},
+                        "create_time": None,
+                        "content": {"content_type": "text", "parts": ["A1"]},
+                    },
+                },
+                "n3": {
+                    "id": "n3",
+                    "parent": "n2",
+                    "children": [],
+                    "message": {
+                        "id": "m-a3",
+                        "author": {"role": "user"},
+                        "create_time": now_epoch,
+                        "content": {"content_type": "text", "parts": ["Q2"]},
+                    },
+                },
+            },
+        }
+    ]
+    src = tmp_path / "near_now.zip"
+    _make_zip(src, export)
+    _, convs = read_export_zip(src)
+    turns = convs[0].turns
+    ceiling = datetime.now(UTC)
+    assert all(t.ts is not None and t.ts <= ceiling for t in turns)
+    assert turns[0].ts < turns[1].ts < turns[2].ts  # type: ignore[operator]
