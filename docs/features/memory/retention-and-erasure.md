@@ -154,17 +154,22 @@ those as the writer's too. Chunks stamped with another user stay.
 A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
 erasure those of the namespace's items
 ([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
-the table's 180-day TTL:
+the table's 190-day TTL:
 
 - another reader's receipt of a row the user wrote, with the row's key, version and
-  content hash (the hash of a high-sensitivity row is never stored);
-- a receipt of a read that was in flight when the erasure finished;
-- receipts of reads made from an erased namespace of another namespace's items.
+  content hash (no hash is stored for a row that was labelled high-sensitivity when it
+  was read);
+- a receipt that lands after the erasure's census: one is written half a second after
+  its answer at the earliest, and later when its process stalls or the store is slow.
+  The erasure reports `completed`, and the next erasure of the same scope deletes the
+  receipt;
+- after a `namespace` erasure, receipts of reads its agents made of other namespaces'
+  items: a receipt is filed under the namespace that holds the item.
 
 A user who keeps reading after asking to be erased writes new receipts. The erasure
-deletes the receipts it finds and checks those stamped before it was recorded, so the
-later reads do not fail it; their receipts expire with the table or leave with the
-user's next erasure.
+deletes the receipts it finds, and its census counts those stamped up to the second the
+erasure was requested in, so reads after that second do not fail it; their receipts
+expire with the table or leave with the user's next erasure.
 
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them

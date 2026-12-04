@@ -232,7 +232,7 @@ async def run_mutation(
 # (`vertical_merge_optimize_lightweight_delete`). The narrow tables keep the
 # mutation: their rewrite is cheap and their bytes matter less.
 # `read_receipts` is narrow but large, and one reader's rows sit in every monthly
-# part: the mutation rewrote all of a 24M-row table for 7,000 of its rows.
+# part, so a mutation rewrites the whole table for one erasure.
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",

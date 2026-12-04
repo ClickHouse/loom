@@ -1096,8 +1096,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     erasure saga has no step for the table. So while any live replica's schema version is
     below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
     under rule 48; reads answer as before. Before a rollback, turn
-    `LOOM_READ_RECEIPTS_ENABLED` off and truncate the table, then truncate it again after
-    the first N-1 replica serves ([read receipts](read-receipts.md#rolling-upgrades), the
+    `read_receipts_enabled` off with `loom settings set` and truncate the table, then
+    truncate it again after the first N-1 replica serves
+    ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 

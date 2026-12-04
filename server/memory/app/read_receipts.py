@@ -30,15 +30,16 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextvars import ContextVar
 from typing import Any, Protocol
 
 from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
+from server.core.hashing import as_valid_unicode
 from server.core.naming import is_reserved_name, named
 from server.memory.app import after_write
-from server.memory.app.log_once import LogOnce
 from server.memory.app.served_reads import reader
 from server.memory.domain.read_receipts import (
     DOCUMENT,
@@ -71,9 +72,15 @@ _MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capaci
 _SEND_INTERVAL_S = 0.5  # not a setting: the insert rate the design page states follows from it
 _queued: list[dict[str, Any]] = []
 _sender: asyncio.Task[Any] | None = None
-_dropped = 0  # rows, ever
-_failed = 0  # inserts, ever
-_GATE_LOGGED = LogOnce()
+# What the process did not record since it started. Only its log lines report these, so
+# each line carries its total and two lines subtract to the loss between them.
+_unrecorded = 0  # answers, while the replica gate was closed
+_dropped = 0  # rows, past the queue bound
+_failed = 0  # inserts
+# Each kind of loss (closed gate, queue bound, failed insert) is logged at most this
+# often, so an incident shows whenever it starts and a long one does not fill the log.
+_LOG_EVERY_S = 60.0  # not a setting: how often a log line repeats, not what is recorded
+_logged_at: dict[str, float] = {}
 
 # The sender outlives the request that started it; the tag names its inserts.
 SEND_QUERY_TAG = "memory.read_receipts"
@@ -200,9 +207,9 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
         async def handle(input: I) -> O:
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
-            if _notes.get() is not None or not _recording():
+            if _notes.get() is not None or not settings.read_receipts_enabled:
                 # Inside a receipted op, that op writes what its own answer carries.
-                # While nothing is written, nothing is noted either.
+                # While the setting is off, nothing is noted either.
                 return await handle.__wrapped__(input)
             notes: Notes = {}
             token = _notes.set(notes)
@@ -220,20 +227,40 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
     return wrap
 
 
-def _recording() -> bool:
-    """Whether this process writes receipts now: the switch is on and every live replica
-    can erase them. Read when an op starts."""
-    if not settings.read_receipts_enabled:
-        return False
+def _replicas_can_erase() -> bool:
+    """Whether every live replica can erase a receipt, so an answer's rows may be written.
+    Asked for an answer that has rows: one refused is counted, and logged with its cause."""
+    global _unrecorded
     if instances.every_live_replica_at(store.MIGRATION):
         return True
-    if _GATE_LOGGED.first("replicas"):
+    _unrecorded += 1
+    if not _log_due("gate"):
+        return False
+    if instances.live_rows():
         log.warning(
-            "read receipts are not written while a live replica is below migration %d "
-            "or no replica heartbeat was read",
+            "read receipts not written: a live replica is older than migration %d "
+            "(answers not recorded since the process started: %d)",
             store.MIGRATION,
+            _unrecorded,
+        )
+    else:
+        # The process's own heartbeat reads the list, and waits for a pool slot as a
+        # read does: a read load can close the gate while the store answers.
+        log.warning(
+            "read receipts not written: no recent read of the replica list "
+            "(answers not recorded since the process started: %d)",
+            _unrecorded,
         )
     return False
+
+
+def _log_due(kind: str) -> bool:
+    """Whether a loss of `kind` is logged now: at most one line a minute for each kind."""
+    now = time.monotonic()
+    if now - _logged_at.get(kind, float("-inf")) < _LOG_EVERY_S:
+        return False
+    _logged_at[kind] = now
+    return True
 
 
 def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: Notes) -> None:
@@ -247,8 +274,8 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: No
         # The table refuses a row under a mirror's or a code store's name, and with it
         # every row of its insert.
         served = [(item, noted) for item, noted in served if not is_reserved_name(item.namespace)]
-        if served:
-            _enqueue(store.build_rows(_reader(input), served))
+        if served and _replicas_can_erase():
+            _enqueue(store.build_rows(_request_reader(input), served))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
         log.warning("read receipts of %s not recorded (non-fatal): %s", name, e)
 
@@ -258,15 +285,17 @@ def _enqueue(rows: list[dict[str, Any]]) -> None:
     global _dropped, _sender
     if len(_queued) + len(rows) > _MAX_QUEUED_ROWS:
         _dropped += len(rows)
-        if _worth_logging(_dropped, len(rows)):
-            log.warning("read receipts dropped past the queue bound: %d rows", _dropped)
+        if _log_due("queue"):
+            log.warning(
+                "read receipts dropped past the queue bound "
+                "(rows dropped since the process started: %d)",
+                _dropped,
+            )
         return
     _queued.extend(rows)
     # A sender left on a closed loop is never done and never sends.
     if _sender is None or _sender.done() or _sender.get_loop().is_closed():
         _sender = after_write.schedule(_send_queued(), name=SEND_QUERY_TAG, detached=True)
-        if _sender is None:  # no running loop: built, not written
-            _queued.clear()
 
 
 async def _send_queued() -> None:
@@ -285,33 +314,30 @@ async def _send_queued() -> None:
             await store.insert(rows)
         except Exception as e:  # noqa: BLE001 — a receipt must not fail a read
             _failed += 1
-            if _worth_logging(_failed):
+            if _log_due("insert"):
                 log.warning(
-                    "read-receipt write failed (non-fatal; %d failed, %d rows lost now): %s",
+                    "read-receipt write failed (non-fatal; inserts failed since the "
+                    "process started: %d, rows lost now: %d): %s",
                     _failed,
                     len(rows),
                     e,
                 )
 
 
-def _worth_logging(count: int, step: int = 1) -> bool:
-    """Whether a counter that just rose by `step` to `count` passed a power of ten: the
-    first is logged, then the 10th, the 100th and so on."""
-    return any(count - step < 10**n <= count for n in range(len(str(count))))
-
-
 def _reset_for_tests() -> None:
-    """Drop the queued rows and forget the sender and the counters (test seam)."""
-    global _sender, _dropped, _failed
+    """Drop the queued rows and forget the sender, the counters and when each kind of
+    loss was logged (test seam)."""
+    global _sender, _unrecorded, _dropped, _failed
     _queued.clear()
-    _sender, _dropped, _failed = None, 0, 0
+    _logged_at.clear()
+    _sender, _unrecorded, _dropped, _failed = None, 0, 0, 0
 
 
-def _reader(input: Any) -> store.Reader:
+def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
     as, the user and session it read as, the run and the op the caller invoked. The user
     and session are the input's, else the token's read scope, else what the request named
-    to the transport (a document op's input has neither)."""
+    to the transport (not every op's input has them: a document op's has neither)."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.identity.app.request_scope import request_scope
@@ -323,25 +349,29 @@ def _reader(input: Any) -> store.Reader:
     named_to_transport = request_identity()
     subject = str(getattr(auth, "subject", "") or "")
     # A transport traces a request that names no user under the token's subject. That is
-    # `actor` here: a read made as no end user says so.
+    # `actor` here: a read made as no end user says so. A request that names the token's
+    # own subject as its user, on an op whose input has no `user_id`, is filed under `-`
+    # too: the two are one string when the receipt is built.
     traced_user = named(named_to_transport.get("user_id"))
+    # The caller names the run, agent, user and session, and JSON can carry a lone
+    # surrogate: an insert cannot encode one, and fails with every row it carries.
     return store.Reader(
         org=str(input.org),
         operation=current_operation(),
         request_id=request_id_var.get() or "",
         # The run the op ledger and the exposure ledger file this request under, so
         # the three join on it: the request's own `run_id`, else the run bound to it.
-        run_id=ledger_run_for(getattr(input, "run_id", None)),
+        run_id=as_valid_unicode(ledger_run_for(getattr(input, "run_id", None))),
         actor=subject,
         token_id=str(getattr(auth, "token_id", "") or ""),
-        agent=reader(input) or named(named_to_transport.get("agent")) or "",
-        user_id=(
+        agent=as_valid_unicode(reader(input) or named(named_to_transport.get("agent")) or ""),
+        user_id=as_valid_unicode(
             named(getattr(input, "user_id", None))
             or scope.user_id
             or (traced_user if traced_user != subject else None)
             or ""
         ),
-        session_id=(
+        session_id=as_valid_unicode(
             named(getattr(input, "session_id", None))
             or scope.session_id
             or named(named_to_transport.get("session_id"))
@@ -362,11 +392,12 @@ def _field(hit: Any) -> Callable[[str], Any]:
     return hit.get if isinstance(hit, dict) else lambda name: getattr(hit, name, None)
 
 
-def _hit_item(hit: Any, namespace: str) -> Item | None:
+def hit_item(hit: Any, namespace: str) -> Item | None:
     """The stored row a search hit is, at the version the hit carries (none when the hit
     carries none); a chunk hit is its parent row at version 0 (the read held the passage,
     not the row). None for a hit of another plane (a summary, a record, a computed row):
-    it is no stored memory row."""
+    it is no stored memory row. `hit` is the search's own model: a dumped hit has lost
+    the private version."""
     get = _field(hit)
     source = str(get("source") or "fact")
     if source == _PASSAGE_SOURCE:
@@ -383,7 +414,7 @@ def _hit_item(hit: Any, namespace: str) -> Item | None:
 
 
 def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
-    return [item for hit in hits if (item := _hit_item(hit, namespace)) is not None]
+    return [item for hit in hits if (item := hit_item(hit, namespace)) is not None]
 
 
 def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
@@ -416,10 +447,18 @@ def brief_items(input: Any, out: Any) -> list[Item]:
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
-    """search.query: the hits its memory and knowledge sections kept."""
-    memory = [h for h in (out.memory or {}).get("results") or [] if isinstance(h, dict)]
+    """search.query: the hits its memory and knowledge sections kept. The memory hits are
+    the search's models (`_memory_hits`), not the section's dumped rows."""
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    return _hit_items(memory, input.namespace) + _document_items(knowledge, input.namespace)
+    return _hit_items(out._memory_hits, input.namespace) + _document_items(
+        knowledge, input.namespace
+    )
+
+
+def pack_items(input: Any, out: Any) -> list[Item]:
+    """context.pack: the rows its `rendered` answer prints (`_served_items`): one a search
+    hit was printed from at that hit's version, any other by its key."""
+    return list(out._served_items)
 
 
 def knowledge_items(input: Any, out: Any) -> list[Item]:

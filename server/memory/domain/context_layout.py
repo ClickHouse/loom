@@ -274,20 +274,21 @@ def _own_bookmark(block: Any, mine: str) -> bool:
 STACK_ROW_LAYERS = frozenset({"pinned", "recent_recall", "procedure"})
 
 
-def served_rows(
+def served_rows[Row](
     rendered: str,
     section_names: list[str],
-    item_rows: dict[str, list[tuple[str, str] | None]],
-) -> list[tuple[str, str]]:
-    """The stored rows the rendered pack shows. `rendered` is the answer every caller
+    item_rows: dict[str, list[Row | None]],
+) -> list[Row]:
+    """The stored rows the rendered pack shows, as `item_rows` names each: its (namespace,
+    key), or the item a read receipt records for it. `rendered` is the answer every caller
     gets (MCP's lean pack carries it alone); `sections` and `blocks` keep lines the pack's
     own budget cut, so a row counts only where `rendered` holds it. What a client then
-    discards is its own; a section the answer marks as no answer records no rows (see
-    `_pack_memories`). Each section's item lines start with `- ` (`one_item` indents a
+    discards is its own; a section the answer marks as no answer names no served row and
+    still names its receipts (see `_pack_memories`). Each section's item lines start with `- ` (`one_item` indents a
     continuation), in the order of its `item_rows`; a trim keeps a prefix, so the first n
     rows of a section whose n item lines `rendered` still holds were shown, a cut one
     included. `section_names` are the present sections in pack order."""
-    shown: list[tuple[str, str]] = []
+    shown: list[Row] = []
     cursor = 0
     for name in section_names:
         start = rendered.find(f"<{name}>\n", cursor)
@@ -297,6 +298,6 @@ def served_rows(
         end = rendered.find(f"\n</{name}>", start)
         end = len(rendered) if end < 0 else end
         lines = sum(1 for line in rendered[start:end].split("\n") if line.startswith("- "))
-        shown += [row for row in item_rows.get(name, [])[:lines] if row]
+        shown += [row for row in item_rows.get(name, [])[:lines] if row is not None]
         cursor = end
     return shown

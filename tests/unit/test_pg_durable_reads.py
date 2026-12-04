@@ -77,7 +77,9 @@ _CALLERS = {
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
-    "the worker's sends are its durable claims",
+    "the worker's sends are its durable claims; a read receipt of `knowledge.get` sends "
+    "the served revision and version, never content, and may name a revision a failover "
+    "loses",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",

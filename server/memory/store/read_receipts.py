@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core.ch_writes import async_insert_settings
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now_seconds
+from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
 from server.memory.domain.read_receipts import Item, Noted
 
@@ -16,8 +17,6 @@ TABLE = "loom.read_receipts"
 
 # The migration that adds the table; an older replica's erasure has no step for it.
 MIGRATION = 122  # tests/unit/test_read_receipts.py ties it to the file
-
-_SENTINEL = "-"
 
 
 @dataclass(frozen=True)
@@ -37,7 +36,7 @@ class Reader:
 
 def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dict[str, Any]]:
     """The rows of one answer: each item under the namespace that holds it."""
-    now = naive_utc_now().replace(microsecond=0)
+    now = naive_utc_now_seconds()
     return [
         {
             "ts": now,
@@ -51,12 +50,12 @@ def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dic
             "chunk_idx": int(item.chunk_idx),
             "operation": reader.operation,
             "request_id": reader.request_id,
-            "run_id": reader.run_id or _SENTINEL,
+            "run_id": reader.run_id or SENTINEL,
             "actor": reader.actor,
             "token_id": reader.token_id,
-            "agent": reader.agent,
-            "user_id": reader.user_id or _SENTINEL,
-            "session_id": reader.session_id or _SENTINEL,
+            "agent": named(reader.agent, wildcard=True) or SENTINEL,
+            "user_id": reader.user_id or SENTINEL,
+            "session_id": reader.session_id or SENTINEL,
         }
         for item, noted in served
     ]

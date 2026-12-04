@@ -3957,9 +3957,9 @@ class MemorySearchSettings(BaseModel):
     # (token subject, returned keys, query digest never the text, scope) plus
     # an hourly per-actor roll-up. Carries no user content.
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
-    # Read receipts in loom.read_receipts: one row per memory row or document an agent
-    # read's answer carried, with the revision the read held (version and hash, never
-    # content or query text). Off stops new rows; stored ones expire by the table's TTL.
+    # Read receipts in loom.read_receipts: one row per memory row or document chunk a read's
+    # answer carried, with the revision the read held (version and hash, never content or
+    # query text). Off stops new rows; stored ones expire by the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
