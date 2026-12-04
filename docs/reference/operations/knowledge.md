@@ -977,7 +977,7 @@ Preview a live worker source on the caller's linked account; nothing is written.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process) and… |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
 | `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller. |
 | `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
 | `disclosure` | `str \| None` | What the mode reads and keeps. |
