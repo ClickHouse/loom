@@ -16,11 +16,11 @@ Nothing here fetches documents: the sync worker does, outside the request path
 next in the source's sync state; `remove(delete_documents=true)` records it on the
 inactive registry row it writes.
 
-Every write of a namespace's sources, registry rows and sync state alike (add,
-update, rotate, remove, sync_now, and the retirement when the namespace goes:
-code.repo.remove, namespace.delete, collection.delete and the erasure step
-`knowledge_sources.retire`), runs under `sources_lease`, which serializes them; the
-probes run outside it.
+Every write of a namespace's sources, registry rows and sync state alike (add, a
+worker source's registration, update, rotate, remove, sync_now, and the retirement
+when the namespace goes: code.repo.remove, namespace.delete, collection.delete and
+the erasure step `knowledge_sources.retire`), runs under `sources_lease`, which
+serializes them; the probes run outside it.
 
 Which documents are a source's: see `SYNC_WORKER_ACTOR`.
 """

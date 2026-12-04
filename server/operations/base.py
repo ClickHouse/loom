@@ -67,7 +67,8 @@ MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
-# erasure's two. 300 s is also how long Node's built-in `fetch` waits for headers.
+# erasure's two. The worker setup preview's selection proof, up to 242 s inline, takes it
+# too. 300 s is also how long Node's built-in `fetch` waits for headers.
 # not a setting: the generated TypeScript op table carries it, out of a setting's reach
 PUBLISHER_WAIT_TIMEOUT_S = 300
 

@@ -13,7 +13,7 @@ from pydantic import (
 )
 
 from server.memory.api.models_common import _Identity
-from server.memory.api.models_search import _MemorySearchHit
+from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX, _MemorySearchHit
 
 # ============================================================
 # memory.ask — grounded synthesis over recalled memories
@@ -70,7 +70,7 @@ class MemoryAskInput(_Identity):
     bodies: Literal["full", "excerpt", "none", "unit", "source"] | None = None
     # Token budget for whole bodies on the retrieval leg; None = the
     # memory.search default. Only matters with `bodies` "unit" or "source".
-    body_budget_tokens: int | None = Field(default=None, ge=200, le=32000)
+    body_budget_tokens: int | None = Field(default=None, ge=200, le=SEARCH_BODY_BUDGET_MAX)
     # bodies="source": 0 serves the whole linked passage, N an N-character
     # window around the extracted span. Forwarded only when > 0.
     source_span_chars: int = Field(default=0, ge=0, le=20000)
