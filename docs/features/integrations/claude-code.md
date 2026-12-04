@@ -1261,7 +1261,8 @@ and set the variable.
   change or wait for: an index you are not a reader of, a token that does not name the
   index's namespace, an index still being built, an index that is another repository's.
   A fixed question about no repository in particular can read `medium` in a healthy
-  index; a prompt gets pointers when its own answer reads `low`.
+  index; a prompt gets pointers when its own answer reads `low`, and a bug report also
+  when the server's pick words its answer `high` or `medium`.
 - **A searched prompt is kept for 180 days.** Where a prompt is searched, the server stores
   its search text (at most 2,000 characters, after the plugin's redaction)
   as the `query` of a row in `loom.code_search_trace`, under the repository's code

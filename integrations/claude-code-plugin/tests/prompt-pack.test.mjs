@@ -1037,6 +1037,8 @@ test("a pick worded high or medium is sent whatever the risk label says; low, no
   assert.deepEqual(sent(answer("high", "medium"), 0.6), []);
   assert.deepEqual(sent(answer("high", "medium"), 0.5), results.slice(0, 3));
   assert.deepEqual(sent(answer("", "medium"), 0.5), results);
+  // and it does not send an answer the pick worded low
+  assert.deepEqual(sent(answer("low", "medium"), 0.5), []);
 });
 
 test("the cause sentence is the last line of a block built from a high pick, and of no other", () => {
