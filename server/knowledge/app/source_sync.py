@@ -193,8 +193,9 @@ class SourceGone(Exception):
 
 class SourcesFailed(RuntimeError):
     """A leg of the pass failed for most of what it handled (sources, or for the mining
-    documents tried) in most orgs: its one failure note. A source's failure is in its
-    sync state, and one org's failures are its own unless most orgs' fail."""
+    documents tried) in most of the orgs it serves: its one failure note. A source's
+    failure is in its sync state, and one org's failures are its own unless most orgs'
+    fail; a retirement, which no tenant fails, serves only the orgs it retired for."""
 
 
 # not a setting: one document tried tells nothing of the model, so a pass's mining is
@@ -223,9 +224,9 @@ class SourceTally:
         self.ran[src.org] += n
         self.failed_whole |= failed_whole
         if kind:
-            self.fail(src, kind, n)
+            self.fail(src, n, kind=kind)
 
-    def fail(self, src: KnowledgeSource, kind: str, n: int = 1) -> None:
+    def fail(self, src: KnowledgeSource, n: int = 1, *, kind: str) -> None:
         """`n` of a source's handled units failing as `kind`: an exception's class, a
         turn's status, `SYNC_FAILED` for a mirrored source, or a mining reason
         (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<class>`);
@@ -461,7 +462,9 @@ async def run_sync(
             pass_context.set_cursor(_cursor_of(src))
             break
     orgs -= result.refused_orgs - set(result.turns.ran)  # see `PassResult.refused_orgs`
-    result.retiring.note("retirement", orgs)
+    # Nothing a tenant does fails a retirement (it deletes Loom's own copies, with no
+    # credential), so it is judged against the orgs it retired for alone.
+    result.retiring.note("retirement", set())
     result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
     result.mining.note("mining", orgs, unit="documents", least=_LEAST_TRIES)
@@ -1864,7 +1867,7 @@ async def _extract_source(
     elif mined.tries:
         result.mining.handled(src, mined.tries)
         for reason, n in mined.reasons.items():
-            result.mining.fail(src, reason, n)
+            result.mining.fail(src, n, kind=reason)
     result.extracted += mined.extracted
     result.flagged_pinned += mined.flagged
     result.unextracted += mined.unextracted

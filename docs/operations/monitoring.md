@@ -196,7 +196,7 @@ an incident and never by itself makes `status` `degraded`: a revoked credential 
 org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
 worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A
 pass fails when it fails outright (its source list or registry unread, or past its
-deadline), or when most orgs' sources fail, as
+deadline), or when a leg of it fails for most of the orgs it serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 

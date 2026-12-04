@@ -691,17 +691,20 @@ the worker's failure streak only as part of an outage of most orgs:
   for the mining the documents it tried. The worker's status row then reads
   `SourcesFailed`, with an error that names the leg, such as
   `sync: failed for most sources in 3 of 4 orgs (most often failed)`.
-- A leg serves the orgs with a source the pass syncs and those it ran for, such as an
-  org whose removed source it retires. An org it had nothing to do for, or that the pass
-  bound left for the next pass, has not failed.
+- The sync turns and the mining serve the orgs with a source the pass syncs and those
+  they ran for. An org a leg had nothing to do for, or that the pass bound left for the
+  next pass, has not failed.
+- The retirement serves only the orgs whose removed sources it retired: nothing a
+  tenant does fails a retirement, which deletes Loom's own copies with no credential, so
+  one org's failing retirement fails the pass unless most of the orgs it retired for
+  succeeded.
 - So what most orgs' sources rely on counts: the store, a provider most of them use, the
   model, or the deployment's secret, when it no longer opens the stored credentials. So
   does a failure of most of an org's sources, or of the documents it tried, where that
   org is the only one the pass serves: it holds every source the pass syncs, or every
-  other org's turns were refused. Otherwise one org's
-  failing sources, however many they are, never degrade the worker or `ops.incidents`
-  for the other orgs, and neither does an outage of a provider fewer than half the orgs
-  use.
+  other org's turns were refused. Otherwise one org's failing sources, however many
+  they are, never degrade the worker or `ops.incidents` for the other orgs, and neither
+  does an outage of a provider fewer than half the orgs use.
 - A source another copy holds counts neither way.
 - A credential the provider refuses (`credential_invalid`) on a namespace's source is
   its org's to rotate, so the turn is left out. An org whose every turn was refused
@@ -720,8 +723,8 @@ the worker's failure streak only as part of an outage of most orgs:
 Counted or not, a source whose last sync turn failed shows in its `status` and in its
 org's `ops.incidents` `sources`, and a document that failed to mine shows in its
 source's `extract_error`. A removed source whose documents could not be retired shows
-in the server's log and in the pass's `failed` count, and `add` with its name answers
-`SOURCE_DELETE_PENDING` until its documents are retired; the next pass tries again.
+in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
+documents are retired; the next pass tries again.
 
 ### A recording source
 

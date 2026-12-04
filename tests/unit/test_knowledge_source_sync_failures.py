@@ -3,10 +3,11 @@
 A source whose turn failed has its failure in its own sync state (`status`, `error`),
 which its namespace's readers see; the pass notes no failure for it. Each leg of the
 pass (the sync turns, the mining, the retirement of removed sources) notes one failure
-only when most of the orgs the pass serves had most of their units (sources, or the
-documents mining tried) fail: an outage of what every source relies on, or a deployment
-with a single org. One org's failures, however many of the sources are its own, are no
-failure of the worker every org shares."""
+only when most of the orgs it serves had most of their units (sources, or the documents
+mining tried) fail: an outage of what every source relies on, or a deployment with a
+single org. One org's failures, however many of the sources are its own, are no failure
+of the worker every org shares. A retirement, which no tenant fails, serves only the
+orgs it retired for."""
 
 from __future__ import annotations
 
@@ -665,26 +666,31 @@ def test_a_removed_sources_failed_retirement_is_its_own_unless_most_fail(
     assert ctx.failures == (_noted("retirement", "ConnectionError") if failing == "abc" else [])
 
 
-def test_one_orgs_failed_retirement_is_not_the_others_failure(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("other_retires", [False, True], ids=["alone", "beside_another"])
+def test_a_failed_retirement_is_judged_against_the_orgs_it_ran_for(
+    world: _World, monkeypatch: pytest.MonkeyPatch, other_retires: bool
 ) -> None:
-    """Only one org has a removed source, and its retirement fails every pass: the other
-    org, which the leg has nothing to do for, has not failed."""
+    """Nothing a tenant does fails a retirement: it deletes Loom's own copies, with no
+    credential. An org with no removed source does not dilute it, so one org's retirement
+    failing is the worker's failure, unless most of the orgs it retired for succeeded."""
     world.sources = [
         dataclasses.replace(_source("gone"), active=False, pending_delete=True),
-        dataclasses.replace(_source("c"), org="other"),
+        dataclasses.replace(
+            _source("c"), org="other", active=not other_retires, pending_delete=other_retires
+        ),
     ]
     _turns(monkeypatch, set())
 
     async def retire(src: KnowledgeSource, run: Any, result: Any) -> None:
-        raise ConnectionError("store down")
+        if src.org == ORG:
+            raise ConnectionError("store down")
 
     monkeypatch.setattr(source_sync, "_retire_all", retire)
 
     result, ctx = asyncio.run(_supervised())
 
     assert result.errors[:1] == [f"{ORG}/{NS}/gone: ConnectionError"]
-    assert ctx.failures == []
+    assert ctx.failures == ([] if other_retires else _noted("retirement", "ConnectionError"))
 
 
 def test_a_note_names_the_kind_most_common_among_the_orgs_that_failed() -> None:
