@@ -218,6 +218,37 @@ def test_mcp_renders_annotated_union_containers_without_shaping_payloads(env, mo
     assert json.loads(result["content"][0]["text"]) == {"items": items}
 
 
+@pytest.mark.parametrize("explain", [False, True])
+def test_mcp_replay_normalizes_preceding_cache_before_lean_shaping(env, monkeypatch, explain):
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    payload = {"created_at": "1970-01-01", "recipe": "", "integer": 2**60}
+
+    async def handler(inp):
+        env["ran"].append(inp.text)
+        return _BigOut(calls=1, version=2**60 + 1, value=payload)
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=_BigOut, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    body = {**BODY, "explain": explain}
+    first = _mcp(env, body, "preceding-cache")
+    key = idempotency.scoped_key("preceding-cache", org="o", subject="alice", operation=op.name)
+    body_hash, cached = env["rows"][key]
+    env["rows"][key] = (body_hash, {**cached, "updated_at": "1970-01-01T00:00:00"})
+    replay = _mcp(env, body, "preceding-cache")
+    assert replay["_meta"]["idempotentReplay"] is True
+    assert replay["structuredContent"] == first["structuredContent"]
+    assert json.loads(replay["content"][0]["text"]) == first["structuredContent"]
+    assert replay["structuredContent"]["value"] == payload
+    assert replay["structuredContent"]["version"] == str(2**60 + 1)
+    if explain:
+        assert replay["structuredContent"]["updated_at"] is None
+    else:
+        assert "updated_at" not in replay["structuredContent"]
+    assert env["ran"] == [BODY["text"]]
+
+
 @pytest.mark.parametrize("version", [2**53 - 1, 2**53, 2**60 + 1, -(2**60 + 1)])
 def test_mcp_cache_keeps_version_precision_with_a_reader_without_bigint_encoding(
     env, monkeypatch, version

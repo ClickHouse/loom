@@ -16,6 +16,7 @@ from server.observability import genai
 from server.operations.payloads import response_field
 from server.transport._common import ledger_identity
 from server.transport.arg_check import response_body as http_response_body
+from server.transport.epoch_nulls import scrub
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
@@ -187,7 +188,7 @@ def _result_body(
     toolset: str | None = None,
 ) -> Any:
     """Encode a fresh or cached full result for this MCP caller."""
-    wire = _coerce_bigints(result, call.op.output_model)
+    wire = _coerce_bigints(scrub(call.op.output_model, result), call.op.output_model)
     lean_dict = mcp_op_result(call.op.name, wire, call.arguments, hint, toolset=toolset)
     from server.transport.namespace_resolve import RESOLVED
 
