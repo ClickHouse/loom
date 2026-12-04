@@ -658,8 +658,8 @@ def _schema_at(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] 
 def _check_selectors(mapping: MCPToolMapping, *, rows: bool) -> None:
     """Refuses a mapping whose output schema pins a selector to a value evidence cannot
     use: a search's rows to a non-array, an id, text, URI or cursor to a non-string, or a
-    revision to anything but a string or null. A title is not checked: one evidence cannot
-    use reads under the identity. Setup checks types and keys only: values, and any part
+    revision to anything but a string or null. A title is not checked: a title evidence cannot
+    use is replaced by the identity. Setup checks types and keys only: values, and any part
     the schema leaves undescribed, are checked on each reply."""
     document = _schema_at(mapping.output_schema, mapping.items_path)
     if document is not None and rows:
@@ -1163,7 +1163,7 @@ class MCPSourceClient:
                 try:
                     title = _string(resource.title or resource.name)
                 except MCPSourceError:
-                    # A title Loom cannot show reads under the identity, not ending the page.
+                    # A title Loom cannot show is replaced by the identity, not ending the page.
                     title = identity
                 items.append(MCPEvidence(identity, identity, title))
                 self._resource_titles[identity] = title
@@ -1231,7 +1231,7 @@ class MCPSourceClient:
         try:
             title = _string(_path(value, mapping.title_path, identity))
         except MCPSourceError:
-            # A title Loom cannot show reads under the identity, as in a listing.
+            # A title Loom cannot show is replaced by the identity, as in a listing.
             title = identity
         text = _path(value, mapping.text_path)
         if not isinstance(text, str):
