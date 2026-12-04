@@ -161,7 +161,7 @@ def test_refused_credentials_in_most_orgs_are_no_failure_of_the_worker(
     async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
         out = source_sync.TurnResult()
         if src.name in {"a", "b"}:
-            out.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+            out.fail("credential_invalid", "the provider refused the credential")
         return out
 
     monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
@@ -709,7 +709,7 @@ def test_a_mining_note_names_the_kind_of_most_failed_documents() -> None:
     tally = source_sync.SourceTally()
     tally.handled(_source("big"), 40, kind="not_run")
     for name in ("s1", "s2"):
-        tally.handled(_source(name), kind="ConnectionError", whole=True)
+        tally.handled(_source(name), kind="ConnectionError", failed_whole=True)
     ctx = pass_context.begin(source_sync.WORKER)
     try:
         tally.note("mining", set(), unit="documents", least=2)

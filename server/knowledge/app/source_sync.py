@@ -213,15 +213,15 @@ class SourceTally:
     kinds: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     # A source failed whole (its mining's read, write or raise): the leg is judged however
     # few units it handled.
-    whole: bool = False
+    failed_whole: bool = False
 
     def handled(
-        self, src: KnowledgeSource, n: int = 1, *, kind: str = "", whole: bool = False
+        self, src: KnowledgeSource, n: int = 1, *, kind: str = "", failed_whole: bool = False
     ) -> None:
         """`n` units of a source the leg handled, every one of them failing when `kind`
         names a failure's kind (`fail`)."""
         self.ran[src.org] += n
-        self.whole |= whole
+        self.failed_whole |= failed_whole
         if kind:
             self.fail(src, kind, n)
 
@@ -239,7 +239,7 @@ class SourceTally:
         with those the leg ran for) had most of their units fail."""
         serving = orgs | set(self.ran)
         failing = [o for o, n in self.ran.items() if self.failed[o] * 2 > n]
-        judged = self.whole or sum(self.ran.values()) >= least
+        judged = self.failed_whole or sum(self.ran.values()) >= least
         if judged and len(failing) * 2 > len(serving):
             # The kind most common in the orgs that failed, not in those that did not.
             kind = sum((self.kinds[o] for o in failing), Counter[str]()).most_common(1)[0][0]
@@ -1732,7 +1732,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
             except Exception as e:  # noqa: BLE001 — one source's failed read must not stop the others
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
-                result.mining.handled(src, kind=type(e).__name__, whole=True)
+                result.mining.handled(src, kind=type(e).__name__, failed_whole=True)
                 continue
             todo = _unmined(docs, detail)
             # A source with nothing to mine and no stale count to clear needs no write.
@@ -1765,7 +1765,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
                 log.warning("knowledge_source_sync: recording %s failed: %s", _cursor_of(src), e)
-                result.mining.handled(src, kind=type(e).__name__, whole=True)
+                result.mining.handled(src, kind=type(e).__name__, failed_whole=True)
             continue
         stop = await _extract_source(src, docs, run, result)
 
@@ -1860,7 +1860,7 @@ async def _extract_source(
         raised = type(e).__name__
     # The documents it tried, and those that failed; a raise fails the source's whole try.
     if raised:
-        result.mining.handled(src, max(mined.tries, 1), kind=raised, whole=True)
+        result.mining.handled(src, max(mined.tries, 1), kind=raised, failed_whole=True)
     elif mined.tries:
         result.mining.handled(src, mined.tries)
         for reason, n in mined.reasons.items():

@@ -714,7 +714,7 @@ the worker's failure streak only as part of an outage of most orgs:
   while fewer than half the orgs have changed documents is not counted.
 - A pass that runs any mirrored turn is private, and the worker's streak stays as it
   was: while auth is on, on a deployment with an active mirrored source, no leg's failure
-  reaches the streak, and the pass's status row reads `SYNC_FAILED`.
+  reaches the streak, and a pass with a failed leg reads `SYNC_FAILED` in its status row.
 
 Counted or not, a source whose last sync turn failed shows in its `status` and in its
 org's `ops.incidents` `sources`, and a document that failed to mine shows in its
