@@ -238,7 +238,7 @@ def test_client_side_redaction_matches_live_capture(
 ) -> None:
     token = "tok_live_secret_987654"
     secret_text = (
-        f"Here is sk-ant-api03-abcdefghijklmnopqrstuvwx and ghp_1234567890123456789012345 "
+        f"Here is sk-ant-test-abcdefghijklmnopqrstuvwx and ghp_1234567890123456789012345 "
         f'and api_key="mysecretvalue" and https://alice:hunter2@example.com/db '
         f"and {token}"
     )
