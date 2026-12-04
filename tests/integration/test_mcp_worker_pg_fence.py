@@ -304,6 +304,7 @@ async def _cleanup(pg_conn: Connection, org: str) -> None:
                 "DELETE FROM loom.mcp_worker_enrollment_challenges WHERE org = $1",
                 "DELETE FROM loom.mcp_worker_accounts WHERE org = $1",
                 "DELETE FROM loom.mcp_worker_approvals WHERE org = $1",
+                "DELETE FROM loom.erasure_ledger WHERE org = $1",
             ):
                 await pg_conn.execute(statement, org)
     finally:
@@ -407,5 +408,192 @@ async def test_a_worker_account_serves_only_its_own_collection(pg_conn: Connecti
     try:
         async with asyncio.timeout(15):
             await _assert_accounts_stay_in_their_collection(await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_a_spent_challenge_frees_its_connection_and_cannot_be_consumed(
+    pg_conn: Connection,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-spend")
+    account = accounts.AccountKey(org, "team", "owner", uuid4(), "a" * 64, uuid4())
+    origin = accounts.WriteOrigin("pg-spend", "-", "pg-spend", "asserted")
+    try:
+        async with asyncio.timeout(15):
+            issued_at = await pg_conn.fetchval(
+                "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+            )
+            first = accounts.Challenge(account, 1, uuid4(), issued_at, issued_at + 60)
+            retry = replace(first, nonce=uuid4())
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.issue_challenge(conn, first, origin)
+            async with accounts.owner_transaction(account) as conn:
+                # A live challenge refuses the next issue until it is spent, and spending the
+                # refused retry's nonce, never inserted, matches nothing.
+                assert not await accounts.issue_challenge(conn, retry, origin)
+                assert not await accounts.spend_challenge(conn, retry)
+                live = await conn.fetchval(
+                    "SELECT NOT consumed FROM loom.mcp_worker_enrollment_challenges"
+                    " WHERE org = $1 AND nonce = $2",
+                    org,
+                    first.nonce,
+                )
+                assert live is True
+                assert await accounts.spend_challenge(conn, first)
+                assert not await accounts.spend_challenge(conn, first)
+                assert not await accounts.consume_challenge(conn, first, resource_space=None)
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.issue_challenge(conn, retry, origin)
+                assert await accounts.consume_challenge(conn, retry, resource_space=None)
+                assert await _account(conn, account) == (
+                    account.profile_digest,
+                    accounts.AccountState(1, True, None),
+                )
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+class _RolledBack(Exception):
+    """Ends a transaction whose rows no other session may see."""
+
+
+# One ledger row each: (scope type, scope value, end state) and whether it fences "team".
+_LEDGER_CASES = {
+    "this_namespace": ("namespace", "team", None, True),
+    "other_namespace": ("namespace", "other", None, False),
+    "list_naming_it": ("namespace_list", '["other", "team"]', None, True),
+    "list_not_naming_it": ("namespace_list", '["other"]', None, False),
+    "unreadable_list": ("namespace_list", "not json", None, True),
+    "user": ("user_id", "alice", None, False),
+    "unknown_scope": ("organization", "org", None, True),
+    "completed": ("namespace", "team", "completed_at", False),
+    "abandoned": ("namespace", "team", "abandoned_at", False),
+}
+
+
+async def _fences(org: str, scope_type: str, scope_value: str, ended: str | None) -> bool:
+    """The erasure check on an approval's own transaction, with one ledger row inserted on
+    it and rolled back, so no erasure worker ever sees the row."""
+    from server.erasure.app import ledger_reads
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+    key = approvals.ApprovalKey(org, "team", uuid4(), "a" * 64)
+    answer = None
+    try:
+        async with approvals.scope_transaction(key) as conn:
+            assert not await ledger_reads.namespace_erasure_open_on(conn, org, "team")
+            end = f", {ended}" if ended else ""
+            await conn.execute(
+                "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, "
+                f"requested_at{end}) VALUES ($1, $2, $3, $4, now(){', now()' if ended else ''})",
+                org,
+                uuid4(),
+                scope_type,
+                scope_value,
+            )
+            answer = await ledger_reads.namespace_erasure_open_on(conn, org, "team")
+            raise _RolledBack
+    except _RolledBack:
+        pass
+    assert answer is not None
+    return answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(_LEDGER_CASES))
+async def test_an_approval_is_fenced_by_unfinished_erasures_of_its_namespace(
+    pg_conn: Connection, case: str
+) -> None:
+    scope_type, scope_value, ended, fences = _LEDGER_CASES[case]
+    org = unique_org("worker-pg-erasure")
+    try:
+        async with asyncio.timeout(15):
+            assert await _fences(org, scope_type, scope_value, ended) is fences
+            left = await pg_conn.fetchval(
+                "SELECT count(*) FROM loom.erasure_ledger WHERE org = $1", org
+            )
+            assert left == 0
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_an_approval_page_reads_stored_rows_in_key_order(pg_conn: Connection) -> None:
+    from uuid import UUID
+
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-page")
+    origin = accounts.WriteOrigin("pg-page", "-", "pg-page", "asserted")
+    first, second, missing, revoked = ((UUID(int=n), format(n, "064x")) for n in (1, 2, 3, 4))
+    try:
+        async with asyncio.timeout(15):
+            saved = {}
+            for key in (first, second, revoked):
+                scope = approvals.ApprovalKey(org, "team", *key)
+                async with approvals.scope_transaction(scope) as conn:
+                    saved[key] = await approvals.replace_on(
+                        conn,
+                        scope,
+                        expected_generation=0,
+                        modes=approvals.LIVE,
+                        team_access=False,
+                        origin=origin,
+                    )
+            scope = approvals.ApprovalKey(org, "team", *revoked)
+            async with approvals.scope_transaction(scope) as conn:
+                saved[revoked] = await approvals.replace_on(
+                    conn,
+                    scope,
+                    expected_generation=saved[revoked].generation,
+                    modes=0,
+                    team_access=False,
+                    origin=origin,
+                )
+            assert not saved[revoked].active
+
+            async def page(after, provisioned, limit=50):
+                return await approvals.page_after(
+                    org, "team", after=after, provisioned=provisioned, limit=limit
+                )
+
+            # Active rows are read whether or not they are provisioned; a revoked one only
+            # when it is, and a key with no row is absent.
+            found = await page(None, (first, missing))
+            assert list(found) == [first, second] and found[first] == saved[first]
+            found = await page(None, (first, missing, revoked))
+            assert list(found) == [first, second, revoked] and found[revoked] == saved[revoked]
+            assert list(await page(first, (missing,))) == [second]
+            assert list(await page(None, (), limit=1)) == [first, second]  # limit + 1 rows
+            assert await page(None, (), limit=1) == await page(None, (missing,), limit=1)
+            assert not await approvals.page_after(
+                org, "elsewhere", after=None, provisioned=(first,), limit=50
+            )
+
+            # Postgres orders (uuid, text) keys as Python's sorted() does, which the
+            # handler's merge and cursor rely on: high uuid bits, digits before letters.
+            mixed = [
+                (UUID(int=1 << 120), "0" + "f" * 63),
+                (UUID(int=5), "a" * 64),
+                (UUID(int=5), "9" * 64),
+                (UUID(int=5), "9" * 63 + "a"),
+            ]
+            for key in mixed:
+                scope = approvals.ApprovalKey(org, "order", *key)
+                async with approvals.scope_transaction(scope) as conn:
+                    await approvals.replace_on(
+                        conn,
+                        scope,
+                        expected_generation=0,
+                        modes=approvals.LIVE,
+                        team_access=False,
+                        origin=origin,
+                    )
+            ordered = await approvals.page_after(org, "order", after=None, provisioned=(), limit=50)
+            assert list(ordered) == sorted(mixed)
     finally:
         await _cleanup(pg_conn, org)

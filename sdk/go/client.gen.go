@@ -1490,6 +1490,18 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
 
+// KnowledgeSourceWorkerApproveInput is the request to knowledge.source.worker_approve.
+type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
+
+// KnowledgeSourceWorkerApproveOutput is the response from knowledge.source.worker_approve.
+type KnowledgeSourceWorkerApproveOutput = wire.KnowledgeSourceWorkerApproveOutput
+
+// KnowledgeSourceWorkerProfilesInput is the request to knowledge.source.worker_profiles.
+type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInput
+
+// KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
+type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
 
@@ -2408,6 +2420,15 @@ type OpsHealthInput = wire.OpsHealthInput
 // OpsHealthOutput is the response from ops.health.
 type OpsHealthOutput = wire.OpsHealthOutput
 
+// OpsIncident is a model used by Loom operations.
+type OpsIncident = wire.OpsIncident
+
+// OpsIncidentsInput is the request to ops.incidents.
+type OpsIncidentsInput = wire.OpsIncidentsInput
+
+// OpsIncidentsOutput is the response from ops.incidents.
+type OpsIncidentsOutput = wire.OpsIncidentsOutput
+
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
 type OpsProjectionFailuresListInput = wire.OpsProjectionFailuresListInput
 
@@ -3202,6 +3223,27 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WorkerApproveInput is a model used by Loom operations.
+type WorkerApproveInput = wire.WorkerApproveInput
+
+// WorkerApproveOutput is a model used by Loom operations.
+type WorkerApproveOutput = wire.WorkerApproveOutput
+
+// WorkerMode is a model used by Loom operations.
+type WorkerMode = wire.WorkerMode
+
+// WorkerProfileChoice is a model used by Loom operations.
+type WorkerProfileChoice = wire.WorkerProfileChoice
+
+// WorkerProfileCursor is a model used by Loom operations.
+type WorkerProfileCursor = wire.WorkerProfileCursor
+
+// WorkerProfilesInput is a model used by Loom operations.
+type WorkerProfilesInput = wire.WorkerProfilesInput
+
+// WorkerProfilesOutput is a model used by Loom operations.
+type WorkerProfilesOutput = wire.WorkerProfilesOutput
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput = wire.WorkingMemoryAppendInput
@@ -5862,6 +5904,30 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
 }
 
+// SourceWorkerApprove calls knowledge.source.worker_approve.
+func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeSourceWorkerApproveInput) (*KnowledgeSourceWorkerApproveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerApproveOutput](s.client, ctx, "knowledge.source.worker_approve", in)
+}
+
+// SourceWorkerProfiles calls knowledge.source.worker_profiles.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerProfiles(ctx context.Context, opts ...Option[KnowledgeSourceWorkerProfilesInput]) (*KnowledgeSourceWorkerProfilesOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerProfilesOutput](s.client, ctx, "knowledge.source.worker_profiles", in)
+}
+
 // Synthesize calls knowledge.synthesize.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) Synthesize(ctx context.Context, task string, opts ...Option[KnowledgeSynthesizeInput]) (*KnowledgeSynthesizeOutput, error) {
@@ -7558,6 +7624,16 @@ func (s OpsService) Health(ctx context.Context, opts ...Option[OpsHealthInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OpsHealthOutput](s.client, ctx, "ops.health", in)
+}
+
+// Incidents calls ops.incidents.
+// Use WithInput to supply additional request fields.
+func (s OpsService) Incidents(ctx context.Context, opts ...Option[OpsIncidentsInput]) (*OpsIncidentsOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[OpsIncidentsOutput](s.client, ctx, "ops.incidents", in)
 }
 
 // ProjectionFailuresList calls ops.projection_failures.list.

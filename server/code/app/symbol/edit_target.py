@@ -54,6 +54,7 @@ async def locate_edit_target(input: CodeEditContextInput) -> EditTarget:
             context_lines=0,
             related_on_miss=isinstance(pattern, str),
             include_lessons=False,
+            lead=False,
         ),
         exact_path=path,
     )

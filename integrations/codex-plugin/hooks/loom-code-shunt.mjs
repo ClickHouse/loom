@@ -429,6 +429,7 @@ async function answerSymbolDeny(verdict, repo, ctx, { cwd = repo.root, files = [
       include_history: false,
       include_examples: false,
       include_lessons: false,
+      lead: false,
     },
     { timeoutMs: LOOKUP_TIMEOUT_MS },
   );

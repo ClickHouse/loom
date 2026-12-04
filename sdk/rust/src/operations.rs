@@ -2147,6 +2147,44 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceLiveOutput>, crate::CallFailure> {
         self.call("knowledge.source.live", &request, options).await
     }
+    /// Call `knowledge.source.worker_profiles`.
+    pub async fn knowledge_source_worker_profiles(
+        &self,
+        request: crate::WorkerProfilesInput,
+    ) -> Result<crate::WorkerProfilesOutput, crate::Error> {
+        self.knowledge_source_worker_profiles_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_profiles` with per-request options and metadata.
+    pub async fn knowledge_source_worker_profiles_with_options(
+        &self,
+        request: crate::WorkerProfilesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerProfilesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_profiles", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker_approve`.
+    pub async fn knowledge_source_worker_approve(
+        &self,
+        request: crate::WorkerApproveInput,
+    ) -> Result<crate::WorkerApproveOutput, crate::Error> {
+        self.knowledge_source_worker_approve_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_approve` with per-request options and metadata.
+    pub async fn knowledge_source_worker_approve_with_options(
+        &self,
+        request: crate::WorkerApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_approve", &request, options)
+            .await
+    }
     /// Call `connection.list`.
     pub async fn connection_list(
         &self,
@@ -3917,6 +3955,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OpsHealthOutput>, crate::CallFailure> {
         self.call("ops.health", &request, options).await
+    }
+    /// Call `ops.incidents`.
+    pub async fn ops_incidents(
+        &self,
+        request: crate::OpsIncidentsInput,
+    ) -> Result<crate::OpsIncidentsOutput, crate::Error> {
+        self.ops_incidents_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `ops.incidents` with per-request options and metadata.
+    pub async fn ops_incidents_with_options(
+        &self,
+        request: crate::OpsIncidentsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OpsIncidentsOutput>, crate::CallFailure> {
+        self.call("ops.incidents", &request, options).await
     }
     /// Call `ops.projection_failures.list`.
     pub async fn ops_projection_failures_list(
