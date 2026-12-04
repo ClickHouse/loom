@@ -117,6 +117,17 @@ class CodeReviewBriefOutput(BaseModel):
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return _drop_unset_overlay(handler(self))
 
+    # The brief's answer, read off its sections before any of them: gaps (act on
+    # `verdict_causes`) | no_source_change | nothing_to_check (its source lines are all
+    # blank lines in no function) | covered_no_gaps, each only when every
+    # check it rests on ran in full | unsettled; '' when no brief was found.
+    verdict: Literal[
+        "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
+    ] = ""
+    # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
+    # `rationale_check`), or each check that did not run in full or decide, as
+    # `<section>:<verdict or cause>` (`tests:not_claimed:3`, `rationale:unread`).
+    verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
     pr_number: int = 0
     # The PR's merge commit; '' on an open brief or when no brief was found.
@@ -148,8 +159,10 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`);
-    # when one was served, '' or how many changed files its overlay did not fully read
-    # (a brief whose overlay left files unreached is not stored).
+    # when one was served, '', why its overlay was off (the same reasons), or how many
+    # changed files its overlay did not fully read (a brief whose overlay was off, left
+    # files unreached or parsed another head is not stored; one whose parse of a file
+    # raised or ran past its limits, which every build repeats, is).
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
@@ -167,7 +180,12 @@ class CodeReviewBriefOutput(BaseModel):
     # symbol_with_regressions, uncovered_symbol, randomized_setting,
     # deleted_lines_blamed
     decisions: dict[str, bool] = Field(default_factory=dict)
-    # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}
+    # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
+    # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
+    # the reads of a section that raised, among its causes; `symbols` adds `collapsed`
+    # ({registration | factory | constructor | one_line: count}) for the wiring the PR
+    # adds that it lists as counts, not rows, and marks a function an open PR's overlay
+    # adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

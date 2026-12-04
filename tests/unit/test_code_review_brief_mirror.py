@@ -259,10 +259,15 @@ class _LedgerlessRepo:
         return None  # the PR predates the backfill horizon
 
     # The build's reads answer: a failed one notes and leaves the brief unstored.
-    async def functions_for_paths(
-        self, org: str, ns: str, paths: list[str], *, limit: int = 400
-    ) -> list[dict[str, Any]]:
-        return []
+    async def file_rows_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        from server.code.app.index.ingest_parse import detect_lang
+
+        return {p: {"lang": detect_lang(p, b""), "index_error": ""} for p in paths}
+
+    async def functions_for_paths(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []  # the index holds no function of the PR's files
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))

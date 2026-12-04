@@ -1,7 +1,7 @@
-"""A PR's brief is stored only when its diff was read and no read it ran fell back: one
-built where the mirror is missing (a host still cloning it), git failed or a read named
-in `degraded` failed would otherwise be served from the shared table as `precomputed`
-by every later read."""
+"""A PR's brief is stored only when its diff was read, none of its reads raised and no
+read it ran fell back: one built where the mirror is missing (a host still cloning it),
+git failed, an op was down or a read named in `degraded` failed would otherwise be served
+from the shared table as `precomputed` by every later read."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import gitrepo
+from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build as rbb
 from server.observability import degradations
 
@@ -27,7 +28,11 @@ class _Repo:
 
 
 def _build(
-    monkeypatch: pytest.MonkeyPatch, *, git_ok: bool, changed: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    git_ok: bool,
+    changed: list[str],
+    sections: dict[str, Any] | None = None,
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
     """The repo it stored into, the payload served and the request's notes."""
 
@@ -37,7 +42,7 @@ def _build(
         return "parent\n" if args[0] == "rev-parse" else "diff --git a/x b/x\n"
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
-        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": {}}
+        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": sections or {}}
 
     async def author(*a: Any) -> str:
         return ""
@@ -71,10 +76,11 @@ def _build(
 
 
 def test_a_brief_without_its_diff_is_served_unstored(monkeypatch: pytest.MonkeyPatch) -> None:
-    """It says so: `stored: false`, and `degraded` names the unread diff."""
+    """It says so: `stored: false`, and `degraded` names the unread diff and drift."""
     repo, payload, notes = _build(monkeypatch, git_ok=False, changed=["src/a.cpp"])
     assert repo.inserted == [] and payload["stored"] is False
-    assert notes == ["git_mirror: diff_unread (GitError)"]
+    # the drift read, which git fails too, is named beside the diff
+    assert notes == ["git_mirror: diff_unread (GitError)", "git_mirror: drift_unread (GitError)"]
 
 
 def test_a_brief_with_its_diff_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,6 +94,89 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
 ) -> None:
     repo, _, notes = _build(monkeypatch, git_ok=False, changed=[])
     assert len(repo.inserted) == 1 and notes == []
+
+
+_LIMITS = "1 changed file(s) whose parse ran past its limits"
+_UNREACHED = (
+    "2 changed file(s) not reached: the request's parse time was spent or a parse could not run"
+)
+
+
+@pytest.mark.parametrize(
+    ("git_ok", "note", "stored"),
+    [
+        (False, "", False),  # no diff
+        (True, "no_merge_base", False),  # the overlay was off: the base's functions alone
+        (True, "no_git_mirror: the mirror is still cloning", False),
+        (True, "error", False),  # the overlay raised as it loaded (a git call that failed)
+        (True, _UNREACHED, False),  # the parse window ran out
+        (True, "head moved: bbbbbbbbbbbb", False),  # the overlay parsed a later push
+        # a parse that ran past its limits or raised does so again: stored, `overlay:partial`
+        (True, _LIMITS, True),
+        (True, "1 changed file(s) whose parse failed", True),
+        (True, f"{_LIMITS}; {_UNREACHED}", False),
+        (True, f"{_LIMITS}; head moved: bbbbbbbbbbbb", False),
+        (True, "", True),
+    ],
+)
+def test_an_open_brief_is_stored_unless_a_later_read_may_change_it(
+    monkeypatch: pytest.MonkeyPatch, git_ok: bool, note: str, stored: bool
+) -> None:
+    async def run(git_dir: str, *args: str) -> str:
+        if not git_ok:
+            raise gitrepo.GitError("fatal: bad revision")
+        return "diff --git a/src/a.cpp b/src/a.cpp\n"
+
+    async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
+        assert inp.open and bool(inp.diff) is git_ok
+        out = {"pr_number": inp.pr_number, "merge_sha": "", "sections": {}}
+        return {**out, "overlay_note": note} if note else out
+
+    async def call(*a: Any, **kw: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    monkeypatch.setattr(rbb, "build_brief", build_brief)
+    monkeypatch.setattr(rbb, "brief_row", lambda org, ns, payload: payload)
+    repo = _Repo()
+    payload = asyncio.run(
+        rbb.build_for_open(
+            repo,
+            "acme",
+            "code-widgets",
+            git_dir="/nonexistent",
+            pr_number=7,
+            title="t",
+            head_sha="h" * 40,
+            base_sha="b" * 40,
+            changed_paths=["src/a.cpp"],
+            call=call,
+        )
+    )
+    assert (len(repo.inserted), payload.get("stored", True)) == (int(stored), stored)
+    if note:
+        # stored or not, the brief names the note and is not settled
+        verdict, causes = rb.brief_verdict(
+            payload["sections"], overlay_note=payload["overlay_note"]
+        )
+        assert verdict == "unsettled" and causes[-1].startswith("overlay:")
+
+
+def test_a_brief_one_of_whose_reads_raised_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cause = "coverage_claim:TimeoutError"
+    failed = {"tests": {"verdict": "no_subjects", "causes": [cause], "failed": [cause]}}
+    assert (
+        _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=failed)[0].inserted == []
+    )
+    # an exception class of any spelling (`zlib.error`)
+    lower = {"settings": {"verdict": "none", "causes": ["x:error"], "failed": ["x:error"]}}
+    assert _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=lower)[0].inserted == []
+    # a cap is no failure: the next build cuts the same subjects
+    capped = {"tests": {"verdict": "covered", "causes": ["not_claimed:2"]}}
+    stored = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=capped)[0].inserted
+    assert len(stored) == 1
 
 
 def test_an_open_brief_whose_diff_failed_names_it_and_is_served_unstored(
@@ -121,7 +210,8 @@ def test_an_open_brief_whose_diff_failed_names_it_and_is_served_unstored(
 
     payload, notes = asyncio.run(build())
     assert repo.inserted == [] and payload["stored"] is False
-    assert notes == ["git_mirror: diff_unread (GitError)"]
+    # the drift read, which git fails too, is named beside the diff
+    assert notes == ["git_mirror: diff_unread (GitError)", "git_mirror: drift_unread (GitError)"]
 
 
 def _noting_build(monkeypatch: pytest.MonkeyPatch, *, noting: set[int]) -> None:

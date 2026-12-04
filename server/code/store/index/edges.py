@@ -620,22 +620,27 @@ class EdgesMixin(CodeRepoBase):
         self,
         org: str,
         ns: str,
-        symbol_ids: list[str],
+        definitions: dict[str, str],
     ) -> dict[str, dict[str, int]]:
-        """Live hop-1 call sites per target symbol, both tiers, one grouped
-        read on the edge table's (org, namespace, tier, to_symbol_id) prefix
-        (the brief's `callers_hop1` per touched function).
-        `{to_symbol_id: {"call_sites": n, "registration": m}}` — `m` of the
-        `n` sites are registration functions (the class is
-        reached through a registry; `is_registration_caller`'s shape, as
-        one regular expression the statement applies to the caller's name)."""
-        ids = [s for s in dict.fromkeys(symbol_ids) if s][:200]
+        """Live hop-1 call sites per definition, both tiers, one grouped read on the
+        edge table's (org, namespace, tier, to_symbol_id) prefix (the brief's
+        `callers_hop1` per touched function). `definitions` maps an edge target id to the
+        definition it is an id of (a compiler row's `tier_ids`: parser-tier edges point at
+        the parser's id); a site both tiers record, at one file and line, counts once.
+        `{definition: {"call_sites": n, "registration": m}}` — `m` of the `n` sites are
+        registration functions (the class is reached through a registry;
+        `is_registration_caller`'s shape, as one regular expression the statement applies
+        to the caller's name)."""
+        ids = [s for s in definitions if s][:200]
         if not ids:
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT to_symbol_id, count() AS call_sites,
-                   countIf(match(caller_bare, {registrar:String})) AS registration
+            SELECT transform(to_symbol_id, {ids:Array(String)}, {defs:Array(String)},
+                             to_symbol_id) AS definition,
+                   uniqExact(path, line) AS call_sites,
+                   uniqExactIf(path, line, match(caller_bare, {registrar:String}))
+                       AS registration
             FROM (
                 SELECT to_symbol_id, from_symbol_id, path, line,
                        argMax(tombstoned_at IS NULL, version) AS is_live,
@@ -648,12 +653,18 @@ class EdgesMixin(CodeRepoBase):
                 GROUP BY to_symbol_id, from_symbol_id, path, line
                 HAVING is_live = 1
             )
-            GROUP BY to_symbol_id
+            GROUP BY definition
             """,
-            {"org": org, "ns": ns, "ids": ids, "registrar": REGISTRAR_NAME_RE},
+            {
+                "org": org,
+                "ns": ns,
+                "ids": ids,
+                "defs": [definitions[s] for s in ids],
+                "registrar": REGISTRAR_NAME_RE,
+            },
         )
         return {
-            str(r["to_symbol_id"]): {
+            str(r["definition"]): {
                 "call_sites": int(r["call_sites"]),
                 "registration": int(r["registration"]),
             }
