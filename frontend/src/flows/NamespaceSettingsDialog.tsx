@@ -15,8 +15,7 @@ import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
 import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
-import { needsRole } from "../lib/namespaceRole";
-import { holdsDirectRow, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
@@ -109,13 +108,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
-  // A token scoped per namespace with no direct grant here may be an admin the client cannot
-  // see; a direct grant caps it.
-  const needsAdmin = scopedUnseen(whoami, holdsDirectRow(rows, namespace))
-    ? serverDecides(name)
-    : isRepo
-      ? needsMaintainer(name)
-      : needsRole("admin", name);
+  const needsAdmin = manageLine(whoami, holdsDirectRow(rows, namespace), isRepo, name);
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
   // say so, never a role the caller may well hold. On a restricted row, from what its gate

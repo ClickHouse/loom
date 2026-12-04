@@ -51,6 +51,10 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
+// The Definitions tab's read, which no other tab makes.
+vi.mock("../../api/definitions", () => ({
+  listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
+}));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
@@ -58,6 +62,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
+import { listDefinitions } from "../../api/definitions";
 import {
   countReview,
   getMemoryById,
@@ -433,6 +438,40 @@ describe("ReviewQueue", () => {
     resetNamespaceRoleCache();
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows Definitions to every role, read for an admin only", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(listDefinitions).mockClear();
+    const user = userEvent.setup();
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // An unknown role sees the tab and why it shows nothing.
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("tab", { name: /Definitions/ }, WAIT));
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    cleanup();
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // Read when the tab opens, not with the page.
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listDefinitions).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText("No shared definitions", {}, WAIT)).toBeInTheDocument();
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {

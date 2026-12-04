@@ -560,7 +560,11 @@ class _MemorySearchHit(BaseModel):
     _row_identity: tuple[str, str, str] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
-    # The stored version when the wire's is 0.
+    # Private: the version of the stored row the hit's text came from, where that is not
+    # the row `version` names: a tier row (whose wire version is 0), a governed
+    # definition's shared copy, a whole body read after the search. A read receipt records
+    # it before `version`. `pg_validation` checks the search document `version` names and
+    # reads this one only where the wire's is 0.
     _row_version: int = 0
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False

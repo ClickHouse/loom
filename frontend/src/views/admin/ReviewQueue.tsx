@@ -31,6 +31,7 @@ import {
   proposeRevision,
   type RevisionSuggestion,
 } from "../../api";
+import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
@@ -65,9 +66,11 @@ import { PageContainer } from "../../layout/PageContainer";
  *   - Proposals:   facts on trial, accepted or rejected by hand
  *   - Duplicates:  the dedup worker's pairs, memories and documents, and the repairs
  *                  (admin only; every other role sees what it needs)
+ *   - Definitions: the shared definitions, each with whether it is governed (admin only;
+ *                  every other role sees what it needs)
  */
 
-type QueueTab = "conflicts" | "learnings" | "auto" | "exceptions" | "proposals" | "duplicates";
+type QueueTab = "conflicts" | "learnings" | "auto" | "exceptions" | "proposals" | "duplicates" | "definitions";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -76,6 +79,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   exceptions: "Exceptions",
   proposals: "Proposals",
   duplicates: "Duplicates",
+  definitions: "Definitions",
 };
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -134,6 +138,8 @@ export function ReviewQueue() {
   // Shown to every role; one that cannot read them sees what it needs, and nothing is read.
   // No probe: the tab reads when it opens, so the page costs no read for them.
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
+  // Shown to every role; one below admin sees what it needs, and nothing is read.
+  const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
   const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
@@ -170,6 +176,7 @@ export function ReviewQueue() {
     exceptions: hasExceptions,
     proposals: true,
     duplicates: true,
+    definitions: true,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
   const pending: Record<QueueTab, boolean> = {
@@ -179,6 +186,7 @@ export function ReviewQueue() {
     exceptions: probedExceptions === null,
     proposals: false,
     duplicates: false,
+    definitions: false,
   };
   const tabOffered = offered[tab];
   const tabPending = pending[tab];
@@ -253,7 +261,7 @@ export function ReviewQueue() {
       <PageHeader
         title="Review queue"
         tab={QUEUE_TABS[shown]}
-        description="Resolve conflicting memories, review proposed learnings, and settle duplicates."
+        description="Resolve conflicting memories, review proposed learnings, settle duplicates, and check shared definitions."
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
@@ -295,6 +303,9 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}
+          </TabTrigger>
+          <TabTrigger value="definitions" icon="book">
+            {QUEUE_TABS.definitions}
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
@@ -339,6 +350,11 @@ export function ReviewQueue() {
         </Tabs.Content>
         <Tabs.Content value="duplicates">
           {duplicatesReason ? <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p> : <DuplicatesPanel />}
+        </Tabs.Content>
+        <Tabs.Content value="definitions">
+          {/* Keyed by namespace: another namespace's definitions are a new panel. Always
+              mounted while the tab is open: the panel shows the reason itself. */}
+          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} />
         </Tabs.Content>
       </Tabs>
     </PageContainer>
