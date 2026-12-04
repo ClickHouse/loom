@@ -206,8 +206,6 @@ async def search(
         min_fan_in=min_fan_in,
         exclude_unit_ids=exclude_unit_ids,
     )
-    # after the window: the sentence is written only for a word the window kept
-    await _cause_stage(as_sent, ranked, st)
     section_tokens = await _serve_page(
         repo,
         org,
@@ -220,6 +218,9 @@ async def search(
         track_path=track_path,
         embedder=embedder,
     )
+    # after the page: the sentence is of the picks the reply carries, and only for a
+    # word the window kept
+    await _cause_stage(as_sent, ranked, st)
     _explain_score(
         st,
         fusion_kind=fusion_kind,

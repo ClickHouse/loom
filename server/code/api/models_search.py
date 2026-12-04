@@ -297,13 +297,14 @@ class CodeSearchOutput(_LessonsOut):
     # `min_fan_in`, `sort_by: "fan_in"`), and on a later page of a cursor.
     pick_confidence: Literal["", "high", "medium", "low"] = ""
     # One sentence that states the cause of the reported bug, beside a `pick_confidence`
-    # of high: which definition among the first three picks is at fault and why it
-    # produces the symptom. A second call of the pick model writes it from the report
-    # and the index's text of those picks, without sight of any fix: a candidate to
-    # check, as the picks are. Empty (and off the wire) when the pick did not say high,
-    # when the model answered that the code shown does not let it tell, when the
-    # request's budget left the call no time, when the call failed or its answer was
-    # not one line of at most 600 characters, and wherever `pick_confidence` is empty.
+    # of high: which definition among the first three picks of this page is at fault and
+    # why it produces the symptom. A second call of the pick model writes it from the
+    # report and the indexed text of those picks, without sight of any fix: a candidate
+    # to check, as the picks are. Empty (and off the wire) when the pick did not say
+    # high, when the search abstains, when the model answered that the code shown does
+    # not let it tell, when the request's budget left the call no time, when the call
+    # failed or its answer was not one line of at most 600 characters, and wherever
+    # `pick_confidence` is empty.
     pick_cause: str = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
     # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.

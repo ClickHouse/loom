@@ -142,7 +142,7 @@ class _SearchState:
     # the units a reranker ordered: saturation does not sort them by score again
     reranked: frozenset[str] = frozenset()
     # the listwise pick's model client, which writes the cause sentence after the
-    # window; None when the search has no pick
+    # page; None when the search has no pick
     picker: Any = None
     # the ranking phases' parts of score_explanation
     fan_in_explain: str = ""

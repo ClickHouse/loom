@@ -107,8 +107,8 @@ def _rerank_plan(
 
 # Under a request budget: what the page after the rerank keeps back, and the least a
 # cross-encoder call is started with. The pick is a model call of two to three seconds
-# and takes the model legs' floor (`MODEL_LEG_MIN_MS`), as the cause sentence after it
-# does.
+# and takes the model legs' floor (`MODEL_LEG_MIN_MS`), as the cause sentence does: it
+# runs after the page and keeps the same reserve back for the rest of the reply.
 _PAGE_RESERVE_MS = 100
 
 
@@ -336,8 +336,8 @@ async def _pick_units(
 
 # ---- the cause sentence ------------------------------------------------------------
 # What one more call reads for a reply that carries a pick's `high`: the report and the
-# index's text of the first picks. The instruction is written for this message and
-# these cuts, so none is a setting.
+# indexed chunk of each of its first picks. The instruction is written for this message
+# and these cuts, so none is a setting.
 _CAUSE_PLACES = 3
 # The texts of the places share this many characters.
 _CAUSE_CODE_CHARS = 9000
@@ -349,7 +349,11 @@ _CAUSE_REPORT_CHARS, _CAUSE_REPORT_HEAD, _CAUSE_REPORT_TAIL = 6000, 4000, 2000
 # count them: this is room for about three times as many. A longer line is not that
 # sentence, and none is cut to fit.
 _CAUSE_MAX_CHARS = 600
+# The word alone, in any case: the code shown does not let the model tell.
 _CAUSE_NONE = re.compile(r"\W*none\W*", re.IGNORECASE)
+# The word with words around it, as a line's first word or, in capitals, its last (a
+# sentence can end in a value named None): the model abstains in other words.
+_CAUSE_NONE_IN_WORDS = re.compile(r"^\W*(?i:none)\b|\bNONE\W*$")
 
 _CAUSE_SYSTEM = (
     "You are given a bug report and the source text of one or more definitions of the repository, "
@@ -380,18 +384,20 @@ _CAUSE_SYSTEM = (
 
 
 async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) -> None:
-    """After the window, for a reply that still carries a pick's `high` (the window
-    serves the pick's first unit first): one more call of the pick's model states the
-    cause in one sentence (`_cause_sentence`), which the answer carries as `pick_cause`.
-    It reads `report`, the request's text as sent, and the picks `ranked` holds, in its
-    order. Any other reply makes no call. Under a budget the call is skipped when what
-    is left cannot pay for a model call and cut at what is left, as the pick is. An
-    answer whose call was skipped, cut or lost carries no sentence, like one the model
-    could not tell the cause for."""
+    """After the page, for a reply that carries a pick's `high` (the window serves the
+    pick's first unit first) and does not abstain: one more call of the pick's model
+    states the cause in one sentence (`_cause_sentence`), which the answer carries as
+    `pick_cause`. It reads `report`, the request's text as sent, and the picks the page
+    carries, in the order and with the text `ranked` holds: the page's own units can be
+    cards with no text. Any other reply makes no call. Under a budget the call is
+    skipped when what is left cannot pay for a model call and cut at what is left, as
+    the pick is. An answer whose call was skipped, cut or lost carries no sentence, like
+    one the model could not tell the cause for."""
     result = st.result
-    if result.pick_confidence != "high":
+    if result.pick_confidence != "high" or result.abstain:
         return
-    picks = [unit for unit in ranked if unit.unit_id in st.reranked]
+    served = st.reranked & {unit.unit_id for unit in result.units}
+    picks = [unit for unit in ranked if unit.unit_id in served]
     budget = result.budget
     left_ms = None
     if budget is not None:
@@ -454,7 +460,7 @@ def _cause_cut(text: str, share: int) -> str:
 def _cause_user(report: str, places: list[CodeUnit]) -> str:
     """What the cause call reads: the report between `<report>` tags, cut in its middle
     past `_CAUSE_REPORT_CHARS`, and between `<places>` tags a `### path:lines symbol`
-    line and the index's text for each place, the texts sharing `_CAUSE_CODE_CHARS`."""
+    line and the indexed chunk of each place, the texts sharing `_CAUSE_CODE_CHARS`."""
     if len(report) > _CAUSE_REPORT_CHARS:
         gone = len(report) - _CAUSE_REPORT_HEAD - _CAUSE_REPORT_TAIL
         report = (
@@ -472,22 +478,29 @@ def _cause_user(report: str, places: list[CodeUnit]) -> str:
 
 
 def _cause_line(text: str) -> str:
-    """The sentence of the model's answer: its first line with text, its whitespace
-    collapsed, or "" when that line is the word NONE. ValueError when the answer has no
-    such line or the line is longer than `_CAUSE_MAX_CHARS`."""
-    line = next((" ".join(row.split()) for row in text.splitlines() if row.strip()), "")
-    if not line or len(line) > _CAUSE_MAX_CHARS:
-        raise ValueError(f"not one sentence ({len(line)} characters)")
-    return "" if _CAUSE_NONE.fullmatch(line) else line
+    """The sentence of the model's answer: its one line with text, its whitespace
+    collapsed, or "" when that line is the word NONE. ValueError when the answer is not
+    the one line asked for: no line with text, more than one (a preamble before the
+    sentence, a note or a correction after it), a line longer than `_CAUSE_MAX_CHARS`,
+    or NONE with words around it."""
+    lines = [" ".join(row.split()) for row in text.splitlines() if row.strip()]
+    if len(lines) != 1 or len(lines[0]) > _CAUSE_MAX_CHARS:
+        raise ValueError(f"not one sentence ({len(lines)} lines, {len(text)} characters)")
+    (line,) = lines
+    if _CAUSE_NONE.fullmatch(line):
+        return ""
+    if _CAUSE_NONE_IN_WORDS.search(line):
+        raise ValueError("not one sentence (NONE with other words)")
+    return line
 
 
 async def _cause_sentence(client: Any, report: str, picks: list[CodeUnit]) -> str | None:
     """One sentence that names the definition at fault and why it produces the report's
-    symptom: one call reads the report and the index's text of the first `_CAUSE_PLACES`
-    picks, without sight of any fix. "" when the model answers NONE (the code shown does
-    not let it tell) or no pick has text; None when the call fails, the inference
-    gateway refuses it for the caller or asks it to wait, or its answer is not one such
-    line."""
+    symptom: one call reads the report and the indexed chunk of each of the first
+    `_CAUSE_PLACES` of `picks`, without sight of any fix. "" when the model answers NONE
+    (the code shown does not let it tell) or no pick has text; None when the call fails,
+    the inference gateway refuses it for the caller or asks it to wait, or its answer is
+    not one such line."""
     from server.observability.genai import llm_stage
     from server.settings.budgets import llm_max_tokens
 

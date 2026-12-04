@@ -316,8 +316,9 @@ export const PICK = "builtin:pick";
 // The most pointers a picked answer sends, whatever `topK` asks for: the model orders its
 // picks most likely first, and a session reads every pointer again on each later request.
 export const PICK_CAP = 3;
-// The longest cause sentence printed, the server's own cap on what it serves. A longer
-// one is not that sentence, and none is cut to fit.
+// The longest cause sentence printed, in characters (code points, as the server counts
+// them): the server's own cap on what it serves. A longer one is not that sentence, and
+// none is cut to fit.
 export const CAUSE_MAX_CHARS = 600;
 // The server's reading of a bug report, the only query it runs the pick for: twelve
 // words or more, or a word that starts like one of these
@@ -723,7 +724,7 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const pointers =
     accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
   const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
-  const cause = said.length <= CAUSE_MAX_CHARS ? said : "";
+  const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }
 

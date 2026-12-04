@@ -1335,8 +1335,8 @@ other prompt is searched with no pick.
 
 Under the pointers of a `high` answer the hook prints one more line, `Cause: <sentence>`,
 when the reply carries one (`pick_cause`). After a pick it is confident of, the server's
-pick model reads the request and the code of the first three picks and states in one
-sentence which definition is at fault and why
+pick model reads the request and the code of the first three picks its reply carries
+and states in one sentence which definition is at fault and why
 ([the cause sentence](../../architecture/code-index-architecture.md#query-patterns)). It
 reads no fix, so the sentence is a candidate to check, as the pointers are. No sentence
 leaves the block as it is: a `medium` answer, a model that could not tell from the code,
@@ -1353,8 +1353,9 @@ sentence of at most 600 characters, the most the server serves, and drops a long
   `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as. With a pick model the prompt waits two
   to three seconds more for the model call, and the server pays for about 7,000 input
   tokens. The cause sentence after a `high` pick is a second call inside the same
-  bound: about one to two seconds more, for at most 6,000 characters of the request and
-  9,000 of code. The server starts it only with 2.6 s of its deadline left after the
+  bound: the prompt waits for that call too, which reads at most 6,000 characters of
+  the request and 9,000 of code and answers in at most 150 tokens. The server starts
+  it only with 2.6 s of its deadline left after the
   pick, which with this bound is a search and a pick that ended within about 3.1 s;
   otherwise the pointers come without the sentence. An install that wants it more
   often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug

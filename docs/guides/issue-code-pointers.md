@@ -223,9 +223,9 @@ What the plugins do and the SDKs do not:
 - **Bound the wait at 2.5 seconds, 6 for a bug report it searches for.** A plugin's repository lookup
   that is not cached can end up to 1.5 s past either bound
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
-  The cause sentence is a second model call inside the same 6 seconds: it adds about
-  one to two seconds to the wait when it runs, and the server skips it when the pick
-  left under 2.6 s of the search's deadline, so the bound does not move.
+  The cause sentence is a second model call inside the same 6 seconds: when it runs
+  the prompt waits for it too, and the server skips it when the pick left under 2.6 s
+  of the search's deadline, so the bound does not move.
   The SDK call follows the Agent's timeout and retry policy.
 
 ## With a coding-agent plugin installed

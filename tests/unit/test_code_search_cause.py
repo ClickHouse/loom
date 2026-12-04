@@ -1,10 +1,11 @@
 """code.search's cause sentence: for a reply that carries a listwise pick's `high`, one
-more call of the pick model reads the report and the index's text of the first picks and
+more call of the pick model reads the report and the indexed text of the first picks and
 states in one sentence which definition is at fault and why. The reply carries it as
-`pick_cause` beside the word. A pick that said less, a window that dropped the word, the
-word NONE, a call skipped or cut by the request's budget, a failed call, one the
-inference gateway refuses for the caller and an answer that is not one line all leave
-the reply as it was without it, picks included."""
+`pick_cause` beside the word. The picks it reads are the ones the page carries. A pick
+that said less, a window that dropped the word, a reply that abstains, the word NONE, a
+call skipped or cut by the request's budget, a failed call, one the inference gateway
+refuses for the caller and an answer that is not one line all leave the reply as it was
+without it, picks included."""
 
 from __future__ import annotations
 
@@ -46,10 +47,14 @@ def _unit(n: int, body: str, symbol: str = "") -> CodeUnit:
     )
 
 
-def _served(model: Any, picks: list[CodeUnit], **result: Any) -> _SearchState:
-    """The state of a search whose window serves `picks`, the units `model` picked."""
+def _served(
+    model: Any, picks: list[CodeUnit], page: list[CodeUnit] | None = None, **result: Any
+) -> _SearchState:
+    """The state of a search after its page: `model` picked `picks`, and the page
+    carries `page` (the picks, unless given)."""
+    units = picks if page is None else page
     return _SearchState(
-        result=cs.CodeSearchResult(pick_confidence="high", **result),
+        result=cs.CodeSearchResult(pick_confidence="high", units=list(units), **result),
         work={},
         model="m",
         scope=None,
@@ -171,18 +176,40 @@ def test_the_word_none_is_an_answer_with_no_sentence(monkeypatch: pytest.MonkeyP
     assert "pick_cause" not in served and served["pick_confidence"] == "high" and len(puts) == 1
 
 
-def test_the_sentence_is_the_first_line_of_the_answer_on_one_line() -> None:
+def test_the_sentence_is_the_one_line_of_the_answer() -> None:
     line = cs_rerank._cause_line
-    assert line(f"\n  {_SENTENCE}\nNote: it may also be send.\n") == _SENTENCE
+    assert line(f"\n  {_SENTENCE}\n\n") == _SENTENCE
     assert line("close  returns\tearly,   so the upload times out.") == (
         "close returns early, so the upload times out."
     )
-    # a sentence that only holds the word is a sentence
-    assert line("None of the definitions shown closes the bucket.").startswith("None of")
+    # the word inside a sentence, and a value named None at its end, are a sentence
+    for sentence in (
+        "close treats a name of none as empty, so the upload times out.",
+        "find_bucket has no branch for an empty name, so close is handed None.",
+        "Nonexistent buckets are not checked by close, so the upload times out.",
+    ):
+        assert line(sentence) == sentence
     assert line("x" * 600) == "x" * 600
 
 
-@pytest.mark.parametrize("answer", ["", " \n\n", "x" * 601, "word " * 150])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        " \n\n",
+        "x" * 601,
+        "word " * 150,
+        # more than one line: a preamble, a note, a correction
+        f"Here is the sentence:\n{_SENTENCE}",
+        f"```\n{_SENTENCE}\n```",
+        f"{_SENTENCE}\nNote: it may also be send.",
+        f"{_SENTENCE}\n\nNONE",
+        # NONE in other words
+        "NONE, the code shown does not hold the caller of close.",
+        "None of the definitions shown closes the bucket.",
+        "The caller of close is not among the definitions shown: NONE",
+    ],
+)
 def test_an_answer_that_is_not_one_such_line_is_no_sentence_and_says_so(answer: str) -> None:
     plain = _search(_picks(2, 1, confidence="medium"), rerank_endpoint="builtin:pick")
     result = _search(_high(answer), rerank_endpoint="builtin:pick")
@@ -320,6 +347,46 @@ def test_a_window_that_serves_another_unit_first_makes_no_cause_call() -> None:
     assert _page(result)[0] == "a3" and result.pick_cause == _SENTENCE
     (call,) = model.cause_calls
     assert "app.a::Uploader::close" in call["user"] and "app.a::retry" not in call["user"]
+
+
+def test_the_cause_reads_only_the_picks_the_page_carries() -> None:
+    # a page of one unit: the model picked two, and the call reads the one served
+    model = _high(_SENTENCE)
+    result = _search(model, rerank_endpoint="builtin:pick", top_k=1)
+    assert _page(result) == ["a3"] and result.pick_cause == _SENTENCE
+    assert model.cause_calls[0]["user"].endswith(
+        "<places>\n### src/a.py:40-48 app.a::Uploader::close\n"
+        "@retry\ndef close(bucket, key):\n    return 1\n</places>"
+    )
+    # a token budget that keeps two of four heads: the third pick is not read
+    model = _high(_SENTENCE, 2, 1, 3)
+    result = _search(model, rerank_endpoint="builtin:pick", token_budget=200)
+    assert _page(result) == ["a3", "a2"] and result.pick_cause == _SENTENCE
+    (call,) = model.cause_calls
+    assert "app.a::retry" in call["user"] and "app.b::validate" not in call["user"]
+    # the picks in the ranking's order with its text, where the page's units are cards
+    units = [_unit(n, f"def f{n}():\n    pass", f"m::f{n}") for n in range(4)]
+    cards = [unit.model_copy(update={"body": ""}) for unit in units[:2]]
+    model = _high(_SENTENCE)
+    asyncio.run(cs_rerank._cause_stage("r", units, _served(model, units[:3], cards)))
+    assert model.cause_calls[0]["user"].endswith(
+        "<places>\n### src/m0.py:10-40 m::f0\ndef f0():\n    pass\n\n"
+        "### src/m1.py:10-40 m::f1\ndef f1():\n    pass\n</places>"
+    )
+    # a page with none of the picks: no call
+    model = _high(_SENTENCE)
+    st = _served(model, units[:3], units[3:])
+    asyncio.run(cs_rerank._cause_stage("r", units, st))
+    assert model.cause_calls == [] and st.result.pick_cause == "" and st.work == {}
+
+
+def test_a_reply_that_abstains_makes_no_cause_call() -> None:
+    # the search tells the caller not to rely on the units: no cause is stated from them
+    model = _Raises(RuntimeError("provider down"))
+    result = _search(model, rerank_endpoint="builtin:pick", abstain_threshold=0.95)
+    assert result.abstain and result.pick_confidence == "high" and result.pick_cause == ""
+    assert len(model.calls) == 1 and model.cause_calls == []
+    assert "cause_failed" not in result.retrieval_work and not result.partial
 
 
 def test_a_later_page_searched_again_carries_no_sentence(

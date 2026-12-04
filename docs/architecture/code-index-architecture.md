@@ -755,23 +755,32 @@ word for how sure it is:
   `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later
   page of a cursor.
 - **`pick_cause`** is one sentence that states the cause, beside `high` only. The call
-  comes after the window is ordered, for a reply that still carries `high`: a reply
-  whose word the window dropped makes no call. A second call of the pick model then
-  reads the report and the index's text of the first three picks the window serves, and
+  comes after the page is cut, for a reply that still carries `high` and does not
+  abstain: a reply whose word the window dropped, and one that tells its caller not to
+  rely on its units, make no call. A second call of the pick model then reads the
+  report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
-  symptom, or the word `NONE` when the code shown does not let it tell. The report is
-  the request's text as sent (`report` where the request carries one), and past 6,000
-  characters its first 4,000 and its last 2,000. A pick's text is the unit as the index holds it: a function whole, a class as
-  its skeleton, and no line around it. The three texts share 9,000 characters: an equal
-  share each, what a short text leaves goes to the longer ones, and a text over its
-  share keeps whole lines from its top and its end. The reply carries the first line of
-  the answer, on one line, when it is not `NONE` and has at most 600 characters;
-  nothing is cut to fit. The model reads no fix, so the sentence is a candidate to
-  check, as the picks are: where the picks are not the place, it can state a cause that
-  is not there. The coding-agent plugins' prompt hook prints it under the pointers of a
-  `high` answer. A reply that carries no word carries no sentence: a later page of a
-  cursor whose stored ranking is gone is searched again with both calls, and served
-  without the word and the sentence.
+  symptom, or the word `NONE` when the code shown does not let it tell. A pick that
+  `top_k` or the token budget left off the page is not read. The report is the
+  request's text as sent (`report` where the request carries one), and past 6,000
+  characters its first 4,000 and its last 2,000. A pick's text is its chunk as the
+  index holds it, whole also where the page carries the unit as a card: a function, or
+  one part of a long function, which can open with its doc comment or the header of
+  the part before it; a class as its skeleton; and no line around it. The three texts
+  share 9,000 characters: an equal share each, what a short text leaves goes to the
+  longer ones, and a text over its share keeps whole lines from its top and its end.
+  The reply carries the answer when it is one line of at most 600 characters, with its
+  whitespace collapsed; nothing is cut to fit. An answer of more than one line (a
+  preamble, a note or a correction around the sentence) is not served by its first
+  line, and neither is `NONE` with words around it. The model reads no fix, so the
+  sentence is a candidate to check, as the picks are: where the picks are not the
+  place, it can state a cause that is not there. The coding-agent plugins' prompt hook
+  prints it under the pointers of a `high` answer. A reply that carries no word carries
+  no sentence: a later page of a cursor whose stored ranking is gone is searched again
+  with both calls, and served without the word and the sentence. The search does not
+  know that page's offset, so such a page can be `partial` for a cause call that was
+  skipped or cut, or carry `retrieval_work.cause_failed`, for a sentence it does not
+  serve.
 - **It is off unless the deployment names a model.** `LOOM_CODE_SEARCH_PICK_MODEL` is
   empty by default, and the request then gets the ranking as it is, as does a query
   that does not read as a bug report and an LLM-free read. The deployment's default
@@ -790,10 +799,12 @@ word for how sure it is:
 - **A failed cause call keeps the picks.** The reply carries the picks and the word
   with no sentence, and `retrieval_work.cause_failed` is `1`, when the call failed, the
   inference gateway refused it for the caller or asked it to wait, or its answer was
-  empty, longer than 600 characters or cut by the provider (at the output cap, by a
-  content filter or a guardrail, as a refusal). That reply is not memoized, as after a
-  failed pick. The word `NONE` is the model's answer: that reply is memoized. A cause
-  call held before it is sent fails the search, as the pick's does.
+  empty, more than one line, longer than 600 characters, `NONE` with words around it
+  (as a line's first word, or in capitals as its last) or cut by the provider (at the
+  output cap, by a content filter or a guardrail, as a refusal). That reply is not
+  memoized, as after a failed pick. The word `NONE` alone is the model's answer: that
+  reply is memoized. A cause call held before it is sent fails the search, as the
+  pick's does.
 - **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
   two to three seconds on a provider's smallest model. Under `deadline_ms` the server
   starts it only with 2.6 s of its deadline left, the 2.5 s floor of the search's other
@@ -803,13 +814,15 @@ word for how sure it is:
   searched again, with a second pick call.
 - **The cause sentence costs a second model call** for a reply that carries `high`: at
   most 6,000 characters of report and 9,000 of code in, at most 150 tokens out (the
-  `code_cause` entry of `LOOM_LLM_MAX_TOKENS_OVERRIDES` changes that cap), and about one
-  to two seconds. The cost ledger counts it under its own stage, `code_cause`, apart
-  from the pick's `code_pick`. Under `deadline_ms` the server starts it only with 2.6 s
-  of the deadline left after the pick and the window, and cuts one still running 100 ms
-  before the deadline. A reply whose cause call was skipped or cut carries the picks and the word
-  with no sentence, is `partial` with `cause skipped` or `cause cut at the deadline` in
-  `partial_reason`, and is not memoized.
+  `code_cause` entry of `LOOM_LLM_MAX_TOKENS_OVERRIDES` changes that cap), and the time
+  of one more model call. No request field asks for the sentence or declines it: every
+  `rerank: "builtin:pick"` whose pick says `high` gets the call. The cost ledger counts
+  it under its own stage, `code_cause`, apart from the pick's `code_pick`. Under
+  `deadline_ms` the server starts it only with 2.6 s of the deadline left after the
+  pick and the page, and cuts one still running 100 ms before the deadline. A reply
+  whose cause call was skipped or cut carries the picks and the word with no sentence,
+  is `partial` with `cause skipped` or `cause cut at the deadline` in `partial_reason`,
+  and is not memoized.
 
 The pick was measured on bug reports of public repositories that a model may know.
 About three quarters of its gain was on reports where the model could name the changed

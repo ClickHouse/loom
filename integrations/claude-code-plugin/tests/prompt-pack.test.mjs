@@ -1027,6 +1027,11 @@ test("the cause sentence is the last line of a block built from a high pick, and
   assert.equal(text(answer("high", long)), `${sure}\nCause: ${long}`);
   assert.equal(text(answer("high", `${long}x`)), sure);
   assert.equal(text(answer("high", `  ${long} \n`)), `${sure}\nCause: ${long}`);
+  // counted in characters as the server counts them: one outside the Basic Multilingual Plane is one
+  const astral = `${long.slice(0, -1)}\u{1F512}`;
+  assert.equal(astral.length, CAUSE_MAX_CHARS + 1);
+  assert.equal(text(answer("high", astral)), `${sure}\nCause: ${astral}`);
+  assert.equal(text(answer("high", `${astral}x`)), sure);
   // no sentence (the model could not tell, the call was skipped, cut or lost, a server that sends none)
   for (const none of ["", " \n", undefined, null, 7]) assert.equal(text(answer("high", none)), sure, String(none));
   // any other word, and no word: the block as it is

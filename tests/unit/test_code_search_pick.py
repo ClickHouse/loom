@@ -100,7 +100,9 @@ class _Model:
         return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="stub", model="m")
 
 
-def _search(model: Any, query: str = _ISSUE, *, pick_model: str = "pick-model", **kw: Any) -> Any:
+def _search(
+    model: Any, query: str = _ISSUE, *, pick_model: str = "pick-model", top_k: int = 4, **kw: Any
+) -> Any:
     with (
         patch.multiple(
             settings,
@@ -113,7 +115,14 @@ def _search(model: Any, query: str = _ISSUE, *, pick_model: str = "pick-model", 
     ):
         return asyncio.run(
             cs.search(
-                _Repo(), "o", "n", query=query, top_k=4, embedder=_Embedder(), bodies="none", **kw
+                _Repo(),
+                "o",
+                "n",
+                query=query,
+                top_k=top_k,
+                embedder=_Embedder(),
+                bodies="none",
+                **kw,
             )
         )
 
