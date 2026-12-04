@@ -877,6 +877,31 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+Best-effort work a request adds beside its own reads, such as the code ops' `lead`
+block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
+kind's share of the pool and never wait for a pool slot: a statement past the share, or
+one that finds no slot free at once, raises `BusyError` before it is sent and the work
+reads as not done. Every claim caps the slots its caller's statements hold at once
+(`width`). For the `lead` block the share is an eighth of `LOOM_CH_POOL_MAXSIZE`, at
+least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one
+call's width half of it, at least one: at the default pool size
+(64) 8 slots and 4, so two calls fit; below 16 slots one call takes the whole share. A
+statement past its caller's width waits for one of that caller's slots. What is left of
+the lane's deadline caps each statement's bound (the class default or a
+`statement_timeout()`; an unbounded class gets what is left), on the server and in the
+client. A task that outlives the block, such as a load other requests join or a
+deferred write, runs outside the lane and its deadline (`shared_context()`). So do the
+fills awaited inline of three caches that would keep a refused read as every request's
+answer: the schema guard's ledger read and the code index's override-edge and
+constructor-edge probes (`shared_work()`). The tracker-link snapshot and the tracker
+source registry refresh outside the lane too: a refused refresh keeps nothing, but it
+would log a warning each time and leave its call on the previous snapshot. A cache that
+keeps only reads that answered, such as the code index's coverage positive control,
+fills inside the lane. The history policy gate a `lead` leg passes runs before the leg
+enters the lane, and the tracker binding gate its history leg's op runs reads outside it
+(`shared_work()`), so their statements hold ordinary pool slots and are never refused as
+best-effort work.
+
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
 background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` and never

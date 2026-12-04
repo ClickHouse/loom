@@ -1386,6 +1386,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Find indexed text. Batch code and test prefixes in `pattern`. "
         "Path filters scope the batch. Bodies are on by default. "
         "Set `include_body: false` for excerpts, `context_lines: 0` for locations. "
+        "With bodies, a `lead` block first names the callers, tests and changing PRs of "
+        "the definition the pattern names, else the first such one. "
         "Omitted match text is in its excerpt at the same path and line. "
         "Use code.search for behavior. "
         "Use literal strings or one RE2 string with `regex: true`. "
@@ -1450,7 +1452,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "tree. If it abstains, trust it and grep."
     ),
     "code.symbol": (
-        "Find an exact definition by name or path:line. Get signature, doc comment "
+        "Find an exact definition by name or path:line. Leads with its callers through "
+        "overrides, test coverage and the PRs that changed it. Get signature, doc comment "
         "and body, with compiler precision where SCIP is available. Includes recent "
         "PRs, tested usage examples and linked lessons. `example_context_lines` adds "
         "source around usage sites. "
@@ -2193,19 +2196,21 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
 # derived from core text so revision and memory guidance stay consistent.
 CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.symbol": (
-        "Inspect a definition by name, path:symbol, or path:line. Includes source and links. "
-        "For an edit, use code.edit_context. Set `include_examples: false` to omit examples. "
-        "`uses_brief: true` summarizes callers. Check freshness and source elision."
+        "Inspect a definition by name, path:symbol, or path:line. Callers via overrides, "
+        "tests and changing PRs lead, then source and links. "
+        "For an edit, use code.edit_context. `include_examples: false` omits examples. "
+        "Check freshness and source elision."
     ),
     "code.grep": (
-        "Batch exact code and test literals with path_globs. Keep default bodies for edits. "
+        "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
+        "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
-        "Omitted match text is in its excerpt at the same path and line. "
+        "Omitted match text is in its excerpt. "
         "Use mode=files for paths only and regex=true for RE2.\n\n"
         "Scope with `path_prefix` or `path_globs`. "
         "For locations, set `include_body: false`, `context_lines: 0`. "
         "Use code.search for behavior, code.edit_context for a known definition. "
-        "Prefixes and misses can return related source and notes. "
+        "Prefixes and misses can return related source. "
         "`definitions_partial` flags missing source. Check coverage."
     ),
     # The coding tier lists blast radius with the sentences a coding session
@@ -2364,8 +2369,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.symbol": (
         "Exact lookup of a function, class or enum by (qualified) name: definition, "
-        "signature, doc comment and body, with the PRs that last touched it. Cite the "
-        "path and span it returns. `uses_brief: true` adds the top call sites."
+        "signature, doc comment and body, led by its callers, test coverage and the PRs "
+        "that changed it. Cite the path and span it returns."
     ),
 }
 

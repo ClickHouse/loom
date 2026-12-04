@@ -843,6 +843,7 @@ export interface CodeEditReadSite {
 }
 
 export interface CodeSymbolOutput {
+  lead?: Array<Record<string, unknown>>;
   definitions: CodeUnit[];
   lessons_left_out?: number;
   ambiguous?: boolean;
@@ -1019,6 +1020,8 @@ export interface CodeGrepInput {
   neighbours?: boolean | null;
   neighbour_k?: number;
   deadline_ms?: number | null;
+  /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. */
+  lead?: boolean;
 }
 
 export interface RelatedGrepEvidence {
@@ -1044,6 +1047,7 @@ export interface GrepDependency {
 export interface CodeGrepOutput {
   lessons?: Array<Record<string, unknown>>;
   lessons_left_out?: number;
+  lead?: Array<Record<string, unknown>>;
   matches: Array<Record<string, unknown>>;
   related?: RelatedGrepEvidence | null;
   contexts?: Array<Record<string, unknown>>;
@@ -1882,6 +1886,8 @@ export interface CodeSymbolInput {
   presence?: boolean;
   neighbours?: boolean | null;
   neighbour_k?: number;
+  /** Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. */
+  lead?: boolean;
 }
 
 export interface CodeSymbolHistoryInput {
