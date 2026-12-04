@@ -28,6 +28,8 @@ from urllib.parse import quote
 
 from pydantic import AliasChoices, AliasPath, BaseModel
 
+from server.core.hashing import as_valid_unicode
+
 # Keys the transports read off the raw arguments themselves (consumer,
 # traffic class, explain for the MCP lean shape, and the idempotency key MCP
 # pops before validation). Never "ignored".
@@ -286,12 +288,14 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
 
 def header_value(op: Any, args: Any, result: Any) -> str:
     """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the fields the op
-    itself did not apply (its result's `ignored_args`), then the unknown keys."""
+    itself did not apply (its result's `ignored_args`), then the unknown keys. `?`
+    stands for what UTF-8 cannot encode in a name."""
     own = (
         result.get("ignored_args")
         if isinstance(result, dict)
         else getattr(result, "ignored_args", None)
     )
     return ",".join(
-        quote(name, safe="") for name in _merged(own or [], unknown_args(op.input_model, args))
+        quote(as_valid_unicode(name), safe="")
+        for name in _merged(own or [], unknown_args(op.input_model, args))
     )

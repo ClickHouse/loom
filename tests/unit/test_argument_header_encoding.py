@@ -34,3 +34,8 @@ class ArgumentHeaderEncoding(TestCase):
                 self.assertTrue(value.isascii())
                 self.assertEqual([unquote(part) for part in value.split(",")], ["known", name])
                 self.assertEqual(unknown_args(_Input, args), [name])
+
+    def test_a_name_utf8_cannot_encode_is_named_with_a_question_mark_in_its_place(self) -> None:
+        op = SimpleNamespace(input_model=_Input)
+        value = header_value(op, {"x-\ud800": 1}, {"ignored_args": ["known"]})
+        self.assertEqual(value, "known,x-%3F")
