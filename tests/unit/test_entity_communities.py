@@ -136,9 +136,7 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
     """Hub drop + label propagation is seconds of CPU on a 200k-edge
     namespace; run inline it stalls every request and worker sharing the
     loop. The partition must run in a thread with no running loop."""
-    from server.memory.app import entity_communities as svc
-
-    real = svc._partition
+    real = ec._partition
     seen: list[bool] = []
 
     def spy(*args: Any, **kwargs: Any) -> Any:
@@ -153,7 +151,7 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
         namespaces=[{"org": "o", "namespace": "n"}],
         edges={"n": [{"entity_a": "a", "entity_b": "b", "w": 2}]},
     )
-    with patch.object(svc, "_partition", spy):
+    with patch.object(ec, "_partition", spy):
         res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
     assert seen == [False]
     assert res.rows_written == 2
@@ -184,8 +182,9 @@ async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
 ) -> None:
     """The namespaces come in a stable order, so one whose edge read, partition or write
     raises would end every pass before the namespaces after it. The failure is noted on
-    the pass, the later namespaces are still written, and the result reports nothing of
-    the failed namespace: it equals a clean pass over the other namespace alone."""
+    the pass, the later namespaces are still written, and the result names the failed
+    namespace only in `failed`: with that cleared, it equals a clean pass over the other
+    namespace alone."""
     namespaces = [{"org": "o", "namespace": "a"}, {"org": "o", "namespace": "b"}]
     # `o/a` keeps its strongest pairs and is fused: a pass that writes it records its
     # truncation, its dropped hub, its escalated fraction and its giant community.
