@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import stat
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from types import SimpleNamespace
@@ -28,7 +29,8 @@ from typing import Any
 
 import pytest
 
-from server.code.app import watches
+from server.code.api.models_search import CodeSearchInput
+from server.code.app import result_lessons, watches
 from server.code.app.index import ingest_pass, mirrors, registry
 from server.code.app.index import tier_health as failing_tiers
 from server.code.domain.index import repos
@@ -37,7 +39,13 @@ from server.identity.api.models import NamespaceBrowseInput
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import code_link_pass, code_link_reads, code_link_recheck, code_links
+from server.memory.app import (
+    code_link_pass,
+    code_link_reads,
+    code_link_recheck,
+    code_links,
+    path_lessons,
+)
 from server.memory.store.code_links import LinkRow, link_row
 from server.memory.workers import code_links as link_worker
 from server.settings import settings
@@ -268,6 +276,49 @@ async def test_the_links_of_stored_memories_derive_the_configured_entries_once(
     """Each memory is asked for the trunk its tag names."""
     await _current(monkeypatch)
     assert derivations == [1], f"one read derived the operator's entries {derivations[0]} times"
+
+
+async def _lesson_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[str]]]:
+    """(memory namespace, path, the trunk whose links are read) of each read a code
+    answer's lessons make: a search of a release branch that names the caller's memory
+    namespace and a branch of another repository the caller holds a grant on."""
+    reads: list[tuple[str, str, list[str]]] = []
+
+    async def listing_rows(inp: Any) -> tuple[list[Any], bool]:
+        reads.append((inp.namespace, inp.path, list(inp.extra_namespaces)))
+        return [], False
+
+    monkeypatch.setattr(path_lessons, "listing_rows", listing_rows)
+    search = CodeSearchInput(
+        org="o",
+        namespace="code-widgets-26-1",
+        query="q",
+        lesson_namespaces=["personal", "code-gears-25-8"],
+    )
+    with acting_as(_member()):
+        await result_lessons.lessons_for(search, ["a.py", "b.py"], time.monotonic())
+    return reads
+
+
+async def test_a_code_answers_lessons_are_read_in_its_repositorys_trunk(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the caller's memory namespace, by the links in the trunk of the branch
+    searched; a branch of another repository would bring its links to a file of the same
+    name, and is left out."""
+    assert await _lesson_reads(monkeypatch) == [
+        ("personal", "a.py", ["code-widgets"]),
+        ("personal", "b.py", ["code-widgets"]),
+    ]
+
+
+async def test_a_code_answers_lessons_derive_the_configured_entries_once(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace searched and each lesson namespace are asked for their trunk, and
+    the gate for each."""
+    await _lesson_reads(monkeypatch)
+    assert derivations == [1], f"one answer derived the operator's entries {derivations[0]} times"
 
 
 # ---- worker and timer passes ----------------------------------------------------------
