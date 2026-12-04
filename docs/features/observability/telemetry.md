@@ -396,6 +396,9 @@ The `ch` exporter writes the tables ClickStack/HyperDX reads, so the stock stack
 dashboards with no collector. See [ClickStack](../integrations/clickstack.md) and
 `deploy/hyperdx_dashboards.md`.
 
+The `ch` exporter stores a string in a span, a log line or a metric point that UTF-8 cannot
+encode with `?` in place of what cannot be encoded.
+
 ## Metrics
 
 Metrics are exported every `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S`. With the `ch` exporter
