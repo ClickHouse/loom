@@ -382,3 +382,66 @@ def test_tick_and_stop_keep_beating_when_the_request_pool_is_full(
                 client._release_slot()
 
     asyncio.run(_run())
+
+
+def test_configuration_read_overlap_does_not_starve_heartbeat_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployment configuration read held open while the request pool is idle uses the
+    request pool, never the single heartbeat permit, so overlapping liveness writes land."""
+    import server.core.ch as ch_mod
+
+    class _Result:
+        def __init__(self, cols: tuple[str, ...], rows: list[tuple[Any, ...]]) -> None:
+            self.column_names = cols
+            self.result_rows = rows
+
+    config_entered = asyncio.Event()
+    release_config = asyncio.Event()
+
+    class _Driver:
+        def __init__(self) -> None:
+            self.inserts: list[str] = []
+
+        async def query(self, sql: str, **_: Any) -> Any:
+            if "loom.deployment_config" in sql:
+                config_entered.set()
+                await release_config.wait()
+                return _Result(("value", "published_by", "published_at"), [])
+            return _Result(
+                ("instance_id", "schema_version", "serving", "host"),
+                [("another-process", 121, 1, "replica-b")],
+            )
+
+        async def insert(self, table: str, data: Any, **_: Any) -> None:
+            self.inserts.append(table)
+
+    monkeypatch.setattr(settings, "deployment", True)
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 4)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 30)
+
+    async def _run() -> None:
+        client = ch_mod.CHClient()
+        driver = _Driver()
+        client._client = driver  # type: ignore[assignment]
+
+        # Hold a deployment configuration read open across a tick and a stop write.
+        config_task = asyncio.create_task(instances.publish_config(client))
+        await asyncio.wait_for(config_entered.wait(), timeout=2.0)
+        try:
+            # Disable deployment check inside tick so tick itself does not also block on
+            # the held deployment_config read while we assert both heartbeat writes land.
+            monkeypatch.setattr(settings, "deployment", False)
+            await instances.tick(client, leader=False)
+            assert instances.TABLE in driver.inserts
+            assert instances.CELL_TABLE in driver.inserts
+            assert len(instances.live_rows()) == 1
+
+            driver.inserts.clear()
+            await instances.stop(client)
+            assert instances.TABLE in driver.inserts
+        finally:
+            release_config.set()
+            await config_task
+
+    asyncio.run(_run())

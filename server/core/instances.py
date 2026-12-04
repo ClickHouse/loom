@@ -345,31 +345,32 @@ async def tick(ch: Any, *, leader: bool) -> None:
     reads (the workers lease), compare this process with the published configuration
     and, on the leader, publish this one when the deployment has moved to it and sweep
     old keys. Never raises."""
-    with heartbeat_slot():
-        live: list[dict[str, Any]] | None = None
-        try:
+    live: list[dict[str, Any]] | None = None
+    try:
+        with heartbeat_slot():
             await beat(ch)
             live = await read_live(ch)
-        except Exception as e:  # noqa: BLE001 — a missed beat must not stop the loop
-            log.warning("instance heartbeat failed: %s: %s", type(e).__name__, e)
-        if live is not None:  # the beat reached ClickHouse
-            try:
-                await _on_beat(ch)
-            except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
-                log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
+    except Exception as e:  # noqa: BLE001 — a missed beat must not stop the loop
+        log.warning("instance heartbeat failed: %s: %s", type(e).__name__, e)
+    if live is not None:  # the beat reached ClickHouse
         try:
+            await _on_beat(ch)
+        except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
+            log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
+    try:
+        with heartbeat_slot():
             await cell_beat(ch)
-        except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
-            log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
-        await deployment_config.check(ch)
-        if leader and live is not None:
-            await deployment_config.publish(ch, live=live, published_by=_label)
-            await _prune(ch)  # each table's sweep catches its own failure
+    except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
+        log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
+    await deployment_config.check(ch)
+    if leader and live is not None:
+        await deployment_config.publish(ch, live=live, published_by=_label)
+        await _prune(ch)  # each table's sweep catches its own failure
 
 
 async def publish_config(ch: Any) -> None:
     """The leader's publish at boot or on winning the lease (`tick` retries it)."""
-    with query_tag(QUERY_TAG), heartbeat_slot():
+    with query_tag(QUERY_TAG):
         try:
             live = await read_live(ch)
         except Exception as e:  # noqa: BLE001 — the next beat retries
