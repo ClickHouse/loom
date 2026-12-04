@@ -1107,6 +1107,37 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     serves. No gate holds the rollout, and the mixed-version gate does not check this
     rule.
 
+74. **An active worker source registration** (`knowledge.source.worker_register`, a
+    `loom.knowledge_sources` row with `source_kind = 'mcp'` and
+    `credential_mode = 'worker'`, no migration): N writes the first active worker rows,
+    through its one store writer that accepts an active worker row
+    (`sources.insert_worker_registration`); every other writer, in both builds, writes a
+    worker row only inactive. N-1 keeps a worker row's raw columns in its history and never
+    interprets them, and treats an active one as it treats any worker-marked row.
+    `knowledge.source.list` and `inspect` show it as `mcp` with its details withheld, and
+    the dashboard offers no action on it; `check`, `update`, `rotate`, `sync_now` and the
+    push operations refuse it with `SOURCE_WORKER_OWNED` before they write, `remove` writes
+    it inactive, and `add` answers `SOURCE_EXISTS` for its name. Its sync worker, mirror
+    reads and pending retirement skip it, connected-account stop and its census match native
+    rows only, and `loom secrets reseal` finds no sealed value in it. Namespace retirement
+    (`code.repo.remove`, `namespace.delete`, `collection.delete` and the erasure step)
+    writes it inactive with its bytes unchanged. N-1's `knowledge.source.live` decodes an
+    active worker row as N does, so it serves the new source to its owner. In both builds
+    owner erasure, which SCIM user deletion runs, deletes the owner's worker rows (rule 73),
+    and the connected-account restore cleanup refuses for the whole deployment while any
+    worker row exists ([document sources](document-sources.md#erasure-and-audit)). N counts
+    an active worker source with connected sources, the class of sources on a person's own
+    account, in the per-namespace (`knowledge_connected_sources_max_per_namespace`) and
+    per-person (`knowledge_connected_sources_max_per_person`) quotas, and so does its
+    connected `add`. N-1 counts it with shared sources until it drains: on an N-1 replica
+    worker sources take slots of `knowledge_sources_max_per_namespace`, so an
+    administrator's shared `add` there can answer `SOURCE_QUOTA` early, and its connected
+    `add` does not count them. N-1 serves neither setup operation, so it answers a preview
+    or a registration routed to it as an unknown operation; the evidence a preview returns
+    opens on any N process. No gate holds the rollout.
+    `tests/unit/test_mcp_worker_setup_register.py` checks N's writer, and the mixed-version
+    gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
