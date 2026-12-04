@@ -220,6 +220,49 @@ async def test_a_shared_row_over_the_budget_keeps_its_clip_and_names_a_larger_bu
 
 
 @pytest.mark.asyncio
+async def test_shared_rows_of_one_key_in_two_namespaces_each_get_their_own_copy(monkeypatch):
+    from server.memory.store import shared as shared_repo
+
+    async def fake_get_many(identity, keys, **_):
+        return [SimpleNamespace(memory_key=k, value="another row", sensitivity="") for k in keys]
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: json.dumps(f"the copy in {namespace}") for k in keys}
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    here, there = _hit("k", session_id="-"), _hit("k", session_id="-")
+    here.namespace, there.namespace = "n", "other"
+    here._row_identity = there._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([here, there], _input())
+    assert [h.content_excerpt for h in (here, there)] == ["the copy in n", "the copy in other"]
+    assert counts[:2] == (2, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
+    # A body read never fails a search: the other hits keep their bodies.
+    from server.memory.store import shared as shared_repo
+
+    async def fake_get_many(identity, keys, **_):
+        return [
+            SimpleNamespace(memory_key=k, value="the fact's body", sensitivity="") for k in keys
+        ]
+
+    async def fake_shared_values(org, namespace, keys):
+        raise RuntimeError("loom.shared unreachable")
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    fact, shared = _hit("fact", session_id="s1"), _hit("runbook", session_id="-")
+    shared._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([fact, shared], _input())
+    assert fact.content_excerpt == "the fact's body"
+    assert (shared.content_excerpt, shared.body_truncated, shared.next) == (CLIP, True, "")
+    assert counts == (1, 1, len("the fact's body") // 4)
+
+
+@pytest.mark.asyncio
 async def test_a_record_keeps_the_text_read_from_its_own_row(monkeypatch):
     # A record is a row of loom.memory_records keyed by its parent fact, or by
     # `record:<schema>:<id>`: a read of that key in loom.memory answers with the fact. The

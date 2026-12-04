@@ -332,11 +332,10 @@ async def _expand_unit_bodies(
     loom.memory_records) keeps the text its leg read from its own row, as a chunk / summary /
     code hit keeps its excerpt. A hit no read answers for keeps its excerpt, marked
     body_truncated when it is as long as the write-time clip. One bulk read per distinct
-    (namespace, identity), and one per namespace
-    of shared rows. Fail-open: a read error leaves every hit as it was. A pass merged into
-    its parent (the iterative retry) reads none: the parent reads every row it serves, and
-    spends its budget on them in its own order. Returns (bodies_returned, bodies_elided,
-    tokens_returned)."""
+    (namespace, identity), and one per namespace of shared rows. Fail-open: a read error
+    leaves every hit as it was. A pass merged into its parent (the iterative retry) reads
+    none: the parent reads every row it serves, and spends its budget on them in its own
+    order. Returns (bodies_returned, bodies_elided, tokens_returned)."""
     if (
         (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
         or not hits
@@ -364,9 +363,6 @@ async def _expand_unit_bodies(
         if who is not None:
             return (_ns(h), *who)
         return (_ns(h), str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
-
-    def _shared(h: Any) -> bool:
-        return bool(getattr(h, "governed", None)) or is_shared_row(h)
 
     by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
     copies_by_ns: dict[str, set[str]] = {}
@@ -472,7 +468,7 @@ async def _expand_unit_bodies(
         elided += 1
         if getattr(h, "governed", None):
             h.content_excerpt = build_excerpt(h.content_excerpt)  # it carried its whole value
-        h.next = LARGER_BUDGET_NEXT if _shared(h) else _get_call(h, input)
+        h.next = LARGER_BUDGET_NEXT if is_shared_row(h) else _get_call(h, input)
     return (returned, elided, tokens)
 
 

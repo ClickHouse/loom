@@ -478,8 +478,8 @@ class MemorySearchHit:
     derived_from: tuple[str, ...] = ()
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).
-    # `next` is the call that reads the rest, empty for a shared row other than a governed
-    # definition (whose `next` is the `memory.search` hint) or for a record.
+    # `next` is the call that reads the rest: for a shared row over the body budget the
+    # `memory.search` hint, and empty for a shared row whose copy no read returned.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when
