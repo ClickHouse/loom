@@ -998,8 +998,8 @@ async def _worker_pass(monkeypatch) -> tuple[list[Any], Any, Any, list[str]]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("note", sorted(_BRANCH_CASES))
 async def test_one_branchs_note_still_writes_every_branch_row(wired, monkeypatch, note) -> None:
-    """One branch's read makes a per-branch note: that branch's row claims no more than the
-    read, so the fix is written whole and the pass notes no failure."""
+    """One branch's read makes a per-branch note: that branch's row claims only what the
+    reads that answered show, so the fix is written whole and the pass notes no failure."""
     _BRANCH_CASES[note](monkeypatch, wired)
     rows, result, ctx, seen = await _worker_pass(monkeypatch)
     assert note in {n.split(" (", 1)[0] for n in seen}
@@ -1053,6 +1053,27 @@ async def test_a_branch_ledger_read_that_failed_leaves_the_fix_unwritten(
     _on_cut_branch(monkeypatch, wired["repo"], "backport_prs_titled", _raises)
     rows, result, ctx, seen = await _worker_pass(monkeypatch)
     assert "code_index: backport_ledger_dropped (RuntimeError)" in seen
+    assert rows == [] and result.fixes_unavailable == 1
+    assert [f[:2] for f in ctx.failures] == [("code_backport_gaps:#115670", "FellBack")]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_index_watermark_read_that_failed_leaves_the_fix_unwritten(
+    wired, monkeypatch
+) -> None:
+    """Without the index watermark a branch can read `unknown(no_index)` where it would read
+    `not_affected`, so the fix keeps last night's rows."""
+    as_of = h.index_as_of
+
+    async def read(repo, org, ns):
+        if ns != _CUT_NS:
+            return await as_of(repo, org, ns)
+        degradations.partial("code_index", "as_of_unread", RuntimeError("boom"))
+        return {}
+
+    monkeypatch.setattr(h, "index_as_of", read)
+    rows, result, ctx, seen = await _worker_pass(monkeypatch)
+    assert "code_index: as_of_unread (RuntimeError)" in seen
     assert rows == [] and result.fixes_unavailable == 1
     assert [f[:2] for f in ctx.failures] == [("code_backport_gaps:#115670", "FellBack")]
 

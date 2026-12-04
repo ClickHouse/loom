@@ -250,7 +250,7 @@ async def collect_fixes(
 
 async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
     """The fix's composed read, and the notes it made apart from the pass's, except a
-    note about one branch's read (`BRANCH_NOTES`), whose row claims no more than it."""
+    note about one branch's read (`BRANCH_NOTES`)."""
     from server.code.app.backport import BRANCH_NOTES, BackportGapRequest
 
     with degradations.scoped():

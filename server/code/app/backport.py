@@ -78,7 +78,7 @@ _HISTORY_GIT_PROCS = 4
 # A note about one branch's read whose row claims only what the reads that answered show,
 # so the nightly worker writes the fix with it. Left out, so the fix keeps its previous
 # rows: `file_presence_unread`, `backport_ledger_dropped` and `as_of_unread`, each of
-# which would leave a row that states what the failed read did not show (`no_index`, or
+# which can leave a row that states what the failed read did not show (`no_index`, or
 # `gap` where the ledger holds the backport).
 BRANCH_NOTES = frozenset(
     {
