@@ -10,6 +10,7 @@ from typing import Any
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_passages import CheckedPassages, collect
 from server.memory.app.ask.source_context import PreparedKnowledge, prepare_knowledge
+from server.observability import degradations
 from server.observability.genai import current_stage, llm_stage
 from server.settings import settings
 
@@ -116,7 +117,8 @@ async def knowledge_passages(
         return AskKnowledge(passages)
     except LostCorpus:
         raise
-    except Exception:  # noqa: BLE001 — an unavailable additive plane contributes no passages
+    except Exception as err:  # noqa: BLE001 — an unavailable additive plane contributes no passages
+        degradations.partial("memory.ask", "knowledge_dropped", err)
         logger.warning("knowledge plane on ask unavailable")
         return AskKnowledge()
 

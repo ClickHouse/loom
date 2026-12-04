@@ -19,6 +19,7 @@ from typing import Any, Protocol
 
 from server.core import bm25
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -134,6 +135,7 @@ async def lexical_stats(
             ch, org=org, namespaces=namespaces, tokens=tokens, n_docs=n_docs
         )
     except Exception as e:  # noqa: BLE001 — stats are an optimisation of ranking
+        degradations.partial("knowledge", "lexical_leg_dropped", e)
         bm25.record_stats_failure("knowledge", e)
         return 0.0, []
 

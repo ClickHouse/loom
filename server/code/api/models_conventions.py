@@ -32,7 +32,9 @@ class CodeSettingFactsOutput(BaseModel):
     name: str
     # known | not_a_setting | unknown
     verdict: str = "unknown"
-    # control_failed | no_declaration | invalid_name | history_unread
+    # control_failed | no_declaration | invalid_name | control_unread and declaration_unread
+    # (verdict unknown) | history_unread | randomizer_unread: a read that raised, whose part
+    # of the answer is unread
     causes: list[str] = Field(default_factory=list)
     # {file, line, type, default, description, tier, alias}
     declaration: dict[str, Any] = Field(default_factory=dict)
@@ -45,7 +47,8 @@ class CodeSettingFactsOutput(BaseModel):
     randomized_in_ci: dict[str, Any] = Field(default_factory=dict)
     # test files under tests/ whose chunks name the setting (a floor)
     tests_total: int = 0
-    # {setting, ok}: the positive control this call ran; ok=False ⇒ unknown
+    # {setting, ok}: the positive control this call ran; ok=False ⇒ a name with no
+    # declaration is unknown
     control: dict[str, Any] = Field(default_factory=dict)
     # Id of this call's trace row ('' for an invalid name); pass it to `code.outcome`.
     trace_run_id: str = ""

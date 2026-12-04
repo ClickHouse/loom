@@ -333,3 +333,92 @@ async def test_accounting_wait_cannot_publish_a_mixed_pack_after_either_pool_cha
     with pytest.raises(request_tail.RequiredTailError):
         await request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send)
     assert sent == [] and world.state.renders == []
+
+
+@pytest.mark.parametrize("read", ["current", "ordinary"])
+@pytest.mark.parametrize("pool", ["direct", "stack"])
+async def test_a_pool_the_pack_drops_takes_its_notes_with_it(pool, read):
+    from server.observability import degradations
+
+    degradations.begin()
+    input = ContextPackInput(
+        org="acme",
+        namespace="docs",
+        agent="reader",
+        query="question",
+        include_knowledge=True,
+        only_sections=["profile", "knowledge", "memory_stack"],
+    )
+    prefix = context_pack._PackState(input, dict(_DEFAULT_SECTION_TOKENS[input.mode]))
+    held = degradations.hold([f"{pool}: built_smaller"])
+
+    async def fails():
+        raise RuntimeError("read failed")
+
+    child = SimpleNamespace(
+        lost=False, fresh=lambda: True, current=fails, ordinary=fails, discard=lambda: held.swap([])
+    )
+    checked = context_pack.CheckedPack(
+        prefix, child if pool == "stack" else None, child if pool == "direct" else None, True
+    )
+    await getattr(checked, read)()
+    # the section is omitted: only its drop is named
+    effect = "knowledge_dropped" if pool == "direct" else "memory_stack_dropped"
+    assert degradations.current() == [f"context.pack: {effect} (RuntimeError)"]
+
+
+async def test_a_stack_holds_its_build_notes_for_a_caller_that_drops_it(monkeypatch):
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.observability import degradations
+
+    async def profile(input, fill):
+        degradations.partial("memory.stack", "profile_dropped", "x")
+
+    async def nothing(*_a):
+        return ""
+
+    monkeypatch.setattr(stack, "get_client", lambda: None)
+    monkeypatch.setattr(stack, "_stack_profile", profile)
+    monkeypatch.setattr(stack, "_stack_pinned", nothing)
+    monkeypatch.setattr(stack, "_stack_recent", nothing)
+    degradations.begin()
+    checked = await stack.run_checked_stack(
+        MemoryStackInput(org="acme", namespace="docs", agent="reader"),
+        source_access.ReadPlan("acme"),
+    )
+    assert degradations.current() == ["memory.stack: profile_dropped (x)"]
+    checked.discard()
+    assert degradations.current() == []
+
+
+async def test_a_stack_holds_a_mark_and_a_group_its_build_set(monkeypatch):
+    """The build's scoped list is held as it stands: an `unkeepable` mark set inside the
+    stack keeps the caller's unit out of its caches, a group held inside it is still the
+    one a later swap changes, and dropping the stack takes both back."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.observability import degradations
+
+    inner: list[degradations.Held] = []
+
+    async def profile(input, fill):
+        inner.append(degradations.hold([]))
+        degradations.unkeepable()
+
+    async def nothing(*_a):
+        return ""
+
+    monkeypatch.setattr(stack, "get_client", lambda: None)
+    monkeypatch.setattr(stack, "_stack_profile", profile)
+    monkeypatch.setattr(stack, "_stack_pinned", nothing)
+    monkeypatch.setattr(stack, "_stack_recent", nothing)
+    degradations.begin()
+    with degradations.unit():
+        checked = await stack.run_checked_stack(
+            MemoryStackInput(org="acme", namespace="docs", agent="reader"),
+            source_access.ReadPlan("acme"),
+        )
+        assert degradations.current() == [] and not degradations.keepable()  # the mark alone
+        inner[0].swap(["knowledge: ordinary (y)"])
+        assert degradations.current() == ["knowledge: ordinary (y)"]
+        checked.discard()
+        assert degradations.current() == [] and degradations.keepable()

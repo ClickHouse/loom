@@ -44,7 +44,9 @@ from server.workers.status import get_registry, set_worker_identity
 log = logging.getLogger(__name__)
 
 
-_ALERT_THRESHOLD = 3
+# Failed passes in a row at which a worker is alerting (logged at ERROR, listed by
+# ops.incidents).
+ALERT_THRESHOLD = 3
 
 
 @dataclass
@@ -109,7 +111,7 @@ def _report_failure(
             streak,
             duration_ms,
         )
-    if streak >= _ALERT_THRESHOLD:
+    if streak >= ALERT_THRESHOLD:
         log.error(
             "%s: DEGRADED — %d consecutive failures. Check upstream "
             "(ClickHouse, Langfuse, external API) and operator dashboard.",
@@ -527,13 +529,15 @@ def first_pass_delay(spec: WorkerSpec) -> float:
 
 
 def _begin_pass_accounting() -> Any:
-    """Bind a fresh cost accumulator to this worker task (fail-quiet), and
-    the ClickHouse work bag (statements, read bytes, elapsed)
-    the pass's store row reads."""
+    """Bind a fresh cost accumulator to this worker task (fail-quiet), the
+    ClickHouse work bag (statements, read bytes, elapsed) the pass's store row
+    reads, and an empty list of degradation notes: no pass reads the last one's."""
     try:
         from server.core import request_work
+        from server.observability import degradations
 
         request_work.begin()
+        degradations.begin()
     except Exception:  # noqa: BLE001 — accounting never breaks the loop
         pass
     try:
@@ -592,7 +596,7 @@ def _after_pass(
             new_streak,
             (f"{first[0]} {first[1]}: {first[2]}" if first else ""),
         )
-        if new_streak >= _ALERT_THRESHOLD:
+        if new_streak >= ALERT_THRESHOLD:
             log.error(
                 "%s: DEGRADED — %d consecutive passes with a failed leg. "
                 "Check the leg named above.",
@@ -695,7 +699,7 @@ def _record_status_row(
             if status == "timeout"
             else ""
         )
-        degraded = streak if streak >= _ALERT_THRESHOLD else 0
+        degraded = streak if streak >= ALERT_THRESHOLD else 0
         error_class, error_text = status_store.error_fields(
             error,
             reason=reason,

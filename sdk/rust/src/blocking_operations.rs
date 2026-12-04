@@ -1991,6 +1991,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSyncNowOutput>, crate::CallFailure> {
         self.call("knowledge.source.sync_now", &request, options)
     }
+    /// Call `knowledge.source.live`.
+    pub fn knowledge_source_live(
+        &self,
+        request: crate::KnowledgeSourceLiveInput,
+    ) -> Result<crate::KnowledgeSourceLiveOutput, crate::Error> {
+        self.knowledge_source_live_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.live` with per-request options and metadata.
+    pub fn knowledge_source_live_with_options(
+        &self,
+        request: crate::KnowledgeSourceLiveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceLiveOutput>, crate::CallFailure> {
+        self.call("knowledge.source.live", &request, options)
+    }
     /// Call `connection.list`.
     pub fn connection_list(
         &self,
@@ -3642,6 +3659,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OpsHealthOutput>, crate::CallFailure> {
         self.call("ops.health", &request, options)
     }
+    /// Call `ops.incidents`.
+    pub fn ops_incidents(
+        &self,
+        request: crate::OpsIncidentsInput,
+    ) -> Result<crate::OpsIncidentsOutput, crate::Error> {
+        self.ops_incidents_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `ops.incidents` with per-request options and metadata.
+    pub fn ops_incidents_with_options(
+        &self,
+        request: crate::OpsIncidentsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OpsIncidentsOutput>, crate::CallFailure> {
+        self.call("ops.incidents", &request, options)
+    }
     /// Call `ops.projection_failures.list`.
     pub fn ops_projection_failures_list(
         &self,
@@ -4644,6 +4678,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunGradeOutput>, crate::CallFailure> {
         self.call("run.grade", &request, options)
+    }
+    /// Call `run.retract_credit`.
+    pub fn run_retract_credit(
+        &self,
+        request: crate::RunRetractCreditInput,
+    ) -> Result<crate::RunRetractCreditOutput, crate::Error> {
+        self.run_retract_credit_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.retract_credit` with per-request options and metadata.
+    pub fn run_retract_credit_with_options(
+        &self,
+        request: crate::RunRetractCreditInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRetractCreditOutput>, crate::CallFailure> {
+        self.call("run.retract_credit", &request, options)
     }
     /// Call `calibration.get`.
     pub fn calibration_get(

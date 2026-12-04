@@ -20,6 +20,7 @@ from server.code.domain.deadline import Budget
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
 from server.core.caller_regex import compile_caller_regex
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ async def add_dependencies(
             return budget.reason()
         return "related definition lookup timed out"
     except Exception as error:  # noqa: BLE001 — exact and related source survive optional failures
+        degradations.partial("code_index", "related_source_dropped", error)
         logger.debug("code.grep dependency lookup ended: %s", type(error).__name__)
         return "related definition lookup failed"
     return ""
@@ -107,6 +109,7 @@ async def forwarded_dependency(
             budget.drop("forwarded definition lookup timed out")
         return None, "forwarded definition lookup timed out"
     except Exception as error:  # noqa: BLE001 — a failed optional read leaves the exact result intact
+        degradations.partial("code_index", "forwarded_definition_dropped", error)
         logger.debug("code.grep forwarded definition lookup ended: %s", type(error).__name__)
         return None, "forwarded definition lookup failed"
     return found, ""

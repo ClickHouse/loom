@@ -220,6 +220,100 @@ async def test_serve_parked_page_slices_and_hands_back_the_next_handle(monkeypat
     assert bad.abstain_code == "page_expired"
 
 
+@pytest.mark.asyncio
+async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) -> None:
+    """A parked row keeps the tags its leg read: the page that serves it applies `bodies`
+    and `short_summaries` as the first page did, and serves its rows in their parked rank
+    order, `kinds_first` or not."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    summary, lesson, plain = (
+        _hit("pr/1", 0.8, ns="n"),
+        _hit("fp", 0.6, ns="n"),
+        _hit("x", 0.5, ns="n"),
+    )
+    summary.content_excerpt = "PR#1: " + "changes " * 100
+    summary._row_tags, lesson._row_tags = ("kind:summary",), ("kind:false_positive",)
+    plain.content_excerpt, plain._row_tags = "words " * 100, ()
+    content = _encode(3, 3, [summary, lesson, plain])
+    assert sp.unparked(json.loads(content)["hits"][0])._row_tags == ("kind:summary",)
+    ch = _CH(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: ch)
+    handle = sp.make_handle(sp.page_blob_key(content), 0)
+    base = {"org": "o", "namespace": "n", "agent": "*", "query": "q", "top_k": 3, "page": handle}
+
+    out = await h.handle_memory_search(
+        MemorySearchInput(
+            **base, bodies="full", short_summaries=True, kinds_first=["false_positive"]
+        )
+    )
+    assert [r.memory_key for r in out.results] == ["pr/1", "fp", "x"]
+    assert out.results[0].body_truncated is True and len(out.results[0].content_excerpt) <= 200
+    assert out.results[2].content_excerpt == plain.content_excerpt  # `full` keeps it whole
+    excerpt = await h.handle_memory_search(MemorySearchInput(**base, bodies="excerpt"))
+    assert [len(r.content_excerpt) <= 200 for r in excerpt.results] == [True, True, True]
+
+
+def test_the_previous_build_reads_a_row_parked_with_its_tags() -> None:
+    """The previous build pops the extras it knows and validates the rest, `row_tags`
+    among them: the hit model ignores a field it does not declare."""
+    hit = _hit("pr/1", 0.8, ns="n")
+    hit._row_tags = ("kind:summary",)
+    row = json.loads(_encode(1, 1, [hit]))["hits"][0]
+    assert row["row_tags"] == ["kind:summary"]
+    for known in ("row_identity", "row_chunk", "row_version", "chunk_typed"):
+        row.pop(known, None)
+    assert _MemorySearchHit.model_validate(row).memory_key == "pr/1"
+
+
+async def _serve_page(monkeypatch: pytest.MonkeyPatch, content: str, **fields: Any) -> Any:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    patch_handler_name(monkeypatch, "get_client", lambda: _CH(content))
+    handle = sp.make_handle(sp.page_blob_key(content), 0)
+    base = {"org": "o", "namespace": "n", "agent": "*", "query": "q", "page": handle}
+    return await h.handle_memory_search(MemorySearchInput(**base, **fields))
+
+
+@pytest.mark.asyncio
+async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatch) -> None:
+    """The previous build parks no tags: a constraint it parked cannot be told from any
+    other row, so `excerpt` leaves the stored excerpt as it is. A chunk or a digest, which
+    no leg stamps tags on, is clipped as on the first page, and `none` blanks every row."""
+    constraint, plain = _hit("c", 0.8, ns="n"), _hit("x", 0.5, ns="n")
+    chunk, digest = _hit("chunk:s1:0", 0.4, ns="n"), _hit("digest/1", 0.3, ns="n")
+    chunk.source, digest.source = "chunk", "summary"
+    rows = [constraint, plain, chunk, digest]
+    for row in rows:
+        row.content_excerpt = "never " * 100
+    constraint._row_tags, plain._row_tags = ("constraint",), ()
+    page = json.loads(_encode(4, 4, rows))
+    page["hits"][0].pop("row_tags")
+    content = json.dumps(page)
+    out = await _serve_page(monkeypatch, content, top_k=4, bodies="excerpt")
+    kept = [r.content_excerpt == "never " * 100 for r in out.results]
+    assert kept == [True, False, False, False]
+    blank = await _serve_page(monkeypatch, content, top_k=4, bodies="none")
+    assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(monkeypatch) -> None:
+    """Under `excerpt` a page serves a decision and a constraint parked with their tags as
+    stored, as the first page does, and clips a plain row parked with its tags."""
+    decision, constraint = _hit("d", 0.8, ns="n"), _hit("c", 0.7, ns="n")
+    plain = _hit("x", 0.5, ns="n")
+    rows = [decision, constraint, plain]
+    for row in rows:
+        row.content_excerpt = "never " * 100
+    decision._row_tags, constraint._row_tags, plain._row_tags = ("decision",), ("constraint",), ()
+    out = await _serve_page(monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt")
+    assert [r.memory_key for r in out.results] == ["d", "c", "x"]
+    assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, True, False]
+
+
 def _callers_namespaces(monkeypatch: pytest.MonkeyPatch, mine: list[str]) -> list[str]:
     """A caller whose fan-out is `mine` now; returns the orgs each read of it
     was made for."""
@@ -327,3 +421,31 @@ async def test_a_page_whose_fan_out_cannot_be_read_serves_the_addressed_namespac
     )
     out = await h.handle_memory_search(page)
     assert [r.memory_key for r in out.results] == ["b"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_a_degraded_search_names_the_rankings_notes(monkeypatch) -> None:
+    """The parked tail is what the first call's fallbacks left: each page, served in its own
+    request, names them; a search that noted nothing parks no key."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+    from server.observability import degradations
+
+    assert "degraded" not in json.loads(_encode(1, 2, [_hit("b", 0.8, ns="n")]))
+    note = "memory.search: lexical_leg_dropped (DatabaseError)"
+    content = _encode(1, 2, [_hit("b", 0.8, ns="n")], degraded=[note])
+    _callers_namespaces(monkeypatch, ["n"])
+    patch_handler_name(monkeypatch, "get_client", lambda: _CH(content))
+    degradations.begin()  # another request
+    out = await h.handle_memory_search(
+        MemorySearchInput(
+            org="o",
+            namespace="n",
+            agent="*",
+            query="q",
+            top_k=1,
+            page=sp.make_handle(sp.page_blob_key(content), 0),
+        )
+    )
+    assert [r.memory_key for r in out.results] == ["b"]
+    assert out.degraded == [note]

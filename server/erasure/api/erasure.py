@@ -91,8 +91,8 @@ class _ErasureStepResult(BaseModel):
 class ErasureRequestOutput(BaseModel):
     # Id of the saga; pass it to `erasure.status`.
     erasure_id: str
-    # `completed`, or `failed` when a step or the residue check failed;
-    # the recovery worker retries a failed saga.
+    # `completed`, `failed` when a step or the residue check failed (the recovery worker
+    # retries a failed saga), or `in_progress` when another run of the saga is still at work.
     status: ErasureStatus
     # Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage.
     # A step done by an earlier attempt reads `rows_affected` 0 and a `skipped` note.

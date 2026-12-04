@@ -607,8 +607,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_backport_gaps_interval_seconds",
         # The report reads the PR ledger: no ledger, no pass.
         also_requires="code_pr_history_enabled",
-        # ≤ 300 composed reads a night, paced one per second, budgeted inside
-        # the pass: the setting is the ceiling, not the plan
+        # Paced and budgeted inside the pass: the setting is the ceiling, not the plan
         max_pass_setting="code_backport_gaps_max_pass_seconds",
     ),
     _Worker(
@@ -642,6 +641,11 @@ def enabled_workers() -> list[WorkerSpec]:
     not at module import, so a worker that touches an external service is
     imported only when it is on. Re-reads settings on each call."""
     return [_spec_for(row) for row in _WORKERS if _is_enabled(row)]
+
+
+def enabled_worker_names() -> list[str]:
+    """The names of the enabled rows, in table order, without importing a worker."""
+    return [row.name for row in _WORKERS if _is_enabled(row)]
 
 
 def pass_deadline_seconds(name: str) -> float:

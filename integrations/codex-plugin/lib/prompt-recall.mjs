@@ -486,21 +486,54 @@ const partText = (parts) =>
 // Where a sentence, a procedure's step or a line of a record's text ends.
 const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
 
+// The server's mark: a line that ends with it ends with the server's call that reads the
+// rest of that row, naming the row's writer, user and session where its key alone can read
+// another row of the key. The last mark on the line is the server's: the record's own text can
+// quote one. A record's line can hold several lines.
+const SERVER_REST = /^(.*) \[cut here: (.+?) reads the whole record\]$/s;
+
+// A value as the server's call names it: a JSON string with `<`, `>`, U+0085, U+2028 and
+// U+2029 written as \uXXXX, which the text around the call would otherwise rewrite.
+const callValue = (value) =>
+  JSON.stringify(value).replace(
+    /[<>\u0085\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
+/** The server's mark that ends `text`, as [the line before it, its call], when the call
+ *  opens with the namespace and key of the row `key` cites (`memory:<namespace>/<key>`,
+ *  or `memory:<namespace>/<key>#<resource>` for a row with a source resource), as the
+ *  server's does; null otherwise: a mark that names another row, or no call, is the
+ *  record's own text (a quoted line). A key can hold a `#`, so each cut at one is tried. */
+function serverRest(text, key) {
+  const rest = text.match(SERVER_REST);
+  const row = String(key).match(/^memory:([^/]*)\/(.+)$/s);
+  if (!rest || !row) return null;
+  const keys = [row[2], ...[...row[2].matchAll(/#/g)].map((found) => row[2].slice(0, found.index))];
+  const named = keys.some((k) => {
+    const head = `memory.get(namespace=${callValue(row[1])}, memory_key=${callValue(k)}`;
+    return rest[2] === `${head})` || rest[2].startsWith(`${head}, `);
+  });
+  return named ? [rest[1], rest[2]] : null;
+}
+
 /** `text`, one record's line, in at most `max` characters, as a record that is
  *  cut: its text up to the end of the last sentence, step or line that fits
  *  (the last word when it holds no such end), then a mark that says it is cut
- *  and names `key`, under which the whole record is read. null when `max`
- *  leaves no room for the line's labels and some of its text: a citation cut
- *  short names no record. */
+ *  and names `key`, under which the whole record is read, or the call the
+ *  server's own mark on the line names (serverRest). null when `max` leaves no
+ *  room for the line's labels and some of its text: a citation cut short names
+ *  no record. */
 function cutRecord(text, max, key) {
-  const mark = ` ...[cut here: the whole record is under ${key}]`;
-  const labels = text.indexOf("] ") + 2;
-  const body = text.slice(labels, Math.max(0, max - mark.length)).trimEnd();
+  const [line, call] = serverRest(text, key) || [text, ""];
+  const mark = ` ...[cut here: ${call ? `${call} reads the whole record` : `the whole record is under ${key}`}]`;
+  const labels = line.indexOf("] ") + 2;
+  const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
   if (labels < 2 || !body) return null;
   let end = 0;
   for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
   const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
-  return `${text.slice(0, labels)}${kept}${mark}`;
+  return `${line.slice(0, labels)}${kept}${mark}`;
 }
 
 /** Whether a record's line holds its stored text to the end: what follows its
