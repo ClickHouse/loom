@@ -1244,7 +1244,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   digest copies from its sources and `namespace.taxonomy` counts, and a session digest's key
   facts that read as `high` (left out when the digest is written, listed by
   `memory.digests` and sent to the outcome judge, so a digest an earlier build wrote is
-  covered too). A period row an earlier build wrote keeps its `high` sources' entities until
+  covered too) and a run's goal and final response (left out of the outcome judge's prompt
+  when one reads as `high`). A period row an earlier build wrote keeps its `high` sources' entities until
   it is written again: `loom period-digest --org <org> --namespace <ns> --rewrite --apply`
   does that (one model call per period, at most `--max-identities` identities and
   `--max-periods` periods each per run). A row the sensitivity sweep labels `high` after the
@@ -1409,7 +1410,8 @@ undone): `memory.export_evidence` (chunks, and digests with their key facts deco
 `bodies: "source"`, the observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
-session digest's key facts when written, listed by `memory.digests` or read by the outcome judge, and
+session digest's key facts when written, listed by `memory.digests` or read by the outcome judge, a
+run's goal and final response when the outcome judge reads them, and
 the chunks, digests and turns above when written and when served. The
 `sensitivity_sweep` worker (on, daily) labels the rows from paths that skip the detector:
 a new version per row and, for `high`, tombstoned embedding rows and entity vectors. Until

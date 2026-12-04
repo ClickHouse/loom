@@ -219,8 +219,10 @@ unfiltered recall, because it is a hypothesis about process, not a fact. Read re
 with `memory.search(memory_type="reflection")`.
 
 - `run.complete(reflection=...)` writes the agent's own lesson ([runs](../runs.md)).
-- The `reflection_distill` worker (off by default; makes model calls) pairs confidently
-  failed sessions with their nearest successful ones and distils the difference.
+- The `reflection_distill` worker (off by default; makes model calls) labels each session
+  from its digest and, when the session's run recorded them, the run's goal and final
+  response. It pairs confidently failed sessions with their nearest successful ones and
+  distils the difference.
 
 ## Learnings review queue
 
