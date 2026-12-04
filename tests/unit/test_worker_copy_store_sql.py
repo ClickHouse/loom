@@ -1,6 +1,6 @@
 """The registry and document reads a worker source's copy needs, run on clickhouse-local
-against schema.sql: every selected copy past a page of documents, the leftovers beside
-them, and only copy-mode worker rows in the mirror read gate's registration read."""
+against schema.sql: every selected copy past a page of documents, and only copy-mode
+worker rows in the mirror read gate's registration read."""
 
 from __future__ import annotations
 
@@ -52,8 +52,6 @@ def test_every_selected_copy_is_found_past_a_page_of_documents(tmp_path: Path) -
     asked = [*uris[1:], "never-written", "other", "gone"]
     found = asyncio.run(store.copies_at("org", _MIRROR, _TAG, asked, ch=ch))
     assert found == set(uris[1:])
-    besides = asyncio.run(store.copies_besides("org", _MIRROR, _TAG, uris[1:], ch=ch))
-    assert besides == [uris[0]]
     assert asyncio.run(store.copies_at("org", _MIRROR, _TAG, [], ch=ch)) == set()
 
 

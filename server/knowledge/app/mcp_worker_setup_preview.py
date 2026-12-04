@@ -45,12 +45,13 @@ _DISCLOSURES = {
     ),
     "snapshot": (
         "Loom reads each resource once through the owner's account and keeps that copy,"
-        " indexed and shown to the owner alone, while the account still reads it."
+        " indexed and shown to the owner alone, while the worker confirms the account still"
+        " reads it."
     ),
     "selected_refresh": (
         "Loom reads each resource through the owner's account and replaces its copy every"
-        " interval; the copy is indexed and shown to the owner alone, while the account"
-        " still reads it."
+        " interval; the copy is indexed and shown to the owner alone, while the worker"
+        " confirms the account still reads it."
     ),
 }
 _PROOF_STATUS: dict[WorkerFailure, WorkerPreviewStatus] = {

@@ -395,9 +395,11 @@ share guards only Loom's own channel slots: on the worker, a copy and a live rea
 the same `read_limits.concurrent` and `concurrent_per_org` slots, so on a small worker a
 copy in flight can make a live read answer `overloaded`. Every other copy whose access
 was last confirmed more than half of `knowledge_source_acl_stale_seconds` ago is checked
-with `/v1/check-access`, which returns the digest only. The oldest confirmation goes
-first. Copies count against the pass's mirror document bound; checks count against its
-time alone.
+with `/v1/check-access`, which returns the digest only. Resources without a copy go
+first, then the stored copies by oldest confirmation. Copies count against the pass's
+mirror document bound; checks count against its time alone. A copy's address is fixed by
+its source ID and its resource, and a registration's selection never changes, so every
+stored copy belongs to a selected resource.
 
 Only the worker's report that the upstream refused the account retires a copy: a `403`
 whose body is exactly `{"status": "denied", "reason": "upstream_access"}`, read whole
@@ -412,14 +414,17 @@ lifetime), Loom's own check of authority that changed during the turn, or a repl
 failed validation. A worker build that names no reason never causes a retirement; its
 copies stop being served once their access goes unconfirmed past the stale window.
 `reconnect`, `overloaded` and `unavailable` end the turn and keep every copy;
-`timeout` and `unsupported` keep that resource's copy and let the turn go on. A resource
-left without a copy, denied or unsupported, is read again only after its refresh
-interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`. The mirror
-read gate needs a listing no older than `knowledge_source_acl_stale_seconds`, and the
-turn records the listing at the oldest confirmation among the stored copies, so a copy
-whose access was not confirmed in that window stops every copy of the source being
-served. Nothing confirms a copy while the owner's standing, the approval or the worker
-account fails, so they fail closed together.
+`timeout` and `unsupported` keep that resource's copy and let the turn go on, until the
+copy's last confirmation is older than the whole `knowledge_source_acl_stale_seconds`:
+such a copy is served no more and would hold back the listing of the others, so it is
+retired (its state notes `copy_unconfirmable`) and read again after the wait below. A
+resource left without a copy, denied or unsupported, is read again only after its
+refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`. The
+mirror read gate needs a listing no older than `knowledge_source_acl_stale_seconds`, and
+the turn records the listing at the oldest confirmation among the stored copies, so a
+copy whose access was not confirmed in that window stops every copy of the source being
+served until it is confirmed or retired. Nothing confirms a copy while the owner's
+standing, the approval or the worker account fails, so they fail closed together.
 
 An approval or worker account read that no longer matches the registration (the
 collection's approval at another generation or gone, the owner's worker account

@@ -191,11 +191,12 @@ class _World:
         monkeypatch.setattr(w, "current_routes", lambda: SimpleNamespace(permits=self._permits))
         monkeypatch.setattr(w.source_store, "get_source", self._get_source)
         monkeypatch.setattr(w.source_store, "copies_at", self._copies_at)
-        monkeypatch.setattr(w.source_store, "copies_besides", self._copies_besides)
         monkeypatch.setattr(w.connected_accounts, "_standing", AsyncMock())
-        monkeypatch.setattr(w.aliases, "verified_spellings", AsyncMock(return_value=["alice"]))
-        monkeypatch.setattr(w.aliases, "invalidate", lambda *_: None)
-        monkeypatch.setattr(w.authz, "grant_role_for", self._grant)
+        monkeypatch.setattr(
+            w.connected_accounts.aliases, "verified_spellings", AsyncMock(return_value=["alice"])
+        )
+        monkeypatch.setattr(w.connected_accounts.aliases, "invalidate", lambda *_: None)
+        monkeypatch.setattr(w.connected_accounts.authz, "grant_role_for", self._grant)
         monkeypatch.setattr(w.sync, "write_document", self._write)
         monkeypatch.setattr(w.sync, "retire", self._retire)
         monkeypatch.setattr(w.documents, "publications_owed", AsyncMock(return_value=""))
@@ -215,10 +216,6 @@ class _World:
     async def _copies_at(self, org, namespace, tag, uris) -> set[str]:
         assert (org, namespace, tag) == ("org", _MIRROR, f"source-id:{_SOURCE}")
         return self.stored & set(uris)
-
-    async def _copies_besides(self, org, namespace, tag, uris) -> list[str]:
-        assert (org, namespace, tag) == ("org", _MIRROR, f"source-id:{_SOURCE}")
-        return sorted(self.stored - set(uris))
 
     async def _grant(self, org: str, namespace: str, subject: str) -> Role | None:
         return self.role
@@ -387,15 +384,6 @@ async def test_the_document_bound_stops_copies_but_not_checks(world) -> None:
     assert world.worker.calls == [("check", "doc:two")]
     assert not world.written and run.left == 0
     assert source_sync.TurnMark.PASS_BOUND in result.marks
-
-
-@pytest.mark.asyncio
-async def test_an_unselected_copy_is_retired(world) -> None:
-    stray = resource_uri(str(_SOURCE), "doc:gone")
-    world.stored = {_uri(i) for i in _IDS} | {stray}
-    recent = datetime.now(UTC) - timedelta(seconds=60)
-    await world.turn(_detail(recent, listed=recent.isoformat()))
-    assert world.retired == [stray]
 
 
 @pytest.mark.asyncio
@@ -854,18 +842,6 @@ async def test_a_registration_ends_through_the_shared_retirement(world, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_unselected_copies_wait_once_the_pass_is_spent(world) -> None:
-    stray = resource_uri(str(_SOURCE), "doc:gone")
-    world.stored = {_uri(i) for i in _IDS} | {stray}
-    started = time.monotonic()
-    run = source_sync.Pass(PassBudget(started, started), 40)
-    result = source_sync.TurnResult(mirror=_MIRROR)
-    await source_sync_worker._sync_copies(world.src, {}, run, result)
-    assert world.retired == [] and source_sync.TurnMark.PASS_BOUND in result.marks
-    assert not world.worker.calls
-
-
-@pytest.mark.asyncio
 async def test_a_plain_denial_of_a_resource_without_a_copy_waits_its_turn(world) -> None:
     # An older worker names no reason: the turn ends, nothing is retired, and the refused
     # resource waits so the next turn reaches the others.
@@ -878,3 +854,69 @@ async def test_a_plain_denial_of_a_resource_without_a_copy_waits_its_turn(world)
     world.worker.calls.clear()
     await world.turn({source_sync_worker._COPIES: entries})
     assert world.worker.calls == [("copy", "doc:two")] and not world.retired
+
+
+@pytest.mark.asyncio
+async def test_a_copy_unconfirmed_for_the_whole_stale_window_is_retired(world) -> None:
+    world.stored = {_uri(i) for i in _IDS}
+    detail = _detail(datetime.now(UTC) - timedelta(seconds=2000))
+    lapsed = datetime.now(UTC) - timedelta(seconds=4000)
+    detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
+        lapsed.isoformat()
+    )
+    world.worker.refusals["doc:one"] = "unsupported"
+    result, _ = await world.turn(detail)
+    # Served no more, it would hold back every other copy's listing: it goes and waits.
+    assert world.retired == [_uri("doc:one")] and result.note == "copy_unconfirmable"
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert set(entries[resource_digest("doc:one")]) == {"retry_at"}
+    [listed] = world.listings
+    assert listed > lapsed + timedelta(seconds=3000)
+
+
+@pytest.mark.asyncio
+async def test_resources_without_a_copy_go_before_the_oldest_confirmation(world) -> None:
+    world.stored = {_uri("doc:two")}
+    old = datetime.now(UTC) - timedelta(seconds=3000)
+    await world.turn(_detail(old))
+    assert world.worker.calls == [("copy", "doc:one"), ("check", "doc:two")]
+
+
+@pytest.mark.asyncio
+async def test_the_turn_reads_the_owners_writer_grant_through_the_shared_check(
+    world, monkeypatch
+) -> None:
+    asked: list[tuple[str, str, str]] = []
+
+    async def owner_writes(org: str, namespace: str, subject: str) -> bool:
+        asked.append((org, namespace, subject))
+        return False
+
+    monkeypatch.setattr(connected_accounts, "owner_writes", owner_writes)
+    result, _ = await world.turn()
+    assert result.status == "owner_unavailable" and not world.worker.calls
+    assert asked == [("org", "team", "alice")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("role", "writes"), [(Role.WRITER, True), (Role.VIEWER, False), (None, False)]
+)
+async def test_owner_writes_reads_the_grant_after_the_aliases_refresh(
+    monkeypatch, role, writes
+) -> None:
+    events: list[str] = []
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        events.append("spellings")
+        return [subject]
+
+    async def grant(org: str, namespace: str, subject: str) -> Role | None:
+        events.append("grant")
+        return role
+
+    monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", spellings)
+    monkeypatch.setattr(connected_accounts.aliases, "invalidate", lambda *_: events.append("drop"))
+    monkeypatch.setattr(connected_accounts.authz, "grant_role_for", grant)
+    assert await connected_accounts.owner_writes("org", "team", "alice") is writes
+    assert events == ["spellings", "drop", "grant"]
