@@ -2,8 +2,8 @@
 
 `lang_py_islands` lifts the SQL a Python file runs; this module is the same contract
 with the grammar as data, so Go (`db.QueryContext(ctx, "SELECT …")`, `sqlx.Get`, gorm
-`Raw`) and Java (`prepareStatement("…")`, `jdbcTemplate.query("…")`, `@Query("…")`) read
-through one walker:
+`Raw`), Java (`prepareStatement("…")`, `jdbcTemplate.query("…")`, `@Query("…")`) and Ruby
+(`connection.execute("…")`, `find_by_sql`) read through one walker:
 
   * an `IslandGrammar` names the call node, the string node types, the
     client method table (method → dialect), the object hints (`spark` →

@@ -178,6 +178,15 @@ LANES: tuple[Lane, ...] = (
         ),
     ),
     Lane(
+        "ruby/",
+        "ruby",
+        "a gem: nested modules and classes, a superclass and a mixin as inherits, singleton "
+        "methods, `new`, calls bound within the file and across it, `require` includes "
+        "resolved through `lib/`, a rake task and a gemspec, and the SQL ActiveRecord runs "
+        "(a heredoc, `find_by_sql`, `execute`) bound to a table",
+        manifests=(("structure.sql", frozenset({"sql"})),),
+    ),
+    Lane(
         "rust/",
         "rust",
         "modules, structs, enums, impl blocks, use paths and calls across files; a trait "
@@ -347,7 +356,7 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(pl.manifest_facets(rel, source.decode("utf-8", "replace")))
             if is_notebook_path(rel):
                 facets.extend(cell_facets(pf.source))
-        elif pf.lang in ("go", "java"):
+        elif pf.lang in ("go", "java", "ruby"):
             facets = _code_units(pf).facets
         elif pf.lang in ts_langs:
             # The island statement symbols join the parse's,
@@ -438,7 +447,7 @@ def _summarize() -> dict[str, Any]:
                         pf.includes.append(hit)
         elif pf.lang == "rust":
             pf.includes = resolve_uses(rel, pf.includes, present)
-        elif pf.lang in ("proto", "thrift", "gotemplate", "lua"):
+        elif pf.lang in ("proto", "thrift", "gotemplate", "lua", "ruby"):
             # Import candidates settle against the corpus paths
             lane = _lane_module(pf.lang)
             pf.includes = lane.resolve_imports(rel, list(pf.includes), present)
@@ -565,7 +574,7 @@ def _summarize() -> dict[str, Any]:
                 ]
         if pf.lang == "prisma":
             es = [*es, *prisma_edges(pf)]
-        if pf.lang in ("proto", "thrift", "gotemplate", "lua", "graphql"):
+        if pf.lang in ("proto", "thrift", "gotemplate", "lua", "graphql", "ruby"):
             # The reference sites over the lane's table
             lane = _lane_module(pf.lang)
             es = [*es, *bind_sites(pf, lane.reference_sites(pf), gated, lane.SITE_RULES)]
@@ -579,7 +588,7 @@ def _summarize() -> dict[str, Any]:
             if ju.dbt:
                 es.extend(jinja_edges(rel, ju, gated))
             es.extend(_column_edges(rel, statements, pf, gated))
-        if pf.lang in ("python", "go", "java"):
+        if pf.lang in ("python", "go", "java", "ruby"):
             # The islands' table edges bind through the
             # SQL gate, as `ingest._py_island_edges` gates them — a Go caller
             # may reach a table, a Go call site may not
@@ -595,6 +604,7 @@ def _summarize() -> dict[str, Any]:
             "thrift",
             "gotemplate",
             "lua",
+            "ruby",
             "config",
             "python",
         ):
@@ -614,11 +624,14 @@ def _lane_module(lang: str) -> Any:
         lang_graphql,
         lang_lua,
         lang_proto,
+        lang_ruby,
         lang_thrift,
     )
 
     if lang == "lua":
         return lang_lua
+    if lang == "ruby":
+        return lang_ruby
     if lang == "thrift":
         return lang_thrift
     if lang == "graphql":
@@ -664,11 +677,15 @@ def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:
 
 
 def _code_units(pf: Any) -> Any:
-    """The SQL islands of a Go or Java file."""
+    """The SQL islands of a Go, Java or Ruby file."""
     if pf.lang == "go":
         from server.code.domain.extract.lang_go import go_sql_units
 
         return go_sql_units(pf)
+    if pf.lang == "ruby":
+        from server.code.domain.extract.lang_ruby import ruby_sql_units
+
+        return ruby_sql_units(pf)
     from server.code.domain.extract.lang_java import java_sql_units
 
     return java_sql_units(pf)

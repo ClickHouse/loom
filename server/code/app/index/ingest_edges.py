@@ -896,18 +896,20 @@ async def _ts_reference_edges(
 
 
 async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
-    """The reference sites of a tree-less lane (an rpc's request type, a template's
-    `include "x"`) bound by `lane_units.bind_sites` over the lane's gated name table —
-    same-file unique at 1.0, repository-unique at 0.6, nothing when ambiguous."""
+    """A `LANE_UNIT_LANGS` lane's reference sites (an rpc's request type, a Ruby call)
+    bound by `lane_units.bind_sites` over the lane's gated name table — same-file unique
+    at 1.0, repository-unique at 0.6, nothing when ambiguous."""
     from server.code.domain.extract.lane_units import bind_sites
 
     lane = _lane_module(pf.lang)
     sites = lane.reference_sites(pf)
     if not sites:
         return []
-    names = sorted({n for _l, n, _k in sites})
-    table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
-    return bind_sites(pf, sites, table, lane.SITE_RULES)
+    rules = lane.SITE_RULES
+    # a site that binds only inside its file needs no repository-wide candidates
+    names = sorted({n for _l, n, k in sites if k in rules and rules[k].allow_repo_wide})
+    table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang) if names else {}
+    return bind_sites(pf, sites, table, rules)
 
 
 async def _ts_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:

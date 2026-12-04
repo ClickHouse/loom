@@ -84,6 +84,7 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "prisma",
     "proto",
     "python",
+    "ruby",
     "rust",
     "shell",
     "sql",

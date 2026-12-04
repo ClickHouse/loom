@@ -1,0 +1,713 @@
+"""Ruby fast-tier parsing: symbols, `inherits` and call sites bound by `lane_units`,
+`require` includes and the SQL a file runs."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+import pytest
+
+pytest.importorskip("tree_sitter_ruby")
+
+from server.code.app.index.ingest_chunks import _chunks_for
+from server.code.app.index.ingest_edges import _lane_site_edges
+from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_resolve import _resolve_lane_includes
+from server.code.domain.extract.lane_units import bind_sites, span_chunks
+from server.code.domain.extract.lang_detect import detect_by_extension
+from server.code.domain.extract.lang_ruby import (
+    CHUNK_OPTIONS,
+    SITE_RULES,
+    parse_ruby,
+    reference_sites,
+    resolve_imports,
+    ruby_sql_units,
+    wanted_paths,
+)
+from server.code.domain.extract.lang_text import text_lang_for_path
+from server.code.domain.extract.name_scope import qualified_name_class
+from server.code.domain.extract.treesitter import ParsedFile
+from tests.unit.code_fixtures import assert_linear
+
+BILLING = b"""# frozen_string_literal: true
+
+require "json"
+require_relative "../lib/util"
+require File.join(__dir__, "dynamic")
+require "x#{1}"
+
+module Billing
+  # An invoice.
+  class Invoice < Base::Record
+    include Auditable
+    extend Forwardable
+    prepend Loud, Quiet
+
+    TAX = 0.2
+
+    def initialize(user, amount = 1, *rest, key:, **opts, &blk)
+      @user = user
+    end
+
+    def total
+      subtotal + tax
+    end
+
+    def self.build(attrs)
+      new(attrs)
+    end
+
+    class << self
+      def make; end
+    end
+
+    def log(msg) = puts(msg)
+  end
+end
+
+class Admin::User < ::User
+  def name=(value); end
+  def ==(other); end
+end
+
+def helper(a, b); end
+"""
+
+CART = b"""module Shop
+  class Cart
+    def checkout(user)
+      items.each { |i| price(i) }
+      total = subtotal + tax
+      Payment.charge(user, total)
+      Receipt.new(total)
+      user.notify(total)
+      puts total
+      self.finish
+      log!
+    end
+
+    def subtotal; end
+    def tax; end
+    def price(item); end
+    def finish; end
+    def log!; end
+  end
+end
+"""
+
+PAYMENT = b"""module Shop
+  class Receipt; end
+
+  class Payment
+    def self.charge(user, amount); end
+    def notify(a); end
+  end
+
+  class Mailer
+    def notify(a); end
+  end
+end
+"""
+
+SQL = b"""require "pg"
+
+class Report
+  def totals
+    rows = connection.select_all(<<~SQL)
+      SELECT owner, SUM(cents) AS total
+      FROM entries
+      WHERE owner = #{quote(owner)}
+    SQL
+    rows.to_a
+  end
+
+  def stale(days)
+    Entry.find_by_sql("SELECT * FROM entries WHERE created_at < now() - #{days}")
+  end
+
+  def purge
+    connection.execute("DELETE FROM entries WHERE cents = 0")
+  end
+
+  def fragment
+    Entry.where("owner = ?", owner)
+    puts "Select a user first"
+  end
+
+  QUERY = "SELECT id FROM entries ORDER BY id"
+end
+"""
+
+
+def _table(*files: object) -> dict[str, list[tuple[str, str, str]]]:
+    table: dict[str, list[tuple[str, str, str]]] = {}
+    for pf in files:
+        for s in pf.symbols:  # type: ignore[attr-defined]
+            table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
+    return table
+
+
+def test_definitions_nest_and_are_qualified_by_the_file_scope() -> None:
+    pf = parse_ruby("lib/billing.rb", BILLING)
+    assert [(s.qualified_name, s.name, s.kind) for s in pf.symbols] == [
+        ("lib.billing::Billing", "Billing", "module"),
+        ("lib.billing::Billing::Invoice", "Invoice", "class"),
+        ("lib.billing::Billing::Invoice#initialize", "initialize", "function"),
+        ("lib.billing::Billing::Invoice#total", "total", "function"),
+        ("lib.billing::Billing::Invoice.build", "build", "function"),
+        ("lib.billing::Billing::Invoice.make", "make", "function"),
+        ("lib.billing::Billing::Invoice#log", "log", "function"),
+        ("lib.billing::Admin::User", "User", "class"),
+        ("lib.billing::Admin::User#name=", "name=", "function"),
+        ("lib.billing::Admin::User#==", "==", "function"),
+        ("lib.billing::helper", "helper", "function"),
+    ]
+    by_name = {s.name: s for s in pf.symbols}
+    assert by_name["Billing"].signature == "module Billing"
+    assert by_name["Invoice"].signature == "class Invoice < Base::Record"
+    assert by_name["Invoice"].doc_comment == "An invoice."
+    assert by_name["User"].signature == "class Admin::User < ::User"
+    assert by_name["initialize"].signature == "(user, amount = 1, *rest, key:, **opts, &blk)"
+    assert by_name["make"].signature == "()"
+    assert (by_name["total"].start_line, by_name["total"].end_line) == (21, 23)
+    assert (by_name["Billing"].start_line, by_name["Billing"].end_line) == (8, 35)
+    # a one-line endless def spans its own line
+    assert (by_name["log"].start_line, by_name["log"].end_line) == (33, 33)
+
+
+def test_names_read_as_script_definitions_even_for_a_root_file() -> None:
+    for path in ("lib/billing.rb", "billing.rb", "Rakefile"):
+        pf = parse_ruby(path, b"module A\n  class B\n    def c; end\n  end\nend\n")
+        assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}, path
+    root = parse_ruby("billing.rb", b"def c; end\n")
+    assert root.symbols[0].qualified_name == "root.billing::c"
+
+
+def test_the_singleton_class_of_a_constant_holds_its_singleton_methods() -> None:
+    src = b"class << Config\n  def load; end\nend\nclass << config\n  def hidden; end\nend\n"
+    # as `def Config.load` reads; an object's singleton class names no definition
+    assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == ["root.a::Config.load"]
+
+
+def test_requires_are_include_specifiers_and_dynamic_ones_are_not() -> None:
+    pf = parse_ruby("lib/billing.rb", BILLING)
+    # `require_relative "x"` keeps a leading `./` so it resolves beside the file
+    assert pf.includes == ["json", "../lib/util"]
+    assert parse_ruby("a.rb", b'require_relative "b"\nrequire "b"\n').includes == ["./b", "b"]
+    assert parse_ruby("a.rb", b"require %q(json)\nrequire %Q{a/b}\n").includes == ["json", "a/b"]
+
+
+def test_a_file_that_does_not_parse_cleanly_keeps_the_symbols_it_can_read() -> None:
+    pf = parse_ruby("a.rb", b"def ok; end\nclass A\n  def broken(\nend\n")
+    assert "ok" in {s.name for s in pf.symbols}
+    assert parse_ruby("empty.rb", b"").symbols == []
+
+
+def test_calls_are_sites_by_receiver_kind_and_skip_the_runtime() -> None:
+    sites = reference_sites(parse_ruby("shop/cart.rb", CART))
+    assert [(n, k) for _line, n, k in sites] == [
+        ("items", "bare"),
+        ("price", "call"),
+        ("subtotal", "bare"),
+        ("tax", "bare"),
+        ("charge", "call"),
+        ("Receipt", "new"),
+        ("notify", "call"),
+        ("puts", "bare"),
+        ("finish", "call"),
+        ("log!", "call"),
+    ]
+    assert sites[1][0] == 4  # `price(i)` inside the block
+    # `each` and the locals `user` and `total` name nothing; `log!` can only be a call
+
+
+def test_a_common_name_called_on_self_binds_only_inside_its_own_file() -> None:
+    src = b"""class Importer
+  def run(rows)
+    validate(rows)
+    self.save(rows)
+    rows.save
+  end
+
+  def validate(rows); end
+  def save(rows); end
+end
+"""
+    pf = parse_ruby("importer.rb", src)
+    record = parse_ruby("record.rb", b"def save(r); end\n")
+    edges = bind_sites(pf, reference_sites(pf), _table(pf, record), SITE_RULES)
+    assert [(e.to_qualified_name, e.line, e.confidence) for e in edges] == [
+        ("root.importer::Importer#validate", 3, 1.0),
+        ("root.importer::Importer#save", 4, 1.0),
+    ]
+    # the language's own `save` may be the one a class without its own calls
+    lone = parse_ruby("lone.rb", b"class Lone\n  def run\n    save(1)\n  end\nend\n")
+    assert bind_sites(lone, reference_sites(lone), _table(lone, record), SITE_RULES) == []
+
+
+def test_a_parameter_or_an_assignment_shadows_a_method_of_the_same_name() -> None:
+    src = b"def run(helper)\n  helper\n  value = helper\n  value\nend\ndef helper; end\n"
+    assert reference_sites(parse_ruby("a.rb", src)) == []
+    # a parameter's default reads a name; a pattern binds the names it holds
+    src = b"""def run(n = size, k: size)
+  size
+  case n
+  in {name:, tags: [first, *rest]}
+    name + first + rest.size
+  end
+end
+def size; end
+def name; end
+"""
+    sites = reference_sites(parse_ruby("b.rb", src))
+    assert [(line, n, k) for line, n, k in sites] == [
+        (1, "size", "bare"),
+        (1, "size", "bare"),
+        (2, "size", "bare"),
+    ]
+
+
+def test_a_doc_comment_is_the_comment_lines_right_above_a_definition() -> None:
+    src = b"""class A
+  def self.d; end # trailing
+  # Builds it.
+  def self.e; end
+
+  # Helps.
+  private def helper; end
+end
+"""
+    docs = {s.name: s.doc_comment for s in parse_ruby("a.rb", src).symbols}
+    assert docs == {"A": "", "d": "", "e": "Builds it.", "helper": "Helps."}
+
+
+def test_new_without_a_receiver_constructs_the_enclosing_class() -> None:
+    src = b"class Cart\n  def self.build\n    new\n    new(1)\n    self.new(2)\n  end\nend\n"
+    sites = reference_sites(parse_ruby("cart.rb", src))
+    assert [(n, k) for _l, n, k in sites] == [("Cart", "new")] * 3
+
+
+def test_call_sites_bind_same_file_first_then_repository_unique() -> None:
+    cart = parse_ruby("shop/cart.rb", CART)
+    payment = parse_ruby("shop/payment.rb", PAYMENT)
+    edges = bind_sites(cart, reference_sites(cart), _table(cart, payment), SITE_RULES)
+    assert {
+        (e.from_qualified_name.rsplit("::", 1)[1], e.to_qualified_name, e.edge_kind, e.confidence)
+        for e in edges
+    } == {
+        ("Cart#checkout", "shop.cart::Shop::Cart#price", "calls", 1.0),
+        ("Cart#checkout", "shop.cart::Shop::Cart#subtotal", "calls", 1.0),
+        ("Cart#checkout", "shop.cart::Shop::Cart#tax", "calls", 1.0),
+        ("Cart#checkout", "shop.cart::Shop::Cart#finish", "calls", 1.0),
+        ("Cart#checkout", "shop.cart::Shop::Cart#log!", "calls", 1.0),
+        ("Cart#checkout", "shop.payment::Shop::Payment.charge", "calls", 0.6),
+        ("Cart#checkout", "shop.payment::Shop::Receipt", "calls", 0.6),
+    }
+    # `notify` is defined in two classes, so the call names neither
+
+
+def test_a_bare_word_binds_only_inside_its_own_file() -> None:
+    a = parse_ruby("a.rb", b"def run\n  helper\nend\n")
+    b = parse_ruby("b.rb", b"def helper; end\n")
+    assert bind_sites(a, reference_sites(a), _table(a, b), SITE_RULES) == []
+    c = parse_ruby("c.rb", b"def run\n  helper()\nend\n")
+    assert len(bind_sites(c, reference_sites(c), _table(c, b), SITE_RULES)) == 1
+
+
+def test_a_superclass_and_the_mixins_are_inherits_edges() -> None:
+    src = b"""module Walk; end
+module Swim; end
+class Animal; end
+class Duck < Animal
+  include Walk
+  prepend Swim, Missing
+  extend Comparable
+end
+module Pond
+  include Swim
+end
+"""
+    pf = parse_ruby("zoo.rb", src)
+    sites = reference_sites(pf)
+    assert [(n, k) for _l, n, k in sites] == [
+        ("Animal", "heritage"),
+        ("Walk", "heritage"),
+        ("Swim", "heritage"),
+        ("Missing", "heritage"),
+        ("Comparable", "heritage"),
+        ("Swim", "heritage"),
+    ]
+    edges = bind_sites(pf, sites, _table(pf), SITE_RULES)
+    assert [
+        (e.from_qualified_name.split("::")[1], e.to_qualified_name.split("::")[1], e.edge_kind)
+        for e in edges
+    ] == [
+        ("Duck", "Animal", "inherits"),
+        ("Duck", "Walk", "inherits"),
+        ("Duck", "Swim", "inherits"),
+        ("Pond", "Swim", "inherits"),
+    ]
+
+
+def test_a_name_the_caller_also_defines_is_ambiguous_to_a_call_on_another_object() -> None:
+    src = b"""class Outer
+  def call(env)
+    @app.call(env)
+  end
+end
+class Inner
+  def call(env); end
+end
+def fact(n)
+  fact(n - 1)
+end
+"""
+    pf = parse_ruby("rack.rb", src)
+    # `@app` may be an Inner or anything else; `fact` calling itself is no edge
+    assert bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES) == []
+
+
+def test_a_site_on_the_line_of_a_one_line_class_binds_from_the_class() -> None:
+    src = b"class Base; end\nclass One < Base; def x; end; end\n"
+    pf = parse_ruby("one.rb", src)
+    (edge,) = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
+    assert (edge.from_qualified_name, edge.to_qualified_name) == ("root.one::One", "root.one::Base")
+
+
+def test_bare_calls_in_loops_patterns_and_lists_are_sites() -> None:
+    src = b"""def run(v)
+  while busy?
+    advance
+  end
+  for item in pending do
+    step
+  end
+  case v
+  when first_kind then 1
+  end
+  computed => found
+  a, b = left, right
+  case pick
+  in 1 then found + a + b + item
+  end
+end
+"""
+    names = [n for _l, n, _k in reference_sites(parse_ruby("loop.rb", src))]
+    # the body of an endless method reads its value; the method's own name is no site
+    endless = b"class A\n  def full = name\n  def self.make = build\n  def name = @n\nend\n"
+    assert reference_sites(parse_ruby("e.rb", endless)) == [
+        (2, "name", "bare"),
+        (3, "build", "bare"),
+    ]
+    assert names == [
+        "busy?",
+        "advance",
+        "pending",
+        "step",
+        "first_kind",
+        "computed",
+        "left",
+        "right",
+        "pick",
+    ]
+
+
+def test_a_class_reopened_in_its_own_file_is_one_target() -> None:
+    src = b"""module Walk; end
+module Walk
+  def walk; end
+end
+class Duck
+  include Walk
+end
+class Duck
+  def self.hatch
+    Duck.new
+  end
+end
+"""
+    pf = parse_ruby("zoo.rb", src)
+    edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
+    assert [
+        (e.from_qualified_name, e.to_qualified_name, e.edge_kind, e.confidence) for e in edges
+    ] == [
+        ("root.zoo::Duck", "root.zoo::Walk", "inherits", 1.0),
+        ("root.zoo::Duck.hatch", "root.zoo::Duck", "calls", 1.0),
+    ]
+
+
+def test_a_call_inside_a_sql_string_binds_from_its_method_not_the_statement() -> None:
+    # the statements join the parse, inside the spans of their methods
+    pf, err = parse_for_ingest("app/report.rb", SQL)
+    assert err == "" and pf is not None
+    entry = parse_ruby("lib/entry.rb", b"class Entry\n  def self.find_by_sql(q); end\nend\n")
+    quoting = parse_ruby("lib/quoting.rb", b"def quote(value); end\n")
+    edges = bind_sites(pf, reference_sites(pf), _table(entry, quoting), SITE_RULES)
+    assert {(e.from_qualified_name, e.to_qualified_name) for e in edges} == {
+        ("app.report::Report#totals", "lib.quoting::quote"),
+        ("app.report::Report#stale", "lib.entry::Entry.find_by_sql"),
+    }
+
+
+def test_a_base_class_in_another_file_binds_at_the_repository_rung() -> None:
+    base = parse_ruby("lib/base.rb", b"module Ledger\n  class Account; end\nend\n")
+    sub = parse_ruby("lib/report.rb", b"module Ledger\n  class Report < Account; end\nend\n")
+    (edge,) = bind_sites(sub, reference_sites(sub), _table(base, sub), SITE_RULES)
+    assert (edge.edge_kind, edge.to_qualified_name, edge.confidence) == (
+        "inherits",
+        "lib.base::Ledger::Account",
+        0.6,
+    )
+
+
+def test_requires_resolve_beside_the_file_then_up_through_lib() -> None:
+    assert wanted_paths("lib/ledger/account.rb", ["ledger/entry", "../util", "./x"]) == [
+        "lib/ledger/ledger/entry.rb",
+        "lib/ledger/lib/ledger/entry.rb",
+        "lib/ledger/entry.rb",
+        "lib/lib/ledger/entry.rb",
+        "ledger/entry.rb",
+        "lib/util.rb",
+        "lib/ledger/x.rb",
+    ]
+    present = {"lib/ledger/entry.rb", "lib/util.rb", "lib/ledger/account.rb"}
+    assert resolve_imports(
+        "lib/ledger/account.rb", ["ledger/entry", "../util", "json", "./account"], present
+    ) == ["lib/ledger/entry.rb", "lib/util.rb"]
+    # two levels up is a path; an escape above the repository root and an absolute path are not
+    assert wanted_paths("a/b/c.rb", ["../../x", "./../y"]) == ["x.rb", "a/y.rb"]
+    assert wanted_paths("a.rb", ["../../etc/passwd", "/etc/passwd", "a/../b"]) == []
+
+
+def test_ruby_files_are_a_lane_not_plain_text() -> None:
+    for path in (
+        "lib/a.rb",
+        "tasks/b.rake",
+        "c.gemspec",
+        "Gemfile",
+        "sdk/ruby/Rakefile",
+        "LIB/A.RB",
+    ):
+        assert detect_by_extension(path) == "ruby", path
+        assert text_lang_for_path(path, b"def a; end\n") == "", path
+        pf, err = parse_for_ingest(path, b"def a; end\n")
+        assert err == "" and pf is not None and pf.lang == "ruby" and len(pf.symbols) == 1, path
+    assert detect_by_extension("lib/gemfile.rb.txt") == ""
+    assert detect_by_extension("app/Gemfile.lock") == ""
+
+
+def test_chunks_follow_the_method_spans() -> None:
+    pf = parse_ruby("shop/cart.rb", CART)
+    chunks = span_chunks(pf, 6000, **CHUNK_OPTIONS)
+    functions = [c for c in chunks if c.kind == "function"]
+    assert [c.scope.rsplit("#", 1)[1] for c in functions] == [
+        "checkout",
+        "subtotal",
+        "tax",
+        "price",
+        "finish",
+        "log!",
+    ]
+    # the `module` and `class` lines are not a method's: they stay as leftovers
+    assert {c.kind for c in chunks} <= {"function", "file_header", "other"}
+
+
+MODEL = b"""class Post < ApplicationRecord
+  belongs_to :user
+
+  validates :title, presence: true
+
+  def publish
+    update(published: true)
+  end
+
+  SORT = :title
+end
+"""
+
+
+def test_every_line_with_text_is_in_a_chunk_however_short() -> None:
+    # a Ruby file was text, every line of it searchable; the lines between two methods are
+    # one chunk, and a gap of blank lines is none
+    chunks = span_chunks(parse_ruby("app/models/post.rb", MODEL), 6000, **CHUNK_OPTIONS)
+    assert sorted((c.start_line, c.end_line, c.kind) for c in chunks) == [
+        (1, 4, "other"),
+        (6, 8, "function"),
+        (10, 11, "other"),
+    ]
+    gemfile = b'source "https://rubygems.org"\n\nruby "3.2.2"\n\ngem "pg"\n'
+    chunks = span_chunks(parse_ruby("Gemfile", gemfile), 6000, **CHUNK_OPTIONS)
+    assert [(c.start_line, c.end_line, c.content) for c in chunks] == [(1, 5, gemfile.decode())]
+
+
+def test_chunks_count_lines_as_the_parser_does() -> None:
+    # a form feed and a U+2028 end no line for the parser, so they end none for a chunk
+    src = 'class A\n  X = "a\u2028b"\n\x0c\n  def one\n    1\n  end\nend\n'.encode()
+    pf = parse_ruby("a.rb", src)
+    (one,) = (s for s in pf.symbols if s.name == "one")
+    (chunk,) = (c for c in span_chunks(pf, 6000, **CHUNK_OPTIONS) if c.kind == "function")
+    assert (chunk.start_line, chunk.end_line) == (one.start_line, one.end_line) == (4, 6)
+    assert chunk.content == "  def one\n    1\n  end\n"
+
+
+def test_a_file_whose_parse_failed_is_chunked_as_line_windows() -> None:
+    pf = ParsedFile(path="app/models/post.rb", lang="ruby", source=MODEL)
+    chunks, _prefixes, facets = _chunks_for(pf, pf.path, MODEL, 6000, None, "parse: ParseTimeout")
+    assert [(c.kind, c.start_line, c.end_line) for c in chunks] == [("other", 1, 11)]
+    assert facets == []
+
+
+def test_sql_a_file_runs_is_lifted_from_the_client_calls_and_literals() -> None:
+    pf = parse_ruby("app/report.rb", SQL)
+    units = ruby_sql_units(pf)
+    rows = [(i.via, i.line, i.dialect, i.text.replace("\n", " ").strip()) for i in units.islands]
+    assert rows == [
+        (
+            "call",
+            5,
+            "postgres",
+            "SELECT owner, SUM(cents) AS total FROM entries WHERE owner = __var__",
+        ),
+        ("call", 14, "postgres", "SELECT * FROM entries WHERE created_at < now() - __var__"),
+        ("call", 18, "postgres", "DELETE FROM entries WHERE cents = 0"),
+        ("literal", 26, "postgres", "SELECT id FROM entries ORDER BY id"),
+    ]
+    assert {s.kind for s in units.symbols} == {"statement"}
+    assert len(units.symbols) == 4
+    facets = {(f.kind, f.name) for f in units.facets}
+    assert {
+        ("table_read", "entries"),
+        ("table_write", "entries"),
+        ("dialect", "postgres"),
+    } <= facets
+    # `where("owner = ?")` is a fragment and the prose is not SQL
+    assert not any("owner = __var__" == i.text for i in units.islands)
+    assert not any("Select a user" in i.text for i in units.islands)
+
+
+def test_the_statements_join_the_parse_of_an_ingested_file() -> None:
+    pf, err = parse_for_ingest("app/report.rb", SQL)
+    assert err == "" and pf is not None
+    assert [s.kind for s in pf.symbols].count("statement") == 4
+    assert {s.name for s in pf.symbols if s.kind == "function"} == {
+        "totals",
+        "stale",
+        "purge",
+        "fragment",
+    }
+
+
+class _Repo:
+    """The reads the ingest makes of the index for a lane file, over a fixed namespace."""
+
+    def __init__(self, paths: set[str], table: dict[str, list[tuple[str, str, str]]]) -> None:
+        self.paths, self.table = paths, table
+        self.asked: list[str] = []
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> list[str]:
+        return [p for p in paths if p in self.paths]
+
+    async def name_candidates(
+        self, org: str, ns: str, names: list[str]
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        self.asked.extend(names)
+        return {n: self.table[n] for n in names if n in self.table}
+
+
+def test_the_ingest_resolves_includes_cuts_chunks_and_binds_edges_for_a_ruby_file() -> None:
+    account = parse_ruby("lib/ledger/account.rb", b"module Ledger\n  class Account\n  end\nend\n")
+    source = b"require 'ledger/account'\nrequire 'json'\n" + SQL
+    pf, err = parse_for_ingest("lib/ledger/report.rb", source)
+    assert err == "" and pf is not None
+    repo: Any = _Repo({"lib/ledger/account.rb"}, _table(account))
+    asyncio.run(_resolve_lane_includes(repo, "o", "n", pf))
+    assert pf.includes == ["lib/ledger/account.rb"]  # `pg` and `json` are gems
+
+    chunks, _prefixes, facets = _chunks_for(pf, pf.path, source, 6000)
+    assert [c.scope.rsplit("#", 1)[-1] for c in chunks if c.kind == "function"] == [
+        "totals",
+        "stale",
+        "purge",
+        "fragment",
+    ]
+    assert {("table_read", "entries"), ("table_write", "entries")} <= {
+        (f.kind, f.name) for f in facets
+    }
+
+    # `Entry.find_by_sql` names a class the namespace defines in another file
+    entry = parse_ruby("lib/ledger/entry.rb", b"class Entry\n  def self.find_by_sql(q); end\nend\n")
+    repo = _Repo(set(), _table(entry))
+    edges = asyncio.run(_lane_site_edges(repo, "o", "n", pf))
+    assert [(e.edge_kind, e.to_qualified_name, e.confidence) for e in edges] == [
+        ("calls", "lib.ledger.entry::Entry.find_by_sql", 0.6)
+    ]
+    # a bare word binds only inside its file, so the index is not asked for it
+    assert "find_by_sql" in repo.asked and not {"connection", "owner"} & set(repo.asked)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "class A < B\n  def a(x) = b(x)\n  include C\nend\n",
+        "def a\n  b.c(d)\nend\n",
+        "module A\n  class B\n",
+        "x = <<~SQL\n  SELECT 1 FROM t\nSQL\n",
+        'require "a"\n',
+        "a.b(\n",
+        "foo bar,\n",
+        "def a; if b; c; end; end\n",
+    ],
+)
+def test_a_file_of_many_units_parses_in_linear_time(unit: str) -> None:
+    def cost(n: int) -> float:
+        src = (unit * n).encode()
+        t0 = time.perf_counter()
+        reference_sites(parse_ruby("a.rb", src))
+        return time.perf_counter() - t0
+
+    assert_linear(cost, 1_000, 4_000)
+
+
+def test_a_class_of_many_methods_is_chunked_in_linear_time() -> None:
+    def cost(n: int) -> float:
+        pf = parse_ruby(
+            "a.rb", ("class A\n" + "  def a; end\n\n  attr :x\n" * n + "end\n").encode()
+        )
+        t0 = time.perf_counter()
+        span_chunks(pf, 6000, **CHUNK_OPTIONS)
+        return time.perf_counter() - t0
+
+    assert_linear(cost, 1_000, 4_000)
+
+
+def test_the_calls_of_a_class_of_many_methods_bind_in_linear_time() -> None:
+    def cost(n: int) -> float:
+        body = "".join(f"  def m{i}(a)\n    m{i + 1}(a)\n    a.go\n  end\n" for i in range(n))
+        pf = parse_ruby("a.rb", f"class A\n{body}end\n".encode())
+        sites, table = reference_sites(pf), _table(pf)
+        t0 = time.perf_counter()
+        bind_sites(pf, sites, table, SITE_RULES)
+        return time.perf_counter() - t0
+
+    assert_linear(cost, 500, 2_000)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "x = <<~SQL\n  SELECT 1 FROM t\nSQL\n",
+        'q = "SELECT a FROM t"\nq += " WHERE x"\n',
+        'db.execute("DELETE FROM t WHERE a = #{b}")\n',
+        "db.select_all(<<-SQL, <<-SQL)\n a\nSQL\n b\nSQL\n",
+    ],
+)
+def test_the_sql_of_a_file_of_many_statements_is_lifted_in_linear_time(unit: str) -> None:
+    def cost(n: int) -> float:
+        pf = parse_ruby("a.rb", (unit * n).encode())
+        t0 = time.perf_counter()
+        ruby_sql_units(pf)
+        return time.perf_counter() - t0
+
+    assert_linear(cost, 500, 2_000)

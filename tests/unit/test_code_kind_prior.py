@@ -287,7 +287,7 @@ def test_line_windows_keep_their_place_among_the_functions_of_other_files() -> N
     "paths",
     [
         ("schemas/migrations/0042_cache_version.sql", "deploy/values.yaml", "docs/cache.md"),
-        ("app/Cache.kt", "ios/Cache.swift", "src/Cache.cs", "lib/cache.rb", "web/cache.php"),
+        ("app/Cache.kt", "ios/Cache.swift", "src/Cache.cs", "lib/cache.ex", "web/cache.php"),
         ("web/cache.css", "notes/cache.txt", "LICENSE", "pyproject.toml", "docs/index.rst"),
         # a file of HCL values has no block; a CMake target outline is not moved
         ("envs/prod.tfvars", "envs/dev.auto.tfvars", "cmake/flags.cmake", "CMakeLists.txt"),

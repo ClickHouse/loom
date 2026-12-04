@@ -1,4 +1,4 @@
-"""What a lane without a tree-sitter grammar shares.
+"""What the lanes cut on their own symbol spans share.
 
 The protobuf and Go-template lanes read their files with hand-written
 scanners: `ParsedFile.tree` stays None, so `chunker.chunk_file` would fall
@@ -17,16 +17,21 @@ grammar lanes get for free:
     when ambiguous or unknown.
 
 Outside the extractor stamp with the lane modules: neither `chunker.py` nor
-`edges_treesitter.py` changes for a new lane.
+`edges_treesitter.py` changes for a new lane. That is why the Ruby lane, which
+has a grammar, takes its chunks and edges from here too.
 """
 
 from __future__ import annotations
 
 import functools
+import heapq
+import io
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 from server.code.domain.extract.chunker import Chunk, _assign_ordinals, _split_oversized
 from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Edge
+from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
 from server.code.domain.extract.treesitter import ParsedFile, Symbol
 
 _MIN_CHUNK_CHARS = 40  # the chunker's floor for a body / leftover chunk
@@ -37,12 +42,14 @@ Site = tuple[int, str, str]  # (1-indexed line, bare name, site kind)
 
 @dataclass(frozen=True)
 class SiteRule:
-    """How one kind of site binds: the edge it records, the symbol kinds it
-    may land on, and whether a repository-unique definition counts."""
+    """How one kind of site binds: the edge it records, the symbol kinds it may land on,
+    whether a repository-unique definition counts, and whether the caller's own definition
+    of the name makes a same-file one ambiguous."""
 
     edge_kind: str
     target_kinds: frozenset[str]
     allow_repo_wide: bool = True
+    caller_counts: bool = False
 
 
 def _top_level(symbols: list[Symbol], kinds: frozenset[str] | None = None) -> list[Symbol]:
@@ -101,7 +108,7 @@ def span_chunks(
     header_prefixes: tuple[str, ...] = (),
     unit_kinds: frozenset[str] | None = None,
 ) -> list[Chunk]:
-    """Chunks for a tree-less lane file: one `function` chunk per top-level
+    """Chunks for a `LANE_UNIT_LANGS` file: one `function` chunk per top-level
     symbol block (its leading comment run attached, oversize blocks split
     on line boundaries), a `file_header` chunk for the leading run of
     header lines (`header_prefixes`, comments, blanks), and every leftover
@@ -111,9 +118,11 @@ def span_chunks(
     comment (`comment_blocks`: opener / closer pairs, `{{/* … */}}` for a
     template) directly above a unit rides the unit like a line comment. With
     `unit_kinds`, only symbols of those kinds are units (a Ruby method, not the
-    class around it)."""
+    class around it), and every other line with text is in a chunk: the lines
+    between two units are one `other` chunk however short, blank lines inside
+    it included."""
     text = pf.source.decode("utf-8", "replace")
-    src_lines = text.splitlines(keepends=True)
+    src_lines = list(io.StringIO(text, newline="\n"))  # Parser coordinates count LF.
     covered = [False] * (len(src_lines) + 2)
     leader = comment_leaders[0] if comment_leaders else "//"
     chunks = _unit_chunks(
@@ -129,7 +138,8 @@ def span_chunks(
     header = _header_chunk(pf, src_lines, covered, (*header_prefixes, *comment_leaders))
     if header is not None:
         chunks.append(header)
-    chunks.extend(_leftover_chunks(pf, src_lines, covered, max_chars, leader))
+    keep_all = unit_kinds is not None
+    chunks.extend(_leftover_chunks(pf, src_lines, covered, keep_all, max_chars, leader))
     chunks.sort(key=lambda c: (c.start_line, c.end_line))
     _assign_ordinals(chunks)
     return chunks
@@ -143,22 +153,22 @@ def _unit_chunks(
     leader: str,
     comment_leaders: tuple[str, ...],
     comment_blocks: tuple[tuple[str, str], ...],
-    unit_kinds: frozenset[str] | None = None,
+    unit_kinds: frozenset[str] | None,
 ) -> list[Chunk]:
     """One `function` chunk per top-level symbol block, comment run attached."""
     n = len(src_lines)
     chunks: list[Chunk] = []
+    by_start = sorted(pf.symbols, key=lambda s: s.start_line)
+    starts = [s.start_line for s in by_start]
     for top in _top_level(pf.symbols, unit_kinds):
         start = _comment_run_above(src_lines, top.start_line, comment_leaders, comment_blocks)
         start = max(1, min(start, top.start_line))
         end = min(top.end_line, n)
         if end < start:
             continue
-        inner = [
-            s.id
-            for s in pf.symbols
-            if s is not top and top.start_line <= s.start_line and s.end_line <= top.end_line
-        ]
+        # units do not overlap, so each symbol is read for one unit at most
+        held = by_start[bisect_left(starts, top.start_line) : bisect_right(starts, top.end_line)]
+        inner = [s.id for s in held if s is not top and s.end_line <= top.end_line]
         ids = [top.id, *dict.fromkeys(inner)]
         content = "".join(src_lines[start - 1 : end])
         for i in range(start, end + 1):
@@ -219,15 +229,17 @@ def _leftover_chunks(
     pf: ParsedFile,
     src_lines: list[str],
     covered: list[bool],
+    keep_all: bool,
     max_chars: int,
     leader: str,
 ) -> list[Chunk]:
-    """Every uncovered run of non-blank lines as an `other` chunk."""
+    """Every uncovered run of non-blank lines as an `other` chunk of at least the floor;
+    with `keep_all`, every uncovered run with text, blank lines inside it included."""
     n = len(src_lines)
     runs: list[tuple[int, int]] = []
     run_start: int | None = None
     for i in range(1, n + 1):
-        uncovered = not covered[i] and src_lines[i - 1].strip() != ""
+        uncovered = not covered[i] and (keep_all or src_lines[i - 1].strip() != "")
         if uncovered and run_start is None:
             run_start = i
         boundary = (not uncovered) or i == n
@@ -236,8 +248,12 @@ def _leftover_chunks(
             run_start = None
     chunks: list[Chunk] = []
     for a, b in runs:
+        while a <= b and not src_lines[a - 1].strip():
+            a += 1
+        while b >= a and not src_lines[b - 1].strip():
+            b -= 1
         content = "".join(src_lines[a - 1 : b])
-        if len(content.strip()) < _MIN_CHUNK_CHARS:
+        if a > b or (len(content.strip()) < _MIN_CHUNK_CHARS and not keep_all):
             continue
         pieces = (
             [(content, a, b)]
@@ -258,15 +274,23 @@ def _leftover_chunks(
     return chunks
 
 
-def enclosing_symbol(pf: ParsedFile, line: int) -> Symbol | None:
-    """The innermost symbol of any kind whose span holds `line`."""
-    best: Symbol | None = None
-    for s in pf.symbols:
-        if s.start_line <= line <= s.end_line and (
-            best is None or (s.end_line - s.start_line) < (best.end_line - best.start_line)
-        ):
-            best = s
-    return best
+def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
+    """The innermost symbol around each line (the first of two alike spans), in one sweep.
+    An embedded SQL statement is never one: a call written in it is its method's."""
+    starts = sorted((s.start_line, i) for i, s in enumerate(pf.symbols) if s.kind != STATEMENT_KIND)
+    open_spans: list[tuple[int, int]] = []  # (span length, index in pf.symbols)
+    out: dict[int, Symbol] = {}
+    k = 0
+    for line in sorted(lines):
+        while k < len(starts) and starts[k][0] <= line:
+            s = pf.symbols[starts[k][1]]
+            heapq.heappush(open_spans, (s.end_line - s.start_line, starts[k][1]))
+            k += 1
+        while open_spans and pf.symbols[open_spans[0][1]].end_line < line:
+            heapq.heappop(open_spans)
+        if open_spans:
+            out[line] = pf.symbols[open_spans[0][1]]
+    return out
 
 
 def bind_sites(
@@ -276,7 +300,8 @@ def bind_sites(
     rules: dict[str, SiteRule],
 ) -> list[Edge]:
     """Edges for the sites under `rules`: from the innermost enclosing
-    symbol to the same-file unique definition of a target kind at 1.0,
+    symbol to the same-file unique definition of a target kind at 1.0 (one
+    qualified name, which a file may write twice, as Ruby reopens a class),
     else the repository-unique candidate (`name_table`: bare name →
     [(symbol_id, qualified_name, kind)], already gated to the lane's
     language class) at `REPO_WIDE_CONFIDENCE` when the rule allows it,
@@ -288,19 +313,19 @@ def bind_sites(
         local.setdefault(s.name, []).append(s)
     edges: list[Edge] = []
     seen: set[tuple[str, str, str, int]] = set()
+    callers = _enclosing_by_line(pf, {line for line, _name, _kind in sites})
     for line, name, site_kind in sites:
         rule = rules.get(site_kind)
-        if rule is None:
-            continue
-        src = enclosing_symbol(pf, line)
-        if src is None:
+        src = callers.get(line)
+        if rule is None or src is None:
             continue
         mine = [
             s
             for s in local.get(name, [])
-            if s.kind in rule.target_kinds and s.qualified_name != src.qualified_name
+            if s.kind in rule.target_kinds
+            and (rule.caller_counts or s.qualified_name != src.qualified_name)
         ]
-        if len(mine) == 1:
+        if len({s.qualified_name for s in mine}) == 1:
             to_id, to_qn, conf = mine[0].id, mine[0].qualified_name, 1.0
         elif mine:
             continue  # several same-file definitions: ambiguous
@@ -358,6 +383,5 @@ __all__ = [
     "ancestor_candidates",
     "ancestor_dirs",
     "bind_sites",
-    "enclosing_symbol",
     "span_chunks",
 ]
