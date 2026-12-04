@@ -250,7 +250,9 @@ async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_shared_row_the_largest_budget_does_not_reach_names_no_call(monkeypatch):
     # At the largest budget the 10,000-token fact served first is read, and the 25,000-token
-    # copy after it no longer fits: a larger budget reads it no more than this one does.
+    # copy and governed definition after it no longer fit: a larger budget reads them no more
+    # than this one does.
+    from server.memory.domain.excerpt import build_excerpt
     from server.memory.store import shared as shared_repo
 
     async def fake_get_many(identity, keys, **_):
@@ -262,12 +264,19 @@ async def test_a_shared_row_the_largest_budget_does_not_reach_names_no_call(monk
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     fact, copy = _hit("fact", session_id="s1"), _hit("runbook", session_id="-")
-    copy._row_identity = ("_shared", "-", "-")
-    counts = await _expand_unit_bodies([fact, copy], _input())
+    governed = _hit("term", session_id="-", excerpt="g" * 100_000)
+    copy._row_identity = governed._row_identity = ("_shared", "-", "-")
+    governed.governed = True
+    counts = await _expand_unit_bodies([fact, copy, governed], _input())
     assert (fact.content_excerpt, fact.body_truncated) == (CLIP, True)
     assert fact.next == 'memory.get(namespace="n", memory_key="fact")'
     assert (copy.content_excerpt, copy.body_truncated, copy.next) == (CLIP, True, "")
-    assert counts == (0, 2, 0)
+    assert (governed.content_excerpt, governed.body_truncated, governed.next) == (
+        build_excerpt("g" * 100_000),
+        True,
+        "",
+    )
+    assert counts == (0, 3, 0)
 
 
 @pytest.mark.asyncio
