@@ -552,13 +552,13 @@ class KnowledgeSourceRemoveInput(BaseModel):
     them over its next passes. With `delete_documents` true it also takes a source
     already retired (removed keeping its documents, or retired with its namespace), so
     those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may, a connected or worker source's owner with writer, and for a crawl
-    source only an admin who also holds the org-wide role; `confirm` must equal the name.
-    A worker source keeps its stored registration and queues nothing, answering
-    `documents_pending` 0 even with `delete_documents`. A
-    mirrored source always queues retirement of its own copies, regardless of
-    `delete_documents`, and answers no document count. A crawl source an offline restore
-    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
+    namespace admin may, a connected or worker source's owner with writer, and for a
+    crawl source only an admin who also holds the org-wide role; `confirm` must equal
+    the name. A worker source keeps its stored registration and queues nothing,
+    answering `documents_pending` 0 even with `delete_documents`. A mirrored source
+    always queues retirement of its own copies, regardless of `delete_documents`, and
+    answers no document count. A crawl source an offline restore retired answers
+    CREDENTIAL_REFUSED: the restore already queued its copies."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -576,7 +576,8 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
     # Live documents queued for retirement; always zero for a mirrored source because its
-    # counts are withheld, or without `delete_documents` for a namespace source.
+    # counts are withheld, without `delete_documents` for a namespace source, or for a
+    # worker source.
     documents_pending: int = 0
 
 
