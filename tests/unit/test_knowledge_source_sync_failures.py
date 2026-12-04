@@ -172,6 +172,32 @@ def test_refused_credentials_in_most_orgs_are_no_failure_of_the_worker(
     assert ctx.failures == []
 
 
+def test_dormant_orgs_whose_credentials_are_refused_do_not_hide_an_outage(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three orgs hold only refused credentials and the two active orgs' sources fail:
+    an org whose every turn was refused tells nothing of the worker, so it is not one
+    the pass counts, and the outage of the active orgs is noted."""
+    world.sources = [
+        dataclasses.replace(_source(name), org=org)
+        for name, org in (("d1", "o1"), ("d2", "o2"), ("d3", "o3"), ("a", ORG), ("b", "o5"))
+    ]
+
+    async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        out = source_sync.TurnResult()
+        if src.name.startswith("d"):
+            out.fail("credential_invalid", "the provider refused the credential")
+        else:
+            out.fail("failed", "ConnectionError")
+        return out
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("sync", "failed", "2 of 2")
+
+
 def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

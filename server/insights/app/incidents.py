@@ -48,15 +48,16 @@ MAX_SOURCE_SAMPLE = 5
 # or runs less often than this).
 # not a setting: what "current" means for a worker, documented with the op
 _WORKER_WINDOW_HOURS = 6
-# not a setting: polls within it share one read of each ClickHouse source
+# not a setting: polls within it share each ClickHouse read
 _SOURCE_TTL_S = 5.0
 # Each org polling holds an entry for its request counts and one for each collection
 # reach its callers have; past this the cache starts over.
 # not a setting: a memory bound, not a behaviour
 _CACHE_MAX = 1024
 
-# (source, key) -> (read at, what it read, the read's failure or ""), and the lock its
-# polls share while one reads; the key is the org, and for the sources the caller's reach
+# (read, key) -> (read at, what it read, the read's failure or ""), and the lock its
+# polls share while one reads; the key is the org, for the sources the org and the
+# caller's collection reach
 _cache: dict[tuple[str, str], tuple[float, Any, str]] = {}
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
 
@@ -66,13 +67,13 @@ def _line(text: object) -> str:
 
 
 async def _cached[T](
-    source: str, key: str, read: Callable[[], Awaitable[T]], unread: T
+    name: str, key: str, read: Callable[[], Awaitable[T]], unread: T
 ) -> tuple[T, bool]:
     """(`read()`'s answer, or the one it gave within `_SOURCE_TTL_S`, or `unread` when it
     failed; whether that read answered). Polls that arrive while it reads wait for that
     read rather than start their own. A failed read is cached too, and named in
     `degraded` on every answer that serves it."""
-    entry = (source, key)
+    entry = (name, key)
     lock = _locks.get(entry)
     if lock is None:
         if len(_locks) >= _CACHE_MAX:
@@ -89,7 +90,7 @@ async def _cached[T](
                 answer, failure = unread, caller_text(e)
             hit = _cache[entry] = (time.monotonic(), answer, failure)
     if hit[2]:
-        degradations.partial("ops.incidents", f"{source}_unread", hit[2])
+        degradations.partial("ops.incidents", f"{name}_unread", hit[2])
     return hit[1], not hit[2]
 
 

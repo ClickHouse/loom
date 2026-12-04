@@ -694,8 +694,10 @@ Otherwise one org's failing sources, however many of the deployment's sources ar
 own, make neither the worker nor `ops.incidents` degraded for the other orgs. A source
 another copy holds counts neither way, and a refused credential (`credential_invalid`)
 of a namespace's source never counts: it is its org's to rotate, however many orgs hold
-one. So a refusal every org's credentials share is not counted either, such as a
-provider refusing every token exchange of a host whose clock is off, or stored
+one. Such a turn is left out of the tally, and an org whose every turn was refused is
+not one the pass counts, so dormant orgs whose credentials lapsed never hide an outage
+of the active ones. So a refusal every org's credentials share is not counted either,
+such as a provider refusing every token exchange of a host whose clock is off, or stored
 credentials that no longer open after the server's secret changed without its previous
 one; each org's failing sources show it.
 

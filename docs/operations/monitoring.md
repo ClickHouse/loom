@@ -197,8 +197,9 @@ mining, the retirement of removed sources) failed for most of the sources, or of
 documents mined, of most orgs with a source it syncs or that the leg ran for: an outage
 of what most orgs' sources rely on, such as the store, a provider most of them use or
 the model, or a deployment where one org holds every source the pass syncs. A refused
-credential never counts toward it, and neither does a pass that runs a mirrored source's
-turn, which leaves the streak as it was (see
+credential never counts toward it, for or against (an org whose every source's
+credential was refused is not one the pass counts), and neither does a pass that runs a
+mirrored source's turn, which leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test

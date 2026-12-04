@@ -3439,9 +3439,12 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
     assert turn is not None and turn.status == status and not turn.complete
     assert result.failed == len(result.errors) == expected_failures
-    # A refused credential is its org's to rotate: never toward the worker's failure.
-    assert result.turns.failed[ORG] == (0 if status == "credential_invalid" else expected_failures)
-    assert result.turns.ran == {ORG: 1} and failures == []  # the pass notes its tally, not the turn
+    # A refused credential is its org's to rotate: it is left out of the tally.
+    if status == "credential_invalid":
+        assert (result.turns.ran, result.turns.refused) == ({}, {ORG})
+    else:
+        assert (result.turns.ran, result.turns.failed[ORG]) == ({ORG: 1}, expected_failures)
+    assert failures == []  # the pass notes its tally, not the turn
     assert (result.changed, result.removed, result.unconverted, result.skipped) == (0, 0, 0, 0)
     assert world.states[src.name]["state_value"] == "old-stamp"
     detail = _detail(world, src.name)

@@ -214,6 +214,9 @@ class SourceTally:
     # A source failed whole (its mining's read, write or raise): the leg is judged however
     # few units it handled.
     whole: bool = False
+    # Orgs with a turn whose credential was refused, which is left out of the tally: it
+    # tells nothing of the worker, and an org with no other turn is not one it serves.
+    refused: set[str] = field(default_factory=set)
 
     def add(
         self,
@@ -238,7 +241,7 @@ class SourceTally:
         """One failure for the pass, under the leg's name, when the leg handled at least
         `least` units (or a source failed whole) and most of the orgs it serves (`orgs`,
         with those the leg ran for) had most of their units fail."""
-        serving = orgs | set(self.ran)
+        serving = (orgs | set(self.ran)) - (self.refused - set(self.ran))
         failing = [o for o, n in self.ran.items() if self.failed[o] * 2 > n]
         judged = self.whole or sum(self.ran.values()) >= least
         if judged and len(failing) * 2 > len(serving):
@@ -592,9 +595,11 @@ async def _sync_turn(
         and src.config.get("provider") == "meet"
     )
     # A refused credential is never the worker's failure: only its org can rotate it,
-    # however many orgs hold one.
-    refused = turn.status == "credential_invalid"
-    result.turns.add(src, turn.status if failed and not refused else "")
+    # however many orgs hold one (dormant accounts), so it is left out of the tally.
+    if failed and turn.status == "credential_invalid":
+        result.turns.refused.add(src.org)
+    else:
+        result.turns.add(src, turn.status if failed else "")
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
