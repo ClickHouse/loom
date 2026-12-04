@@ -12,9 +12,8 @@ and a fix whose every branch row is settled (covered / not_affected exact)
 is skipped until its window closes. The leg stops cleanly at `budget_s`
 and says where; a QA miss on one fix, or a read its answer fell back on,
 writes nothing for it (a night of `unknown` rows would overwrite a day of
-verdicts) and the next fix runs. A note `backport.BRANCH_NOTES` lists is no such read:
-the row of the branch whose read made it claims only what the reads that answered
-show, and replaces its previous verdict.
+verdicts) and the next fix runs. A read that made only notes `backport.BRANCH_NOTES`
+lists does not count.
 Rows are inserted in batches, never one fix at a time. Restricted trunks
 are skipped: the table would hold the private record's titles.
 """
@@ -286,7 +285,7 @@ async def compute_fix(
     the result either way. A note `BRANCH_NOTES` lists does not count: the
     fix's rows are written as the read left them. A read that fell back is
     retried once while the pass is before `deadline` (on the monotonic clock; None: no
-    bound); one that falls back again is a failure of the pass (`note_failure`), so a
+    bound); one that still falls back is a failure of the pass (`note_failure`), so a
     fix that falls back every night builds the worker's failure streak."""
     try:
         out, noted = await _read_fix(cfg, pr, runner)

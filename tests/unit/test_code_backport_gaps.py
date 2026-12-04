@@ -998,8 +998,9 @@ async def _worker_pass(monkeypatch) -> tuple[list[Any], Any, Any, list[str]]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("note", sorted(_BRANCH_CASES))
 async def test_one_branchs_note_still_writes_every_branch_row(wired, monkeypatch, note) -> None:
-    """One branch's read makes a per-branch note: that branch's row claims only what the
-    reads that answered show, so the fix is written whole and the pass notes no failure."""
+    """One branch's read makes a note `BRANCH_NOTES` lists: that branch's row claims only
+    what the reads that answered show, so the fix is written whole and the pass notes no
+    failure."""
     _BRANCH_CASES[note](monkeypatch, wired)
     rows, result, ctx, seen = await _worker_pass(monkeypatch)
     assert note in {n.split(" (", 1)[0] for n in seen}
