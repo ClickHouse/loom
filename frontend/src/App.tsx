@@ -34,7 +34,6 @@ import {
   provisionalNamespace,
   rememberKinds,
   sameAccount,
-  takeInviteLink,
   takeLinkToken,
   takeSignInStarted,
   takeSsoAsk,
@@ -311,7 +310,6 @@ export default function App() {
         // and scrubbed before anything can fail. The return to the page its sign-in started on
         // is a chunk of its own, and boot goes on without it.
         link = takeLinkToken();
-        takeInviteLink();
         const started = takeSignInStarted(link?.nonce ?? null);
         if (takeSsoAsk()) setSsoAsked(true);
         if (link) {

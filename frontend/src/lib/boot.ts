@@ -145,31 +145,6 @@ export function takeLinkToken(): { token: string | null; atRoot: boolean; nonce:
   return { token, atRoot: fromHash && !qs && (pathname === "/" || pathname === "/me"), nonce };
 }
 
-/** The session key for an invitation link's `{ secret, org, namespace }`: boot moves it out
- *  of the address (`/spaces#invite=<secret>&org=…&namespace=…`) before the sign-in gate, so a
- *  single sign-on's round trip keeps it, and Namespaces in your org offers to accept it. */
-export const INVITE_LINK = "loom_invite_v1";
-
-export interface InviteLink {
-  secret: string;
-  org: string;
-  namespace: string;
-}
-
-/** Take an invitation link out of the address into this tab's session. */
-export function takeInviteLink(): void {
-  const { hash, pathname, search } = window.location;
-  if (!hash.startsWith("#invite=")) return;
-  history.replaceState(history.state, "", pathname + search);
-  const p = new URLSearchParams(hash.slice(1));
-  const link = { secret: p.get("invite"), org: p.get("org"), namespace: p.get("namespace") };
-  try {
-    if (link.secret && link.org && link.namespace) sessionStorage.setItem(INVITE_LINK, JSON.stringify(link));
-  } catch {
-    /* no session storage: the link is opened again once signed in */
-  }
-}
-
 /** Namespace kinds from the last membership answer this browser saw, so a
  *  deep link can tell a memory namespace from a code or QA one before
  *  list_mine answers again (a memory view never mounts on a code or tracker namespace;

@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptInvite } from "../api/invites";
-import { INVITE_LINK, takeInviteLink } from "../lib/boot";
+import { INVITE_LINK, takeInviteLink } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { InvitationCard } from "./InvitationCard";
@@ -77,5 +77,14 @@ describe("InvitationCard", () => {
   it("shows nothing without an invitation", () => {
     render(<InvitationCard />);
     expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+  });
+});
+
+describe("InvitationCard on an address that still carries the link", () => {
+  it("takes the link from the address itself", () => {
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    expect(window.location.hash).toBe("");
   });
 });

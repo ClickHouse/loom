@@ -4,13 +4,15 @@ import { setSavedNamespace } from "../api";
 import { acceptInvite } from "../api/invites";
 import { Alert } from "../components/ui";
 import { toast } from "../components/Toast";
-import { INVITE_LINK, type InviteLink } from "../lib/boot";
+import { INVITE_LINK, type InviteLink, takeInviteLink } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
 function stashed(): InviteLink | null {
+  // An address opened signed in, or after a password sign-in, still carries it.
+  takeInviteLink();
   try {
     const v = JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null") as Partial<InviteLink> | null;
     if (v && typeof v.secret === "string" && typeof v.org === "string" && typeof v.namespace === "string") {
@@ -30,7 +32,7 @@ function drop(): void {
   }
 }
 
-/** The invitation link this tab opened (`lib/boot.ts` keeps it through the sign-in), for the
+/** The invitation link this tab opened (`lib/inviteLink.ts` keeps it through a single sign-on), for the
  *  signed-in person to accept. */
 export function InvitationCard() {
   const [link, setLink] = useState(stashed);

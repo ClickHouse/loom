@@ -33,6 +33,8 @@ import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { grantSpellings, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { PlaceLink } from "../components/ui/PlaceLink";
+import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
+import { InviteSent, OpenInvitations } from "../components/Invitations";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
  *  every request, so it says only that the grant is revoked. */
@@ -236,6 +238,10 @@ export function MembersDialog({
   const [cut, setCut] = useState(false);
   const [adding, setAdding] = useState(startAdding);
   const [newSubject, setNewSubject] = useState("");
+  // The invitation an add just made, with its link to copy; and how many it has made, which
+  // reads the open invitations again.
+  const [sent, setSent] = useState<{ email: string; result: InviteResult } | null>(null);
+  const [invited, setInvited] = useState(0);
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
@@ -316,8 +322,23 @@ export function MembersDialog({
     setBusy("__add__");
     setErr(null);
     try {
-      await createGrant({ org, namespace }, subj, newRole);
-      toast(`Added ${subjectLabel(subj, org)} as ${newRole}`, "ok");
+      // A person by handle or email is invited: an account is granted at once, any other
+      // email gets a link. A service account, a group or everyone is granted as typed.
+      if (isPersonSpelling(subj)) {
+        const out = await invite({ org, namespace }, subj, newRole);
+        if (out.outcome === "invited") {
+          // The link stays on screen to copy, and the add field open for the next person.
+          setSent({ email: subj, result: out });
+          setInvited((n) => n + 1);
+          setNewSubject("");
+          return;
+        }
+        toast(`Added ${subjectLabel(out.subject, org)} as ${newRole}`, "ok");
+      } else {
+        await createGrant({ org, namespace }, subj, newRole);
+        toast(`Added ${subjectLabel(subj, org)} as ${newRole}`, "ok");
+      }
+      setSent(null);
       setNewSubject("");
       setNewRole(defaultRole);
       setAdding(false);
@@ -454,6 +475,7 @@ export function MembersDialog({
           // The next open, if the caller keeps the dialog mounted, starts where this one did.
           setAdding(startAdding);
           setErr(null);
+          setSent(null);
         }
         onOpenChange(v);
       }}
@@ -492,6 +514,7 @@ export function MembersDialog({
         {cut && (
           <p className="mb-3 text-xs text-text-muted">{`Only the first ${fmtInt(GRANTS_READ)} grants were read.`}</p>
         )}
+        {canManage && <OpenInvitations scope={{ org, namespace }} version={invited} />}
         {pendingRows.length > 0 && (
           <div className="mb-4">
             <div className="mb-2 text-xs font-medium text-info">{`Pending requests (${fmtInt(pendingRows.length)})`}</div>
@@ -701,9 +724,8 @@ export function MembersDialog({
             </div>
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
-          {/* An email no verified account holds is stored as typed and reaches nobody: say so
-              before the add, not after. */}
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
+          {sent && <InviteSent email={sent.email} result={sent.result} />}
         </div>
       )}
 

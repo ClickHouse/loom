@@ -1,0 +1,91 @@
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import * as invites from "../api/invites";
+import { useStore } from "../lib/state";
+import { MembersDialog } from "./MembersDialog";
+
+// A person is added through grants.invite: an account is granted at once; any other email
+// gets a link the dialog shows to copy and lists as open. A service account goes through
+// grants.create as typed.
+
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  listGrants: vi.fn(async () => ({ rows: [] })),
+  createGrant: vi.fn(async () => ({})),
+}));
+vi.mock("../api/invites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/invites")>()),
+  invite: vi.fn(),
+  listInvites: vi.fn(async () => ({ rows: [] })),
+}));
+
+const invited = {
+  outcome: "invited" as const,
+  role: "writer" as const,
+  subject: "",
+  invite_id: "abc",
+  link_path: "/spaces#invite=s3cret&org=dev&namespace=team",
+  url: "https://loom.example.com/spaces#invite=s3cret&org=dev&namespace=team",
+  expires_at: "2026-12-11T12:00:00Z",
+  emailed: true,
+};
+
+beforeEach(() => {
+  vi.mocked(api.createGrant).mockClear();
+  vi.mocked(invites.invite).mockReset();
+  useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["ADMIN"] } });
+});
+afterEach(() => cleanup());
+
+async function add(subject: string) {
+  const user = userEvent.setup();
+  render(<MembersDialog open onOpenChange={() => {}} org="dev" namespace="team" kind="memory" />);
+  await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+  await user.type(await screen.findByRole("textbox", { name: /member to add/ }), `${subject}{Enter}`);
+}
+
+describe("MembersDialog invites a person", () => {
+  it("shows an email's invitation link and lists it as open", async () => {
+    vi.mocked(invites.invite).mockResolvedValue(invited);
+    vi.mocked(invites.listInvites)
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValue({
+        rows: [
+          {
+            invite_id: "abc",
+            email: "pat@example.com",
+            role: "writer",
+            created_by: "ann",
+            created_at: "2026-12-04T12:00:00Z",
+            expires_at: "2026-12-11T12:00:00Z",
+          },
+        ],
+      });
+    await add("pat@example.com");
+    expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "pat@example.com", "writer");
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("Emailed an invitation to pat@example.com.");
+    expect(within(status).getByText(invited.url)).toBeInTheDocument();
+    const open = await screen.findByRole("region", { name: "Open invitations" });
+    expect(open).toHaveTextContent("pat@example.com");
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  it("grants an account's handle at once, under the subject the server names", async () => {
+    vi.mocked(invites.invite).mockResolvedValue({ ...invited, outcome: "granted", subject: "mlex", invite_id: "" });
+    await add("MLex");
+    await waitFor(() => expect(invites.invite).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
+  });
+
+  it("grants a service account through grants.create, as typed", async () => {
+    await add("sa:triage");
+    await waitFor(() =>
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "sa:triage", "writer"),
+    );
+    expect(invites.invite).not.toHaveBeenCalled();
+  });
+});
