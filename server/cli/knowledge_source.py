@@ -62,11 +62,23 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_worker_setup(ssub)
 
 
+# Every worker setup op serves only a client that declares session protection, which the
+# CLI does not yet do.
+_REFUSED = " Experimental: the server answers denied until the CLI declares session protection."
+
+# The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
+# A test holds the two equal: importing the op here would load its handlers.
+PREVIEW_TIMEOUT_S = PUBLISHER_WAIT_TIMEOUT_S
+
+# `_json_file`'s answer for a file it cannot read; a file holding JSON `null` reads as None.
+_UNREADABLE = object()
+
+
 def _register_worker_setup(ssub: Any) -> None:
     p_profiles = ssub.add_parser(
         "worker-profiles",
         help="List the provisioned source worker profiles and the collection's approval of "
-        "each (knowledge.source.worker_profiles).",
+        "each (knowledge.source.worker_profiles)." + _REFUSED,
     )
     _common(p_profiles)
     p_profiles.add_argument("--limit", type=int, default=None, help="Profiles per page, 1-50")
@@ -77,7 +89,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_approve = ssub.add_parser(
         "worker-approve",
         help="Set or revoke the collection's approval of one worker profile "
-        "(knowledge.source.worker_approve).",
+        "(knowledge.source.worker_approve)." + _REFUSED,
     )
     _common(p_approve)
     _profile(p_approve)
@@ -94,7 +106,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_enroll = ssub.add_parser(
         "worker-enroll",
         help="Link your own worker account to an approved profile "
-        "(knowledge.source.worker_enroll).",
+        "(knowledge.source.worker_enroll)." + _REFUSED,
     )
     _common(p_enroll)
     _profile(p_enroll)
@@ -106,13 +118,14 @@ def _register_worker_setup(ssub: Any) -> None:
     p_preview = ssub.add_parser(
         "worker-preview",
         help="Check a worker source's selection through your linked account; nothing is "
-        "written (knowledge.source.worker_preview).",
+        "written (knowledge.source.worker_preview)." + _REFUSED,
     )
     _worker_source(p_preview)
     p_preview.set_defaults(func=_cmd_worker_preview)
     p_register = ssub.add_parser(
         "worker-register",
-        help="Register the worker source a preview showed (knowledge.source.worker_register).",
+        help="Register the worker source a preview showed (knowledge.source.worker_register)."
+        + _REFUSED,
     )
     _worker_source(p_register)
     p_register.add_argument(
@@ -193,7 +206,7 @@ def _item_objects(values: list[str], flag: str = "--item-json") -> list[dict[str
 
 
 def _json_file(path: str, flag: str) -> Any:
-    """The file's JSON value, or None (with the reason printed) when it holds none."""
+    """The file's JSON value, or `_UNREADABLE` (with the reason printed) when it holds none."""
     try:
         text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         return json.loads(text)
@@ -201,7 +214,7 @@ def _json_file(path: str, flag: str) -> Any:
         # UnicodeDecodeError is a ValueError too.
         why = e.strerror if isinstance(e, OSError) else "not UTF-8 JSON"
         print(f"{flag}: cannot read {path} ({why})", file=sys.stderr)
-        return None
+        return _UNREADABLE
 
 
 def _phrase(status: int) -> str:
@@ -309,6 +322,10 @@ def _cmd_worker_profiles(args: argparse.Namespace) -> int:
 
 
 def _cmd_worker_approve(args: argparse.Namespace) -> int:
+    if args.revoke and args.team_access:
+        # A revocation approves nothing, team access included.
+        print("--team-access cannot go with --revoke", file=sys.stderr)
+        return 2
     body = {
         "worker_id": args.worker_id,
         "profile_digest": args.profile_digest,
@@ -332,7 +349,7 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The fields preview and register share, or None when the selection is unreadable."""
     selection = _json_file(args.selection_file, "--selection-file")
-    if selection is None:
+    if selection is _UNREADABLE:
         return None
     if not isinstance(selection, list):
         print("--selection-file: not a JSON list", file=sys.stderr)
@@ -352,9 +369,8 @@ def _cmd_worker_preview(args: argparse.Namespace) -> int:
     body = _worker_source_body(args)
     if body is None:
         return 2
-    # The op's own client timeout: the selection proof runs inline, up to 242 s.
     op = "knowledge.source.worker_preview"
-    return _call(args, op, body, timeout=PUBLISHER_WAIT_TIMEOUT_S, has_status=True)
+    return _call(args, op, body, timeout=PREVIEW_TIMEOUT_S, has_status=True)
 
 
 def _cmd_worker_register(args: argparse.Namespace) -> int:
@@ -365,7 +381,7 @@ def _cmd_worker_register(args: argparse.Namespace) -> int:
     if body is None:
         return 2
     preview = _json_file(args.preview_file, "--preview-file")
-    if preview is None:
+    if preview is _UNREADABLE:
         return 2
     if not isinstance(preview, dict) or preview.get("status") != "ok":
         print("--preview-file: not an ok worker-preview answer", file=sys.stderr)

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from server.knowledge.api.ops_worker_setup import knowledge_source_worker_preview
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 WORKER = "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10"
@@ -112,6 +113,18 @@ def test_approve_needs_exactly_one_of_mode_and_revoke(flags: list[str]) -> None:
         _parse(["worker-approve", *COMMON, *PROFILE, *flags, "--expected-generation", "0"])
 
 
+def test_approve_refuses_team_access_with_a_revocation(
+    posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["worker-approve", *COMMON, *PROFILE, "--revoke", "--team-access"]
+    assert _run([*argv, "--expected-generation", "3"]) == 2 and posted == []
+    assert "--team-access cannot go with --revoke" in capsys.readouterr().err
+
+
+def test_the_preview_waits_as_long_as_its_op_lets_a_client() -> None:
+    assert cli.PREVIEW_TIMEOUT_S == knowledge_source_worker_preview.client_timeout_s
+
+
 def test_enroll_sends_the_account_and_its_generation(posted: Server) -> None:
     argv = ["worker-enroll", *COMMON, *PROFILE, "--connection-id", CONNECTION]
     assert _run([*argv, "--connection-generation", "12"]) == 0
@@ -185,6 +198,7 @@ def test_register_sends_the_preview_fingerprint_and_evidence(
     [
         ("not json", "--selection-file: cannot read"),
         ('{"type": "resource", "id": "x"}', "--selection-file: not a JSON list"),
+        ("null", "--selection-file: not a JSON list"),
     ],
 )
 def test_a_bad_selection_file_is_refused_before_any_request(
@@ -210,7 +224,7 @@ def test_a_missing_selection_file_is_named_in_one_line(
 
 
 @pytest.mark.parametrize(
-    "answer", [{"status": "denied"}, {"fingerprint": "cd" * 32, "evidence": "e"}, ["ok"]]
+    "answer", [{"status": "denied"}, {"fingerprint": "cd" * 32, "evidence": "e"}, ["ok"], None]
 )
 def test_register_refuses_a_preview_answer_that_is_not_ok(
     tmp_path: Path, posted: Server, capsys: pytest.CaptureFixture[str], answer: Any

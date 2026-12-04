@@ -5452,27 +5452,27 @@
             },
             {
              "dest": "worker-profiles",
-             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles).",
+             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles). Experimental: the server answers denied until the CLI declares session protection.",
              "metavar": "worker-profiles"
             },
             {
              "dest": "worker-approve",
-             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve).",
+             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve). Experimental: the server answers denied until the CLI declares session protection.",
              "metavar": "worker-approve"
             },
             {
              "dest": "worker-enroll",
-             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll).",
+             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll). Experimental: the server answers denied until the CLI declares session protection.",
              "metavar": "worker-enroll"
             },
             {
              "dest": "worker-preview",
-             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview).",
+             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview). Experimental: the server answers denied until the CLI declares session protection.",
              "metavar": "worker-preview"
             },
             {
              "dest": "worker-register",
-             "help": "Register the worker source a preview showed (knowledge.source.worker_register).",
+             "help": "Register the worker source a preview showed (knowledge.source.worker_register). Experimental: the server answers denied until the CLI declares session protection.",
              "metavar": "worker-register"
             }
            ]
