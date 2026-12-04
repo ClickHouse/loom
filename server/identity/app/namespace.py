@@ -840,37 +840,38 @@ async def handle_namespace_browse(
     guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
     caller = resolve_subject(None)
     mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, caller) if caller else {}
-    from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
+    from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     out: list[_BrowseEntry] = []
-    for r in rows:
-        policy = _jp.effective_join_policy(r)
-        if policy == _jp.CLOSED and not input.include_closed:
-            continue
-        standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
-        is_code = str(r.get("kind") or "memory") == "code"
-        try:  # a label: none until the registry is read and skipped entries are known
-            cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
-        except RegistryUnread:
-            cfg = None
-        guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
-        out.append(
-            _BrowseEntry(
-                kind=str(r.get("kind") or "memory"),
-                namespace=r["namespace"],
-                description=r["description"],
-                owner_email=r["owner_email"],
-                member_count=int(r["member_count"]),
-                requires_approval=bool(r.get("requires_approval", False)),
-                created_at=r["created_at"],
-                join_policy=policy,
-                visibility=str(r.get("visibility") or "public"),
-                my_status=standing[0],
-                my_role=standing[1],
-                repo=str(getattr(cfg, "repo", "") or ""),
-                branch=str(getattr(cfg, "git_branch", "") or ""),
-                guide_revision=int(guide["revision"]) if guide else 0,
-                guide_summary=str(guide["summary"]) if guide else "",
+    with derived_once():  # each code row is asked for its entry
+        for r in rows:
+            policy = _jp.effective_join_policy(r)
+            if policy == _jp.CLOSED and not input.include_closed:
+                continue
+            standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
+            is_code = str(r.get("kind") or "memory") == "code"
+            try:  # a label: none until the registry is read and skipped entries are known
+                cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
+            except RegistryUnread:
+                cfg = None
+            guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
+            out.append(
+                _BrowseEntry(
+                    kind=str(r.get("kind") or "memory"),
+                    namespace=r["namespace"],
+                    description=r["description"],
+                    owner_email=r["owner_email"],
+                    member_count=int(r["member_count"]),
+                    requires_approval=bool(r.get("requires_approval", False)),
+                    created_at=r["created_at"],
+                    join_policy=policy,
+                    visibility=str(r.get("visibility") or "public"),
+                    my_status=standing[0],
+                    my_role=standing[1],
+                    repo=str(getattr(cfg, "repo", "") or ""),
+                    branch=str(getattr(cfg, "git_branch", "") or ""),
+                    guide_revision=int(guide["revision"]) if guide else 0,
+                    guide_summary=str(guide["summary"]) if guide else "",
+                )
             )
-        )
     return NamespaceBrowseOutput(rows=out)

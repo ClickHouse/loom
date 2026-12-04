@@ -367,6 +367,7 @@ async def _embed_rows(
     if not rows:
         return 0
     from server.code.app.index.embed_text import clip_for_embedding
+    from server.code.domain.index.repos import derived_once
 
     counter = getattr(embedder, "_count_tokens", None)
     replacements: list[dict[str, Any]] = []
@@ -375,23 +376,24 @@ async def _embed_rows(
     landed: set[tuple[str, str]] = set()
     for r in rows:
         groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
-    for (org, ns), whole in groups.items():
-        set_worker_identity("code_embed_recovery", org=org, namespace=ns)
-        pass_context.set_namespace(ns)
-        batch = _batch()
-        source = _reuse_source(table, org, ns)
-        for start in range(0, len(whole), batch):
-            group = whole[start : start + batch]
-            texts = [clip_for_embedding(text_of(r), count_tokens=counter) for r in group]
-            staged = await _group_vectors(repo, org, ns, source, group, texts, embedder, result)
-            if staged is None:
-                continue
-            group, vectors, failures = staged
-            embedded += _stage_replacements(
-                repo, table, group, vectors, failures, max_attempts, result, replacements
-            )
-            if vectors:
-                landed.add((org, ns))
+    with derived_once():  # each namespace is asked for the entry that names its source
+        for (org, ns), whole in groups.items():
+            set_worker_identity("code_embed_recovery", org=org, namespace=ns)
+            pass_context.set_namespace(ns)
+            batch = _batch()
+            source = _reuse_source(table, org, ns)
+            for start in range(0, len(whole), batch):
+                group = whole[start : start + batch]
+                texts = [clip_for_embedding(text_of(r), count_tokens=counter) for r in group]
+                staged = await _group_vectors(repo, org, ns, source, group, texts, embedder, result)
+                if staged is None:
+                    continue
+                group, vectors, failures = staged
+                embedded += _stage_replacements(
+                    repo, table, group, vectors, failures, max_attempts, result, replacements
+                )
+                if vectors:
+                    landed.add((org, ns))
     await repo.insert_rows(table, replacements)
     result.rows_written += len(replacements)
     if table == "code_chunks":
