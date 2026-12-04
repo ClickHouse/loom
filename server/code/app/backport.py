@@ -75,6 +75,21 @@ _MAX_FIXES = 8
 _HISTORY_GIT_PROCS = 4
 
 
+# A branch's own stage outcome, which its row carries (a presence reason of `deadline` or
+# `error:*`, not settled): the nightly worker writes such a read as it is.
+BRANCH_STAGE_NOTES = frozenset(
+    {
+        "code_index: symbol_presence_timed_out",
+        "code_index: symbol_presence_unread",
+        "code_index: patch_presence_timed_out",
+        "code_index: patch_presence_unread",
+        "git_mirror: branch_history_timed_out",
+        "git_mirror: branch_history_unread",
+        "git_mirror: patch_history_timed_out",  # one git command of a branch's history read
+    }
+)
+
+
 async def _settle(tasks: Any, wall_ms: int) -> set[asyncio.Future[Any]]:
     """Wait for per-namespace `tasks` up to the wall, cancel (and reap) the ones
     still running, and return them. A cancel of the caller cancels every task too:
@@ -271,7 +286,7 @@ async def _symbol_presence(
             continue
         err = t.exception()
         if err is not None:
-            degradations.partial("code_index", "symbol_presence_unread", type(err).__name__)
+            degradations.partial("code_index", "symbol_presence_unread", err)
             logger.debug("backport_gap: presence read failed on %s: %s", ns, err)
             for s in symbols:
                 result[s][ns] = ("unknown", f"error:{type(err).__name__}")
@@ -300,7 +315,7 @@ async def _file_presence(
             index_as_of(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
-        degradations.partial("code_index", "branch_presence_unread", e)
+        degradations.partial("code_index", "file_presence_unread", e)
         logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
         return [], [], False
     return (
@@ -382,7 +397,7 @@ async def _patch_stage(
             out[ns] = pp.PatchPresence(reason="deadline")
         elif t.exception() is not None:
             err = t.exception()
-            degradations.partial("code_index", "patch_presence_unread", type(err).__name__)
+            degradations.partial("code_index", "patch_presence_unread", err)
             logger.debug("backport_gap: patch read failed on %s: %s", ns, err)
             out[ns] = pp.PatchPresence(reason=f"error:{type(err).__name__}")
         else:
@@ -590,7 +605,7 @@ async def _history_stage(
             out[ns] = ph.HistoryPresence(reason="deadline")
         elif t.exception() is not None:
             err = t.exception()
-            degradations.partial("git_mirror", "branch_history_unread", type(err).__name__)
+            degradations.partial("git_mirror", "branch_history_unread", err)
             logger.debug("backport_gap: history read failed on %s: %s", ns, err)
             out[ns] = ph.HistoryPresence(reason=f"error:{type(err).__name__}")
         else:

@@ -818,6 +818,66 @@ async def test_history_deadline_and_error_leave_the_floor(wired, monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_a_stage_cut_on_one_branch_still_writes_every_branch_row(wired, monkeypatch) -> None:
+    """The nightly pass, through the composed read: one branch's history stage runs past
+    its wall. That branch's row carries the cut as its floor, so the fix is written whole
+    and the pass notes no failure."""
+    from types import SimpleNamespace
+
+    import server.code.domain.index.repos as repos
+    from server.workers import pass_context
+
+    three = {
+        "code-clickhouse-26-4": "26.4",
+        "code-clickhouse-26-5": "26.5",
+        "code-clickhouse-26-6": "26.6",
+    }
+    monkeypatch.setattr(
+        repos,
+        "configured_repos",
+        lambda: [_Cfg(NS, "master"), *(_Cfg(n, v) for n, v in three.items())],
+    )
+    answered = ph.branch_history
+
+    async def _one_slow(git_dir, branch, groups, **kw):
+        if branch == "26.5":
+            await asyncio.sleep(5)
+        return await answered(git_dir, branch, groups, **kw)
+
+    monkeypatch.setattr(ph, "branch_history", _one_slow)
+    monkeypatch.setattr(settings, "code_backport_history_budget_ms", 50)
+    ctx = pass_context.begin("code_backport_gaps")
+    degradations.begin()
+    result = wk.BackportGapsResult()
+    try:
+        rows = await wk.compute_fix(
+            SimpleNamespace(org=ORG, namespace=NS),
+            115670,
+            {},
+            runner=h.run_backport_gap,
+            result=result,
+            stamp=NOW,
+            version=1,
+        )
+    finally:
+        pass_context.clear()
+    by = {r["branch"]: r for r in rows}
+    assert sorted(by) == ["26.4", "26.5", "26.6"]
+    assert (by["26.6"]["verdict"], by["26.6"]["epistemic"], by["26.6"]["basis"]) == (
+        "gap",
+        "exact",
+        "history",
+    )
+    assert (by["26.5"]["basis"], by["26.5"]["epistemic"], by["26.5"]["settled"]) == (
+        "symbol",
+        "lower_bound",
+        0,
+    )
+    assert result.fixes_computed == 1 and result.fixes_unavailable == 0
+    assert ctx.count == 0
+
+
+@pytest.mark.asyncio
 async def test_a_symbol_presence_read_cut_or_failed_is_named(monkeypatch) -> None:
     import server.code.app.search_fanout as fanout
 

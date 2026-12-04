@@ -247,8 +247,9 @@ async def collect_fixes(
 
 
 async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
-    """The fix's composed read, and the notes it made apart from the pass's."""
-    from server.code.app.backport import BackportGapRequest
+    """The fix's composed read, and the notes it made apart from the pass's, except a
+    branch's own stage outcome, which that branch's row carries."""
+    from server.code.app.backport import BRANCH_STAGE_NOTES, BackportGapRequest
 
     with degradations.scoped():
         out = await runner(
@@ -262,7 +263,8 @@ async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
                 trace=False,
             )
         )
-        return out, degradations.current()
+        noted = degradations.current()
+    return out, [n for n in noted if n.split(" (", 1)[0] not in BRANCH_STAGE_NOTES]
 
 
 async def compute_fix(

@@ -332,14 +332,23 @@ error's kind only; the full text is in the server log.
   store can cut a rare literal's read too, so `code.search` and `code.ask` do not cache an
   answer built on it, `memory.ask` stores no precedent from it, and a decision's code
   discovery is deferred.
-- An answer replaced before it is served does not list what it recorded: a document
+- `degraded` never leaves out a fallback the served answer used. It can also name one
+  from work the served answer replaced, which costs that answer a cache entry and hides
+  nothing. Loom takes back the entries of the work it drops in these places: a document
   search that lost access to a mirrored document mid-request and answers from its
   ordinary pass, and the `memory.ask` attempt discarded for the same reason, list only
   the served answer's entries. So does a search pass or section the answer leaves out: a
-  wider pass it did not need, a repository-docs leg dropped past its deadline or with the
-  base search that failed, an ordinary render that failed, and a `context.pack` knowledge
-  or memory-stack section or a `loom_search` knowledge section dropped for a failed read,
-  whose failure the caller names.
+  wider pass it did not need, with what its legs recorded, a repository-docs leg dropped
+  past its deadline or with the base search that failed, an ordinary render that failed,
+  the passages `context.pack` leaves out, and a `context.pack` knowledge or memory-stack
+  section or a `loom_search` knowledge section dropped for a failed read, whose failure
+  the caller names. Elsewhere an entry of replaced work stays, for example:
+  - `knowledge: widened_hits_dropped` from `loom_search`'s renewed knowledge ranking
+    when the ordinary section is served in its place;
+  - what a repository-docs leg's own legs recorded, when the leg is dropped at its
+    renewal, and that renewal's `knowledge: repo_docs_dropped` when the search it
+    belongs to is left out;
+  - the first pass's render entries when the wider pass is served.
 - Some caches keep a fallback with its entries and name them on each answer served from
   it, for:
   - `LOOM_CODE_STATUS_TTL_S`: a `code.index_status` or `code.repos` status;
