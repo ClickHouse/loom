@@ -115,8 +115,9 @@ their files but make no namespace-wide claim — run `--full` once to make it.
 ## Go
 
 `run_go_monorepo_delta.sh` runs [scip-go](https://github.com/scip-code/scip-go)
-once per `go.mod` directory (or the `MODULES` list a merge touched) and converts
-each through the same `scip_to_delta.py`. scip-go's symbols
+once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-separated
+so a module directory ending in a newline survives) and converts each through the same
+`scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
 generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
 functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
