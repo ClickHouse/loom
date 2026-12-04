@@ -351,14 +351,14 @@ async def receive(
                     )
                 return
             if current.provider == "notion":
-                domain.verify_notion(
+                relevant = domain.verify_notion(
                     raw,
                     headers.get("x-notion-signature", ""),
                     str(data.get("challenge") or ""),
                     current.provider_id,
                 )
             elif current.provider == "linear":
-                domain.verify_linear(
+                relevant = domain.verify_linear(
                     raw,
                     headers.get("linear-signature", ""),
                     str(data.get("signing_secret") or ""),
@@ -375,10 +375,12 @@ async def receive(
                     for c in pending
                 ):
                     return
-                if not domain.verify_drive(headers, data.get("channels") or [], now=time.time()):
-                    return
+                relevant = domain.verify_drive(headers, data.get("channels") or [], now=time.time())
             else:
                 raise DeliveryRefused("unverifiable delivery")
+            if not relevant:
+                # Proven, but about nothing a turn writes: the sync state is not read.
+                return
             state = await sources._read_state(fresh)
             detail = json_object(state.get("detail", ""))
             if not detail.get("requested_at"):

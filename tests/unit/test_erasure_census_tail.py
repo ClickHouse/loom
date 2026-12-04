@@ -242,6 +242,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
 
     async def fake_census(org, st, sv, *, ch=None, spellings=()):
         calls.append(f"{st}:{sv}:{erasure_mutations.purge_mode()}")
+        counted_to.append(erasure_mutations.recorded_at())
         return {"loom.memory": 0}
 
     async def noop(**kw):
@@ -249,6 +250,10 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
 
     async def spellings(org, user_id):
         return [user_id]
+
+    counted_to: list[Any] = []
+    # Not now: outside the saga's scope `recorded_at()` is the present second.
+    recorded = h.datetime(2026, 3, 4, 5, 6, 7)
 
     monkeypatch.setattr(h, "_saga_user_id", fake_user_saga)
     monkeypatch.setattr(h, "checkpoint", noop)
@@ -261,10 +266,12 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         input=inp,
         row={"actor": "human:t"},
         erasure_id="e2",
-        requested_at=_now(),
+        requested_at=recorded,
         previously_completed=set(),
     )
     assert out.status == "failed" and calls == ["user_id:alice:False"]
+    # The census counts a user's read receipts up to when the erasure was recorded.
+    assert counted_to == [recorded]
 
 
 # ---------------------------------------------------------------------------
@@ -756,14 +763,17 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
     from server.cli import hygiene
 
     calls: list[Any] = []
-    row = _ledger_row(attempts=5)
+    # Not now: outside the scope `recorded_at()` is the present second.
+    recorded = h.datetime(2026, 3, 4, 5, 6, 7)
+    row = _ledger_row(attempts=5, requested_at=recorded)
 
     async def fake_list(*, org=None, ch=None):
         calls.append(("list", org))
         return [row]
 
     async def fake_census(org, st, sv, *, ch=None, spellings=()):
-        calls.append(("census", st, sv, erasure_mutations.purge_mode()))
+        mode = (erasure_mutations.purge_mode(), erasure_mutations.recorded_at())
+        calls.append(("census", st, sv, *mode))
         return {"loom.entity_edges": 3, "loom.memory": 0}
 
     async def fake_counts(*, ch=None):
@@ -803,7 +813,8 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         completed_since=None,
     )
     assert await hygiene._re_verify_run(object(), args) == 1  # residue found, nothing resumed
-    assert calls == [("list", "o"), ("census", "namespace", ["lme-1"], True)]
+    # as the saga counted: purging, and up to when the erasure was recorded
+    assert calls == [("list", "o"), ("census", "namespace", ["lme-1"], True, recorded)]
 
     calls.clear()
     args.resume = True

@@ -613,10 +613,12 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     from server.erasure.store import mutations
 
     seen: list[tuple[Any, bool, str]] = []
+    recorded: set[datetime] = set()
 
     def step(name: str) -> Any:
         async def run(org: str, s: Any) -> int:
             seen.append((s, mutations.purge_mode(), name))
+            recorded.add(mutations.recorded())
             return 0
 
         return run
@@ -646,6 +648,8 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     entry = _completed(scope_type=scope_type, scope_value=scope_value, purge=purge)
     asyncio.run(replay.replay(entry, "clickhouse", _now()))
     assert seen and all(s == scope and p == purged for s, p, _ in seen)
+    # And at the time its saga did: the code-index purge refuses on work begun before it.
+    assert recorded == {entry["requested_at"].replace(tzinfo=UTC)}
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

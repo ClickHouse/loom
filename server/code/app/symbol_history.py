@@ -32,7 +32,6 @@ from server.tracker.domain import bisect as bi
 
 logger = logging.getLogger(__name__)
 
-_PR_WINDOW = 120
 _COMMENT_WINDOW = 120
 
 
@@ -130,7 +129,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
     frames = bi.frame_names([qname]) if qname else []
     with code_span("symbol_history.loom", seeds=1):
         prs, comments = await asyncio.gather(
-            repo.pr_history_for(org, ns, paths=[path], limit=_PR_WINDOW),
+            repo.pr_history_for(org, ns, paths=[path], limit=sh.PR_WINDOW),
             repo.review_comments_for(org, ns, [path], limit=_COMMENT_WINDOW, humans_only=True),
         )
     pr_numbers = [int(r.get("pr_number") or 0) for r in prs]
@@ -166,7 +165,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
         frames=frames,
         qa_ok=qa_ok,
     )
-    summary = sh.summarize(rows, window_prs=_PR_WINDOW, open_issues=len(open_issues), qa_ok=qa_ok)
+    summary = sh.summarize(rows, window_prs=sh.PR_WINDOW, open_issues=len(open_issues), qa_ok=qa_ok)
     verdict, causes = sh.verdict_of(rows, resolved=True)
     if tracker_unavailable:
         causes = [*causes, "tracker_unavailable"]

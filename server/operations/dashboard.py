@@ -217,10 +217,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
         ),
-        "memory.definitions.list": (
-            "an admin's check of which shared definitions are governed, read by an agent or a "
-            "script"
-        ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
         "memory.touch": (
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
@@ -256,6 +252,21 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
+        ),
+        "knowledge.source.worker_approve": (
+            "Experimental source worker setup; the dashboard has no worker approval view yet"
+        ),
+        "knowledge.source.worker_enroll": (
+            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+        ),
+        "knowledge.source.worker_preview": (
+            "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
+        "knowledge.source.worker_profiles": (
+            "Experimental source worker setup; the dashboard has no worker approval view yet"
+        ),
+        "knowledge.source.worker_register": (
+            "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
     },
 )
