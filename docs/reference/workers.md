@@ -66,8 +66,7 @@ starts one asyncio task per enabled spec and owns its loop:
   work that succeeded included; the doubling bounds how often it reruns. A
   worker whose interval is no longer than that setting keeps its interval. A
   pass that did work in a private source scope (`private_sync.scope`) leaves
-  the failure streak as it was and is never DEGRADED; a separate count of such
-  passes with a failed leg sets its wait.
+  the failure streak as it was and is never DEGRADED.
 - **Idle interval.** A clean pass that found nothing to do
   (`pass_context.mark_idle()`) waits the row's idle interval when it has one,
   so a worker whose work arrives in bursts polls often while there is work and
