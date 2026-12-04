@@ -124,10 +124,11 @@ LEAD_KINDS = frozenset(
         "type",
     }
 )
-# The `unread` kinds `degraded` lists: a fallback, where a failure or a fixed server-side
-# bound (the lead's share of the pool) left the leg unread. Any other is a limit of the
-# call working: its own budget, the operator's rule, the index's answer about the name.
-_DEGRADED = frozenset({"failed", "busy"})
+# The `unread` kind `degraded` lists: a fixed server-side bound (the lead's share of the
+# pool, or a full pool) left the leg unread. `_answer` notes a failed leg with its error.
+# Any other kind is a limit of the call working: its own budget, the operator's rule, the
+# index's answer about the name.
+_DEGRADED = frozenset({"busy"})
 
 
 def lead_slots() -> int:

@@ -2,8 +2,8 @@
 definition, callers through overrides, test coverage and the PRs that changed it,
 compacted from code.callers, code.coverage_claim and code.symbol_history. The legs run at
 once under the op's `lead` budget as best-effort ClickHouse work; a leg that did not
-answer says why, and `degraded` lists one that the lead's share of the pool or a failure
-left unread."""
+answer says why, and `degraded` lists one that a failure, the lead's share of the pool
+or a full pool left unread."""
 
 from __future__ import annotations
 
