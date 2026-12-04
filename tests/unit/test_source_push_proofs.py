@@ -14,8 +14,7 @@ import pytest
 from server.knowledge.domain import source_push as push
 
 # One delivery per event, in the shape its provider's webhook documentation publishes,
-# cut to the fields the proof and the relevance rule read. `captured` is false for a
-# delivery built from that documentation and true for one recorded from the provider.
+# cut to the fields the proof and the relevance rule read.
 DELIVERIES: dict[str, list[dict[str, Any]]] = json.loads(
     (Path(__file__).parent / "fixtures" / "source_push_deliveries.json").read_text(encoding="utf-8")
 )
@@ -68,7 +67,6 @@ def test_every_fixture_delivery_is_classified_with_a_reason(
     case: tuple[str, dict[str, Any]],
 ) -> None:
     provider, delivery = case
-    assert isinstance(delivery["captured"], bool)
     assert delivery["why"].strip()
     assert _proven(provider, delivery) is delivery["relevant"]
 

@@ -74,8 +74,9 @@ Successful callbacks answer HTTP 200 within a four-second handler budget.
 
 ## Deliveries that request a sync
 
-The proof comes first: an unproven delivery is refused whatever it announces. A proven
-delivery requests a sync unless it cannot concern the source's documents:
+A delivery to an active setup is refused when its proof fails, whatever type it
+announces; the type is read only after the proof. A proven delivery requests a sync
+unless it cannot concern the source's documents:
 
 - A `linear` or `notion` delivery requests none when its `type` is on its provider's
   deny-list (`IRRELEVANT_TYPES`): `Issue` and `Comment` for `linear`, and
@@ -105,9 +106,7 @@ in rotation. A delivery about an item outside the source's own items also reques
 sync: the turn decides what is read, not the payload.
 
 Each denied type has a delivery in `tests/unit/fixtures/source_push_deliveries.json`.
-`tests/unit/test_source_push_proofs.py` fails for a denied type without one. A delivery
-there marked `captured: false` has the shape the provider documents and is not a
-recording.
+`tests/unit/test_source_push_proofs.py` fails for a denied type without one.
 
 ### Event types to subscribe to
 

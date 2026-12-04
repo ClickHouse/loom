@@ -3,7 +3,6 @@
     {
       "relevant": true,
       "why": "a document added to a project becomes a knowledge document",
-      "captured": false,
       "body": {
         "action": "create",
         "type": "Document",
@@ -14,7 +13,6 @@
     {
       "relevant": true,
       "why": "a document's content is the body a turn writes, and its title and link are the title and address",
-      "captured": false,
       "body": {
         "action": "update",
         "type": "Document",
@@ -25,7 +23,6 @@
     {
       "relevant": true,
       "why": "a removed document is retired once the tracker's API says it is gone",
-      "captured": false,
       "body": {
         "action": "remove",
         "type": "Document",
@@ -36,7 +33,6 @@
     {
       "relevant": true,
       "why": "a turn reads the document list of each listed project, and whether it can depends on the project's state",
-      "captured": false,
       "body": {
         "action": "update",
         "type": "Project",
@@ -47,7 +43,6 @@
     {
       "relevant": true,
       "why": "a listed project the tracker no longer answers for fails the turn, which the source's status then reports",
-      "captured": false,
       "body": {
         "action": "remove",
         "type": "Project",
@@ -58,7 +53,6 @@
     {
       "relevant": false,
       "why": "a turn requests projects and their documents, never an issue",
-      "captured": false,
       "body": {
         "action": "create",
         "type": "Issue",
@@ -69,7 +63,6 @@
     {
       "relevant": false,
       "why": "a turn requests a document's content, never a comment",
-      "captured": false,
       "body": {
         "action": "create",
         "type": "Comment",
@@ -82,7 +75,6 @@
     {
       "relevant": true,
       "why": "a page's blocks are the body a turn writes",
-      "captured": false,
       "body": {
         "type": "page.content_updated",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -91,7 +83,6 @@
     {
       "relevant": true,
       "why": "a page's title property is the title a turn writes",
-      "captured": false,
       "body": {
         "type": "page.properties_updated",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -100,7 +91,6 @@
     {
       "relevant": true,
       "why": "a page added to a listed database, or under a listed page, becomes a knowledge document",
-      "captured": false,
       "body": {
         "type": "page.created",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -109,7 +99,6 @@
     {
       "relevant": true,
       "why": "a moved page can enter or leave the listed pages and databases",
-      "captured": false,
       "body": {
         "type": "page.moved",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -118,7 +107,6 @@
     {
       "relevant": true,
       "why": "a page in the trash is left out of the listing, and a full turn retires its document",
-      "captured": false,
       "body": {
         "type": "page.deleted",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -127,7 +115,6 @@
     {
       "relevant": true,
       "why": "a page restored from the trash is listed and written again",
-      "captured": false,
       "body": {
         "type": "page.undeleted",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -136,7 +123,6 @@
     {
       "relevant": true,
       "why": "a data source's pages are the rows of a listed database, each a knowledge document",
-      "captured": false,
       "body": {
         "type": "data_source.content_updated",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -145,7 +131,6 @@
     {
       "relevant": true,
       "why": "a listed database in the trash fails the turn, which the source's status then reports",
-      "captured": false,
       "body": {
         "type": "database.deleted",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -154,7 +139,6 @@
     {
       "relevant": false,
       "why": "a turn requests pages, blocks, databases and data sources, never a comment",
-      "captured": false,
       "body": {
         "type": "comment.created",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -163,7 +147,6 @@
     {
       "relevant": false,
       "why": "a turn requests pages, blocks, databases and data sources, never a comment",
-      "captured": false,
       "body": {
         "type": "comment.updated",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -172,7 +155,6 @@
     {
       "relevant": false,
       "why": "a turn requests pages, blocks, databases and data sources, never a comment",
-      "captured": false,
       "body": {
         "type": "comment.deleted",
         "workspace_id": "22222222-2222-4222-8222-222222222222"
@@ -183,7 +165,6 @@
     {
       "relevant": true,
       "why": "the change log gained an item, which can be an edit, a move or a removal of any file the account sees",
-      "captured": false,
       "headers": {
         "X-Goog-Channel-ID": "33333333-3333-4333-8333-333333333333",
         "X-Goog-Channel-Token": "channel-token",
@@ -194,7 +175,6 @@
     {
       "relevant": false,
       "why": "a sync message says a channel was created, not that a file changed",
-      "captured": false,
       "headers": {
         "X-Goog-Channel-ID": "33333333-3333-4333-8333-333333333333",
         "X-Goog-Channel-Token": "channel-token",
