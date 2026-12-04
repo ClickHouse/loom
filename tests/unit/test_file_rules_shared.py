@@ -695,6 +695,38 @@ async def test_a_row_of_another_namespace_whose_postgres_head_is_redacted_is_not
 
 
 @pytest.mark.asyncio
+async def test_a_row_behind_its_postgres_head_is_not_served_as_current(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """ClickHouse behind the head carries the old text and links: serving them under the
+    newer revision would state a claim the head no longer holds, so the row waits."""
+    ident = {"agent": "a", "user_id": "-", "session_id": "-"}
+    ch = _OwnCH(
+        {
+            "records": [
+                _row("kept", "v", actor=_ME, **ident, version=1, content_sha256="h"),
+                _row("behind", "old text", actor=_ME, **ident, version=1, content_sha256="h"),
+            ]
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        return {
+            k: {"version": 2 if k[-1] == "behind" else 1, "content_sha256": "h"}
+            | {"status": "active", "memory_id": f"id-{k[-1]}"}
+            for k in keys
+        }
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "kept")]
+    assert "old text" not in out.rendered
+
+
+@pytest.mark.asyncio
 async def test_a_failing_head_check_of_the_other_namespaces_leaves_the_requests_own_rows(
     monkeypatch: pytest.MonkeyPatch, fixed_now: None
 ) -> None:
