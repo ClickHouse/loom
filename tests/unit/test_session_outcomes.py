@@ -102,6 +102,7 @@ def test_judge_prompt_reads_a_required_stop_as_unclear_not_negative() -> None:
     positive = system[system.index("positive = ") : system.index("negative = ")]
     # a report-only session is unclear, not positive: the precedence is explicit
     assert "unclear, not positive" in positive
+    assert "required stop" in positive
 
 
 def test_parse_lessons_strips_numbering_dedups_and_caps_at_four() -> None:

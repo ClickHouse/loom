@@ -53,8 +53,9 @@ REFLECTION_KEY_PREFIX = "reflection:contrast:"
 _JUDGE_SYSTEM = """You read a short digest of one agent session and decide how it ended.
 Answer with JSON only:
 {"outcome": "positive" | "negative" | "unclear", "confidence": 0.0-1.0, "reason": "<one sentence>"}
-positive = the session accomplished what it set out to do (a session whose only task was to deliver
-  a report is unclear, not positive);
+positive = the session accomplished what it set out to do (a session whose only task was to
+  deliver a report, or that finished its work and then stopped at a required stop, is
+  unclear, not positive);
 negative = the session's own work failed: it failed at what it was asked, gave up, or left the goal
   unmet for a reason within its own work;
 unclear = the digest does not say, or the session stopped where it had to (a user restriction, a
