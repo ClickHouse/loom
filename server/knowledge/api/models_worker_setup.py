@@ -1,17 +1,34 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
 profiles and the collection's approval of one; for a collection member, linking their
-own worker account."""
+own worker account; for a collection writer, previewing and registering a worker source
+on that account."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
-from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
+from server.knowledge.domain.mcp_identity import ResourceIdentity
+from server.knowledge.domain.mcp_worker_setup import (
+    MAX_SETUP_RESOURCES,
+    MAX_WORKER_PROFILE_PAGE,
+    ReaderPolicy,
+    checked_worker_selection,
+)
 from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+# The registry's source name rule, already in its stored form.
+_SourceName = Annotated[str, StringConstraints(pattern=f"^{SOURCE_NAME_RE.pattern}$")]
 _MAX_GENERATION = 2**63 - 1  # not a setting: the approval and account tables' bigint
 
 
@@ -150,3 +167,100 @@ class WorkerEnrollOutput(BaseModel):
     connection_generation: _Generation | None = Field(
         default=None, description="Its exact decimal generation when `status` is `ok`."
     )
+
+
+class WorkerSourceSetup(BaseModel):
+    """A live worker source to set up on the caller's own linked worker account."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the source is registered in.")
+    name: _SourceName = Field(
+        description="Source name: 2-32 lower-case letters, digits, - or _, starting with a letter."
+    )
+    worker_id: UUID = Field(description="Worker of the approved profile.")
+    profile_digest: _ProfileDigest = Field(description="Digest of the approved profile.")
+    connection_id: UUID = Field(
+        description="Opaque ID of the caller's worker account linked in this collection."
+    )
+    # `WorkerMode`'s values spelled out, so the reference and the generated SDKs list them.
+    mode: Literal["live", "snapshot", "selected_refresh"] = Field(
+        description="`live` reads a resource when asked and keeps no copy; `snapshot` and"
+        " `selected_refresh` answer `unavailable`."
+    )
+    team_access: bool = Field(
+        default=False,
+        description="Let other members read through their own accounts; `true` answers"
+        " `unavailable`, since no operation links a team reader.",
+    )
+    selection: list[ResourceIdentity] = Field(
+        min_length=1,
+        max_length=MAX_SETUP_RESOURCES,
+        description="The exact resources the source reads, in order: 1 to 240 distinct ids.",
+    )
+
+    @model_validator(mode="after")
+    def _check_selection(self) -> Self:
+        # Raises WorkerSetupRejected, a ValueError, which the model answers as invalid input.
+        checked_worker_selection(tuple(self.selection), self.mode)
+        return self
+
+
+class WorkerPreviewInput(WorkerSourceSetup):
+    """Preview a live worker source on the caller's linked account; nothing is written."""
+
+
+WorkerPreviewStatus = Literal["ok", "denied", "name_taken", "overloaded", "timeout", "unavailable"]
+WorkerRegisterStatus = Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]
+
+
+class WorkerPreviewOutput(BaseModel):
+    status: WorkerPreviewStatus = Field(
+        description=(
+            "`ok` carries the preview; `denied`: the caller cannot register it here or the"
+            " account cannot read every resource; `name_taken`: a source holds the name;"
+            " `overloaded` (another selection check on the worker runs in this process, or the"
+            " worker is at capacity) and `timeout` may be retried; `unavailable`: the"
+            " deployment, approval, mode or team access cannot serve it now."
+        )
+    )
+    reader_policy: ReaderPolicy | None = Field(
+        default=None, description="Who reads through the source: `owner_only`, the caller."
+    )
+    stores_copy: bool | None = Field(default=None, description="Whether Loom stores a copy.")
+    disclosure: str | None = Field(default=None, description="What the mode reads and keeps.")
+    selected: int | None = Field(default=None, description="Resources the selection names.")
+    fingerprint: str | None = Field(
+        default=None, description="What the registration will be; send it to register."
+    )
+    evidence: str | None = Field(
+        default=None, description="Opaque proof of the selection check; send it to register."
+    )
+    expires_at: int | None = Field(
+        default=None, description="Unix seconds when the evidence expires; register before."
+    )
+
+
+class WorkerRegisterInput(WorkerSourceSetup):
+    """Register the live worker source a preview showed, with its fingerprint and evidence."""
+
+    fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] = Field(
+        description="The preview's `fingerprint`."
+    )
+    evidence: Annotated[str, StringConstraints(min_length=1, max_length=4096)] = Field(
+        description="The preview's `evidence`."
+    )
+
+
+class WorkerRegisterOutput(BaseModel):
+    status: WorkerRegisterStatus = Field(
+        description=(
+            "`ok` carries the new source; `stale`: the preview no longer holds or its evidence"
+            " expired, so preview again; `name_taken`: a source holds the name; `overloaded`:"
+            " another change to the collection's sources is running, or a writer holds the"
+            " account or approval row, so retry; `denied` and `unavailable` as for the preview."
+        )
+    )
+    source_id: UUID | None = Field(default=None, description="The new source's ID on `ok`.")
+    name: str | None = Field(default=None, description="The new source's name on `ok`.")

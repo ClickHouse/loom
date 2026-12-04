@@ -1356,20 +1356,32 @@ statements and census keys against these, and its tests pin each one:
   `worker`): such a row belongs to a worker connection, not to the native account.
   Owner erasure, which SCIM user deletion runs, erases worker rows apart: after it stops
   and revokes every account it covers, it takes each owner whose worker rows it covers
-  (an owner it names, one whose native account it found, or one a verified alias ties
-  to it in that owner's org, including an owner with no native account), deletes the
+  (an owner it names, one whose native account it found, or one a verified alias ties to
+  it in that owner's org, including an owner with no native account), deletes the
   owner's Postgres worker accounts, challenges and reader links, then every raw version
   of the owner's worker rows, active or not, in each namespace of the org under that
   namespace's source lease, and counts what is left in every namespace with sequential
-  consistency; a row left answers 503 and a retry runs it again. The native rows go
-  last. As for the Postgres rows, a source registered at or after the owner's
+  consistency; a row left answers 503 and a retry runs it again. A registration holds
+  the owner's account row, under the namespace's knowledge lock taken shared, until its
+  registry write has landed or can no longer land, so the account delete, which takes
+  that lock exclusively, either comes first and the registration is refused, or waits
+  and the registry scan after it finds the row. A registration whose write went
+  unanswered holds the row until the write can no longer land, at most the source
+  lease's TTL and its send bound; an owner erasure meanwhile may answer 503 having
+  deleted nothing, and succeeds on retry. The collection's enrollment and approval
+  writers and its live reads can stall or be refused in that time too
+  ([source registration](mcp-source-worker-boundary.md#source-registration)). The native
+  rows go last. As for the Postgres rows, a source registered at or after the owner's
   revocation cutoff is kept (its `created_at`, carried to every version, decides), and
-  an owner with no revocation keeps every row. A team reader's link to an erased
-  source is the reader's row: it names only the opaque source id and stays until the
-  reader's own deletion or the namespace's erasure. The source has no sync state to
-  erase, since no build syncs a worker source. A build that writes a worker row
-  inactive clears its credentials, since namespace retirement rewrites active rows
-  only.
+  an owner with no revocation keeps every row. A registration's `created_at` is taken
+  before its last caller check, so a cutoff that lands after that check reaches its row.
+  A team reader's link to an erased source is the reader's row: it names only the opaque
+  source id and stays until the reader's own deletion or the namespace's erasure. The
+  source has no sync state to erase, since no build syncs a worker source.
+  `knowledge.source.worker_register` creates active worker rows
+  ([source registration](mcp-source-worker-boundary.md#source-registration)), which hold
+  no credential; every other writer writes a worker row only inactive, clearing its
+  credentials, since namespace retirement rewrites active rows only.
 - A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
   authenticate as a mirrored reader. The copies only they presented drop out of the
   union, so the next complete turn writes an empty permission list for them and they stop
@@ -1450,8 +1462,8 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                        |
 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 50000   | a source's stored documents plus the new ones a turn writes, at most 200,000; at it a turn tries no new file |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected sources in one namespace                                                                |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected sources                                                                              |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                     |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |

@@ -19,13 +19,13 @@ profile digest. The worker resolves the connection within its own credential
 authority. Neither side uses the other side's credential at the upstream endpoint.
 
 This build serves the live read, the collection approval operations described in
-[Collection approvals](#collection-approvals) and the account link described in
-[Account enrollment](#account-enrollment). No operation runs the selection proof, links
-a team reader or registers a worker source. The Postgres tables a live read checks ship
-with their store writers, and the checks the remaining setup operations will use ship
-uncalled; this page describes what they require. A write to an approval, account or team
-link row locks that row, which the frame fence locks shared, so a revocation that
-commits before a frame's handoff withholds that frame.
+[Collection approvals](#collection-approvals), the account link described in
+[Account enrollment](#account-enrollment) and the registration of an owner-only live
+source described in [Source registration](#source-registration). No operation links a
+team reader or registers a snapshot or selected-refresh source; the checks those need
+ship uncalled, and this page describes what they require. A write to an approval,
+account or team link row locks that row, which the frame fence locks shared, so a
+revocation that commits before a frame's handoff withholds that frame.
 
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never
@@ -36,13 +36,19 @@ the request. A selection holds at most 240 identities, so a proof's deadline, on
 seconds. The resulting setup grant is as old as its oldest check and expires when that
 check is 300 seconds old, the age setup accepts, which leaves at least 56 seconds to
 preview and confirm the largest selection. A worker that needs longer for one identity
-makes the proof answer `timeout`. A proof reserves two request slots of its own on
-Loom's side of the worker for its whole run, so proofs on one worker run one at a time
-on each server process: a second is refused `overloaded` before it sends any check, and
-a proof never fails partway for capacity. Stored-copy confirmations have two slots that
-proofs never take, and live reads keep `max_live_requests`, so none of the three refuses
-another in Loom. The bundled worker admits live reads and access checks through one read
-limit, so there they share its slots.
+makes the proof answer `timeout`. The preview runs the proof inline: the TypeScript SDK
+waits up to 300 seconds for it, and a Python, Go, Ruby or Rust SDK caller or an MCP
+client needs a timeout above 242 seconds for a full selection. A proof reserves two
+request slots of its own on Loom's side of the worker for its whole run, so proofs on
+one worker run one at a time on each server process: a second is refused `overloaded`
+before it sends any check, and a proof never fails partway for Loom's own capacity; the
+worker's own limit can still refuse a check. Stored-copy confirmations have two slots
+that proofs never take, and live reads keep `max_live_requests`, so none of the three
+refuses another in Loom. The bundled worker admits live reads and access checks through
+one read limit, so there they share its slots, and a proof needs its `concurrent` and
+`concurrent_per_org` to be at least 2 with room for the org's live reads: below that,
+every proof of two or more resources answers `overloaded` ([source
+worker](../../source_worker/README.md#running-the-companion)).
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by
@@ -173,8 +179,7 @@ the write lands, and the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It refuses
-tokens restricted to one user or session. Registration remains disabled, so this
-prerequisite does not enable user setup on its own. A live request lives with its API
+tokens restricted to one user or session. A live request lives with its API
 request, so an MCP JSON-RPC batch with other entries refuses the live entry with `Send
 this request individually` and answers the rest. A live request has its own read
 deadline and admission limit, a bounded delivery budget after the read, and no durable
@@ -251,6 +256,83 @@ seconds, a second before the 30 seconds its challenge lives. Both may be retried
 are. `unavailable`, answered only once the caller check passes, means the deployment has
 no routes file or Postgres authority, the collection does not approve the profile, the
 worker has no enrollment key, or the worker failed to answer.
+
+## Source registration
+
+Two experimental operations let a collection writer register a live source on their own
+linked account: the role `knowledge.source.add` needs for a source on the caller's own
+account, since a registration writes the collection's source registry.
+[`knowledge.source.worker_preview`](../reference/operations/knowledge.md#knowledgesourceworker_preview)
+names the collection, the source name, the worker and profile digest the collection
+approves, the opaque connection ID of the caller's account linked there, the mode, and
+the exact ordered selection of at most 240 resource identities. Loom resolves the
+collection's current approval within the routes file and the caller's active account
+under it, checks the collection, the erasure ledger, the name and the quotas as
+`knowledge.source.add` does for a source on the caller's own account, mints the source
+ID and runs the selection proof through the worker. It writes nothing. It answers the
+reader policy, whether Loom stores a copy, what the mode reads and keeps, the
+selection's size, a fingerprint of the registration, the proof's grant sealed under the
+deployment's root secret as opaque `evidence`, and when that evidence expires, at most
+300 seconds after the proof's oldest check.
+
+[`knowledge.source.worker_register`](../reference/operations/knowledge.md#knowledgesourceworker_register)
+takes the same fields with the fingerprint and the evidence. Any server process may
+answer it: it opens the evidence, which names the source name and the source ID the
+preview minted, and refuses one it did not seal or sealed for another name. Under the
+namespace's source lease it checks the collection, the erasure ledger, the name and the
+quotas again, then the caller. In a Postgres authority transaction that holds the
+namespace's knowledge lock shared, it reads Postgres's erasure ledger, then the approval
+within the routes file and the account with their rows locked, and recomputes the
+registration from what it read. The evidence must bind the same organization,
+collection, account and its generation, approval generation, ordered selection and
+source ID, and must not have expired; the recomputed fingerprint must equal the
+preview's. It then writes the source row as a worker registration
+(`mcp_worker_source.encode_worker_source`) with the owner as `owner_subject` and
+`created_by`, through the one store writer that writes an active worker row, and answers
+the source ID and name only. The transaction ends once the write has landed or can no
+longer land: when the insert answers, at once, and when it raised with its send
+unanswered, only once that send can no longer run, at most the source lease's TTL and
+its send bound later, however the request ends. Owner erasure deletes the owner's
+accounts under that knowledge lock taken exclusively before it reads the registry, so
+either it removed the account first and the registration answers `denied`, or it waits
+behind the transaction and its registry scan finds the row. A wait that outlasts its
+statement timeout answers 503 with nothing deleted, and a retry finds the account and
+erases it. That hold has a cost, for up to the source lease's write bound plus the send
+bound after an unanswered insert: owner and namespace erasure of the collection wait
+behind it or answer a retryable 503; Postgres queues new shared requests for the
+knowledge lock behind a waiting exclusive one, so the collection's enrollment and
+approval writers can stall for up to their statement timeout on each attempt; and the
+source lock stays exclusive, so live reads of every source in the collection wait or are
+refused. It is accepted because it follows only a ClickHouse insert that went
+unanswered, it is bounded, every refusal it causes may be retried, and erasure needs it:
+a fence released sooner lets an erasure miss a row that lands later.
+`knowledge.source.live` serves the source to its owner from then on. The registration's
+audit row records the caller. Its owner or the namespace's administrator removes it with
+`knowledge.source.remove`, namespace retirement writes it inactive, and its owner's
+erasure deletes it ([document sources](document-sources.md#erasure-and-audit)).
+
+Only `live` is registered, with the `owner_only` reader policy: a snapshot or a selected
+refresh needs a stored copy and its refresh, and team access a linked team reader,
+neither of which ships, so each answers `unavailable`. Both operations answer one
+`status`. The caller check of [Collection approvals](#collection-approvals) at the
+writer role runs first; `denied` covers its refusal, an account the caller has not
+linked there, an erasure that may still reach the collection and a proof the worker
+refuses, so it shows nothing about other collections or accounts, and `unavailable`
+comes only after it: no routes file or Postgres authority, no active approval with a
+provisioned `live` mode, or a worker that failed to answer. `name_taken` means an active
+source, or a removed worker source, holds the name; any other refusal the add makes of a
+new source is answered as the add answers it. The preview's `overloaded` means a proof
+on that worker is already running on this server process, or the worker itself is at
+capacity (it answers 429; the bundled worker's per-org limit is shared by every Loom
+process, live reads and the org's other collections, and its total by every org it
+serves), and `timeout` that the proof ran past its deadline; both may be retried. The
+registration answers `stale` when the evidence is not one this deployment sealed for
+that name, has expired, or no longer matches the current approval, account or selection,
+or when the fingerprint differs; the caller previews again. Its `overloaded` means
+another change to the collection's sources holds the lease, or that a writer holds the
+account or approval row. A worker source counts with connected sources, as a source on a
+person's own account, toward the namespace's and the person's quotas. Both refuse tokens
+restricted to one user or session.
 
 ## Worker account stores
 
