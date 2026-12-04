@@ -12,13 +12,18 @@ fn a_previous_builds_reply_keeps_the_new_fields_absent() {
     assert_eq!(decoded.noise_floor, 0.41);
     assert_eq!(decoded.embedder_model, "bge-m3");
     let encoded = serde_json::to_value(&decoded).unwrap();
-    assert!(
-        encoded.get("probe_source").is_none(),
-        "probe_source must stay absent, not become null"
+    // `.get` is the only read that tells an absent key from a present null: indexing
+    // a missing key yields `Value::Null` too, so `encoded["probe_source"] == Value::Null`
+    // would pass with the key gone.
+    assert_eq!(
+        encoded.get("probe_source"),
+        None,
+        "probe_source must stay absent, not become a present null"
     );
-    assert!(
-        encoded.get("strata").is_none(),
-        "strata must stay absent, not become null"
+    assert_eq!(
+        encoded.get("strata"),
+        None,
+        "strata must stay absent, not become a present null"
     );
 }
 
@@ -36,6 +41,16 @@ fn an_explicit_null_is_not_absence() {
     });
     let decoded: CodeCalibrateOutput = serde_json::from_value(reply.take()).unwrap();
     let encoded = serde_json::to_value(&decoded).unwrap();
-    assert_eq!(encoded["probe_source"], Value::Null);
-    assert_eq!(encoded["strata"], Value::Null);
+    // `Some(&Value::Null)`, not `Value::Null`: a serialiser that drops explicit nulls
+    // still renders the key as absent, and indexing would not notice the difference.
+    assert_eq!(
+        encoded.get("probe_source"),
+        Some(&Value::Null),
+        "an explicit null must serialise as a present key holding null"
+    );
+    assert_eq!(
+        encoded.get("strata"),
+        Some(&Value::Null),
+        "an explicit null must serialise as a present key holding null"
+    );
 }
