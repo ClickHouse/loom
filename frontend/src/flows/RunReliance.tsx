@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
@@ -103,12 +103,11 @@ function Covers() {
 }
 
 function Items({ items, cut }: { items: RunRelianceItem[]; cut: boolean }) {
-  const table = useRef<HTMLTableElement>(null);
-  const how: ShowMoreRows<RunRelianceItem> = {
+  const how: ShowMoreRows<RunRelianceItem, HTMLTableElement> = {
     key: itemId,
     // The rows are the table's, not a list's: each drawn item with the chip that opens it.
-    rows: () =>
-      [...(table.current?.querySelectorAll<HTMLElement>("[data-reliance-item]") ?? [])].flatMap(
+    rows: (table) =>
+      [...(table?.querySelectorAll<HTMLElement>("[data-reliance-item]") ?? [])].flatMap(
         (cell): Array<[string, HTMLElement]> => {
           const button = cell.querySelector<HTMLElement>("button");
           return button ? [[cell.dataset.relianceItem ?? "", button]] : [];
@@ -121,7 +120,7 @@ function Items({ items, cut }: { items: RunRelianceItem[]; cut: boolean }) {
   const rows = useMemo(() => items.slice(0, drawn).map(itemRow), [items, drawn]);
   return (
     <div className="space-y-2">
-      <Table ref={table} aria-label={TITLE} size="sm" headers={HEADERS} rows={rows} />
+      <Table ref={more.list} aria-label={TITLE} size="sm" headers={HEADERS} rows={rows} />
       {more.moreLabel && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="empty" htmlType="button" onClick={more.showMore}>
