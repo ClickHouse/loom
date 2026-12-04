@@ -1222,12 +1222,13 @@ and set the variable.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
 - **The search starts no model call but the query's embedding and, for a bug report,
-  the pick.** The request names `llm_legs: "none"` and, for a prompt that does not read
-  as a bug report, `rerank: "none"`, as
+  the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a
+  prompt that does not read as a bug report, `rerank: "none"`, as
   [the SDK recipe](../../guides/issue-code-pointers.md) does, so a deployment whose
   defaults name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg runs
   neither for a prompt. [The pick](#model-picked-pointers-for-a-bug-report), for a bug
-  report on a server that names a pick model, is the one other model call.
+  report on a server that names a pick model, and the pick model's second call for the
+  cause sentence after a pick that said `high` are the only other model calls.
 - **`/loom:loom-status` says why pointers do or do not arrive.** Its `pointers` check
   gives the mode (`off` when `prompt_context` or the install's mode rules the pointers
   out), the option as set, whether this Loom holds the checkout's own repository,
@@ -1339,7 +1340,8 @@ sentence which definition is at fault and why
 ([the cause sentence](../../architecture/code-index-architecture.md#query-patterns)). It
 reads no fix, so the sentence is a candidate to check, as the pointers are. No sentence
 leaves the block as it is: a `medium` answer, a model that could not tell from the code,
-a call the server skipped, cut or lost, and a server that sends none.
+a call the server skipped, cut or lost, and a server that sends none. The hook prints a
+sentence of at most 600 characters, the most the server serves, and drops a longer one.
 
 - **The server names the model, and is the one switch.** Set
   `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it

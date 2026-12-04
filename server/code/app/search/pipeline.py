@@ -11,6 +11,7 @@ from server.code.app.search.gather import _gather_legs
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.priors import asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
+from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _abstain_no_hits, _explain_score, _serve_page
 from server.code.app.search.state import CodeSearchResult, _model_name
@@ -184,7 +185,6 @@ async def search(
         fused,
         query=query,
         rerank_query=asked,
-        report=as_sent,
         top_k=top_k,
         min_fan_in=min_fan_in,
         sort_by=sort_by,
@@ -206,6 +206,8 @@ async def search(
         min_fan_in=min_fan_in,
         exclude_unit_ids=exclude_unit_ids,
     )
+    # after the window: the sentence is written only for a word the window kept
+    await _cause_stage(as_sent, ranked, st)
     section_tokens = await _serve_page(
         repo,
         org,

@@ -525,11 +525,13 @@ host writes itself when a background command ends (it opens with
   checkout's own, else the `upstream` remote's, another remote's,
   a fork's parent's or the one `code_repo` names.
 - **The search starts no model call but the query's embedding and, for a bug
-  report, the pick.** The request names `llm_legs: "none"` and, for a prompt
-  that does not read as a bug report, `rerank: "none"`, so a deployment whose
+  report, the pick and its cause sentence.** The request names
+  `llm_legs: "none"` and, for a prompt that does not read as a bug report,
+  `rerank: "none"`, so a deployment whose
   defaults name a reranker or a model-backed leg runs neither for a prompt.
-  The pick, for a bug report on a server that names a pick model, is the one
-  other model call (below).
+  The pick, for a bug report on a server that names a pick model, and the
+  pick model's second call for the cause sentence after a pick that said
+  `high` are the only other model calls (below).
   The hook has only the prompt's text to search with, and no rule it can
   apply tells a list that names the code a task changes from one that does
   not: the pointers are candidates.

@@ -807,7 +807,8 @@ in.
   model call but the query's embedding, also on a deployment whose defaults
   name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg;
   the listwise pick below, for a bug report on a server that names a pick
-  model, is the one other model call. The hook has only the prompt's text to search with, and no
+  model, and the pick model's second call for the cause sentence after a
+  pick that said `high` are the only other model calls. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
   Per prompt in an indexed checkout, one code.search for the request (a
@@ -950,13 +951,15 @@ in.
   for the caller, and one that skipped the call or cut it at the request's
   deadline. A page whose first unit is not the pick's first
   carries no word either, and keeps the picked order.
-  **The cause sentence.** After a pick that said `high`, the server makes a
-  second call of its pick model: it reads the request and the index's text
+  **The cause sentence.** For a reply that carries `high`, the server makes
+  a second call of its pick model: it reads the request and the index's text
   of the first three picks and states in one sentence which definition is
   at fault and why (`pick_cause`). The hook prints it as the last line of
   the block, `Cause: <sentence>`, on one line, under the pointers of a
-  `high` answer and of no other. The model reads no fix: the sentence is a
-  candidate to check, as the pointers are. A reply with no sentence leaves
+  `high` answer and of no other. A sentence over 600 characters, the most
+  the server serves, is dropped and not cut. The model reads no fix: the
+  sentence is a candidate to check, as the pointers are. A reply with no
+  sentence leaves
   the block as it is: the model could not tell from the code, the call
   failed or the server's inference gateway refused it, the server skipped
   it or cut it at the request's deadline, or the server sends none.

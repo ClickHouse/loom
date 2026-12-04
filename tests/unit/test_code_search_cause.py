@@ -1,15 +1,16 @@
-"""code.search's cause sentence: after a listwise pick that said `high`, one more call of
-the pick model reads the report and the index's text of the first picks and states in
-one sentence which definition is at fault and why. The reply carries it as `pick_cause`
-beside the word. A pick that said less, the word NONE, a call skipped or cut by the
-request's budget, a failed call, one the inference gateway refuses for the caller and an
-answer that is not one line all leave the reply as it was without it, picks included."""
+"""code.search's cause sentence: for a reply that carries a listwise pick's `high`, one
+more call of the pick model reads the report and the index's text of the first picks and
+states in one sentence which definition is at fault and why. The reply carries it as
+`pick_cause` beside the word. A pick that said less, a window that dropped the word, the
+word NONE, a call skipped or cut by the request's budget, a failed call, one the
+inference gateway refuses for the caller and an answer that is not one line all leave
+the reply as it was without it, picks included."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import time
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -17,14 +18,16 @@ import pytest
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import search as cs
+from server.code.app.search import pipeline as cs_pipeline
 from server.code.app.search import rerank as cs_rerank
+from server.code.app.search.state import _SearchState
 from server.code.domain import deadline
 from server.code.domain.units import CodeUnit
 from server.core.errors import ModelCallDeferred, ModelCallRefused
 from server.llm import customer
 from server.llm.client import LLMResult
 from server.llm.identity import IdentityUnread
-from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_code_search_pick import _ISSUE, _handle, _Model, _page, _picks, _search
 
 _SENTENCE = (
@@ -40,6 +43,23 @@ def _high(cause: str, *numbers: int) -> _Model:
 def _unit(n: int, body: str, symbol: str = "") -> CodeUnit:
     return CodeUnit(
         unit_id=f"u{n}", path=f"src/m{n}.py", start_line=10, end_line=40, symbol=symbol, body=body
+    )
+
+
+def _served(model: Any, picks: list[CodeUnit], **result: Any) -> _SearchState:
+    """The state of a search whose window serves `picks`, the units `model` picked."""
+    return _SearchState(
+        result=cs.CodeSearchResult(pick_confidence="high", **result),
+        work={},
+        model="m",
+        scope=None,
+        constrained=False,
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        reranked=frozenset(unit.unit_id for unit in picks),
+        picker=model,
     )
 
 
@@ -171,41 +191,46 @@ def test_an_answer_that_is_not_one_such_line_is_no_sentence_and_says_so(answer: 
     assert result.pick_cause == "" and result.retrieval_work["cause_failed"] == 1
 
 
-def test_an_answer_cut_at_the_output_cap_is_no_sentence() -> None:
-    class _CutShort(_Model):
+def test_an_answer_the_provider_cut_is_no_sentence() -> None:
+    class _Stops(_Model):
         async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
-            reply = await super().complete(system, user, **kw)
-            reply.stop_reason = self.stop
-            return reply
+            return replace(await super().complete(system, user, **kw), stop_reason=self.stop)
 
-    for stop in ("length", "max_tokens"):
-        model = _CutShort("", "close returns before it flushes the last part, so an upl")
+    def sentence(stop: str) -> str | None:
+        model = _Stops("", "close returns before it flushes the last part, so an upl")
         model.stop = stop
-        assert asyncio.run(cs_rerank._cause_sentence(model, "r", [_unit(1, "x = 1")])) is None
+        return asyncio.run(cs_rerank._cause_sentence(model, "r", [_unit(1, "x = 1")]))
+
+    # at the output cap, by a content filter, as a refusal, by a guardrail: partial text
+    for stop in (
+        "length",
+        "max_tokens",
+        "content_filter",
+        "refusal",
+        "content_filtered",
+        "guardrail_intervened",
+    ):
+        assert sentence(stop) is None, stop
+    # a reply that ended, and one whose provider reports no reason
+    for stop in ("stop", "end_turn", ""):
+        assert sentence(stop) == "close returns before it flushes the last part, so an upl", stop
 
 
 def test_a_budget_shorter_than_a_model_call_skips_the_cause_and_keeps_the_pick() -> None:
     units = [_unit(n, f"def f{n}():\n    pass") for n in range(3)]
     model = _high(_SENTENCE, 2)
 
-    def stage(*left_ms: int) -> tuple[list[CodeUnit], Any]:
-        result = cs.CodeSearchResult(budget=deadline.start(6000))
-        left = iter(left_ms)
-        with (
-            patch.object(settings, "code_search_pick_model", "pick-model"),
-            patch("server.llm.client.get_llm_client_without_fallback", lambda name, **k: model),
-            patch.object(deadline.Budget, "left_ms", lambda self: next(left)),
-        ):
-            plan = cs_rerank._rerank_plan("builtin:pick", units, {}, prose=True, issue=True)
-            ranked, _ = asyncio.run(cs_rerank._rerank_stage(plan, _ISSUE, list(units), {}, result))
-        return ranked, result
+    def stage(left_ms: int) -> Any:
+        st = _served(model, units[2:], budget=deadline.start(6000))
+        with patch.object(deadline.Budget, "left_ms", lambda self: left_ms):
+            asyncio.run(cs_rerank._cause_stage(_ISSUE, units, st))
+        return st.result
 
-    # the pick took what a second model call needs: 100 ms short of its floor
-    ranked, result = stage(5000, 2599)
-    assert ranked[0].unit_id == "u2" and result.pick_confidence == "high"
-    assert model.cause_calls == [] and result.pick_cause == ""
+    # what the pick left is 100 ms short of a model call's floor and the page's reserve
+    result = stage(2599)
+    assert model.cause_calls == [] and (result.pick_confidence, result.pick_cause) == ("high", "")
     assert result.partial_reason == "deadline 6000 ms: cause skipped"
-    ranked, result = stage(5000, 2600)
+    result = stage(2600)
     assert len(model.cause_calls) == 1 and result.pick_cause == _SENTENCE and not result.partial
 
 
@@ -215,21 +240,24 @@ def test_a_cause_call_still_running_at_the_deadline_is_cut(
     class _Slow(_Model):
         async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
             self.cause_calls.append({"system": system, "user": user, **kw})
-            await asyncio.sleep(5)
+            await asyncio.sleep(60)
             return await super().complete(system, user, **kw)
 
-    monkeypatch.setattr(cs_rerank, "MODEL_LEG_MIN_MS", 100)  # start it with 300 ms left
-    model, work = _Slow("", _SENTENCE), {}
-    result = cs.CodeSearchResult(budget=deadline.start(400))
-    t0 = time.perf_counter()
-    asyncio.run(cs_rerank._cause_stage(model, "r", [_unit(1, "x = 1")], work, result))
-    assert time.perf_counter() - t0 < 1.0 and len(model.cause_calls) == 1
-    assert result.pick_cause == "" and work == {}
-    assert result.partial_reason == "deadline 400 ms: cause cut at the deadline"
+    # on simulated time: the deadline passes only while the call waits
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(deadline, "time", clock)
+    model, picks = _Slow("", _SENTENCE), [_unit(1, "x = 1")]
+    st = _served(model, picks, budget=deadline.start(6000))
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+        runner.run(cs_rerank._cause_stage("r", picks, st))
+    # cut 100 ms before the deadline, the page's reserve
+    assert clock.t == pytest.approx(1005.9) and len(model.cause_calls) == 1
+    assert st.result.pick_cause == "" and st.work == {}
+    assert st.result.partial_reason == "deadline 6000 ms: cause cut at the deadline"
     # with no budget the call runs to its end
-    unbounded = cs.CodeSearchResult()
-    asyncio.run(cs_rerank._cause_stage(_high(_SENTENCE), "r", [_unit(1, "x")], work, unbounded))
-    assert unbounded.pick_cause == _SENTENCE and work == {}
+    unbounded = _served(_high(_SENTENCE), picks)
+    asyncio.run(cs_rerank._cause_stage("r", picks, unbounded))
+    assert unbounded.result.pick_cause == _SENTENCE and unbounded.work == {}
 
 
 @pytest.mark.parametrize(
@@ -270,21 +298,28 @@ def test_a_cause_call_held_before_it_is_sent_fails_the_search(hold: Exception) -
 
 
 def test_a_reply_cut_by_the_budget_is_not_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def skipped(client: Any, report: str, picks: Any, work: Any, result: Any) -> None:
-        result.budget.drop("cause skipped")
+    async def skipped(report: str, ranked: Any, st: Any) -> None:
+        st.result.budget.drop("cause skipped")
 
-    monkeypatch.setattr(cs_rerank, "_cause_stage", skipped)
+    monkeypatch.setattr(cs_pipeline, "_cause_stage", skipped)
     served, puts = _handle(monkeypatch, _high(_SENTENCE), rerank="builtin:pick", deadline_ms=6000)
     assert served["pick_confidence"] == "high" and "pick_cause" not in served
     assert served["partial_reason"] == "deadline 6000 ms: cause skipped" and puts == []
 
 
-def test_a_window_that_serves_another_unit_first_carries_no_sentence() -> None:
-    # the seen-set drops the model's first pick: the word and the sentence go with it
-    result = _search(_high(_SENTENCE), rerank_endpoint="builtin:pick", exclude_unit_ids=["a3"])
+def test_a_window_that_serves_another_unit_first_makes_no_cause_call() -> None:
+    # the seen-set drops the model's first pick: the word goes with it, and no call is
+    # made for a sentence the reply would not carry, so none can cut or fail the reply
+    model = _Raises(RuntimeError("provider down"))
+    result = _search(model, rerank_endpoint="builtin:pick", exclude_unit_ids=["a3"])
     assert _page(result)[0] == "a2" and (result.pick_confidence, result.pick_cause) == ("", "")
-    result = _search(_high(_SENTENCE), rerank_endpoint="builtin:pick", exclude_unit_ids=["a2"])
+    assert model.cause_calls == [] and "cause_failed" not in result.retrieval_work
+    model = _high(_SENTENCE)
+    # a later pick dropped: the word stays, and the sentence is of the picks still served
+    result = _search(model, rerank_endpoint="builtin:pick", exclude_unit_ids=["a2"])
     assert _page(result)[0] == "a3" and result.pick_cause == _SENTENCE
+    (call,) = model.cause_calls
+    assert "app.a::Uploader::close" in call["user"] and "app.a::retry" not in call["user"]
 
 
 def test_a_later_page_searched_again_carries_no_sentence(

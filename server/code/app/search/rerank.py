@@ -10,12 +10,14 @@ import logging
 import re
 from typing import Any
 
+from server.code.app.search.state import _SearchState
 from server.code.app.search_legs import MODEL_LEG_MIN_MS
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
 from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
+from server.llm.traits import is_complete_stop
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
@@ -28,15 +30,12 @@ async def _rerank_stage(
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
-    report: str = "",
 ) -> tuple[list[CodeUnit], frozenset[str]]:
     """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
     ranking, or its listwise pick (`_pick_units`). Fail-open; the fused order is kept on
     any failure. Returns the ranking and the ids of the units the model ordered, none
     when it did not run or failed open: it leaves their scores as they were, so a stage
-    after it that sorts by score reads the ids to keep them where it put them. A pick
-    that said `high` is followed by the cause sentence (`_cause_stage`), written from
-    `report`, the request's text as sent ("" = `query` is that text)."""
+    after it that sorts by score reads the ids to keep them where it put them."""
     rerank_endpoint, top, chars, picker = plan
     if not rerank_endpoint:
         return ranked, frozenset()
@@ -77,8 +76,6 @@ async def _rerank_stage(
     )
     prior = result.score_explanation_extra
     result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
-    if said == "high":
-        await _cause_stage(picker, report or query, ranked[:ordered], work, result)
     return ranked, frozenset(u.unit_id for u in ranked[:ordered])
 
 
@@ -338,9 +335,9 @@ async def _pick_units(
 
 
 # ---- the cause sentence ------------------------------------------------------------
-# What one more call reads after a pick that said `high`: the report and the index's
-# text of the first picks. The instruction, the message and the cuts are the measured
-# shape, so none is a setting.
+# What one more call reads for a reply that carries a pick's `high`: the report and the
+# index's text of the first picks. The instruction is written for this message and
+# these cuts, so none is a setting.
 _CAUSE_PLACES = 3
 # The texts of the places share this many characters.
 _CAUSE_CODE_CHARS = 9000
@@ -353,8 +350,6 @@ _CAUSE_REPORT_CHARS, _CAUSE_REPORT_HEAD, _CAUSE_REPORT_TAIL = 6000, 4000, 2000
 # sentence, and none is cut to fit.
 _CAUSE_MAX_CHARS = 600
 _CAUSE_NONE = re.compile(r"\W*none\W*", re.IGNORECASE)
-# The stop reasons of an answer cut at the output cap (OpenAI, Anthropic).
-_CAUSE_CUT = ("length", "max_tokens")
 
 _CAUSE_SYSTEM = (
     "You are given a bug report and the source text of one or more definitions of the repository, "
@@ -384,14 +379,19 @@ _CAUSE_SYSTEM = (
 )
 
 
-async def _cause_stage(
-    client: Any, report: str, picks: list[CodeUnit], work: dict[str, Any], result: Any
-) -> None:
-    """After a pick that said `high`: one more call of the pick's model states the cause
-    in one sentence (`_cause_sentence`), which the answer carries as `pick_cause`. Under
-    a budget it is skipped when what is left cannot pay for a model call and cut at what
-    is left, as the pick is. An answer whose call was skipped, cut or lost carries no
-    sentence, like one the model could not tell the cause for."""
+async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) -> None:
+    """After the window, for a reply that still carries a pick's `high` (the window
+    serves the pick's first unit first): one more call of the pick's model states the
+    cause in one sentence (`_cause_sentence`), which the answer carries as `pick_cause`.
+    It reads `report`, the request's text as sent, and the picks `ranked` holds, in its
+    order. Any other reply makes no call. Under a budget the call is skipped when what
+    is left cannot pay for a model call and cut at what is left, as the pick is. An
+    answer whose call was skipped, cut or lost carries no sentence, like one the model
+    could not tell the cause for."""
+    result = st.result
+    if result.pick_confidence != "high":
+        return
+    picks = [unit for unit in ranked if unit.unit_id in st.reranked]
     budget = result.budget
     left_ms = None
     if budget is not None:
@@ -402,13 +402,13 @@ async def _cause_stage(
     with code_span("search.cause", results=min(len(picks), _CAUSE_PLACES)):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
-                sentence = await _cause_sentence(client, report, picks)
+                sentence = await _cause_sentence(st.picker, report, picks)
         except TimeoutError:
             if budget is not None:
                 budget.drop("cause cut at the deadline")
             return
     if sentence is None:
-        work["cause_failed"] = 1  # the call or its answer: the reply is not replayed
+        st.work["cause_failed"] = 1  # the call or its answer: the reply is not replayed
     else:
         result.pick_cause = sentence
 
@@ -501,8 +501,8 @@ async def _cause_sentence(client: Any, report: str, picks: list[CodeUnit]) -> st
                 _cause_user(report, places),
                 max_tokens=llm_max_tokens("code_cause"),
             )
-        if reply.stop_reason in _CAUSE_CUT:
-            raise ValueError("cut at the output cap")
+        if not is_complete_stop(reply.stop_reason):
+            raise ValueError(f"cut by the provider ({reply.stop_reason})")
         return _cause_line(reply.text)
     except ModelCallRefused as e:
         # As for the pick: the gateway's answer for the caller at this model, which it

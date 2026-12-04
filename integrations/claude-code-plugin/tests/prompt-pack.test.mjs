@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  CAUSE_MAX_CHARS,
   DEADLINE_MARGIN_MS,
   DEADLINE_MAX_MS,
   DEADLINE_MIN_MS,
@@ -1020,6 +1021,12 @@ test("the cause sentence is the last line of a block built from a high pick, and
   assert.equal(sure.split("\n").length, 4);
   // one line, whatever the reply's field holds
   assert.equal(text(answer("high", `  ${cause.replace(", so", ",\n so")} \n`)), `${sure}\nCause: ${cause}`);
+  // the server's cap is the hook's: a sentence at it is printed, a longer one is dropped, never cut
+  assert.equal(CAUSE_MAX_CHARS, INTENT.cause_max_chars);
+  const long = `${cause} ${"x".repeat(CAUSE_MAX_CHARS)}`.slice(0, CAUSE_MAX_CHARS);
+  assert.equal(text(answer("high", long)), `${sure}\nCause: ${long}`);
+  assert.equal(text(answer("high", `${long}x`)), sure);
+  assert.equal(text(answer("high", `  ${long} \n`)), `${sure}\nCause: ${long}`);
   // no sentence (the model could not tell, the call was skipped, cut or lost, a server that sends none)
   for (const none of ["", " \n", undefined, null, 7]) assert.equal(text(answer("high", none)), sure, String(none));
   // any other word, and no word: the block as it is

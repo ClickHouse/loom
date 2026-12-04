@@ -285,9 +285,10 @@ const promptQuery = (prompt, token) => redactHead(searchQuery(prompt), 2000, tok
  *  keeps it in loom.code_search_trace. The request names no model-backed leg,
  *  and no reranker but the listwise pick for a query that reads as a bug
  *  report (`issueShaped`). So a prompt starts no model call but the query's
- *  embedding and that pick, whatever the deployment's defaults name
+ *  embedding, that pick and, after a pick that said `high`, the pick model's
+ *  second call for the cause sentence, whatever the deployment's defaults name
  *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model), and
- *  the pick only where the deployment names a pick model
+ *  the pick and its sentence only where the deployment names a pick model
  *  (LOOM_CODE_SEARCH_PICK_MODEL): elsewhere the server ranks as for "none". */
 export function searchBody(repo, prompt, { topK = 3, token } = {}) {
   const query = promptQuery(prompt, token);
@@ -315,6 +316,9 @@ export const PICK = "builtin:pick";
 // The most pointers a picked answer sends, whatever `topK` asks for: the model orders its
 // picks most likely first, and a session reads every pointer again on each later request.
 export const PICK_CAP = 3;
+// The longest cause sentence printed, the server's own cap on what it serves. A longer
+// one is not that sentence, and none is cut to fit.
+export const CAUSE_MAX_CHARS = 600;
 // The server's reading of a bug report, the only query it runs the pick for: twelve
 // words or more, or a word that starts like one of these
 // (tests/fixtures/search-intent.json holds both sides to one rule).
@@ -709,7 +713,8 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * (`pick_cause`): its pick model wrote it from the request and the code of
  * the first picks, without sight of a fix. It is the last line of the block,
  * on one line, and only of a block built from a `high` answer: no sentence, a
- * server that sends none and any other word leave the block as it is.
+ * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
+ * word leave the block as it is.
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const word = res?.pick_confidence;
@@ -717,7 +722,8 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const cap = picked ? Math.min(topK, PICK_CAP) : topK;
   const pointers =
     accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
-  const cause = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  const cause = said.length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }
 

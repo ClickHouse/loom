@@ -126,9 +126,9 @@ async def _order_window(
 
     # The listwise pick's word is of the ranking it handed in, its first pick first: a
     # window that serves another unit first (an anchor, the seen-set, the fan-in floor or
-    # order) carries no word, and no cause sentence, which is carried beside `high` only.
+    # order) carries no word.
     if result.pick_confidence and (not ranked or ranked[0].unit_id != first):
-        result.pick_confidence = result.pick_cause = ""
+        result.pick_confidence = ""
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
