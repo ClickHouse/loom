@@ -85,6 +85,35 @@ def test_the_silent_working_memory_delete_is_now_refused() -> None:
     assert detail["code"] == "UNKNOWN_ARGUMENT" and detail["did_you_mean"] == {"block": "block_key"}
 
 
+@pytest.mark.parametrize(
+    "op_name",
+    [
+        "memory.verify",
+        "memory.set",
+        "memory.update",
+        "memory.update_by_id",
+        "memory.move",
+        "memory.pin",
+        "profile.set",
+    ],
+)
+def test_a_hash_under_the_name_a_read_serves_it_is_refused_not_dropped(op_name: str) -> None:
+    """Served, the write would run with no precondition: `memory.verify` would attest
+    whatever the row holds."""
+    refused = arg_check.named_argument_error(
+        OPERATIONS_BY_NAME[op_name],
+        {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "content_sha256": "0" * 64},
+    )
+    assert refused is not None
+    detail = refused.error_detail()
+    assert detail["code"] == "UNKNOWN_ARGUMENT"
+    assert detail["did_you_mean"] == {"content_sha256": "if_match_sha256"}
+
+
+def test_a_hash_gets_no_guess_where_the_op_takes_no_precondition() -> None:
+    assert arg_check.did_you_mean(_model("memory.delete"), ["content_sha256"]) == {}
+
+
 # ----------------------------------------------------- the feedback block
 
 

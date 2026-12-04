@@ -17,6 +17,7 @@ Rules, all enforced here rather than trusted from the body:
     cannot reach reads as not found.
   * `if_match_sha256` names the content the caller read: another live hash
     answers 409 before anything is written, for an attestation and a revoke alike.
+    The 409 carries the live hash, except for a `high` row.
   * A new ReplacingMergeTree version row is written through
     `build_memory_version_row`, carrying every column forward; the three
     attestation columns and `content_sha256` are the only deltas. The
@@ -151,7 +152,8 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         raise PreconditionFailedError(
             "the memory holds other content than if_match_sha256 names; "
             "read it again before attesting or revoking",
-            current_sha256=sha,
+            # The hash of a short secret names it: only the audited read serves it.
+            current_sha256="" if row.sensitivity == "high" else sha,
         )
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
 

@@ -122,14 +122,15 @@ def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> 
     return True
 
 
-# Synonyms models send for a field the op has (seen in session transcripts
-# and the `ignored_args` log). A synonym only counts where the op has the
-# target field.
+# Synonyms a caller sends for a field the op has: seen in session transcripts
+# and the `ignored_args` log, or the name a read serves the value under. A
+# synonym only counts where the op has the target field.
 SYNONYMS: dict[str, tuple[str, ...]] = {
     "query": ("text",),  # tracker.similar
     "text": ("addition",),  # working_memory.append
     "limit": ("top_k",),  # tracker.similar
     "key_prefix": ("prefix",),  # memory.list
+    "content_sha256": ("if_match_sha256",),  # the name a read serves the hash under
 }
 # Prefixes a model adds to a field's name that the field itself leaves off
 # ("memory_keys" for ApplyTarget.keys, "key_prefix" for prefix).

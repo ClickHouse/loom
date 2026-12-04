@@ -391,6 +391,25 @@ async def test_another_hash_than_the_live_one_is_refused_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_on_a_high_row_carries_no_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal writes no audit row, so it serves nothing the audited read serves."""
+    row = _row(sensitivity="high")
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    with pytest.raises(PreconditionFailedError) as ei:
+        await mv.handle_memory_verify(
+            MemoryVerifyInput(
+                org="o", memory_id=row.memory_id, if_match_sha256=_sha("what alice read")
+            )
+        )
+
+    assert ei.value.extra["current_sha256"] == ""
+    assert ch.inserted == [] and scheduled == []
+
+
+@pytest.mark.asyncio
 async def test_the_live_hash_attests(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _row()
     ch = _wire(monkeypatch, row)

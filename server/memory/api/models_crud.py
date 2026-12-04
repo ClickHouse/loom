@@ -1310,8 +1310,9 @@ class MemoryVerifyInput(BaseModel):
     memory_key: str = ""
     # True clears the attestation instead of making one.
     revoke: bool = False
-    # The `content_sha256` of the read being attested or revoked: another live hash
-    # answers 409 `PRECONDITION_FAILED` and writes nothing; '' checks nothing.
+    # The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content
+    # being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED`
+    # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""
     # Attester recorded when the server runs without auth (`human:` / `process:` +
     # subject); under auth the token decides.
