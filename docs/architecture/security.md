@@ -1388,9 +1388,10 @@ its own text, not by the rows it holds), a shared row's clip (the excerpt of its
 that `memory.promote` wrote, served in every `bodies` mode but `none` and cut further under
 `excerpt` unless it is typed `decision`, and kept by a copy that reads as high),
 a shared row's copy that `bodies: "unit"`, and `"source"` where no linked passage is
-served, serve whole when its source row is labelled `high` after the promotion and the
-copy's text holds no high shape (a copy holds no label of its own, and only a definition
-is withheld on its source's label), the digest lines of the runs manifest, what the
+served, serve whole when its source row is labelled `high` or deleted after the promotion
+and the copy's text holds no high shape (a copy holds no label of its own and stays
+promoted until an admin demotes it; only a definition is withheld on its source's label
+or deletion), the digest lines of the runs manifest, what the
 session-summary draft (the conversation turns), the period-digest draft and the outcome
 judge (session digest text) send their model,
 `memory.recall`'s raw turns, a title a caller set with `conversation.create` or
