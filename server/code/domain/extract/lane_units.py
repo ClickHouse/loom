@@ -45,9 +45,13 @@ class SiteRule:
     allow_repo_wide: bool = True
 
 
-def _top_level(symbols: list[Symbol]) -> list[Symbol]:
-    """The symbols no other symbol of the file encloses, in file order."""
-    ordered = sorted(symbols, key=lambda s: (s.start_line, -s.end_line))
+def _top_level(symbols: list[Symbol], kinds: frozenset[str] | None = None) -> list[Symbol]:
+    """The symbols of `kinds` (any kind when None) no other of them encloses, in file
+    order."""
+    ordered = sorted(
+        (s for s in symbols if kinds is None or s.kind in kinds),
+        key=lambda s: (s.start_line, -s.end_line),
+    )
     out: list[Symbol] = []
     end = 0
     for s in ordered:
@@ -95,6 +99,7 @@ def span_chunks(
     comment_leaders: tuple[str, ...] = ("//", "/*", "*"),
     comment_blocks: tuple[tuple[str, str], ...] = (("/*", "*/"),),
     header_prefixes: tuple[str, ...] = (),
+    unit_kinds: frozenset[str] | None = None,
 ) -> list[Chunk]:
     """Chunks for a tree-less lane file: one `function` chunk per top-level
     symbol block (its leading comment run attached, oversize blocks split
@@ -104,7 +109,9 @@ def span_chunks(
     symbol's span (a nested message, an rpc inside a service) ride the
     enclosing block's chunk and are listed in its `symbol_ids`. A block
     comment (`comment_blocks`: opener / closer pairs, `{{/* … */}}` for a
-    template) directly above a unit rides the unit like a line comment."""
+    template) directly above a unit rides the unit like a line comment. With
+    `unit_kinds`, only symbols of those kinds are units (a Ruby method, not the
+    class around it)."""
     text = pf.source.decode("utf-8", "replace")
     src_lines = text.splitlines(keepends=True)
     covered = [False] * (len(src_lines) + 2)
@@ -117,6 +124,7 @@ def span_chunks(
         leader,
         comment_leaders,
         comment_blocks,
+        unit_kinds,
     )
     header = _header_chunk(pf, src_lines, covered, (*header_prefixes, *comment_leaders))
     if header is not None:
@@ -135,11 +143,12 @@ def _unit_chunks(
     leader: str,
     comment_leaders: tuple[str, ...],
     comment_blocks: tuple[tuple[str, str], ...],
+    unit_kinds: frozenset[str] | None = None,
 ) -> list[Chunk]:
     """One `function` chunk per top-level symbol block, comment run attached."""
     n = len(src_lines)
     chunks: list[Chunk] = []
-    for top in _top_level(pf.symbols):
+    for top in _top_level(pf.symbols, unit_kinds):
         start = _comment_run_above(src_lines, top.start_line, comment_leaders, comment_blocks)
         start = max(1, min(start, top.start_line))
         end = min(top.end_line, n)
