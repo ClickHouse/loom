@@ -1092,15 +1092,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     answer cited), and N-1 credits the same keys as N.
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
-73. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
-    erasure saga has no step for the table. So while any live replica's schema version is
-    below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
-    under rule 48; reads answer as before. Before a rollback, turn
-    `read_receipts_enabled` off with `loom settings set` and truncate the table, then
-    truncate it again after the first N-1 replica serves
-    ([read receipts](read-receipts.md#rolling-upgrades), the
-    [rollback note](../operations/upgrades.md#rollback)).
-    `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
 73. **Owner erasure covers worker sources** (`connected_accounts._erase_worker_owners`):
     N's SCIM user delete erases the user's worker source rows, which N-1 only preserves.
@@ -1115,6 +1106,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `knowledge.source.remove` of a worker source with `SOURCE_WORKER_OWNED`, which N
     serves. No gate holds the rollout, and the mixed-version gate does not check this
     rule.
+
+74. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
+    erasure saga has no step for the table. So while any live replica's schema version is
+    below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
+    under rule 48; reads answer as before. Before a rollback, turn
+    `read_receipts_enabled` off with `loom settings set` and truncate the table, then
+    truncate it again after the first N-1 replica serves
+    ([read receipts](read-receipts.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
 ## What checks them
 

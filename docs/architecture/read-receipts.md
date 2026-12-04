@@ -355,14 +355,14 @@ GROUP BY operation
 
 When reads answer and this returns nothing, the server log says why:
 
-| Log line                                                                           | Meaning                                                                                                                                       |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Log line                                                              | Meaning                                                                                                                                       |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                |
 | `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started. |
 | `read receipts dropped past the queue bound`                          | The store is slower than the reads. The line carries the rows dropped since the process started.                                              |
 | `read-receipt write failed`                                           | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                     |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                            |
-| `read receipts of <handler> not recorded`                                  | Building or queueing one answer's receipts raised; the line names the op's handler function. The read answered, and that answer has none.                                               |
+| `read receipts of <handler> not recorded`                             | Building or queueing one answer's receipts raised; the line names the op's handler function. The read answered, and that answer has none.     |
 
 While its cause lasts, each of these is written at most once a minute: a `not written`
 line (the two share the minute), the queue-bound line and the failed-insert line. The

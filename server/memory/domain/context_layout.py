@@ -284,10 +284,11 @@ def served_rows[Row](
     gets (MCP's lean pack carries it alone); `sections` and `blocks` keep lines the pack's
     own budget cut, so a row counts only where `rendered` holds it. What a client then
     discards is its own; a section the answer marks as no answer names no served row and
-    still names its receipts (see `_pack_memories`). Each section's item lines start with `- ` (`one_item` indents a
-    continuation), in the order of its `item_rows`; a trim keeps a prefix, so the first n
-    rows of a section whose n item lines `rendered` still holds were shown, a cut one
-    included. `section_names` are the present sections in pack order."""
+    still names its receipts (see `_pack_memories`). Each section's item lines start with
+    `- ` (`one_item` indents a continuation), in the order of its `item_rows`; a trim keeps
+    a prefix, so the first n rows of a section whose n item lines `rendered` still holds
+    were shown, a cut one included. `section_names` are the present sections in pack
+    order."""
     shown: list[Row] = []
     cursor = 0
     for name in section_names:
