@@ -383,7 +383,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
     coverage = coverage_fields(counts)
-    candidates, warnings = await _index_quality(
+    candidates, rules, warnings = await _index_quality(
         repo, cfg, state, git_head=git_head, fetch_overdue=fetch_overdue
     )
 
@@ -395,6 +395,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         provider=cfg.provider,
         profile=cfg.profile,
         compiler_candidates=candidates,
+        compiler_tier_rules=rules,
         quality_warnings=warnings + await _calibration_warnings(org, ns),
         git_head=git_head,
         scip_commit=scip_commit,
@@ -453,8 +454,8 @@ async def _index_quality(
     *,
     git_head: str,
     fetch_overdue: bool,
-) -> tuple[list[str], list[str]]:
-    from server.code.app.index.producer_inference import tree_producers
+) -> tuple[list[str], dict[str, str], list[str]]:
+    from server.code.app.index.producer_inference import EXCLUDED, tier_rules, tree_producers
     from server.code.domain.index.compiler_tiers import TIERS
 
     try:
@@ -471,12 +472,13 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    rules = tier_rules(cfg, candidates)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec and not value(spec.watermark_key):
+        if spec and rules[producer] != EXCLUDED and not value(spec.watermark_key):
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
-    return candidates, warnings
+    return candidates, rules, warnings
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:

@@ -31,6 +31,8 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "python": ("pyproject.toml", "setup.py", "requirements.txt"),
 }
 PRODUCERS: tuple[str, ...] = tuple(MARKERS)
+# `tier_rules`' value for a tier the tree calls for and the entry drops
+EXCLUDED = "scip_excluded_producers"
 ALL_MARKERS: tuple[str, ...] = tuple(m for ms in MARKERS.values() for m in ms)
 
 
@@ -58,6 +60,16 @@ def selected_by(cfg: RepoConfig, producer: str, tree: Iterable[str]) -> str:
     if producer in cfg.scip_excluded_producers:
         return ""
     return "tree" if producer in set(tree) else ""
+
+
+def tier_rules(cfg: RepoConfig, tree: Iterable[str]) -> dict[str, str]:
+    """The rule behind each tier the entry names or its tree calls for, as
+    `code.index_status` reports it: `selected_by`, or `EXCLUDED` for a tier the tree calls
+    for and the entry drops, which does not run."""
+    called_for = list(tree)
+    named = (cfg.scip_producer, *cfg.scip_extra_producers)
+    producers = dict.fromkeys(p for p in (*named, *called_for) if p)
+    return {p: selected_by(cfg, p, called_for) or EXCLUDED for p in producers}
 
 
 def runnable_producers(cfg: RepoConfig) -> tuple[str, ...]:
@@ -97,11 +109,13 @@ async def worker_owns(
 
 __all__ = [
     "ALL_MARKERS",
+    "EXCLUDED",
     "MARKERS",
     "PRODUCERS",
     "infer_producers",
     "runnable_producers",
     "selected_by",
+    "tier_rules",
     "tree_producers",
     "worker_owns",
 ]

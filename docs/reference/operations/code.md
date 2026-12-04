@@ -958,6 +958,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `provider` | `str` |  |
 | `profile` | `str` |  |
 | `compiler_candidates` | `list[str]` | Compiler tiers inferred from the indexed tree, even before a compiler worker has produced its first watermark. |
+| `compiler_tier_rules` | `dict[str, str]` | Why each tier runs, by producer: `scip_producer`, `scip_extra_producers`, `tree` (a build file in the tree) or `scip_excluded_producers` (the entry drops it, so it is off). |
 | `quality_warnings` | `list[str]` | Actionable readiness gaps. |
 | `git_head` | `str` | The fast tier's watermark: the last commit whose files are ingested; '' before the first pass. |
 | `scip_commit` | `str` | `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer` names — not the C++ key by name; a TypeScript repository reports its scip-typescript watermark here. |

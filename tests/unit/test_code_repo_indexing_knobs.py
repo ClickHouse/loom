@@ -49,6 +49,24 @@ def test_a_named_tier_runs_and_a_detected_one_runs_unless_excluded() -> None:
     assert pi.selected_by(_Entry(), "clang", []) == ""
 
 
+def test_the_status_names_the_rule_behind_each_tier() -> None:
+    cfg = _Entry(
+        scip_producer="python",
+        scip_extra_producers=("typescript",),
+        scip_excluded_producers=("clang",),
+    )
+    assert pi.tier_rules(cfg, ["go", "clang", "typescript", "python"]) == {
+        "python": "scip_producer",
+        "typescript": "scip_extra_producers",
+        "go": "tree",
+        "clang": "scip_excluded_producers",
+    }
+    assert pi.tier_rules(cfg, []) == {
+        "python": "scip_producer",
+        "typescript": "scip_extra_producers",
+    }
+
+
 @pytest.mark.asyncio
 async def test_tree_producers_reads_root_markers_then_a_go_mod_below() -> None:
     repo = AsyncMock()

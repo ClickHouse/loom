@@ -196,6 +196,46 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
 
 
 @pytest.mark.asyncio
+async def test_index_status_names_the_rule_behind_each_compiler_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class MixedTree(_FakeRepo):
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {"package.json", "pyproject.toml"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return ["tools/go.mod"]
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "scip_producer": "clang",
+        "scip_extra_producers": ["typescript"],
+        "scip_excluded_producers": ["python"],
+    }
+    monkeypatch.setattr(index_status, "CodeRepo", MixedTree)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["go", "typescript", "python"]
+    assert out.compiler_tier_rules == {
+        "clang": "scip_producer",
+        "typescript": "scip_extra_producers",
+        "go": "tree",
+        "python": "scip_excluded_producers",
+    }
+    # the excluded tier is no readiness gap: only the two that run and have not yet
+    assert [w for w in out.quality_warnings if w.startswith("scip-")] == [
+        "scip-go is available for this tree but has not run (code_scip_go_delta).",
+        "scip-typescript is available for this tree but has not run (code_scip_ts_delta).",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_index_status_uses_repo_entry_branch_not_scalar() -> None:
     from server.code.api.models_status import CodeIndexStatusInput
 

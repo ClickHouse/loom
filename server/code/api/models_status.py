@@ -146,6 +146,9 @@ class CodeIndexStatusOutput(BaseModel):
     # Compiler tiers inferred from the indexed tree, even before a compiler
     # worker has produced its first watermark.
     compiler_candidates: list[str] = Field(default_factory=list)
+    # Why each tier runs, by producer: `scip_producer`, `scip_extra_producers`, `tree` (a
+    # build file in the tree) or `scip_excluded_producers` (the entry drops it, so it is off).
+    compiler_tier_rules: dict[str, str] = Field(default_factory=dict)
     # Actionable readiness gaps. Empty means the indexed fast/vector tiers are healthy;
     # compiler candidates remain optional precision upgrades.
     quality_warnings: list[str] = Field(default_factory=list)
