@@ -468,12 +468,12 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
     """Whether `h` is a shared copy whose text holds a high shape. loom.shared holds no
     label, and the sweep that labels a source row never reaches its copy, so a copy is
     judged by its text: as raw text, as a passage is (`reads_high`), and decoded, as a
-    stored value is (`value_reads_high`). Each reads a shape the other misses: a keyed
-    secret longer than a raw-text pair is read, and a JSON fragment inside a string. Only a
-    copy a fill placed is read, so a fill reads at most its budget's characters; the scan
-    reads up to about a second per megabyte, and the loop gets a turn before each copy. One
-    copy is one scan, as one passage is: a copy the size of the largest budget (128,000
-    characters) holds the loop up to about 0.13 s."""
+    stored value is (`value_reads_high`). Each reads a shape the other misses: the decoded
+    reading sees a keyed secret longer than a raw-text pair is read, and the raw one a JSON
+    fragment inside a string. Only a copy a fill placed is read, so a fill reads at most its
+    budget's characters; the scan reads up to about a second per megabyte, and the loop gets
+    a turn before each copy. One copy is one scan, as one passage is: a copy the size of the
+    largest budget (128,000 characters) holds the loop up to about 0.13 s."""
     if getattr(h, "governed", None) or not is_shared_row(h):
         return False
     await asyncio.sleep(0)
