@@ -125,7 +125,7 @@ answered as refused.
 kind, target, assignee or reporter. Its rows carry no one's words and read no target, so
 they carry no `target_changed`: both are read one report at a time. A row about a
 document the admin may not know of carries no address, and a `target_key` filter finds
-no report about one. That filter reads which copies of the address the live reports are
+no report about one. That filter reads which copies of the address the reports are
 about (`copies_at`, with sequential consistency, so no acknowledged report is missed),
 keeps the ones the admin may know of and filters on them before the `limit`, so a newer
 report about a hidden copy at the same address never empties a page. That check keeps no

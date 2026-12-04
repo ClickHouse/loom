@@ -59,11 +59,11 @@ def test_the_queue_reads_every_acknowledged_change() -> None:
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
 
 
-def test_the_copies_at_an_address_are_read_from_every_acknowledged_live_report() -> None:
+def test_the_copies_at_an_address_are_read_from_every_acknowledged_report() -> None:
     """The address filter keeps only these copies: a replica that missed a report would
     drop it from a page the list query on another replica finds it for."""
     ch = _CH()
     asyncio.run(reports_store.copies_at("o", "ns", "gdrive:plan", ch=ch))
     [sql] = ch.sql
-    assert f"FROM {reports_store.TABLE} FINAL" in sql and "AND NOT deleted" in sql
+    assert f"FROM {reports_store.TABLE} FINAL" in sql
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")

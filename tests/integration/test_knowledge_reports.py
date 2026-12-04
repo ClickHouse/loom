@@ -79,7 +79,6 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "source_class": "asserted",
         "created_at": T0,
         "updated_at": T0,
-        "deleted": False,
         **kw,
     }
 
@@ -147,13 +146,6 @@ async def test_the_queue_filters_and_orders_by_the_latest_change() -> None:
     assert await ids(target_key="docs/pricing.md", limit=1) == ["b"]
     assert await ids(target_key="docs/pricing.md", copies=[""], limit=1) == ["c"]
     assert await ids(copies=[]) == ["a"]
-    # Only live reports name an address's copies.
-    await reports_store.insert_version(
-        _row(
-            org, "c", version=2, target_copy="", deleted=True, updated_at=T0 + timedelta(minutes=2)
-        )
-    )
-    assert await reports_store.copies_at(org, NS, "docs/pricing.md") == [mirrored]
 
 
 async def test_handlers_file_take_and_add_evidence_under_the_claim(

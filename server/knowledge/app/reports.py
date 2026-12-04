@@ -379,7 +379,6 @@ def _first_version(
         "written_by": "",
         "created_at": now,
         "updated_at": now,
-        "deleted": False,
     }
 
 

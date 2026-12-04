@@ -43,7 +43,6 @@ COLUMNS: tuple[str, ...] = (
     "source_class",
     "created_at",
     "updated_at",
-    "deleted",
 )
 _SELECT = ", ".join(f"`{c}`" for c in COLUMNS)
 # A change reads the head another replica just wrote: a stale head would pass a version
@@ -64,12 +63,12 @@ async def insert_version(row: dict[str, Any], *, ch: _CHClient | None = None) ->
 async def latest(
     org: str, namespace: str, report_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """The latest version of one report, or None when it does not exist or was deleted,
-    read with sequential consistency."""
+    """The latest version of one report, or None when it does not exist, read with
+    sequential consistency."""
     row = await (ch or _default_client()).query_one(
         f"SELECT {_SELECT} FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND report_id = {id:String}"
-        " AND NOT deleted LIMIT 1" + _SEQUENTIAL,
+        " LIMIT 1" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "id": report_id},
     )
     return dict(row) if row else None
@@ -85,7 +84,7 @@ async def latest_many(
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_SELECT} FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND report_id IN {ids:Array(String)} AND NOT deleted" + _SEQUENTIAL,
+        " AND report_id IN {ids:Array(String)}" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "ids": report_ids},
     )
     return [dict(r) for r in rows]
@@ -109,7 +108,7 @@ async def list_reports(
     a page shows every acknowledged change. An empty filter matches every report;
     `reporter` and `assignee` compare exactly. With `copies`, a document report is listed
     only when its copy is one of them, before the limit."""
-    where = ["org = {org:String}", "namespace = {ns:String}", "NOT deleted"]
+    where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if states:
         where.append("state IN {states:Array(String)}")
@@ -143,14 +142,13 @@ async def list_reports(
 async def copies_at(
     org: str, namespace: str, target_key: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The copies the namespace's live document reports at `target_key` are about: the
+    """The copies the namespace's document reports at `target_key` are about: the
     namespace's own ('') and one per mirrored source. Read with sequential consistency:
     the list keeps only these copies, so a copy this read missed drops its reports."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT target_copy FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND target_kind = 'document' AND target_key = {tkey:String} AND NOT deleted"
-        + _SEQUENTIAL,
+        " AND target_kind = 'document' AND target_key = {tkey:String}" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "tkey": target_key},
     )
     return [str(r["target_copy"]) for r in rows]
