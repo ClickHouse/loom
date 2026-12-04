@@ -24,6 +24,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
+from tests.unit.clock_fake import ManualClock
 
 
 def _token(
@@ -480,14 +481,12 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
     """A source's sync state changes once a pass, and each read parses every one of the
     org's states: a read serves a minute, a failed one too, so a read slower than the
     bound is not started again every few seconds."""
-    from types import SimpleNamespace
-
-    now = [1000.0]
-    monkeypatch.setattr(incidents, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(incidents, "time", clock)  # not time.monotonic: asyncio.timeout reads that
     reads: list[float] = []
 
     def _sources(sql, params):
-        reads.append(now[0])
+        reads.append(clock.t)
         if len(reads) == 1:
             raise server_error("Connection refused", code=210)
         return _FAILING
@@ -496,7 +495,7 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
     ch.on("loom.code_index_state", _sources).install(monkeypatch)
 
     for step in (0, 6, 50, 11):
-        now[0] += step
+        clock.advance(step)
         await _incidents()
 
     assert reads == [1000.0, 1067.0]
