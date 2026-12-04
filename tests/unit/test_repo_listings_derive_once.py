@@ -27,11 +27,13 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status, repo_scope
 from server.code.app import repos as listing
 from server.code.app.index import repo_registry
+from server.code.domain.anchor import Definition
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
 from server.core.hashing import served_content_sha256
 from server.identity.app import namespace_classification
 from server.memory.app import code_link_reads, code_renames, code_unlinked
+from server.memory.store.code_links import LinkRow, link_row
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.domain import namespaces as tracker_namespaces
@@ -39,7 +41,6 @@ from server.transport import namespace_resolve
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_memory_code_rename_plan import NEW, PATH, RENAMED, RULES, _d, _head
 
 pytestmark = pytest.mark.asyncio
 
@@ -334,25 +335,44 @@ async def test_the_unlinked_read_derives_the_configured_entries_once_for_its_mem
     assert derivations == [2], f"one read derived the operator's entries {derivations[0]} times"
 
 
+# The fingerprint rules a link was checked under, and a definition renamed in its file.
+RULES = "rules-1"
+PATH = "src/io/reader.py"
+WAS, NOW = "src.io.reader::Reader::read_rows", "src.io.reader::Reader::fetch_rows"
+
+
+def _head(key: str, text: str, repository: str) -> dict[str, Any]:
+    """`_memory` as the rename plan reads a head: its text as stored, and its status."""
+    return _memory(key, text, repository) | {"value": json.dumps(text), "status": "active"}
+
+
+def _moved(head: dict[str, Any]) -> LinkRow:
+    """The link made from `head` in `code-widgets`, to a definition renamed since."""
+    return link_row(
+        memory_id=head["mid"],
+        code_namespace="code-widgets",
+        inputs_hash=code_link_reads.memory_inputs(head, "code-widgets"),
+        path=PATH,
+        qualified_name=NOW,
+        state="moved",
+        anchored_path=PATH,
+        anchored_name=WAS,
+        body_hash="h1",
+        checked_hash="h1",
+        fingerprint_version=RULES,
+    )
+
+
 async def _planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The rename plans of three memories of the caller's memory namespace, each with a
     `moved` link in a repository's trunk."""
-    widgets, gears = [_tag("acme/widgets")], [_tag("acme/gears")]
     heads = [
-        _head("m1", "`read_rows` retries twice.", namespace="personal", tags=widgets),
-        _head("m2", "read_rows retries twice.", namespace="personal", tags=widgets),
+        _head("m1", "`read_rows` retries twice.", "acme/widgets"),
+        _head("m2", "read_rows retries twice.", "acme/widgets"),
         # its link was made when it was tagged with `acme/widgets`: not one of it now
-        _head("m3", "`read_rows` retries twice.", namespace="personal", tags=gears),
+        _head("m3", "`read_rows` retries twice.", "acme/gears"),
     ]
-    links = [
-        RENAMED
-        | {
-            "memory_id": h["mid"],
-            "code_namespace": "code-widgets",
-            "inputs_hash": code_link_reads.memory_inputs(h, "code-widgets"),
-        }
-        for h in heads
-    ]
+    links = [_moved(h) for h in heads]
 
     async def stale_of_served(org: str, namespace: str, states: list[str], **kw: Any) -> list[Any]:
         assert states == ["moved"] and kw["readable"] == ["code-widgets"]
@@ -365,7 +385,7 @@ async def _planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         return links
 
     async def candidates(org: str, cns: str, *, names: list[str]) -> list[Any]:
-        return [_d(PATH, NEW)]
+        return [Definition(path=PATH, qualified_name=NOW, name="fetch_rows")]
 
     async def live_paths(org: str, cns: str, refs: list[str]) -> dict[str, str]:
         return {r: r for r in refs}
@@ -386,12 +406,12 @@ async def test_a_rename_is_planned_for_a_memory_whose_link_is_of_it_as_it_is_now
     text = "`read_rows` retries twice."
     assert await _planned(monkeypatch) == [
         {
-            "memory_key": "k/m1",
-            "memory_id": "m1",
+            "memory_key": "m1",
+            "memory_id": "id-m1",
             "edits": [{"start": 1, "end": 10, "old": "read_rows", "new": "fetch_rows"}],
             "content_sha256": served_content_sha256(text),
         },
-        {"memory_key": "k/m2", "memory_id": "m2", "reason": "prose_occurrence"},
+        {"memory_key": "m2", "memory_id": "id-m2", "reason": "prose_occurrence"},
     ]
 
 
