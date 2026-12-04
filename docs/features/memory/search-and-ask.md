@@ -182,8 +182,9 @@ from the tags the search legs already read with each hit:
   `next` is the same `memory.search` with a larger `body_budget_tokens`, when the same
   search at the largest budget, 32,000 tokens, serves it whole; under `search.query`,
   which takes neither, `next` is empty. A shared row whose copy no read returned, such as
-  one demoted since, or that the largest budget does not reach, keeps its clip and has an
-  empty `next`.
+  one demoted since, whose copy reads as high (a credential, card number, SSN or stated
+  PIN; `loom.shared` holds no sensitivity label), or that the largest budget does not
+  reach, keeps its clip and has an empty `next`.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
   read) is keyed by its parent fact or `record:<schema>:<id>`; a read of the parent's key in
   `loom.memory` returns the fact, not the record. Under `unit` a record keeps the text the

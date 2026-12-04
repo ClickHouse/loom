@@ -686,8 +686,8 @@ class _MemorySearchHit(BaseModel):
     # budget or one no read returned, content_excerpt still the clip; under
     # `short_summaries`, a summary served by its head. `next` is the one call that reads
     # the rest: for a shared row over the body budget the `memory.search` hint, and empty
-    # for a shared row whose copy no read returned or that the largest budget does not
-    # reach, which no call reads.
+    # for a shared row whose copy no read returned or that the same search at the largest
+    # budget does not serve whole.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""

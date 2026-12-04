@@ -1,6 +1,7 @@
-"""bodies="unit" reads each body under the session the row was WRITTEN in,
-not the caller's session,
-and says when a body could not be fetched."""
+"""bodies="unit" reads each body under the row its hit names (the session the row was
+WRITTEN in, not the caller's), a shared row from its copy in loom.shared, and leaves a
+record its own text; it says when a body could not be fetched and which call reads the
+rest."""
 
 from __future__ import annotations
 
@@ -319,6 +320,23 @@ async def test_a_structured_copy_is_served_as_json_and_one_that_does_not_decode_
     assert (good.content_excerpt, good.body_truncated) == (served, False)
     assert (bad.content_excerpt, bad.body_truncated, bad.next) == (CLIP, True, "")
     assert counts == (1, 1, len(served) // 4)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_holding_a_high_shape_past_the_clip_is_not_served(monkeypatch):
+    # loom.shared holds no label: the copy is read as a passage is, by its text.
+    from server.memory.store import shared as shared_repo
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: json.dumps({"notes": "x" * 1300, "password": "hunter2xyz"}) for k in keys}
+
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    h = _hit("runbook", session_id="-")
+    h._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([h], _input())
+    assert (h.content_excerpt, h.body_truncated, h.next) == (CLIP, True, "")
+    assert "hunter2xyz" not in h.content_excerpt
+    assert counts == (0, 1, 0)
 
 
 @pytest.mark.asyncio

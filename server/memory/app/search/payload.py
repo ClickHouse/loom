@@ -327,8 +327,9 @@ async def _expand_unit_bodies(
     `LARGER_BUDGET_NEXT` when the same spend at `MAX_BODY_BUDGET_TOKENS` reaches it, and ""
     when it does not: no memory.get reads a copy. A record (a row of loom.memory_records)
     keeps the text its leg read from its own row, as a chunk / summary / code hit keeps its
-    excerpt. A hit no read answers for keeps its excerpt, marked
-    body_truncated when it is as long as the write-time clip. One bulk read per distinct
+    excerpt. A hit no read answers for, a shared copy holding a high shape included, keeps
+    its excerpt, marked body_truncated when it is as long as the write-time clip. One bulk
+    read per distinct
     (namespace, identity), and one per namespace of shared rows. Fail-open: a read error
     leaves each hit its clip, marked as one no read returned. A pass merged into its parent
     (the iterative retry) reads none: the parent reads every row it serves, and spends its
@@ -396,9 +397,14 @@ async def _expand_unit_bodies(
         out: dict[str, str] = {}
         for key, value in got.items():
             try:
-                out[key] = _value_text(json.loads(value))
+                text = _value_text(json.loads(value))
             except ValueError:  # that copy alone is left its clip
                 log.debug("unit bodies: the copy of %s in %s does not decode", key, ns)
+                continue
+            # loom.shared holds no label, and the sweep that labels the source row never
+            # reaches its copy: a copy holding a high shape is left its clip, as a passage is
+            if not reads_high(text):
+                out[key] = text
         return out
 
     # one read per writer the hits span and per namespace of shared rows, overlapped
@@ -451,7 +457,8 @@ async def _expand_unit_bodies(
     ]
     # The rows the same spend fills at the largest budget: a shared row cut here is named a
     # larger budget only when that call reaches it.
-    room, reach = MAX_BODY_BUDGET_TOKENS, set[int]()
+    room = MAX_BODY_BUDGET_TOKENS
+    reach: set[int] = set()
     for h, text in bodied:
         if text is not None and (cost := max(1, len(text) // 4)) <= room:
             room -= cost
