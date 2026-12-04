@@ -4392,6 +4392,42 @@ fn knowledge_source_live() {
     );
 }
 #[test]
+fn knowledge_source_worker_profiles() {
+    let value: clickhouse_loom::WorkerProfilesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerProfilesOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["profiles"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_profiles:profiles"
+    );
+    assert_eq!(
+        encoded["next_page"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_profiles:next_page"
+    );
+}
+#[test]
+fn knowledge_source_worker_approve() {
+    let value: clickhouse_loom::WorkerApproveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\",\"modes\":[],\"expected_generation\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerApproveOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["approval_generation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_approve:approval_generation"
+    );
+}
+#[test]
 fn connection_list() {
     let value: clickhouse_loom::ConnectionListInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();

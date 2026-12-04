@@ -208,6 +208,8 @@ OpName = Literal[
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_approve",
+    "knowledge.source.worker_profiles",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -593,6 +595,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_approve",
+    "knowledge.source.worker_profiles",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -2835,6 +2839,30 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         60000,
         True,
+        False,
+    ),
+    "knowledge.source.worker_approve": OpSpec(
+        "knowledge.source.worker_approve",
+        "KnowledgeSourceWorkerApproveInput",
+        "KnowledgeSourceWorkerApproveBody",
+        "KnowledgeSourceWorkerApproveOutput",
+        False,
+        "admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_profiles": OpSpec(
+        "knowledge.source.worker_profiles",
+        "KnowledgeSourceWorkerProfilesInput",
+        "KnowledgeSourceWorkerProfilesBody",
+        "KnowledgeSourceWorkerProfilesOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
         False,
     ),
     "knowledge.synthesize": OpSpec(
@@ -12507,6 +12535,81 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     probe: NotRequired["KnowledgeSourceProbe"]
+
+
+class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
+    "Set or revoke the collection's approval of one provisioned worker profile."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    modes: Required[list["WorkerMode"]]
+    team_access: NotRequired[bool]
+    expected_generation: Required[str]
+
+
+WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
+class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
+    "Set or revoke the collection's approval of one provisioned worker profile."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    modes: Required[list["WorkerMode"]]
+    team_access: NotRequired[bool]
+    expected_generation: Required[str]
+
+
+class KnowledgeSourceWorkerApproveOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "stale", "unavailable"]]
+    approval_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerProfilesInput(TypedDict, total=False):
+    "List provisioned source worker profiles and their current collection approval."
+
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerProfileCursor(TypedDict, total=False):
+    "Position in an organization's ordered profile list."
+
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerProfilesBody(TypedDict, total=False):
+    "List provisioned source worker profiles and their current collection approval."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class KnowledgeSourceWorkerProfilesOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "unavailable"]]
+    profiles: NotRequired[list["WorkerProfileChoice"]]
+    next_page: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerProfileChoice(TypedDict, total=False):
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    provisioned_modes: Required[list["WorkerMode"]]
+    approved_modes: Required[list["WorkerMode"]]
+    provisioned_team_access: Required[bool]
+    approved_team_access: Required[bool]
+    enrollment_configured: Required[bool]
+    approval_active: Required[bool]
+    approval_generation: Required[str]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):

@@ -1023,6 +1023,14 @@
               "body",
               "options"
             ],
+            "source_worker_approve": [
+              "body",
+              "options"
+            ],
+            "source_worker_profiles": [
+              "body",
+              "options"
+            ],
             "synthesize": [
               "body",
               "options"

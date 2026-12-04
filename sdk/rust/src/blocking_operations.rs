@@ -2008,6 +2008,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceLiveOutput>, crate::CallFailure> {
         self.call("knowledge.source.live", &request, options)
     }
+    /// Call `knowledge.source.worker_profiles`.
+    pub fn knowledge_source_worker_profiles(
+        &self,
+        request: crate::WorkerProfilesInput,
+    ) -> Result<crate::WorkerProfilesOutput, crate::Error> {
+        self.knowledge_source_worker_profiles_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_profiles` with per-request options and metadata.
+    pub fn knowledge_source_worker_profiles_with_options(
+        &self,
+        request: crate::WorkerProfilesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerProfilesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_profiles", &request, options)
+    }
+    /// Call `knowledge.source.worker_approve`.
+    pub fn knowledge_source_worker_approve(
+        &self,
+        request: crate::WorkerApproveInput,
+    ) -> Result<crate::WorkerApproveOutput, crate::Error> {
+        self.knowledge_source_worker_approve_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_approve` with per-request options and metadata.
+    pub fn knowledge_source_worker_approve_with_options(
+        &self,
+        request: crate::WorkerApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_approve", &request, options)
+    }
     /// Call `connection.list`.
     pub fn connection_list(
         &self,

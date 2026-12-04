@@ -407,6 +407,10 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "label": "canary",
         "conversation_id": seed.saved_conversation_id or "canary",
         "message_ids": [seed.saved_message_id or "m1"],
+        # Source worker setup names a profile by its opaque worker id and digest.
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "a" * 64,
+        "expected_generation": "0",
     }
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():
