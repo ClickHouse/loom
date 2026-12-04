@@ -453,9 +453,10 @@ async def _bind_session_run(
     caller: _mcp_runs.Caller | None,
 ) -> None:
     """Begin (or join) the session's implicit run for an admitted call and bind it
-    for the ledger, so a refused call never writes a run row. Every admitted call also
-    carries the id its session's reads are labelled with, whether or not it takes that
-    label itself: `run.begin` records it on the run it opens."""
+    for the ledger, so a refused call never writes a run row. Every admitted call but an
+    assistant's also carries the id of its session's run, whether or not it takes that
+    label itself: `run.begin` records it on the run it opens. An assistant call's session
+    has no run, so it binds none."""
     session_run_id = ""
     try:
         from server.auth.context import current_auth

@@ -1,7 +1,8 @@
 """The statement docs/architecture/read-receipts.md prints for a run opened over MCP, run
 on clickhouse-local against the real `loom.agent_runs` and `loom.read_receipts`: which
-receipts it returns for a closed run, an open run, a run that names no session run and a
-row whose `session_run` has another form."""
+receipts it returns for a closed run, an open run, a run opened again, a run that names no
+session run and a row whose `session_run` has another form, and that it reads the parts
+of the run's months only."""
 
 from __future__ import annotations
 
@@ -38,15 +39,18 @@ def _at(opened: datetime, seconds: float) -> str:
     return (opened + timedelta(seconds=seconds)).isoformat(sep=" ", timespec="milliseconds")
 
 
-def _run_row(opened: datetime, metadata: dict[str, object], *, closed: bool = True) -> str:
+def _run_row(
+    opened: datetime, metadata: dict[str, object], *, closed: bool = True, version: int = 1
+) -> str:
     """Run `r1`, opened a quarter of a second into its second and closed, if at all,
-    three quarters into the fifth second after it."""
+    three quarters into the fifth second after it. The row of the highest `version` is
+    the run's."""
     completed = f"'{_at(opened, 5.75)}'" if closed else "NULL"
     return (
         "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status,"
-        " started_at, completed_at, metadata) VALUES ('o', 'n', 'a', 'r1', 'g',"
+        " started_at, completed_at, metadata, version) VALUES ('o', 'n', 'a', 'r1', 'g',"
         f" '{'completed' if closed else 'active'}', '{_at(opened, 0.25)}', {completed},"
-        f" '{json.dumps(metadata)}')"
+        f" '{json.dumps(metadata)}', {version})"
     )
 
 
@@ -62,6 +66,14 @@ def _read(opened: datetime, second: int, key: str, run_id: str) -> str:
 def _keys_read(*rows: str) -> list[str]:
     setup = [ddl("agent_runs"), ddl("read_receipts"), *rows]
     return [r["item_key"] for r in run(setup, statement_for_a_run_opened_over_mcp(), PARAMS)]
+
+
+def _receipt_parts(statement: str, *rows: str) -> int:
+    """How many parts of `loom.read_receipts` ClickHouse selects to answer `statement`."""
+    setup = [ddl("agent_runs"), ddl("read_receipts"), *rows]
+    estimate = run(setup, "EXPLAIN ESTIMATE " + statement, PARAMS)
+    (receipts,) = [table for table in estimate if table["table"] == "read_receipts"]
+    return int(receipts["parts"])
 
 
 def test_a_closed_run_is_read_by_both_ids_within_whole_seconds() -> None:
@@ -93,6 +105,40 @@ def test_an_open_run_is_read_up_to_now() -> None:
         _read(opened, 60, "a_minute_in", "r1"),
     )
     assert got == ["labelled", "a_minute_in"]
+
+
+def test_a_run_opened_again_is_read_from_its_first_start() -> None:
+    """A begin sent again after the close keeps the first `started_at` and clears
+    `completed_at` (`_open_run` in `server/tasks/app/run.py`), so the window runs from the
+    first start to now: the answer also holds what the session read while the run was
+    closed."""
+    opened = _opened()
+    got = _keys_read(
+        _run_row(opened, {"session_run": SESSION_RUN}),
+        _run_row(opened, {"session_run": SESSION_RUN}, closed=False, version=2),
+        _read(opened, 2, "before_the_close", SESSION_RUN),
+        _read(opened, 60, "while_closed", SESSION_RUN),
+        _read(opened, 120, "after_the_second_begin", SESSION_RUN),
+    )
+    assert got == ["before_the_close", "while_closed", "after_the_second_begin"]
+
+
+def test_the_statement_reads_the_parts_of_the_runs_months_only() -> None:
+    """Receipts are stored a part per month and kept for six, so the window's two `ts`
+    bounds are what keeps a run's statement off the other months. A receipt of the
+    session 45 days before the run is in another month's part, which the statement does
+    not select; the same statement without the bounds selects both."""
+    opened = _opened()
+    rows = (
+        _run_row(opened, {"session_run": SESSION_RUN}),
+        _read(opened, 2, "labelled", SESSION_RUN),
+        _read(opened, -45 * 86400, "another_month", SESSION_RUN),
+    )
+    statement = statement_for_a_run_opened_over_mcp()
+    bounds = "  AND ts >= (SELECT opened FROM run) AND ts <= (SELECT closed FROM run)\n"
+    assert statement.count(bounds) == 1
+    assert _receipt_parts(statement, *rows) == 1
+    assert _receipt_parts(statement.replace(bounds, ""), *rows) == 2
 
 
 def test_a_run_that_names_no_session_run_is_read_by_its_own_id() -> None:

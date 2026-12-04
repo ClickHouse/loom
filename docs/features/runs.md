@@ -316,16 +316,19 @@ That is the session's reads, which is not always the run's:
 
 - Two runs open at once in one session name the same session run, so each is
   read with the other's reads.
+- A run opened again after it closed keeps its first start (a begin sent again
+  after `run.complete` clears the close), so it is read with the session's
+  reads made while it was closed.
 - A client that reconnects under a new `Mcp-Session-Id` reads under an id the
   run's row does not name.
 - A begin sent again from another MCP session replaces the stored id, so the
   first session's reads are no longer tied to the run.
 
-Two runs record no `session_run`. One is opened in a session that has no run,
-because its token has no default namespace. The other is opened over HTTP while
-its agent reads over MCP: those reads are under the session's run, and nothing
-ties them to the run. The coding-agent plugins work this way: a hook calls
-`run.begin`, the model calls the MCP tools.
+Two runs record no `session_run`. One is opened in a session that has no run:
+its calls send no `Mcp-Session-Id`, or its token has no default namespace. The
+other is opened over HTTP while its agent reads over MCP: those reads are under
+the session's run, and nothing ties them to the run. The coding-agent plugins
+work this way: a hook calls `run.begin`, the model calls the MCP tools.
 
 The sweep closes an active run with
 `environment='mcp'` and `metadata.implicit` true whose id is `mcp-` plus 40 hex

@@ -59,7 +59,8 @@ class RunBeginInput(BaseModel):
     role: str = Field(default="", max_length=64)
     # Free-form key/values stored on the run, except `session_run`, which only the
     # server writes (one sent is dropped); `role`, when set, is added to it.
-    # `session_run` names the MCP session run the run's reads are labelled with.
+    # `session_run` names the run of the MCP session the run was opened in, which
+    # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Model spend in USD the run may reach; needs a session_id (0 = none, kept on a
     # re-sent begin of the same run_id). Rounded to 6 places, so the smallest

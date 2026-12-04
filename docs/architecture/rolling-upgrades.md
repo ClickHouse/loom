@@ -1148,6 +1148,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
+76. **The session's run on a run row** (`metadata.session_run` on `loom.agent_runs`, no
+    migration): over MCP, N labels `knowledge.get`, `memory.get_by_id`, `memory.for_file`
+    and `procedure.match` with the session's run, and a run that `run.begin` opens there
+    stores that run's id in `metadata.session_run`, a key only N's server writes. N-1
+    labels none of the four, so a call it serves is filed under no run in every ledger it
+    writes. N-1 stores a `metadata.session_run` a client sends as sent, lets
+    `run.complete` overwrite the stored one, and drops the server's on a begin sent again;
+    its truncation marker drops the key. A run opened through an N-1 replica names no
+    session run, and nothing adds one later unless its begin is sent again in an MCP
+    session through N. N reads what N-1 wrote: a `session_run` of another form reads as
+    absent, and one of the session-run form can be a client's, so the value chooses which
+    receipts a run is read by and never whose
+    ([read receipts](read-receipts.md#the-receipt-row)). Both builds make the same id for
+    a session's run, so a session served by both keeps one run. No gate holds the
+    rollout. `tests/unit/test_run_ledger.py` and `tests/unit/test_mcp_session_runs.py`
+    check N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

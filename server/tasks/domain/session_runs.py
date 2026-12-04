@@ -12,7 +12,7 @@ from typing import Any
 
 _SESSION_RUN_ID = re.compile(r"mcp-[0-9a-f]{40}")
 # The key of a run row's `metadata` (`loom.agent_runs`) that only the server writes: the
-# MCP session run the run's reads are labelled with.
+# run of the MCP session the run was opened in, which labels that session's reads.
 SESSION_RUN = "session_run"
 
 
@@ -34,9 +34,9 @@ def session_run_of(metadata: Mapping[str, Any]) -> str:
 
     The form is not proof that this server wrote the value. A build that does not
     reserve the key stores what a client sends there, lets `run.complete` overwrite it,
-    and drops the server's on a begin sent again. A read that serves another run's
-    receipts by this value therefore gives the caller only what the caller may read
-    itself: the value chooses which receipts, never whose."""
+    and drops the server's on a begin sent again. An op that serves a run's receipts by
+    this value must therefore scope them to what its caller may read itself: the value
+    chooses which receipts, never whose. No op reads the key."""
     value = metadata.get(SESSION_RUN)
     return value if isinstance(value, str) and is_session_run_id(value) else ""
 

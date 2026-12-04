@@ -259,8 +259,8 @@ request runs: a receipt filed without it joins no run later.
 (`session_run_of` in `server/tasks/domain/session_runs.py`). The form is not proof that
 this server wrote the value: a build that does not reserve the key stores what a client
 sends there, lets `run.complete` overwrite it, and drops the server's value on a begin
-sent again. The value chooses which receipts a run is read by, never whose: an op that
-serves a run's receipts by it scopes them to what its caller may read itself.
+sent again ([rolling upgrades](#rolling-upgrades)). The value may therefore choose which
+receipts a run is read by and never whose ([invariants](#invariants)).
 
 A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
 the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
@@ -357,11 +357,14 @@ adds nothing. For a run whose row names no session run, the statement returns th
 filed under the run's own id: those that named it in `run_id` and, over HTTP, those sent
 with it in `X-Loom-Run-Id`.
 
-The answer is what the session read, which is not always what the run read. Four cases
+The answer is what the session read, which is not always what the run read. Five cases
 have no statement:
 
 - **Two runs open at once in one session** name the same session run, so each answer
   holds the other's reads.
+- **A run opened again after it closed** keeps its first start: a begin sent again
+  after `run.complete` clears the close and leaves `started_at` as it was, so the answer
+  also holds the session's reads made while the run was closed.
 - **A client that reconnects under a new `Mcp-Session-Id`** reads under an id the run's
   row does not name, so its reads after the reconnect are not in the answer.
 - **A begin sent again from another MCP session** replaces the stored id with that
@@ -370,6 +373,8 @@ have no statement:
   session's run, and its row names no session run, so nothing ties them to the run. The
   coding-agent plugins work this way: a hook calls `run.begin`, the model calls the MCP
   tools.
+
+Every statement over the table follows these rules:
 
 - **Count revisions, not rows.** `request_id` is the caller's when the caller sends one,
   so it is not unique, and a request sent again writes its rows again. One content can
@@ -560,6 +565,15 @@ Without the setting, ClickHouse refuses to truncate a table above its
 `loom settings reset read_receipts_enabled` turns receipts back on
 ([upgrades](../operations/upgrades.md#rollback)).
 
+The run a row names differs by build too
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 76). Over MCP, an older build
+labels no `knowledge.get`, `memory.get_by_id`, `memory.for_file` or `procedure.match`
+with the session's run, and a run opened through it names no session run. It stores a
+`metadata.session_run` a client sends, lets `run.complete` overwrite the stored one,
+drops the server's on a begin sent again, and its truncation marker drops the key. No
+gate holds the rollout for this: a run opened through an older replica is read by its
+own id alone.
+
 ## Invariants
 
 - A receipt's revision is one a read of that request held. It is never looked up
@@ -569,6 +583,9 @@ Without the setting, ClickHouse refuses to truncate a table above its
 - A request that runs a mirror leg writes no receipt.
 - Over MCP every receipted op is labelled with the session's run: an op whose input takes
   no `run_id` is in `_LABELLED_READS`.
+- An op that serves a run's receipts by `metadata.session_run` must scope them to what
+  its caller may read itself: the value chooses which receipts, never whose. No op reads
+  the key.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
   reads.

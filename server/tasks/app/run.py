@@ -90,21 +90,23 @@ def _metadata_json(meta: dict[str, Any]) -> str:
     text = _dumps(meta)
     keys = meta.get("recalled_keys")
     if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys, not the keys the server reads (`_read_back`).
+        # Drop the last recalled keys first: the marker below keeps three keys only
+        # (`_kept_when_cut`).
         over = len(text) - _METADATA_LIMIT
         kept = list(keys)
         while kept and over > 0:
             over -= len(_dumps(kept.pop())) + 1
         text = _dumps({**meta, "recalled_keys": kept})
     if len(text) > _METADATA_LIMIT:
-        return _dumps({"_truncated": True, "_bytes": len(text), **_read_back(meta)})
+        return _dumps({"_truncated": True, "_bytes": len(text), **_kept_when_cut(meta)})
     return text
 
 
-def _read_back(meta: dict[str, Any]) -> dict[str, Any]:
-    """The keys a cut metadata keeps, because the server reads them from the row: the
-    session run's own (`implicit`, `subject`) and the session run a run's reads are
-    labelled with."""
+def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
+    """The three keys a cut metadata keeps: `implicit` and `subject`, by which a
+    session's run is found and closed, and `session_run` in its session-run form, which
+    ties a run to the reads of the session it was opened in. Every other key goes,
+    `role` and `recalled_keys` included, which the server also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run

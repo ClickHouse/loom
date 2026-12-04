@@ -437,6 +437,14 @@ async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_o
     ).result_rows
     assert (status, used) == ("completed", [KEY])
     assert json.loads(metadata) == {"session_run": label}
+    # The ops that serve the row return the stored value.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        got = await _http(c, token, "run.get", org=org, namespace=ns, run_id=run_id)
+        listed = await _http(c, token, "run.list", org=org, namespace=ns, status="completed")
+    assert got["run"]["metadata"] == {"session_run": label}
+    assert [(r["run_id"], r["metadata"]) for r in listed["runs"]] == [
+        (run_id, {"session_run": label})
+    ]
 
     # Every receipt of the session first, so the statement is not run before the reads
     # it must leave out are stored.

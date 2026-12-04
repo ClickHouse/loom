@@ -19,9 +19,10 @@ run scope keeps the scope semantics and the `next` nudge; the implicit run
 never produces that nudge (the op it names is not on the default surface).
 
 An MCP call binds a second value: the id its session's reads are labelled with
-(`set_session_run`), whether or not the call itself takes that label. `run.begin` never
-takes it and opens a run under its own id, so it records this value on the run's row,
-which ties the session's reads to the run.
+(`set_session_run`), whether or not the call itself takes that label. An assistant call
+binds none: its session has no run. `run.begin` never takes the label and opens a run
+under its own id, so it records this value on the run's row, which ties the session's
+reads to the run.
 """
 
 from __future__ import annotations
@@ -64,8 +65,8 @@ def ledger_run_for(explicit: object) -> str:
 
 
 def current_session_run() -> str:
-    """The id the calling MCP session's reads are labelled with ('' over HTTP, and in a
-    session that has no run)."""
+    """The id the calling MCP session's reads are labelled with ('' over HTTP, in an
+    assistant call, and in a session that has no run)."""
     return session_run_var.get()
 
 
