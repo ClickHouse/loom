@@ -557,7 +557,7 @@ def _after_pass(
     """Record a pass that returned and give the new failure streak. A pass
     with a failed leg finished, but counts toward the streak (DEGRADED after
     three such passes); `next_interval_seconds` gives its wait. A clean pass
-    resets it."""
+    resets the streak."""
     partial = ctx.count
     if ctx.private_work:
         _finish_pass(
