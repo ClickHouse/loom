@@ -119,10 +119,10 @@ site describes the latest `main`, which can be ahead of the running release.
 On Namespaces in your org, a search for the exact name of a namespace the list does not
 show offers **Request access**, which is how a private namespace is asked for by name; a
 repository's or collection's name points to Repositories or the Library instead. **Invite**
-on a namespace you manage opens its members on the add field, which takes a person's
-login handle (their account menu shows it under **Signed in as**; it may be an email) or
-a service account `sa:<name>`; a collection's **Share** also takes a group `group:<id>`, an
-agent `agent:<id>` or `everyone`. An email that is not a login handle reaches its owner only
+on a namespace you manage opens its members on the add field. The field takes a person's
+login handle, which their account menu shows under **Signed in as** and which may be an
+email, or a service account `sa:<name>`. A collection's **Share** also takes a group
+`group:<id>`, an agent `agent:<id>` or `everyone`. An email that is not a login handle reaches its owner only
 once they sign in with it through single sign-on, or an operator links it to their account.
 Until then the grant is kept as typed and reaches nobody. With sign-in on, **Settings** ›
 **Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,

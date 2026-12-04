@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
@@ -8,7 +8,8 @@ import { NamespacePicker } from "./NamespacePicker";
 import { ToastViewport } from "./Toast";
 
 // Withdrawing a pending request that the server refuses raises the standard error
-// toast: the humanized reason plus the request id to quote, for any thrown value.
+// toast: the humanized reason plus the request id to quote, for any thrown value. One the
+// server takes leaves the list, even when the panel's first read failed.
 
 const pending: MyNamespaceEntry = {
   namespace: "team",
@@ -31,7 +32,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
-import { cancelNamespaceRequest } from "../api";
+import { cancelNamespaceRequest, listMine } from "../api";
 
 const whoami: WhoAmI = {
   authenticated: true,
@@ -82,5 +83,13 @@ describe("NamespacePicker withdraw failure", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Cancel failed: offline");
     expect(alert.textContent).not.toContain("undefined");
+  });
+
+  it("drops a withdrawn request from the stored rows a failed read left listed", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce([]);
+    vi.mocked(cancelNamespaceRequest).mockResolvedValueOnce({} as never);
+    await withdraw();
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^pending writer$/ })).toBeNull());
   });
 });

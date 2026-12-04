@@ -307,8 +307,12 @@ export function NamespacePickerList({
       await cancelNamespaceRequest(identity.org, ns);
       toast(`Withdrew ${role} request`, "ok");
       invalidateShared("mine:");
+      // A read that lands ends a failed one's fallback to the stored rows.
       listMine(identity.org)
-        .then(setRows)
+        .then((r) => {
+          setRows(r);
+          setUnread(false);
+        })
         .catch(() => undefined);
     } catch (err) {
       toastError("Cancel failed", err);
