@@ -33,12 +33,20 @@ def test_manifests_name_their_producers() -> None:
     assert pi.infer_producers(["README.md", "docs/a.md"]) == []
 
 
-def test_explicit_producer_wins_and_empty_defers_to_the_tree() -> None:
-    assert pi.applies("clang", "clang", ["go"]) is True  # an .env entry's default
-    assert pi.applies("clang", "go", ["go"]) is False
-    assert pi.applies("", "go", ["go", "typescript"]) is True
-    assert pi.applies("", "typescript", ["go"]) is False
-    assert pi.applies("", "clang", []) is False
+def test_a_named_tier_runs_and_a_detected_one_runs_unless_excluded() -> None:
+    named = _Entry(scip_producer="clang", scip_extra_producers=("typescript",))
+    assert pi.selected_by(named, "clang", ["go"]) == "scip_producer"
+    assert pi.selected_by(named, "typescript", []) == "scip_extra_producers"
+    assert pi.selected_by(named, "go", ["go"]) == "tree"
+    assert pi.selected_by(named, "python", ["go"]) == ""
+    excluding = _Entry(scip_producer="clang", scip_excluded_producers=("python",))
+    assert pi.selected_by(excluding, "python", ["python"]) == ""
+    # naming a tier beats excluding it
+    both = _Entry(scip_producer="python", scip_excluded_producers=("python",))
+    assert pi.selected_by(both, "python", ["python"]) == "scip_producer"
+    # an entry naming none defers to its tree
+    assert pi.selected_by(_Entry(), "go", ["go", "typescript"]) == "tree"
+    assert pi.selected_by(_Entry(), "clang", []) == ""
 
 
 @pytest.mark.asyncio
@@ -61,7 +69,7 @@ def _Entry(**kw: Any) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_worker_ownership_by_explicit_producer_or_by_marker() -> None:
+async def test_worker_ownership_by_name_or_by_marker() -> None:
     repo = AsyncMock()
     repo.live_paths_present.return_value = {"go.mod"}
     repo.live_paths_named.return_value = []
@@ -69,9 +77,30 @@ async def test_worker_ownership_by_explicit_producer_or_by_marker() -> None:
     assert await pi.worker_owns(repo, _Entry(), "typescript") is False
     assert await pi.worker_owns(repo, _Entry(), "clang") is False
 
-    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "clang") is True
-    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "go") is False
-    repo.live_paths_present.assert_awaited()  # only the inferred entry read the tree
+    # a named tier owns its entry without a tree read
+    quiet = AsyncMock()
+    assert await pi.worker_owns(quiet, _Entry(scip_producer="clang"), "clang") is True
+    quiet.live_paths_present.assert_not_awaited()
+    # a tier the tree calls for runs beside the named one
+    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "go") is True
+    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "typescript") is False
+
+
+@pytest.mark.asyncio
+async def test_an_excluded_tier_does_not_run_though_the_tree_calls_for_it() -> None:
+    repo = AsyncMock()
+    repo.live_paths_present.return_value = {"go.mod", "pyproject.toml"}
+    repo.live_paths_named.return_value = []
+    cfg = _Entry(scip_producer="clang", scip_excluded_producers=("python",))
+    assert await pi.worker_owns(repo, cfg, "go") is True
+    repo.live_paths_present.reset_mock()
+    assert await pi.worker_owns(repo, cfg, "python") is False
+    repo.live_paths_present.assert_not_awaited()  # the entry's answer needs no tree read
+    # an entry naming no producer can exclude too
+    assert await pi.worker_owns(repo, _Entry(scip_excluded_producers=("go",)), "go") is False
+    # a tier the entry names runs even when it is also excluded
+    both = _Entry(scip_extra_producers=("python",), scip_excluded_producers=("python",))
+    assert await pi.worker_owns(repo, both, "python") is True
 
 
 def test_registry_row_carries_the_knobs_and_defaults_them_for_old_rows() -> None:

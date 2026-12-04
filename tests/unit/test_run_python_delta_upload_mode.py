@@ -178,22 +178,26 @@ def _ident_snippet() -> str:
 
 
 @pytest.mark.parametrize(
-    ("tree", "producer", "extras", "py_worker", "owner"),
+    ("tree", "producer", "extras", "excluded", "py_worker", "owner"),
     [
-        (["go.mod"], "", (), False, "none"),
-        (["go.mod", "pyproject.toml"], "", (), False, "manual"),
-        (["pyproject.toml"], "", (), False, "manual"),
-        (["CMakeLists.txt"], "", (), False, "none"),
-        (["go.mod", "pyproject.toml"], "go", (), False, "go"),
-        (["go.mod", "pyproject.toml"], "go", ("python",), False, "go"),
-        (["CMakeLists.txt"], "clang", (), False, "manual"),
-        (["go.mod"], "", (), True, "none"),
-        (["go.mod", "pyproject.toml"], "", (), True, "worker"),
-        (["go.mod", "pyproject.toml"], "go", ("python",), True, "worker"),
+        (["go.mod"], "", (), (), False, "none"),
+        (["go.mod", "pyproject.toml"], "", (), (), False, "manual"),
+        (["pyproject.toml"], "", (), (), False, "manual"),
+        (["CMakeLists.txt"], "", (), (), False, "none"),
+        (["go.mod", "pyproject.toml"], "go", (), (), False, "go"),
+        (["go.mod", "pyproject.toml"], "go", ("python",), (), False, "go"),
+        (["CMakeLists.txt"], "clang", (), (), False, "manual"),
+        (["go.mod"], "", (), (), True, "none"),
+        (["go.mod", "pyproject.toml"], "", (), (), True, "worker"),
+        (["go.mod", "pyproject.toml"], "go", ("python",), (), True, "worker"),
+        # a tier the tree calls for runs beside the named one, unless the entry drops it
+        (["go.mod", "pyproject.toml"], "go", (), (), True, "worker"),
+        (["go.mod", "pyproject.toml"], "go", (), ("python",), True, "go"),
+        (["go.mod", "pyproject.toml"], "", (), ("python",), True, "none"),
     ],
 )
 def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
-    monkeypatch, capsys, tree, producer, extras, py_worker, owner
+    monkeypatch, capsys, tree, producer, extras, excluded, py_worker, owner
 ) -> None:
     """The Python worker takes what it owns; a Go or TypeScript entry's worker moves its
     checkout; an entry naming no producer gets the manual pass only where its tree has a
@@ -214,7 +218,11 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)
     cfg = repo_config(
-        org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+        org="org",
+        namespace="code-x",
+        scip_producer=producer,
+        scip_extra_producers=extras,
+        scip_excluded_producers=excluded,
     )
     monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))

@@ -1,11 +1,8 @@
-"""Which compiler tier a repository's tree calls for.
+"""Which compiler tiers a repository entry runs.
 
-An entry that names no producer (the default, from the page or from
-LOOM_CODE_REPOS_JSON) leaves it to its tree: the workers that keep the compiler tiers
-current (`code_scip_delta` for scip-clang, the TypeScript, Go and Python workers) ask
-the tree. The rule is the languages' own build manifests, read from the namespace's
-live paths — one membership read of a handful of basenames — never a guess from file
-counts:
+An entry runs the tiers it names and the tiers its tree calls for. The tree's rule is
+the languages' own build manifests, read from the namespace's live paths (one
+membership read of a handful of basenames), never a guess from file counts:
 
   go.mod                                    → go
   tsconfig.json / jsconfig.json / package.json → typescript (scip-typescript
@@ -13,9 +10,10 @@ counts:
   CMakeLists.txt at the root                → clang
   pyproject.toml / setup.py / requirements.txt → python
 
-A tree with several manifests calls for several tiers, and each worker
-answers only for its own; an explicit `scip_producer` on the entry wins
-over every inference, and `scip_extra_producers` adds tiers beside it.
+A tree with several manifests calls for several tiers, and each worker answers only for
+its own. `scip_producer` names the primary tier and its checkout, `scip_extra_producers`
+adds a tier the tree does not call for, and `scip_excluded_producers` drops a tier the
+tree calls for. A tier the entry names runs even when it also excludes it.
 """
 
 from __future__ import annotations
@@ -49,12 +47,25 @@ def infer_producers(paths: Iterable[str], *, root_only_clang: bool = True) -> li
     return [prod for prod, marks in MARKERS.items() if any(m in names for m in marks)]
 
 
-def applies(entry_producer: str, worker_producer: str, tree_producers: Iterable[str]) -> bool:
-    """Does a compiler-tier worker own this entry? An explicit producer
-    decides alone; an empty one defers to the tree."""
-    if entry_producer:
-        return entry_producer == worker_producer
-    return worker_producer in set(tree_producers)
+def selected_by(cfg: RepoConfig, producer: str, tree: Iterable[str]) -> str:
+    """The rule that runs `producer` on the entry: `scip_producer`, `scip_extra_producers`
+    or `tree` (the tree calls for it and the entry does not exclude it). '' when no rule
+    does."""
+    if producer == cfg.scip_producer:
+        return "scip_producer"
+    if producer in cfg.scip_extra_producers:
+        return "scip_extra_producers"
+    if producer in cfg.scip_excluded_producers:
+        return ""
+    return "tree" if producer in set(tree) else ""
+
+
+def runnable_producers(cfg: RepoConfig) -> tuple[str, ...]:
+    """Every tier the entry may run: the ones it names, then each other tier it does not
+    exclude, since its tree can come to call for any of them."""
+    named = tuple(p for p in (cfg.scip_producer, *cfg.scip_extra_producers) if p)
+    rest = (p for p in PRODUCERS if p not in named and p not in cfg.scip_excluded_producers)
+    return (*named, *rest)
 
 
 async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
@@ -74,22 +85,23 @@ async def worker_owns(
     cfg: RepoConfig,
     worker_producer: str,
 ) -> bool:
-    """The compiler-tier worker's ownership test — the entry's explicit producer, else
-    (an entry naming none, `''`) the tree's manifests."""
-    if worker_producer in cfg.scip_extra_producers:
-        return True  # a further tier the entry names beside its primary one
-    if cfg.scip_producer:
-        return cfg.scip_producer == worker_producer
+    """The compiler-tier worker's ownership test: the entry names the tier, or its tree
+    calls for it and the entry does not exclude it."""
+    if selected_by(cfg, worker_producer, ()):
+        return True  # named: no tree read
+    if worker_producer in cfg.scip_excluded_producers:
+        return False
     tree = await tree_producers(repo, cfg.org, cfg.namespace)
-    return applies("", worker_producer, tree)
+    return bool(selected_by(cfg, worker_producer, tree))
 
 
 __all__ = [
     "ALL_MARKERS",
     "MARKERS",
     "PRODUCERS",
-    "applies",
     "infer_producers",
+    "runnable_producers",
+    "selected_by",
     "tree_producers",
     "worker_owns",
 ]
