@@ -120,6 +120,7 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
         return await repo.scip_stale_sample(org, ns)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
         logger.debug("scip stale-marks read skipped: %s", e)
+        degradations.partial("code_index", "scip_stale_marks_unread", caller_text(e))
         return {MARKS_UNREAD}
 
 
@@ -206,6 +207,7 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
         marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
     except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
         logger.debug("scip stale-marks read skipped: %s", e)
+        degradations.partial("code_index", "scip_stale_marks_unread", caller_text(e))
         return False, ts_ok
     return not marked, ts_ok
 

@@ -80,6 +80,8 @@ server/code/app/index/scip_delta.py::_declaration_line_test::1                  
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's pass, a mark kept
+server/code/app/index/scip_delta.py::retire_published_marks::1                         logged_only_nonanswer  # the SCIP apply's pass, a mark kept
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
 server/code/app/index/tier_health.py::record::1                                        write  # a tier-health record write; the ingest or CLI pass it describes is whole
