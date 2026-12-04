@@ -536,3 +536,27 @@ async def test_a_hanging_owner_erasure_ends_in_its_window(
     async with asyncio.timeout(2):
         with pytest.raises(TimeoutError):
             await accounts.stop_subjects(["owner"], revoke=False, erase_owner=True)
+
+
+async def test_a_failed_worker_row_erasure_is_answered_over_a_held_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A retryable worker-row failure must not turn into the final 409 of a held owner.
+    ran: list[str] = []
+
+    async def owned(subjects: list[str], *, org: str | None = None) -> list[ConnectedAccount]:
+        return []
+
+    async def failing(*args: object) -> None:
+        raise RuntimeError("postgres unavailable")
+
+    async def held(*args: object) -> None:
+        ran.append("native")
+        raise accounts.WorkerHistoryHeld()
+
+    monkeypatch.setattr(store, "owned", owned)
+    monkeypatch.setattr(accounts, "_erase_worker_owners", failing)
+    monkeypatch.setattr(accounts, "_erase_stopped_owners", held)
+    with pytest.raises(RuntimeError, match="postgres unavailable"):
+        await accounts.stop_subjects(["person"], revoke=False, erase_owner=True)
+    assert ran == ["native"]

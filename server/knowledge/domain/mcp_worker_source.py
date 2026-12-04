@@ -9,7 +9,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
 from server.knowledge.domain.mcp_identity import ResourceIdentity
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    json_object,
+    stored_items,
+)
 
 WORKER_SOURCE_VERSION = 1
 WORKER_REGISTRATION = "worker_registration"
@@ -85,6 +90,11 @@ def _matches_row(source: KnowledgeSource, config: WorkerSourceConfig) -> bool:
 def decode_worker_source(
     source: KnowledgeSource,
 ) -> tuple[WorkerSourceConfig, tuple[ResourceIdentity, ...]]:
+    # A stored worker row keeps its registration only in its raw history bytes, which
+    # the registry never interprets; a row built in memory carries them decoded.
+    history = source.worker_history
+    raw_config = json_object(history.config_json) if history is not None else source.config
+    raw_items = stored_items(history.items_json) if history is not None else source.items
     if (
         source.kind != "mcp"
         or source.credential_mode != "worker"
@@ -100,16 +110,16 @@ def decode_worker_source(
         or source.crawl_generation
         or source.crawl_customer_id
         or source.crawl_credential_hash
-        or set(source.config) != {WORKER_REGISTRATION}
-        or not 0 < len(source.items) <= 1000
+        or set(raw_config) != {WORKER_REGISTRATION}
+        or not 0 < len(raw_items) <= 1000
     ):
         raise WorkerSourceRefused("worker source unavailable")
     try:
-        payload = source.config[WORKER_REGISTRATION]
+        payload = raw_config[WORKER_REGISTRATION]
         if not isinstance(payload, str) or len(payload.encode("utf-8")) > _MAX_CONFIG_BYTES:
             raise WorkerSourceRefused("worker source unavailable")
         config = WorkerSourceConfig.model_validate_json(payload)
-        items = _Items.validate_python(tuple(source.items), strict=True)
+        items = _Items.validate_python(tuple(raw_items), strict=True)
         if len(_Items.dump_json(items)) > _MAX_SELECTION_BYTES:
             raise WorkerSourceRefused("worker source unavailable")
         if not _matches_row(source, config) or len({item.id for item in items}) != len(items):

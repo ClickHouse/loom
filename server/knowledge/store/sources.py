@@ -46,6 +46,7 @@ from server.knowledge.domain.sources import (
     options_in,
     state_key,
     stored_config,
+    stored_items,
     worker_source_marker,
 )
 from server.settings import settings
@@ -187,15 +188,6 @@ async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
         raise RuntimeError("crawl_restore_approval_residue")
 
 
-def _items(raw: str) -> list[dict[str, Any]]:
-    """The stored items, or [] (the source's config names them)."""
-    try:
-        data = json.loads(raw or "[]")
-    except (ValueError, RecursionError):
-        return []
-    return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
-
-
 def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     if row.get("credential_mode") != "crawl":
         return {}
@@ -220,7 +212,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     # The raw columns, as WORKER_HISTORY tests them: the merged kind can hide a legacy mark.
     history: WorkerSourceHistory | None = None
     if worker_source_marker(source_kind, legacy_kind, mode):
-        # Nothing in this build reads a worker registration; its bytes stay in history.
+        # Its bytes stay in history: only the live read decodes them
+        # (`mcp_worker_source.decode_worker_source`), and no maintenance path does.
         config, items = {}, []
         options = str(row.get("options_json") or "")
         history = WorkerSourceHistory(legacy_kind, source_kind, raw_config, raw_items, options)
@@ -228,7 +221,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         legacy_config = json_object(raw_config)
         config = options_in(kind, legacy_config)
         # A row an older build wrote holds its items in its config alone.
-        items = _items(raw_items) or items_from_config(kind, legacy_config)
+        items = stored_items(raw_items) or items_from_config(kind, legacy_config)
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),

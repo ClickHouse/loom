@@ -576,6 +576,15 @@ def include_in(config: dict[str, Any]) -> list[str]:
     return list(config.get("include") or GDRIVE_DEFAULT_INCLUDE)
 
 
+def stored_items(raw: str) -> list[dict[str, Any]]:
+    """A row's stored items, or [] (the source's config names them)."""
+    try:
+        data = json.loads(raw or "[]")
+    except (ValueError, RecursionError):
+        return []
+    return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
+
+
 def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     """The options alone of a config, without the ids its items came from."""
     if kind in {"recording", "mcp"}:

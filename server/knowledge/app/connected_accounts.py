@@ -7,6 +7,7 @@ the connection identity and rotation reservation fence late completions.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import math
@@ -494,20 +495,19 @@ async def disconnect(org: str, subject: str, kind: str) -> None:
 
 
 async def _worker_owners_covered(
-    subjects: list[str], found: list[ConnectedAccount], org: str | None
+    subjects: list[str],
+    found: list[ConnectedAccount],
+    org: str | None,
+    spellings: dict[tuple[str, str], list[str]],
 ) -> set[tuple[str, str]]:
     """The worker-history owners this call covers: one named directly, one whose native
-    account it found, or one a verified alias in that owner's own org ties to it."""
+    account it found, or one a verified alias in that owner's own org ties to it; the
+    spellings already read for this call are reused."""
     wanted = set(subjects)
     accounts = {(account.org, account.subject) for account in found}
-    covered: set[tuple[str, str]] = set()
-    for owner_org, owner in await source_store.worker_history_owners(org=org):
-        if (
-            owner in wanted
-            or (owner_org, owner) in accounts
-            or wanted.intersection(await aliases.verified_spellings(owner_org, owner))
-        ):
-            covered.add((owner_org, owner))
+    owners = await source_store.worker_history_owners(org=org)
+    covered = {(o, s) for o, s in owners if s in wanted or (o, s) in accounts}
+    covered.update(await _alias_tied(owners, covered, subjects, spellings))
     return covered
 
 
@@ -560,14 +560,19 @@ async def stop_subjects(
         for account, credential in ended:
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
+        stopped_accounts = [account for account, _ in ended]
         # The Postgres worker rows go first, in their own window, so a held native
-        # erasure (WorkerHistoryHeld) cannot leave them behind, and the native erasure
-        # still runs when they fail.
+        # erasure (WorkerHistoryHeld) cannot leave them behind. When they fail the
+        # native erasure still runs, but their error is the one answered: a retryable
+        # 503 must not become a final 409.
         try:
             async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
                 await _erase_worker_owners(subjects, org, found, spellings)
-        finally:
-            await _erase_stopped_owners(subjects, found, [account for account, _ in ended], org)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await _erase_stopped_owners(subjects, found, stopped_accounts, org, spellings)
+            raise
+        await _erase_stopped_owners(subjects, found, stopped_accounts, org, spellings)
 
 
 async def _erase_stopped_owners(
@@ -575,6 +580,7 @@ async def _erase_stopped_owners(
     found: list[ConnectedAccount],
     stopped_accounts: list[ConnectedAccount],
     org: str | None,
+    spellings: dict[tuple[str, str], list[str]],
 ) -> None:
     """Erase the owners whose accounts this call stopped and revoked, holding back an owner
     with worker history this build cannot erase; then refuse if any owner was held. It
@@ -582,7 +588,7 @@ async def _erase_stopped_owners(
     refused: ValidationError | None = None
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         # A listing that cannot be read erases nothing; the stops and revocations stand.
-        held = await _worker_owners_covered(subjects, found, org)
+        held = await _worker_owners_covered(subjects, found, org, spellings)
         for account in stopped_accounts:
             owner = (account.org, account.subject)
             if owner in held:
