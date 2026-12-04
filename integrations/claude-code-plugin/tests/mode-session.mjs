@@ -18,7 +18,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { blockPointers, instructionBlock } from "../lib/agent-instructions.mjs";
+import { instructionBlock, promptsGetPointers } from "../lib/agent-instructions.mjs";
 import { promptPointersSetting } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -174,7 +174,7 @@ export async function runSession({
   const server = await stub(indexed ? listed : null);
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
-  const box = sandbox(blockPointers(setting, indexed && own), origin);
+  const box = sandbox(promptsGetPointers(setting, indexed && own), origin);
   const sid = `mode-${process.pid}-${Date.now()}`;
   const endpoint = new URL(`${server.url}/mcp?toolset=coding&schema_profile=plugin`);
   if (mode !== undefined) endpoint.searchParams.set("mode", mode);

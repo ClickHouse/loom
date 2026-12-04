@@ -354,7 +354,8 @@ in.
   where the last repository lookup found the checkout's own repository in
   an index. Each pointer block says of itself that its lines are candidates
   to check and that a search is for a task none fits, so a block would say
-  it again on every request. `loom-setup` writes none there and removes the
+  it again on every request. A prompt the hook sends no pointers for has no
+  line there that names the search. `loom-setup` writes none there and removes the
   one the file holds; anywhere else it writes the block. SessionStart saves
   the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
   scripts, whose shell gets no option. Under `on` a block the file holds
@@ -514,8 +515,8 @@ in.
   own repository's, whatever `prompt_context` says) setup writes no block:
   the line says nothing of a file without one, and names a block the file
   holds as one setup removes; under `auto` only a block that is not the
-  current text, or one alone in its CLAUDE.md. Under the same limit the line
-  names a CLAUDE.md that holds
+  current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of
+  its own. Under the same limit the line names a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.

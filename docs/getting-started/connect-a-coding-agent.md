@@ -67,7 +67,7 @@ repository's `CLAUDE.md` that says when Loom's code search is worth a call; with
 block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 Where the Loom you connect to indexes the checkout's own repository, the code index's
-pointers arrive with each prompt and say that themselves, so setup writes no block.
+pointers arrive with a prompt and say that themselves, so setup writes no block.
 The plugin adds recalled memory to the first prompt of a session and, where the Loom
 you connect to indexes the checkout's own repository, the code index's pointers to each
 prompt. In any other checkout it sends no prompt text to the code index.

@@ -28,8 +28,8 @@
 // one expired.
 import {
   applyInstructions,
-  blockPointers,
   noBlockReason,
+  promptsGetPointers,
   setupPointers,
   unreadCause,
 } from "../lib/agent-instructions.mjs";
@@ -85,7 +85,7 @@ if (args.some((a) => a !== "--remove")) {
   try {
     const pointers =
       !remove &&
-      blockPointers(setupPointers(process.env, installPointers()), ownIndexed(lastLookup(root, undefined, asked)));
+      promptsGetPointers(setupPointers(process.env, installPointers()), ownIndexed(lastLookup(root, undefined, asked)));
     const done = applyInstructions(root, {
       client: entryIsFixed() ? "codex" : "claude-code",
       remove: remove || pointers,

@@ -4,10 +4,10 @@ import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  blockPointers,
   instructionStatus,
   missingBlockMessage,
   noBlockReason,
+  promptsGetPointers,
   setupPointers,
 } from "../lib/agent-instructions.mjs";
 import {
@@ -85,7 +85,8 @@ export async function clientStatus({
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
-  // unset outside a checkout and where setup writes no block. Its state is
+  // unset outside a checkout and where `noBlockReason` gives a reason (memory
+  // mode, a checkout no index holds, an invalid endpoint). Its state is
   // "none" where prompts get pointers and the file holds no block, which is
   // as setup leaves it and gets no line.
   instructions,
@@ -253,7 +254,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
           ? instructionStatus(
               root,
               fixed ? "codex" : "claude-code",
-              blockPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
+              promptsGetPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
               setting === "auto",
             )
           : undefined,

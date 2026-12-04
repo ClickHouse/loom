@@ -11,11 +11,16 @@
 // which call reads several definitions at once, which tools answer for a
 // definition's callers and tests, that results need checking).
 //
-// A checkout whose prompts get the index's pointers (`blockPointers`) holds
-// no block: the prompt hook has searched the index with the prompt before
-// the agent reads it (`lib/prompt-pack.mjs`), and each pointer block says of
-// itself that its lines are candidates to check and that a search is for a
-// task none fits. A block there would say that again on every request.
+// A checkout whose prompts get the index's pointers (`promptsGetPointers`)
+// holds no block: the prompt hook has searched the index with the prompt
+// before the agent reads it (`lib/prompt-pack.mjs`), and each pointer block
+// says of itself that its lines are candidates to check and that a search is
+// for a task none fits. A block there would say that again on every request.
+// A prompt the hook sends no pointers for (a self-contained request, a
+// local-only change, a memory question, an answer the index does not rate
+// low-risk) has no line there that names the search, and no pointer block
+// names the read of several definitions: only the tool listing and the
+// `loom-code` skill name them, which an agent rarely acts on alone.
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -298,7 +303,7 @@ export function setupPointers(env = process.env, saved = undefined) {
  *  `auto` where the server holds the checkout's own repository in an index
  *  the session reads (`own`: `ownIndexed`). `prompt_context` is not asked:
  *  it silences a session, and the block is a committed file. */
-export function blockPointers(setting, own) {
+export function promptsGetPointers(setting, own) {
   return setting === "on" || (setting === "auto" && Boolean(own));
 }
 
@@ -320,7 +325,7 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  block beside the repository's AGENTS.md (`blockOnlyClaude`), or "unread"
  *  for a current block in an AGENTS.md that Claude Code reads on this
  *  machine only through a CLAUDE.md that imports it. Where prompts get the
- *  index's pointers (`pointers`: `blockPointers`) setup writes no block:
+ *  index's pointers (`pointers`: `promptsGetPointers`) setup writes no block:
  *  "none" for a file without one and "unneeded" for a file with one. With
  *  `either`, a current block there stays "current" unless it is alone in
  *  its CLAUDE.md: under `auto` the block follows each checkout's index, and

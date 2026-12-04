@@ -71,7 +71,7 @@ import {
   startPackBody,
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, ownIndexed, writeCache } from "../lib/repo-scope.mjs";
-import { blockPointers, setupNotice } from "../lib/agent-instructions.mjs";
+import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
@@ -199,7 +199,7 @@ async function main() {
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(gitToplevel(checkoutDir(payload)), {
           client,
-          pointers: blockPointers(promptPointersSetting(), codeIndex.own),
+          pointers: promptsGetPointers(promptPointersSetting(), codeIndex.own),
           either: promptPointersSetting() === "auto",
         })
       : "";

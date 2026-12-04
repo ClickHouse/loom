@@ -435,6 +435,12 @@ a search is for a task none of them fits. A block in the instruction file would 
 that again on every request of every session, and a file setup created for it would
 bring the client's framing of an instruction file with it.
 
+Not every prompt there gets a pointer block: the hook sends none for a self-contained
+request, a local-only change or a memory question, or where the index does not rate its
+answer low-risk. For such a prompt no line of the instruction file names the search, and
+no pointer block names `loom_code_edit_context`. The tool listing and the `loom-code`
+skill name both, and the agent rarely acts on those alone.
+
 Setup reads the `prompt_pack` option of the last session that started with the plugin,
 since Claude Code gives a skill's shell no install option. Codex and a hand-wired client
 have no option: there setup reads `LOOM_PROMPT_PACK`. Under `on` it writes no block.
@@ -768,8 +774,9 @@ whole.
 
 The plugin's startup instructions name no tool to call first, and its `loom-code`
 skill can load automatically. The agent follows the repository's own instruction file
-more reliably than either: [the instruction block](#the-instruction-block) is the
-project's policy on when to search the index, and `/loom:loom-setup` writes it.
+more reliably than either: where prompts get no code pointers,
+[the instruction block](#the-instruction-block) is the project's policy on when to
+search the index, and `/loom:loom-setup` writes it.
 
 A saved fact and an established code reference are separate outcomes. Check the
 returned metadata before claiming a link or change tracking; a file path in prose

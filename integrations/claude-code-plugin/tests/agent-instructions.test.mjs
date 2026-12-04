@@ -12,12 +12,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   applyInstructions,
-  blockPointers,
   blockState,
   instructionBlock,
   instructionFile,
   instructionStatus,
   noBlockReason,
+  promptsGetPointers,
   setupNotice,
   setupPointers,
   withBlock,
@@ -242,13 +242,13 @@ test("setupPointers: what the last session saved, else the environment's pointer
   assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, "auto"), "auto");
 });
 
-test("blockPointers: prompts get pointers under on, and under auto where the checkout is indexed", () => {
-  assert.equal(blockPointers("on", false), true);
-  assert.equal(blockPointers("on", true), true);
-  assert.equal(blockPointers("auto", true), true);
-  assert.equal(blockPointers("auto", false), false);
-  assert.equal(blockPointers("off", true), false);
-  assert.equal(blockPointers("off", false), false);
+test("promptsGetPointers: prompts get pointers under on, and under auto where the checkout is indexed", () => {
+  assert.equal(promptsGetPointers("on", false), true);
+  assert.equal(promptsGetPointers("on", true), true);
+  assert.equal(promptsGetPointers("auto", true), true);
+  assert.equal(promptsGetPointers("auto", false), false);
+  assert.equal(promptsGetPointers("off", true), false);
+  assert.equal(promptsGetPointers("off", false), false);
 });
 
 test("a start marker that lost its end marker never takes the text after it into the block", () => {
