@@ -70,9 +70,7 @@ _COLLECTION = "The collection (namespace)"
 
 
 def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
-    # Every worker setup op serves only a client that declares session protection, which
-    # the CLI does not yet do. The note sits in the first sentence, which the CLI reference
-    # keeps, and heads the command's own help too.
+    # The CLI declares no session protection, so each summary says the op answers it denied.
     op = "knowledge.source." + name.replace("-", "_")
     refused = "experimental, answered denied until the CLI declares session protection"
     text = f"{summary} ({op}; {refused})."
@@ -145,9 +143,10 @@ def _register_worker_setup(ssub: Any) -> None:
 
 
 def _common(
-    p: argparse.ArgumentParser, namespace: str = "The namespace the source's documents live in"
+    p: argparse.ArgumentParser,
+    namespace_help: str = "The namespace the source's documents live in",
 ) -> None:
-    p.add_argument("--namespace", required=True, help=namespace)
+    p.add_argument("--namespace", required=True, help=namespace_help)
     p.add_argument("--org", default="", help="Default: the token's org")
     p.add_argument(
         "--server-url",
@@ -197,8 +196,7 @@ def _worker_source(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--team-access",
         action="store_true",
-        help="Let other members read; answers unavailable, since no operation links a team "
-        "reader yet",
+        help="Let other members read; answers unavailable, since no operation links a team reader",
     )
     p.add_argument(
         "--selection-file",

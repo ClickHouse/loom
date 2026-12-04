@@ -5166,7 +5166,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Let other members read; answers unavailable, since no operation links a team reader yet",
+               "help": "Let other members read; answers unavailable, since no operation links a team reader",
                "metavar": null
               },
               {
@@ -5388,7 +5388,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Let other members read; answers unavailable, since no operation links a team reader yet",
+               "help": "Let other members read; answers unavailable, since no operation links a team reader",
                "metavar": null
               },
               {
