@@ -238,13 +238,7 @@ class SourceTally:
     def note(self, leg: str, orgs: set[str], *, unit: str = "sources", least: int = 1) -> None:
         """One failure for the pass, under the leg's name, when most of the orgs it
         serves (`orgs`, with those the leg ran for) had most of their units in the leg
-        fail, from at least `least` units or a source that failed whole. An org the leg
-        had nothing to do for has not failed. Most orgs failing is an outage of what
-        every source relies on (the store, a source's provider, the model), or a
-        deployment where one org holds every source the pass syncs. Otherwise one org's
-        failures, however many of the sources are its own, are its own (a source's sync
-        state, and for a state write that failed the server's log), and no failure of
-        the worker every org shares."""
+        fail, from at least `least` units or a source that failed whole."""
         serving = orgs | set(self.ran)
         failing = [
             o
@@ -603,8 +597,8 @@ async def _sync_turn(
     )
     # A refused credential is never the worker's failure: only its org can rotate it,
     # however many orgs hold one.
-    own = turn.status == "credential_invalid"
-    result.turns.add(src, turn.status if failed and not own else "")
+    refused = turn.status == "credential_invalid"
+    result.turns.add(src, turn.status if failed and not refused else "")
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())

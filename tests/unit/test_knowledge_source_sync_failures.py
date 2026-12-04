@@ -349,6 +349,34 @@ def test_a_store_read_failing_for_each_orgs_only_source_notes_once(
     assert ctx.failures == _noted("mining", "ConnectionError", "2 of 2")
 
 
+def test_a_failed_record_write_of_each_orgs_only_source_notes_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each org's only source mines its one document, and the write of what it mined
+    fails: a source whose mining raised failed whole, so its org counts though it tried
+    a single document."""
+    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    _turns(monkeypatch, set())
+
+    async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        return [{"source_uri": f"https://docs.example.com/{tag}/0", "source_revision": "r1"}]
+
+    async def one_try(src: Any, todo: Any, run: Any, result: Any, mined: Any, *a: Any) -> None:
+        mined.tries += 1
+
+    async def write(src: Any, mined: Any, *a: Any, **kw: Any) -> None:
+        if mined is not None:
+            raise ConnectionError("record store down")
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+    monkeypatch.setattr(source_sync, "_extract_all", one_try)
+    monkeypatch.setattr(source_sync, "_write_mined", write)
+
+    _, ctx = asyncio.run(_supervised())
+
+    assert ctx.failures == _noted("mining", "ConnectionError", "2 of 2")
+
+
 def _documents(monkeypatch: pytest.MonkeyPatch, count: int, org: str = ORG) -> None:
     """Each source of `org` holds `count` unmined documents; another org's none."""
 

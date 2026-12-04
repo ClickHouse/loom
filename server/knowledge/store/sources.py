@@ -562,7 +562,7 @@ async def failing_sources(
     rows = await (ch or _default_client()).query_all(
         _failing_sources_sql(scope),
         params={
-            **(scope_params or {}),
+            **scope_params,
             "org": org,
             "prefix": STATE_KEY_PREFIX,
             "start": len(STATE_KEY_PREFIX) + 1,
