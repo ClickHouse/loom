@@ -131,6 +131,21 @@ def test_code_repo_add_audits_what_was_registered_not_what_was_asked() -> None:
     assert subject["authenticated"] is False
 
 
+def test_grants_accept_invite_audits_the_invitation_by_its_hash() -> None:
+    from server.identity.api.models_grants import GrantsAcceptInviteInput
+    from server.identity.domain.invites import invite_id
+
+    accept = GrantsAcceptInviteInput(org="acme", namespace="team", secret=SECRET)
+    subject = _subject("grants.accept_invite", accept, {"namespace": "team", "role": "writer"})
+    _assert_no_credential(subject)
+    assert subject == {
+        "org": "acme",
+        "namespace": "team",
+        "invite_id": invite_id(SECRET),
+        "role": "writer",
+    }
+
+
 def test_the_matcher_tells_credentials_from_lookalikes() -> None:
     for name in (
         "password",

@@ -16,6 +16,7 @@ import contextlib
 import re
 import time
 from datetime import UTC, datetime
+from typing import Any
 
 from server.auth.attempts import Attempts
 from server.auth.grant_claims import invite_change
@@ -220,6 +221,19 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
                 await invites_repo.put(invite)
             raise
     return GrantsAcceptInviteOutput(namespace=input.namespace, role=role)
+
+
+def accept_audit_subject(
+    input: GrantsAcceptInviteInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What an acceptance's audit row records, never the link's secret: the invitation
+    spent, by the hash it is stored under, and the role the caller holds now."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "invite_id": domain.invite_id(input.secret),
+        "role": response["role"],
+    }
 
 
 async def _grant(invite: domain.Invite, subject: str) -> GrantRoleStr:

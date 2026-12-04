@@ -38,6 +38,7 @@ from server.identity.app.grants import (
     handle_grants_revoke,
 )
 from server.identity.app.invites import (
+    accept_audit_subject,
     handle_grants_accept_invite,
     handle_grants_cancel_invite,
     handle_grants_invite,
@@ -177,6 +178,7 @@ grants_accept_invite = Operation(
     idempotent=False,
     required_role=Role.VIEWER,
     audit=True,
+    audit_subject=accept_audit_subject,
     skip_namespace_authz=True,
 )
 

@@ -6,10 +6,12 @@ person, stamped as granted by the invitation's maker; a failed grant leaves it o
 from __future__ import annotations
 
 import contextlib
+import smtplib
 import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -32,8 +34,10 @@ from server.identity.api.models_grants import (
 from server.identity.app import invite_mail
 from server.identity.app import invites as mod
 from server.identity.domain import invites as domain
+from server.identity.store import invites as invites_repo
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.schema_ddl import column_names
 
 
 class World:
@@ -318,3 +322,100 @@ async def test_no_mail_settings_send_nothing(monkeypatch: pytest.MonkeyPatch) ->
     assert "https://x/l#s" in sent[0].get_content()
     # A header with a line break is refused by the email library: reported as not sent.
     assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
+
+
+class _SMTP:
+    """smtplib's client as `_send` drives it, recording what it was asked."""
+
+    opened: ClassVar[list[tuple[str, int, float]]] = []
+    last: ClassVar[_SMTP]
+    starttls_offered = True
+
+    def __init__(self, host: str, port: int, *, timeout: float, context: Any = None) -> None:
+        self.calls: list[Any] = []
+        type(self).opened.append((host, port, timeout))
+        type(self).last = self
+
+    def __enter__(self) -> _SMTP:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def ehlo(self) -> None:
+        self.calls.append("ehlo")
+
+    def has_extn(self, name: str) -> bool:
+        return self.starttls_offered and name == "starttls"
+
+    def starttls(self, *, context: Any) -> None:
+        self.calls.append("starttls")
+
+    def login(self, user: str, password: str) -> None:
+        self.calls.append(("login", user, password))
+
+    def send_message(self, msg: Any) -> None:
+        self.calls.append("send")
+
+
+def test_smtp_is_reached_within_the_timeout_and_logs_in_only_over_tls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_SMTP, "opened", [])
+    monkeypatch.setattr(smtplib, "SMTP", _SMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _SMTP)
+    monkeypatch.setattr(settings, "smtp_timeout_seconds", 3.0)
+    msg = invite_mail._message(
+        "m@example.com", inviter="ann", namespace="ns", role="writer", url="u", expires_at=0
+    )
+
+    monkeypatch.setattr(settings, "smtp_url", "smtps://loom%40example.com:p%40ss@mail.example.com")
+    invite_mail._send(msg)
+    assert _SMTP.last.calls == [("login", "loom@example.com", "p@ss"), "send"]
+
+    monkeypatch.setattr(settings, "smtp_url", "smtp://loom:pw@mail.example.com")
+    invite_mail._send(msg)
+    assert _SMTP.last.calls == ["ehlo", "starttls", "ehlo", ("login", "loom", "pw"), "send"]
+    assert _SMTP.opened == [("mail.example.com", 465, 3.0), ("mail.example.com", 587, 3.0)]
+
+    # A server without STARTTLS never sees the password.
+    monkeypatch.setattr(_SMTP, "starttls_offered", False)
+    with pytest.raises(smtplib.SMTPNotSupportedError):
+        invite_mail._send(msg)
+    assert _SMTP.last.calls == ["ehlo"]
+
+
+class _Rows:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {"v": len(self.rows) + 1}  # `next_version`'s read
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        assert table == "loom.namespace_invites"
+        self.rows.extend(rows)
+
+
+@pytest.mark.asyncio
+async def test_every_write_of_an_invitation_carries_every_column() -> None:
+    """Under FINAL a column a rewrite left out would fall back to its default."""
+    ch = _Rows()
+    made = datetime(2026, 1, 1, tzinfo=UTC)
+    invite = domain.Invite(
+        org="acme",
+        namespace="team",
+        invite_id="h",
+        email="m@example.com",
+        role="writer",
+        created_by="ann",
+        created_at=made,
+        expires_at=1,
+    )
+    await invites_repo.put(invite, ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(invite.settled("accepted", "lee", made), ch=ch)  # type: ignore[arg-type]
+    assert [sorted(r) for r in ch.rows] == [sorted(column_names("namespace_invites"))] * 2
+    assert [(r["state"], r["accepted_by"], r["version"]) for r in ch.rows] == [
+        ("open", "", 1),
+        ("accepted", "lee", 2),
+    ]
