@@ -234,5 +234,5 @@ async def _grant(invite: domain.Invite, subject: str) -> GrantRoleStr:
             issuer=invite.created_by,
         )
     except GrantWouldDowngradeError as e:
-        return _role(str(e.extra["current_role"]))
+        return _role(e.extra["current_role"])
     return role
