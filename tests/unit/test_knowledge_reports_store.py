@@ -35,3 +35,13 @@ def test_head_reads_are_sequential_and_writes_synchronous() -> None:
     row = dict.fromkeys(reports_store.COLUMNS, "")
     asyncio.run(reports_store.insert_version(row, ch=ch))
     assert ch.insert_settings == [{"async_insert": 0, "wait_for_async_insert": 1}]
+
+
+def test_the_copies_at_an_address_are_read_from_every_acknowledged_live_report() -> None:
+    """The address filter keeps only these copies: a replica that missed a report would
+    drop it from a page the list query on another replica finds it for."""
+    ch = _CH()
+    asyncio.run(reports_store.copies_at("o", "ns", "gdrive:plan", ch=ch))
+    [sql] = ch.sql
+    assert f"FROM {reports_store.TABLE} FINAL" in sql and "AND NOT deleted" in sql
+    assert sql.endswith("SETTINGS select_sequential_consistency = 1")

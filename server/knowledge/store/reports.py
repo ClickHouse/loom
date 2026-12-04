@@ -142,13 +142,14 @@ async def list_reports(
 async def copies_at(
     org: str, namespace: str, target_key: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The copies the namespace's document reports at `target_key` are about: the
-    namespace's own ('') and one per mirrored source. A report's copy never changes, so
-    any version names it."""
+    """The copies the namespace's live document reports at `target_key` are about: the
+    namespace's own ('') and one per mirrored source. Read with sequential consistency:
+    the list keeps only these copies, so a copy this read missed drops its reports."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT target_copy FROM {TABLE}"
+        f"SELECT DISTINCT target_copy FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND target_kind = 'document' AND target_key = {tkey:String}",
+        " AND target_kind = 'document' AND target_key = {tkey:String} AND NOT deleted"
+        + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "tkey": target_key},
     )
     return [str(r["target_copy"]) for r in rows]
