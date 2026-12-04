@@ -19,6 +19,144 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 
+def _sync_state(ch_client: Any, org: str, namespace: str, name: str) -> list[tuple[int, str]]:
+    """The stored version and detail of a source's sync state: [] when it has none."""
+    return list(
+        ch_client.query(
+            "SELECT version, detail FROM loom.code_index_state FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
+            parameters={"org": org, "ns": namespace, "key": f"knowledge_source:{name}"},
+        ).result_rows
+    )
+
+
+async def test_a_proven_delivery_of_a_denied_type_requests_no_sync(
+    ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.clients import linear, notion
+    from server.core.ch import set_query_tag
+    from server.knowledge.app import source_probes
+    from server.main import app
+    from server.settings import settings
+
+    set_query_tag("test.source_push")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "knowledge_source_push_enabled", True)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    monkeypatch.setattr(notion, "workspace_id", AsyncMock(return_value="workspace"))
+    monkeypatch.setattr(linear, "organization_id", AsyncMock(return_value="organization"))
+
+    async def probe(kind: str, config: dict[str, Any], credential: str, *, items: Any = None):
+        return source_probes.Probe(documents=0, items=items or [])
+
+    monkeypatch.setattr(source_probes, "probe", probe)
+    org = unique_org("source-push-filter")
+    namespace = "push-filter"
+    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    headers = {"Authorization": f"Bearer {token}"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
+        ) as client:
+
+            async def post(op: str, **body: Any) -> dict[str, Any]:
+                for _ in range(6):
+                    response = await client.post(
+                        f"/v1/{op}",
+                        headers=headers,
+                        json={"org": org, "namespace": namespace, **body},
+                    )
+                    if response.status_code != 429:
+                        break
+                    await asyncio.sleep(response.json()["detail"]["retry_after_s"])
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            async def requested_at(name: str) -> str:
+                return (await post("knowledge.source.inspect", name=name))["sync"]["requested_at"]
+
+            async def delivered(
+                path: str, name: str, raw: bytes, proof: dict[str, str], *, relevant: bool
+            ) -> None:
+                """Deliver without the proof, then with it, and check what was stored."""
+                before = _sync_state(ch_client, org, namespace, name)
+                assert (await client.post(path, content=raw)).status_code == 403
+                assert _sync_state(ch_client, org, namespace, name) == before
+                assert (await client.post(path, content=raw, headers=proof)).status_code == 200
+                after = _sync_state(ch_client, org, namespace, name)
+                if not relevant:
+                    assert after == before and await requested_at(name) == ""
+                    return
+                assert len(after) == 1 and after != before
+                detail = json.loads(after[0][1])
+                assert detail["requested_at"] and detail["full"] is False
+                assert await requested_at(name) == detail["requested_at"]
+
+            await post("namespace.register", owner_email="owner@example.com")
+            await post(
+                "knowledge.source.add",
+                name="pages",
+                kind="notion",
+                items=[{"type": "page", "id": str(uuid.uuid4())}],
+                credential="read-only-source-credential",
+            )
+            prepared = await post("knowledge.source.push_configure", name="pages")
+            path = httpx.URL(prepared["callback_url"]).raw_path.decode()
+            challenge = "provider-verification-token"
+            assert (
+                await client.post(path, json={"verification_token": challenge})
+            ).status_code == 200
+            await post(
+                "knowledge.source.push_confirm",
+                name="pages",
+                generation=prepared["generation"],
+                challenge_fingerprint=hashlib.sha256(challenge.encode()).hexdigest(),
+            )
+            for kind in ("comment.created", "comment.updated", "comment.deleted", "page.deleted"):
+                raw = json.dumps({"workspace_id": "workspace", "type": kind}).encode()
+                signature = hmac.new(challenge.encode(), raw, hashlib.sha256).hexdigest()
+                await delivered(
+                    path,
+                    "pages",
+                    raw,
+                    {"X-Notion-Signature": "sha256=" + signature},
+                    relevant=not kind.startswith("comment."),
+                )
+
+            await post(
+                "knowledge.source.add",
+                name="projects",
+                kind="linear",
+                items=[{"type": "project", "id": str(uuid.uuid4())}],
+                credential="read-only-project-credential",
+            )
+            pending = await post("knowledge.source.push_configure", name="projects")
+            await post(
+                "knowledge.source.push_confirm",
+                name="projects",
+                generation=pending["generation"],
+                signing_secret="linear-webhook-secret",
+            )
+            path = httpx.URL(pending["callback_url"]).raw_path.decode()
+            for kind in ("Issue", "Comment", "Document"):
+                raw = json.dumps(
+                    {
+                        "organizationId": "organization",
+                        "webhookTimestamp": int(time.time() * 1000),
+                        "type": kind,
+                        "action": "update",
+                    }
+                ).encode()
+                signature = hmac.new(b"linear-webhook-secret", raw, hashlib.sha256).hexdigest()
+                await delivered(
+                    path,
+                    "projects",
+                    raw,
+                    {"Linear-Signature": signature},
+                    relevant=kind == "Document",
+                )
+
+
 async def test_push_setup_provider_proofs_source_lifecycle_and_erasure(
     ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

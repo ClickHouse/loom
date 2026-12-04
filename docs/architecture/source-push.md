@@ -15,7 +15,8 @@ renewal without preventing secret resealing or setup retirement.
 - `server/knowledge/app/source_push.py` (`receive`, `_fresh`, `_put`, `renew_drive`,
   `reseal_registry`) authenticates hints and coordinates registry lifecycle writes.
 - `server/knowledge/domain/source_push.py` (`fingerprint`, `verify_drive`,
-  `verify_notion`, `verify_linear`) binds setup and verifies provider proof;
+  `verify_notion`, `verify_linear`, `IRRELEVANT_TYPES`) binds setup, verifies provider
+  proof and says whether a proven delivery requests a sync;
   `server/knowledge/store/source_push.py` (`get`, `put`) persists registry versions.
 - `server/knowledge/app/sources.py` (`sources_lease`, `deactivate_namespace_sources`)
   coordinates source lifecycle changes;
@@ -34,6 +35,28 @@ renewal without preventing secret resealing or setup retirement.
 - Registry writes and namespace erasure share a fenced writer lease. Erasure
   removes every stored version, and setup publication requires verified fleet
   support for that erasure step.
+
+## What a receiver never does
+
+The `gdrive`, `notion` and `linear` receivers share these rules. A receiver never:
+
+- writes payload text, titles or metadata as content: a sync request records the time
+  it was made and nothing from the payload;
+- treats a payload as evidence of a deletion: a document is retired only when the
+  provider's API, read with the source's credential, says it is gone;
+- widens the source's items, adds a source, or lets a payload choose what a turn reads;
+- follows a URL or presents a token found in a payload;
+- stores or logs a payload or its headers;
+- answers with data from a payload: a delivery is answered 200, 403 or 413 with an empty
+  body, and any other answer is an error about the callback address or about Loom's own
+  state;
+- skips the source lease, the setup generation or the fingerprint check;
+- calls a provider inside the callback, whose budget is four seconds
+  (`CALLBACK_TIMEOUT_S`).
+
+One payload value is kept: the page store's verification token. It arrives once,
+unsigned, for a pending setup, is sealed with the registration, and is the key that
+proves that subscription's later deliveries.
 
 ## Registration and authentication
 
@@ -70,6 +93,58 @@ Provider identity is read using the source's existing credential during setup.
 Notification bodies have a fixed size limit. Duplicate valid notifications
 coalesce with the existing pending sync request; a waiting full sync is preserved.
 Successful callbacks answer HTTP 200 within a four-second handler budget.
+
+## Deliveries that request a sync
+
+The proof comes first: an unproven delivery is refused whatever it announces. A proven
+delivery requests a sync unless it cannot concern the source's documents:
+
+- A `linear` or `notion` delivery requests none when its `type` is on its provider's
+  deny-list (`IRRELEVANT_TYPES`): `Issue` and `Comment` for `linear`, and
+  `comment.created`, `comment.updated` and `comment.deleted` for `notion`. Every other
+  type, and a delivery that names none, requests a sync.
+- A `gdrive` delivery requests a sync only when its resource state is `change`. A `sync`
+  message says that a channel was created.
+
+A delivery that requests nothing is answered 200. The receiver does not read the sync
+state for it and writes no row.
+
+The list holds only types a source's turn never requests. A `linear` source's turn
+requests projects and their documents (`server/knowledge/app/source_sync_linear.py`),
+and a `notion` source's turn pages, blocks, databases and data sources
+(`server/knowledge/app/source_sync_notion.py`). Neither requests an issue or a comment.
+The tracker feed that copies a team's issues and comments
+(`server/tracker/app/linear_feed.py`) polls and takes no request from a delivery. A type
+about a document, a project, a page, a database or a data source is never on the list,
+and a type leaves the list in the change that makes a turn request it.
+
+The list denies types and allows the rest. A type that is missing from it costs one
+sync request that finds nothing to write. A wrong value on an allow-list would drop
+every change of a kind without an error. A delivery about an item outside the source's
+own items also requests a sync: the turn decides what is read, not the payload.
+
+Each denied type has a delivery in `tests/unit/fixtures/source_push_deliveries.json`.
+`tests/unit/test_source_push_proofs.py` fails for a denied type without one. A delivery
+there marked `captured: false` has the shape the provider documents and is not a
+recording.
+
+### Event types to subscribe to
+
+A subscription needs only the events that announce something a turn reads:
+
+| Source kind | Subscribe to                                                                                    | What the requested turn does                                                                       |
+| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document                        |
+| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn                     |
+| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                                               |
+| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                                              |
+| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                                    |
+| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists the page where it now is; a full listing retires one that left the source or is in the trash |
+| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                                        |
+| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                                                   |
+
+Issue and comment events are not needed. A webhook that sends them is answered 200
+after the proof and requests nothing.
 
 ## Drive coverage and renewal
 
