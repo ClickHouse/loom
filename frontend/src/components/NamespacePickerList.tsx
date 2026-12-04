@@ -483,12 +483,7 @@ export function NamespacePickerList({
         {/* Inviting is offered where the namespace is picked, for the one in use; the name is
           in the trigger above, so the label stays one line whatever its length. */}
         {known != null && current !== "—" && (
-          <Unavailable
-            reason={inviteReason(whoami, known, current, currentRow, {
-              unread: unread && !currentRow,
-              loading: rows === null && !currentRow,
-            })}
-          >
+          <Unavailable reason={inviteReason(whoami, known, current, { loading: rows === null, unread })}>
             <Button
               type="empty"
               htmlType="button"
@@ -532,20 +527,18 @@ const GROUP_META: Record<string, { title: string; icon: IconName }> = {
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;
 
-/** Why Invite is unavailable on `namespace` (`row`: its row in the panel's rows `known`, if any), as its members
- *  dialog says it (`manageLine`); null for an admin of it. `loading`: the panel's own read is out and the stored
- *  rows predate the namespace (one just created), so its role is not known yet; `unread`: the read failed and the
- *  stored rows lack it. */
+/** Why Invite is unavailable on `namespace`, as its members dialog says it (`manageLine`); null for an admin of
+ *  it. Without a row in `known`, its role waits on the panel's read, or that read failed. */
 function inviteReason(
   whoami: WhoAmI | null,
   known: MyNamespaceEntry[],
   namespace: string,
-  row: MyNamespaceEntry | undefined,
-  read: { unread: boolean; loading: boolean },
+  read: { loading: boolean; unread: boolean },
 ): string | null {
   if (isNamespaceAdmin(whoami, known, namespace)) return null;
-  if (read.loading) return ROLE_LOADING;
-  if (read.unread) return unreadLine(false, namespace);
+  const row = known.find((r) => r.namespace === namespace);
+  if (!row && read.loading) return ROLE_LOADING;
+  if (!row && read.unread) return unreadLine(false, namespace);
   return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace);
 }
 
