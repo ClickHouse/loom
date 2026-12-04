@@ -398,9 +398,11 @@ upgrade does not make older writers participate in those fences
     409 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 73). The older
     build answers it for a user who owns worker sources and finishes none of the user's
     source erasure, and the 409 is not retryable, so a provider does not send it again.
-    This lists the deleted users who still own worker sources; send
-    `DELETE /scim/v2/Users/<id>` for each with the SCIM token. A delete sent again for a
-    deleted user finishes the erasure and answers 404.
+    Send `DELETE /scim/v2/Users/<id>` again with the SCIM token for every delete the
+    older build answered 409. The query below lists the deleted users whose recorded
+    subject itself owns a worker source; an owner a verified alias ties to a deleted
+    user is found only from those refused deletes. A delete sent again for a deleted user
+    finishes the erasure and answers 404.
 
     ```sql
     SELECT DISTINCT u.id FROM loom.scim_users AS u FINAL ARRAY JOIN u.subjects AS subject

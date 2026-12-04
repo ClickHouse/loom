@@ -197,6 +197,26 @@ def test_remove_retires_a_worker_row_in_place(
     assert worker.worker_history == before[worker_key].worker_history
 
 
+def test_removing_a_retired_worker_row_keeps_a_delete_request_already_on_it(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A later build's cleanup request on the row stays; this build queues none.
+    worker_key, _ = _remove_worker(fake, monkeypatch, False, admin=True, caller="admin")
+    name = worker_key[2]
+    fake.rows[worker_key] = dataclasses.replace(
+        fake.rows[worker_key], active=False, pending_delete=True
+    )
+    out = asyncio.run(
+        sources.handle_knowledge_source_remove(
+            KnowledgeSourceRemoveInput(
+                org=ORG, namespace=NS, name=name, confirm=name, delete_documents=True
+            )
+        )
+    )
+    assert out.documents_pending == 0
+    assert fake.rows[worker_key].pending_delete and not fake.rows[worker_key].active
+
+
 def test_remove_of_a_worker_row_refuses_a_writer_who_is_not_its_owner(
     fake: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
