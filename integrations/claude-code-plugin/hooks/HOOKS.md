@@ -980,8 +980,9 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   exits with the prompt's answer; a script started on its own prints the
   pointers and stays until the read has settled or its exit grace has
   passed. The row as it was read, a miss too, is kept in the session's
-  state with its hash, the agent that wrote it and the checkout it was read
-  in, so a session asks once in a checkout; a read that failed or came late
+  state with its hash, the agent that wrote it, the key and scope the read
+  named and the checkout it was read in, so a session asks once in a
+  checkout and its end writes to that key; a read that failed or came late
   is asked again at the next bug report. The line is made of the row's path
   and numbers and never of its text: a value that is not the stored
   sentence prints nothing. Nor does a row whose whole run is under 60 s, or
@@ -1435,7 +1436,12 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     command but `tail`, `head`, `grep` and `echo`, a redirect of the run to
     a file aside (`onlyRuns` in lib/test-gate.mjs): a runner started after
     it (`&& make test`, `; tox`) writes the result file and prints the last
-    line. Quotes are not read, so a `|`, `;`, `&`, `<`, backquote or
+    line. So is a run that anything stands before in its command but `cd`,
+    `export`, `source` and `.` (`onlySetsUp`): a command before it may
+    start pytest too, and where the run does not start
+    (`make test || pytest <file>`, an interpreter with no pytest) the
+    result file and the last line are that command's. Quotes are not read,
+    so a `|`, `;`, `&`, `<`, backquote or
     parenthesis inside one counts as if unquoted: a run piped into
     `grep -E "passed|failed"` and one with
     `-k "parse and (empty or nested)"` are noted as nothing. So is a run
@@ -1517,8 +1523,11 @@ about <N> cases and takes about <S> s; a run of it filtered with -k takes
 about <s> s.` The write revises the row the session read (`if_match_sha256`),
     under the agent that wrote it, and is create-only (`absent`) after a
     miss, so it replaces no row the session did not see; a value that is
-    not that sentence is left as it is. A session none of whose prompts
-    read the row stores nothing.
+    not that sentence is left as it is. It names the key, the scope and
+    the repository id of that read, kept in the session's state: the
+    checkout's scope is not resolved again at the session's end, where it
+    may name another remote, whose key no prompt of the checkout reads. A
+    session none of whose prompts read the row stores nothing.
     What leaves the machine is the file's path in the checkout, the case
     count and the seconds. A path that holds a character outside letters,
     digits and `._/-`, is over 160 characters or is changed by the secret

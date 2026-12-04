@@ -117,8 +117,11 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     `timeout 600 pytest ${FILE} -p no:cacheprovider`,
     // A short flag written with its value takes none after it.
     `pytest -rf -n4 ${FILE}`,
+    // What sets the shell up may stand before it.
+    `source .venv/bin/activate && export PYTHONPATH=src; pytest ${FILE}`,
+    `. .venv/bin/activate; pytest ${FILE} -q`,
     // What reads the run's output may follow it.
-    `make build && pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt; echo exit=$?`,
+    `pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt; echo exit=$?`,
   ]) {
     assert.deepEqual(fileRun(command), whole, command);
   }
@@ -220,6 +223,14 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `pytest ${FILE} > /tmp/out.txt; ./run_tests.sh`,
     `pytest ${FILE} -q >/dev/null;make test`,
     `pytest ${FILE} -q | tee "$(make test)"`,
+    // A command before the run may start pytest itself, and the run may not
+    // start: the last line and the result file are then that command's.
+    `make test || pytest ${FILE} -q`,
+    `make test; python3.9 -m pytest ${FILE} -q`,
+    `./scripts/check.sh && pytest ${FILE}`,
+    `make build && pytest ${FILE} -q`,
+    `export OUT=$(make test); pytest ${FILE}`,
+    `export OUT=\`make test\`; pytest ${FILE}`,
     // Quotes are not read: a `|` or a parenthesis in one ends the run's part there.
     `pytest ${FILE} -q 2>&1 | grep -E "passed|failed"`,
     `pytest ${FILE} -k "parse and (empty or nested)" -q`,
@@ -987,7 +998,7 @@ test("the launcher at an agent's SessionEnd reads the pending run's report and e
   assert.equal(fs.existsSync(box.runs), false);
 });
 
-test("nothing is stored for a whole run under 60 s, a command of two runs or two paths, or with session memory off", {
+test("nothing is stored for a whole run under 60 s, a command of two runs, two paths or a command before the run, or with session memory off", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t);
@@ -999,6 +1010,8 @@ test("nothing is stored for a whole run under 60 s, a command of two runs or two
     [`pytest ${FILE} -q; pytest ${FILE} -k parse -q`, WHOLE_OUTPUT, WHOLE, {}, null],
     [`pytest ${FILE} tests/test_small.py -q`, WHOLE_OUTPUT, WHOLE, {}, null],
     [`pytest ${FILE} --lf -q`, WHOLE_OUTPUT, WHOLE, {}, null],
+    // The suite's run passed, so the file's run did not start: the report is the suite's.
+    [`make test || pytest ${FILE} -q`, "9000 passed in 300.12s", report({ tests: 9000, time: "300.1" }), {}, null],
     // The session hands nothing to memory: nothing is noted for it.
     [WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, { LOOM_SESSION_MEMORY: "off" }, null],
   ];
@@ -1270,6 +1283,31 @@ test("a session whose folder moves to another checkout reads and writes that rep
   await endSession(second);
   await settled(first);
   assert.deepEqual(none.sent("memory.set"), []);
+});
+
+test("a session's end writes to the key its prompt read, whatever remote the checkout's scope names by then", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  // The prompt names the repository by `origin`, the remote the index matched, and finds no row.
+  await ask(box);
+  assert.equal(server.sent("memory.get")[0].body.memory_key, KEY);
+  await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
+  // The index's match is cached no longer: a scope resolved now names the
+  // `upstream` remote, another repository id.
+  fs.rmSync(cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }));
+  const upstream = "https://github.com/example/upstream.git";
+  execFileSync("git", ["remote", "add", "upstream", upstream], { cwd: box.cwd, stdio: "ignore" });
+  assert.notEqual(repoIdentity(upstream).id, REPO);
+  await endSession(box);
+  await arrived(server, box, "memory.set");
+  const { body } = server.sent("memory.set")[0];
+  // A first row under the key the prompt read, in that repository's name.
+  assert.equal(body.memory_key, KEY);
+  assert.equal(body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 140 }));
+  assert.deepEqual(body.tags, [`repo:${REPO}`, "source:claude-code", "test-cost"]);
+  assert.equal(body.if_match_sha256, "absent");
 });
 
 test("a miss is kept for the session, and a row that is not the claim's text prints nothing", {

@@ -1332,6 +1332,17 @@ const onlyRuns = (tail) =>
     .replace(/\d?>(?:&\d|\s*\/dev\/null(?=[\s;&|)]|$))/g, " ")
     .split(/[;&|()\n]/)
     .every((part) => !/[<>`]/.test(part) && (OUTPUT.test(part) || part.match(PYTEST)));
+// What a command may hold before the simple command of its pytest run: `cd`,
+// `export`, `source` and `.`, with no backquote. Anything else may start
+// pytest itself (`make test`, a script), and its last line and result file
+// are read as the run's where the run did not start (`make test || pytest
+// <file>`, an interpreter with no pytest).
+const SETS_UP = /^\s*(?:(?:cd|export|source|\.)\s[^`]*)?$/;
+const onlySetsUp = (head) =>
+  head
+    .split(/[;&|(\n]/)
+    .slice(0, -1)
+    .every((part) => SETS_UP.test(part));
 
 /** True when the output holds a whole pytest summary for each of `runs`
  *  and no other summary: `| tail -5; echo exit=$?` hides the exit status,
@@ -1404,7 +1415,11 @@ const counted = (line, kinds) =>
  * (`&& make test`, `; tox`) writes the session's result file and prints the
  * last line. Quotes are not read there or in the run's words (`PYTEST`), so
  * a run piped into `grep -E "passed|failed"` is none, and neither is one
- * with `-k "parse and (empty or nested)"`.
+ * with `-k "parse and (empty or nested)"`. Nor is a run that anything stands
+ * before in the command but `cd`, `export`, `source` and `.` (`onlySetsUp`):
+ * a command before it may start pytest too (`make test || pytest <file>`),
+ * and where the run does not start, the last line and the result file are
+ * that command's.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1424,7 +1439,7 @@ export function fileRun(command, output = "") {
   const text = String(command || "").replace(/\\\n/g, "");
   const runs = [...text.matchAll(PYTEST)];
   const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
-  if (runs.length !== 1 || !ranHere(head)) return null;
+  if (runs.length !== 1 || !ranHere(head) || !onlySetsUp(head)) return null;
   // Only what reads the run's output may follow it. A redirect to a file is
   // the run's own, and is left out of that reading.
   if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "))) return null;

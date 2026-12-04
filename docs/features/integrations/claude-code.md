@@ -1724,7 +1724,12 @@ session's private state, by the file:
   may stand before them. Quotes are not read, so a `|`, `;`, `&`, `<`, backquote or
   parenthesis inside one counts as if unquoted: a run piped into
   `grep -E "passed|failed"` and one with `-k "parse and (empty or nested)"` count as
-  neither.
+  neither;
+- a run that anything stands before in its command but `cd`, `export`, `source` and `.`
+  counts as neither (`make build && pytest tests/test_big.py`): a command before it may
+  start pytest too, and where the run then does not start, as in
+  `make test || pytest tests/test_big.py`, the result file and the summary line are that
+  command's.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
@@ -1770,7 +1775,8 @@ bug report read the row writes, a miss included, so it knows what it replaces:
 
 The write names the value the session read (`if_match_sha256`), is create-only after a
 miss, and goes under the agent that wrote the row, so it replaces no row the session did
-not see. Of the run, the file's path in the checkout, the number of cases and the seconds
+not see. It goes to the key the session's prompt read: the repository is not named again
+from the checkout's remotes at the session's end. Of the run, the file's path in the checkout, the number of cases and the seconds
 are sent; a path that holds a character outside letters, digits and `._/-`, is over 160
 characters or would be changed by the secret redaction is not sent.
 

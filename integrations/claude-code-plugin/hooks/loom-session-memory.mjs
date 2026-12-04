@@ -55,7 +55,7 @@ async function main() {
   removeFile(recalledStashPath(sid));
   const stores = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
   // Read for a session that stores, and removed for every session.
-  const cost = stores && testReportOn() ? costPost(sid, payload.cwd, () => resolveScope(payload.cwd)) : null;
+  const cost = stores && testReportOn() ? costPost(sid, payload.cwd) : null;
   endCost(sid);
   if (stores) {
     const posts = [await handOff(payload, journal, recalledKeys), cost].filter(Boolean);

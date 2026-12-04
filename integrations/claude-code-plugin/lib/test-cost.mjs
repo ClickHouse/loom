@@ -21,8 +21,8 @@
 // beside a bug report's search and prints one line under the pointers
 // (`costLine`). At the session's end hooks/loom-session-memory.mjs hands the
 // row to the flusher (`costPost`), where the session's runs say something
-// the row it read does not (`revised`), and removes the session's cost state
-// whatever it stores (`endCost`).
+// the row it read does not (`revised`), under the key that read named, and
+// removes the session's cost state whatever it stores (`endCost`).
 //
 // What leaves the machine is the file's path in the checkout, a case count
 // and seconds, under the repository's id. A path that holds a character
@@ -51,7 +51,8 @@ const MAX_SAMPLES = 15;
 // The session's runs: `{ pending, files }`, by each file's absolute path.
 const RUNS = "test-cost";
 // The repository's row as the session read it in the checkout at `root`:
-// `{ read, root, row }`.
+// `{ read, root, repo, asked, row }`, with the repository's id and the
+// identity the read named (`identity`), which the session's end writes to.
 const ROW = "test-cost-row";
 
 /** `file`, a path in the checkout, when it may be sent, else "". */
@@ -243,12 +244,12 @@ export function renderCost({ path: file, tests, seconds, filtered }) {
  *  checkout with no remote: `<scope>/<kind>/<id>`, the runner as the id. */
 export const costKey = (scope) => (scope?.repo?.id ? `repo:${scope.repo.id}/test-cost/pytest` : "");
 
-/** The row's identity: under the agent that wrote the row, where the session
- *  read one. A read finds another agent's row, and a write names its own. */
-const identity = (scope, agent) => ({
+/** The identity a read of the row of `scope` names. The read finds another
+ *  agent's row too, and a write to a row names the agent that wrote it. */
+const identity = (scope) => ({
   org: scope.org,
   namespace: scope.namespace,
-  agent: agent || scope.agent,
+  agent: scope.agent,
   memory_key: costKey(scope),
 });
 
@@ -257,14 +258,14 @@ const identity = (scope, agent) => ({
  * switched it off, in the checkout at `root`, or "": the repository's row,
  * read once a session and checkout (`memory.get` by key, bounded by
  * `options.timeoutMs`) and kept in the session's state, a miss too, with the
- * agent that wrote it and the checkout it was read in: a session whose
- * folder moved to another checkout reads that one's row. `scopeOf()` is
- * asked only for that read, before it is sent: where the process has not
- * resolved the checkout's scope yet, its git calls run then, in the caller's
- * thread. An answer that does not come and an error give no line, and a
- * later prompt asks again. A row gives none whose value is not `claim`'s
- * text, whose whole run is under `MIN_WHOLE_SECONDS`, or whose file the
- * checkout does not hold.
+ * agent that wrote it, the identity the read named and the checkout it was
+ * read in: a session whose folder moved to another checkout reads that
+ * one's row. `scopeOf()` is asked only for that read, before it is sent:
+ * where the process has not resolved the checkout's scope yet, its git
+ * calls run then, in the caller's thread. An answer that does not come and
+ * an error give no line, and a later prompt asks again. A row gives none
+ * whose value is not `claim`'s text, whose whole run is under
+ * `MIN_WHOLE_SECONDS`, or whose file the checkout does not hold.
  */
 export async function costLine(sessionId, root, scopeOf, options) {
   try {
@@ -274,10 +275,12 @@ export async function costLine(sessionId, root, scopeOf, options) {
       const scope = scopeOf();
       if (!costKey(scope)) return "";
       const fields = ["value", "content_sha256", "agent"];
-      const res = await postBounded("memory.get", { ...identity(scope), fields }, options);
+      const asked = identity(scope);
+      const res = await postBounded("memory.get", { ...asked, fields }, options);
       if (!res) return "";
+      const repo = scope.repo.id;
       const found = { sha: String(res.content_sha256 || ""), agent: String(res.agent || "") };
-      held = { read: true, root, row: res.found ? { ...parseClaim(scope.repo.id, res.value), ...found } : null };
+      held = { read: true, root, repo, asked, row: res.found ? { ...parseClaim(repo, res.value), ...found } : null };
       writeSessionState(ROW, sessionId, held);
     }
     const row = held.row;
@@ -353,13 +356,15 @@ function measured(state, root) {
  * The flusher's post that stores what the session measured, or null. Only a
  * session whose prompt read the row in the checkout of `cwd` stores, a miss
  * included: it knows what it replaces, and where no prompt can read the row
- * no session writes one. One `memory.set` of the repository's key follows
- * where `revised` has a claim: a revision of the row as read
- * (`if_match_sha256`, under the row's agent), else a first row (`absent`).
- * The value names no file to the server (`files: []`), and its class says a
- * tool measured it.
+ * no session writes one. One `memory.set` follows where `revised` has a
+ * claim: a revision of the row as read (`if_match_sha256`, under the row's
+ * agent), else a first row (`absent`). It names the key and the repository
+ * of that read, from the session's state: a scope resolved again here may
+ * name another remote of the checkout, whose key no prompt reads. The value
+ * names no file to the server (`files: []`), and its class says a tool
+ * measured it.
  */
-export function costPost(sessionId, cwd, scopeOf) {
+export function costPost(sessionId, cwd) {
   try {
     const state = readSessionState(RUNS, sessionId);
     const held = readSessionState(ROW, sessionId);
@@ -368,12 +373,12 @@ export function costPost(sessionId, cwd, scopeOf) {
     if (!Object.keys(runs).length) return null;
     const row = held.row?.path ? { ...held.row, gone: !isFile(path.join(root, held.row.path)) } : held.row;
     const next = revised(runs, row);
-    const scope = next ? scopeOf() : null;
-    if (!costKey(scope)) return null;
+    if (!next) return null;
     const body = {
-      ...identity(scope, row?.agent),
-      value: claim(scope.repo.id, next),
-      tags: [`repo:${scope.repo.id}`, `source:${hookClient()}`, "test-cost"],
+      ...held.asked,
+      agent: row?.agent || held.asked.agent,
+      value: claim(held.repo, next),
+      tags: [`repo:${held.repo}`, `source:${hookClient()}`, "test-cost"],
       files: [],
       source_class: "external",
       if_match_sha256: row?.sha || "absent",
