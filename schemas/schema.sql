@@ -3402,7 +3402,6 @@ CREATE TABLE IF NOT EXISTS loom.namespace_invites
     `email` String DEFAULT '',
     `role` LowCardinality(String),
     `created_by` String,
-    `recheck_maker` Bool DEFAULT true,
     `created_at` DateTime64(3, 'UTC'),
     `expires_at` UInt32,
     `state` LowCardinality(String) DEFAULT 'open',

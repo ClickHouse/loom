@@ -230,6 +230,17 @@ def _capped(
     return min(ceilings, key=lambda r: r.value)  # type: ignore[union-attr]
 
 
+async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
+    """The role `subject`'s grants give it on the shared collection `namespace`, read as
+    `roles` reads them (its own, its groups' and everyone's, there or on a collection
+    above), with no token to cap it. A failed read raises."""
+    collections = await tree(org)
+    if namespace not in collections.parent:
+        return None
+    maps = await _grant_maps(org, [subject, *await groups_of(org, subject), EVERYONE])
+    return _best(maps, collections.lineage(namespace))
+
+
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:
     """The request's role on the collection `namespace`."""
     return (await roles(auth, org, [namespace]))[namespace]

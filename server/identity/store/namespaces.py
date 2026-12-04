@@ -93,20 +93,22 @@ async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) ->
     return row is not None
 
 
-async def has_account(org: str, subject: str, *, ch: _CHClient | None = None) -> bool:
-    """Does an active account of `org` sign in as `subject` (its login handle, in any
-    case)? Read past an account another replica just made."""
+async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None) -> str | None:
+    """The login handle, as stored, of the active account of `org` that signs in as
+    `subject` in any case; None when none does. Read past an account another replica
+    just made."""
     with own_write_reads():
         row = await (ch or _default_client()).query_one(
             """
-            SELECT 1 AS one FROM loom.namespaces FINAL
+            SELECT owner_email FROM loom.namespaces FINAL
             WHERE org = {org:String} AND ifNull(active, true) = true
               AND owner_email != '' AND lower(owner_email) = lower({sub:String})
+            ORDER BY owner_email
             LIMIT 1
             """,
             params={"org": org, "sub": subject},
         )
-    return row is not None
+    return None if row is None else str(row["owner_email"])
 
 
 async def labels(

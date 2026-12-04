@@ -198,9 +198,14 @@ member takes effect within the consistency window below.
 
 `grants.invite` gives a person a role by what an admin knows of them. A login handle an
 account signs in under, or an email verified for one (an SSO account or an `sso_links`
-row), is granted at once through `grants.create`. Any other email gets an invitation: a
-`loom.namespace_invites` row and the link `/spaces#invite=<secret>&org=…&namespace=…`. The
-link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
+row), is granted at once through `grants.create`, under the spelling stored for it. So is
+a handle a live grant in the org is stored under: a person whose tokens Loom did not mint
+at sign-in has no account row. A grant under an email is no such sign, since
+`grants.create` stores an email as typed. A request with no token, which only a server
+with auth off serves, grants every person as typed: no one signs in there to accept a
+link. Any other email, one plain address with no list, display name
+or comment, gets an invitation: a `loom.namespace_invites` row and the link
+`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
 the link works once, for seven days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
 `public_base_url` are set; otherwise, or when the send fails, the answer carries the link
 for the admin to pass on. An invitation is made only on an active namespace, where its link
@@ -228,12 +233,16 @@ admits two people: after a failed grant the link opens again only when no grant 
 above its role stands, so a failure after the grant row landed (a lost reply, a step after
 the write) leaves it used. A higher role the caller holds already stands.
 
-An invitation never outlasts its maker's admin. When the maker held admin through their
-own grant on the namespace (`recheck_maker`), accepting reads that grant again and
-refuses unless it still reaches admin; a failed read refuses. A maker whose token made
-them admin (a platform admin, an operator's token) holds no grant that a later read could
-tell from a revoked one, so their invitations are not read again. The open invitations
-name each maker.
+An invitation never outlasts its maker's admin. Its maker is the account the admin
+rests on: the caller, or a delegated token's creator, whose live grant holds the token to
+it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
+reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
+everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
+account's creator's. Below admin, the link is not made, or admits nobody; a failed read
+refuses. An admin whose token alone makes them one (a platform admin, an operator's
+token) holds no grant that a later read could tell from a revoked one, so they cannot make
+a link: an admin through a grant invites the person. The open invitations name each
+maker.
 
 Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
 namespace of another org is accepted by an account an operator made there.
@@ -332,8 +341,8 @@ replaced, so none reads as live again. It deletes their uploaded originals that 
 writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
-id as the issuer of the grants they gave others (those grants stay), removes them from
-every group, blanks their id as the creator of the collections they made (the collections
+id as the issuer of the grants they gave others (those grants stay) and as the maker of
+their invitations, closing the open ones, removes them from every group, blanks their id as the creator of the collections they made (the collections
 stay), and retires their personal collection's directory row (`namespace.delete` and
 `collection.delete` refuse a personal collection: it goes only with its user's erasure).
 The request ledger keeps the user's calls for cost with their `user:<id>` subject

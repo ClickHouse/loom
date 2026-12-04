@@ -41,8 +41,6 @@ class Invite:
     created_by: str
     created_at: datetime
     expires_at: int
-    # The maker's admin came from their own grant there, so accepting reads it again.
-    recheck_maker: bool = True
     state: str = "open"
     accepted_by: str = ""
     changed_at: datetime | None = None
@@ -55,6 +53,11 @@ class Invite:
 
     def cancelled(self, at: datetime) -> Invite:
         return replace(self, state="cancelled", changed_at=at)
+
+    def forgotten(self, at: datetime) -> Invite:
+        """Its maker's name taken off, and closed if it was open."""
+        state = "cancelled" if self.state == "open" else self.state
+        return replace(self, created_by="", state=state, changed_at=at)
 
     def row(self) -> dict[str, Any]:
         out = asdict(self)
@@ -70,7 +73,6 @@ class Invite:
             email=str(r["email"]),
             role=str(r["role"]),
             created_by=str(r["created_by"]),
-            recheck_maker=bool(r["recheck_maker"]),
             created_at=as_aware_utc(r["created_at"]),
             expires_at=int(r["expires_at"]),
             state=str(r["state"]),

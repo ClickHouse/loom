@@ -474,7 +474,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'an admin wants to add someone — "add bob@example.com as writer on X". '
         "An account that signs in under it is granted at once; any other email gets "
         "a single-use invitation link (emailed when the server sends mail) to pass "
-        "on; a handle no account holds is refused."
+        "on, or, where sign-in is single sign-on only, a grant as typed; a handle no "
+        "account holds is refused."
     ),
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "

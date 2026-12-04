@@ -18,8 +18,8 @@ from server.identity.domain.invites import Invite
 
 TABLE = "loom.namespace_invites"
 _COLUMNS = (
-    "org, namespace, invite_id, email, role, created_by, recheck_maker, created_at, "
-    "expires_at, state, accepted_by, changed_at"
+    "org, namespace, invite_id, email, role, created_by, created_at, expires_at, state, "
+    "accepted_by, changed_at"
 )
 
 
@@ -57,5 +57,17 @@ async def open_on(
             "AND namespace = {ns:String} AND state = 'open' AND expires_at > {now:UInt32} "
             "ORDER BY created_at DESC LIMIT {limit:UInt32}",
             params={"org": org, "ns": namespace, "now": now, "limit": limit},
+        )
+    return [Invite.from_row(dict(r)) for r in rows]
+
+
+async def made_by(org: str, maker: str, *, ch: _CHClient | None = None) -> list[Invite]:
+    """Every invitation in `org` that `maker` made, read past a write another replica
+    just took."""
+    with own_write_reads():
+        rows: list[dict[str, Any]] = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND created_by = {maker:String}",
+            params={"org": org, "maker": maker},
         )
     return [Invite.from_row(dict(r)) for r in rows]

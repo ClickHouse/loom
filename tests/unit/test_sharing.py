@@ -200,6 +200,19 @@ def test_a_group_grant_on_a_parent_reaches_its_child(org_state: dict[str, Any]) 
     assert _shared(_user("alice")) == ["col-q3", "col-q3-docs"]
 
 
+def test_a_subjects_grants_alone_reach_a_collection_through_a_group_and_a_parent(
+    org_state: dict[str, Any],
+) -> None:
+    """What an invitation's maker holds: the role `sharing.roles` reads, with no token."""
+    from server.auth.authz import subject_grant_role
+
+    org_state["grants"] = {"group:finance": {"col-q3": 3}}
+    role = asyncio.run(subject_grant_role(ORG, "col-q3-docs", "user:alice"))
+    assert role is Role.ADMIN
+    assert asyncio.run(subject_grant_role(ORG, "col-q3-docs", "user:bob")) is None
+    assert asyncio.run(subject_grant_role(ORG, "col-gone", "user:alice")) is None
+
+
 def test_the_best_role_of_every_principal_wins(org_state: dict[str, Any]) -> None:
     org_state["grants"] = {"group:finance": {"col-q3": 1}, "user:alice": {"col-q3-docs": 2}}
     assert _role(_user("alice"), "col-q3-docs") is Role.WRITER
