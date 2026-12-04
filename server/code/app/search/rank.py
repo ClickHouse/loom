@@ -174,4 +174,5 @@ async def _rerank_and_place(
     if pick:
         ranked = _place_definitions(ranked, held, st.definition_rows)
     ranked, st.reranked = await _rerank_stage(plan, query, ranked, st.work, st.result)
+    st.picker = plan[3]
     return ranked if pick else _place_definitions(ranked, held, st.definition_rows)

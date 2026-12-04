@@ -2277,7 +2277,7 @@
         "code_search_pick_model": {
           "default": "",
           "type": "string",
-          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. The coding-agent plugins ask for it on every issue-shaped prompt they search. \"\" = off: such a request keeps the plain ranking."
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search. \"\" = off: such a request keeps the plain ranking."
         },
         "code_search_places_query_max_words": {
           "default": 32,
@@ -3414,13 +3414,13 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Active connected sources per namespace, separate from the shared/crawl quota."
+          "description": "Active connected and worker sources per namespace, separate from the shared/crawl quota."
         },
         "knowledge_connected_sources_max_per_person": {
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Active connected sources one canonical person may register in one namespace."
+          "description": "Active connected and worker sources one canonical person may register in one namespace."
         },
         "knowledge_connected_stop_timeout_s": {
           "default": 20.0,
@@ -3883,7 +3883,7 @@
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Active document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
+          "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
         "knowledge_upload_max_bytes": {
           "default": 67108864,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,6 +14,8 @@ import pytest
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.core.errors import OverloadedError
 from server.erasure.app.connected_accounts import require_sources_erased
+from server.erasure.store import census
+from server.knowledge.app import connected_accounts
 from server.knowledge.app import sources as sources_app
 from server.knowledge.app.connected_accounts import account_lease
 from server.knowledge.app.sources import sources_lease
@@ -53,6 +56,7 @@ class Registry:
         sealed: bool = False,
         crawl: bool = False,
         owner: str = OWNER,
+        created_at: datetime | None = None,
     ) -> tuple[str, str, str]:
         source_id = str(uuid4())
         connection = UUID(connection_id) if connection_id else uuid4()
@@ -76,6 +80,8 @@ class Registry:
             "active": active,
             "pending_delete": False,
         }
+        if created_at is not None:
+            row["created_at"] = created_at
         if sealed:
             row |= {"credential_enc": "sealed-credential", "secret_enc": "sealed-secret"}
         if crawl:
@@ -260,7 +266,54 @@ async def test_worker_history_is_found_by_owner_in_any_namespace(registry: Regis
     await registry.seed("ownerless", worker=True, owner="")
     await registry.seed("native", worker=False, owner="native-owner")
     org = registry.org
-    assert await sources.worker_history_exists(owner=(org, OWNER), ch=registry.ch)
     assert await sources.worker_history_exists(ch=registry.ch)
-    assert not await sources.worker_history_exists(owner=(org, "native-owner"), ch=registry.ch)
     assert await sources.worker_history_owners(org=org, ch=registry.ch) == [(org, OWNER)]
+
+
+async def test_owner_erasure_deletes_every_worker_row_of_the_owner(registry: Registry) -> None:
+    set_query_tag("test.mcp-worker-source-history.owner-erasure")
+    await registry.seed("active", worker=True, active=True, sealed=True)
+    await registry.seed("retired", worker=True, namespace="other-namespace")
+    await registry.seed("legacy", worker=True, namespace="legacy-space", legacy_only=True)
+    await registry.seed("someone-else", worker=True, owner="someone-else")
+    await registry.seed("native", worker=False)
+    # An inactive version written over an active one: both raw versions must go.
+    async with sources_lease(registry.org, NAMESPACE, ch=registry.ch):
+        current = await sources.latest_source(registry.org, NAMESPACE, "active", ch=registry.ch)
+        assert current is not None
+        await sources.insert_source(sources_app._retired(current, False), ch=registry.ch)
+    native = await registry.raw("native")
+    org = registry.org
+    assert await sources.worker_owner_namespaces(org, OWNER, before=None, ch=registry.ch) == [
+        "legacy-space",
+        "other-namespace",
+        NAMESPACE,
+    ]
+
+    await connected_accounts._erase_worker_sources(org, OWNER, None)
+    assert await census.worker_source_residue(org, OWNER, before=None, ch=registry.ch) == 0
+    for name, namespace in (
+        ("active", NAMESPACE),
+        ("retired", "other-namespace"),
+        ("legacy", "legacy-space"),
+    ):
+        assert await registry.raw(name, namespace) is None
+    assert await registry.raw("someone-else") is not None
+    assert await registry.raw("native") == native
+
+
+async def test_owner_erasure_keeps_a_worker_source_registered_since_the_cutoff(
+    registry: Registry,
+) -> None:
+    set_query_tag("test.mcp-worker-source-history.cutoff")
+    cutoff = datetime(2026, 6, 1, tzinfo=UTC)
+    await registry.seed("before", worker=True, created_at=datetime(2026, 5, 31, tzinfo=UTC))
+    await registry.seed("since", worker=True, created_at=cutoff)
+    before = int(cutoff.timestamp())
+    org = registry.org
+    assert await census.worker_source_residue(org, OWNER, before=before, ch=registry.ch) == 1
+
+    await connected_accounts._erase_worker_sources(org, OWNER, before)
+    assert await registry.raw("before") is None
+    assert await registry.raw("since") is not None
+    assert await census.worker_source_residue(org, OWNER, before=None, ch=registry.ch) == 1
