@@ -1,9 +1,11 @@
 import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listMine } from "../api";
 import { acceptInvite } from "../api/invites";
 import { INVITE_LINK, takeInviteLink } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
+import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { InvitationCard } from "./InvitationCard";
 
@@ -11,10 +13,16 @@ import { InvitationCard } from "./InvitationCard";
 // a sign-in keeps it, and the card accepts it as the signed-in person.
 
 vi.mock("../api/invites", () => ({ acceptInvite: vi.fn() }));
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  listMine: vi.fn(async () => []),
+}));
 
 beforeEach(() => {
   sessionStorage.clear();
   vi.mocked(acceptInvite).mockReset();
+  vi.mocked(listMine).mockClear();
+  invalidateShared();
   useStore.setState({ identity: { org: "dev", namespace: "home", agent: "loom-ui" } });
 });
 afterEach(() => cleanup());
@@ -47,6 +55,7 @@ function opened(): void {
 describe("InvitationCard", () => {
   it("accepts as the signed-in person and switches to the namespace", async () => {
     vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
+    await sharedMine("dev");
     const user = userEvent.setup();
     opened();
     expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
@@ -55,6 +64,9 @@ describe("InvitationCard", () => {
     expect(useStore.getState().identity?.namespace).toBe("alerts");
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
     expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    // The new grant is read at once, not after the shared list_mine read's 30 s.
+    await sharedMine("dev");
+    expect(listMine).toHaveBeenCalledTimes(2);
   });
 
   it("opens an accepted collection in the Library, keeping the namespace in use", async () => {
