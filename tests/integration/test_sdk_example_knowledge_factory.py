@@ -172,6 +172,8 @@ async def test_the_example_passes_against_a_live_server(
     refused = ("curator_promote_refused", "reporter_promote_refused")
     assert all(passed[name] for name in (*refused, "curator_proposal_decide_refused"))
     assert passed["definitions_list_unchanged_by_refused_promotions"]
+    # A proposal's own writer does not accept it.
+    assert passed["reviewer_cannot_accept_its_own_proposal"]
     # An approval names the text it approved.
     assert passed["stale_approval_refused_with_the_current_hash"]
     assert passed["reviewer_read_the_amended_text"] and passed["published_hash_is_the_amended_hash"]
@@ -309,6 +311,27 @@ async def test_harm_and_a_fail_grade_on_the_key_leave_the_governed_hit_first(
     amended = example.load_fixture()[0]["curation.json"]["amended"]
     assert found["results"][0]["governed"] is True
     assert example.governed_definition(found) == amended
+
+
+async def test_the_acceptance_the_proposer_is_refused_is_decided_for_another_administrator(
+    first: Setup,
+) -> None:
+    """The example's check reads no reason text. The same acceptance, naming the same
+    hash, decides nothing for the proposer and is decided for a second person."""
+    key = "note/another-proposal"
+    note = {"note": "A note its reviewer proposed."}
+    wrote = await first.call("reviewer", "memory.set", memory_key=key, value=note, proposed=True)
+    accept = {"memory_keys": [key], "decision": "accept"}
+    accept["approved_sha256"] = {key: wrote["content_sha256"]}
+
+    own = await first.call("reviewer", "memory.proposal_decide", **accept)
+    kept = [(found["decided"], found["status"]) for found in own["results"]]
+    assert (own["decided"], kept) == (0, [(False, "proposed")])
+
+    first.keys["second"] = token(first.org, "kf-second-reviewer", [TEAM], "admin", human=True)
+    other = await first.call("second", "memory.proposal_decide", **accept)
+    decided = [(found["decided"], found["status"]) for found in other["results"]]
+    assert (other["decided"], decided) == (1, [(True, "active")])
 
 
 async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(

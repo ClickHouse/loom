@@ -18,5 +18,8 @@
   },
   "team_note": {
     "note": "Column names come from the data dictionary."
+  },
+  "reviewer_note": {
+    "note": "The report covers one calendar week."
   }
 }

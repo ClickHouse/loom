@@ -124,7 +124,8 @@ def actor(who: dict[str, Any]) -> str:
 
 class ScriptedLoom:
     """Plays Loom for the ops the example calls. `script[(op, n)]` replaces the answer to
-    the n-th call of `op` with a response or an error, or runs a function after it.
+    the n-th call of `op` with a response or an error, or runs a function after it, whose
+    response, when it returns one, is sent in place of the server's.
     `lag` serves one subject's reads of one op from the state before the last write.
     `wrong` names what this server gets wrong: an op whose role gate is off, or one of
     the behaviours of `FAULTS`."""
@@ -175,8 +176,9 @@ class ScriptedLoom:
         if isinstance(scripted, httpx.Response):
             return scripted
         status, body = self.answer(op, who, call)
-        if callable(scripted):
-            scripted(self)
+        replaced = scripted(self) if callable(scripted) else None
+        if isinstance(replaced, httpx.Response):
+            return replaced
         return httpx.Response(status, json=body, headers={"X-Request-Id": request_id})
 
     def role(self, who: dict[str, Any], namespace: str) -> int:
@@ -367,20 +369,24 @@ class ScriptedLoom:
         return 200, {"proposals": [row for row in listed if row["status"] == "proposed"]}
 
     def on_memory_proposal_decide(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        decided = 0
         accept = body["decision"] == "accept"
+        results = []
         for key, row in self.state["rows"].items():
-            mine = (
-                key.startswith(body["namespace"] + "|") and row["memory_key"] in body["memory_keys"]
-            )
-            # An acceptance names the hash of the text its reviewer read.
-            approved = body.get("approved_sha256", {}).get(row["memory_key"])
-            named = not accept or approved == row["content_sha256"]
-            if mine and row["status"] == "proposed" and named:
+            name = row["memory_key"]
+            if not key.startswith(body["namespace"] + "|") or name not in body["memory_keys"]:
+                continue
+            # An acceptance names the hash of the text its reviewer read, and its
+            # reviewer is not the proposer. A key it does not decide keeps its status.
+            named = body.get("approved_sha256", {}).get(name) == row["content_sha256"]
+            own = row["actor"] == actor(who) and "a proposer accepts" not in self.wrong
+            decided = row["status"] == "proposed" and (not accept or (named and not own))
+            if decided:
                 row["status"] = "active" if accept else "rejected"
-                decided += 1
+            reason = "" if decided else "refused"
+            result = {"memory_key": name, "decided": decided, "status": row["status"]}
+            results.append({**result, "reason": reason})
         self.audited("memory.proposal_decide", who, call)
-        return 200, {"decided": decided}
+        return 200, {"decided": sum(result["decided"] for result in results), "results": results}
 
     def on_memory_provenance(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
@@ -520,11 +526,11 @@ def read(path: Path) -> dict[str, Any]:
 
 
 async def run(
-    kf: ModuleType, path: Path, keys: dict[str, str] | None = None
+    kf: ModuleType, path: Path, keys: dict[str, str] | None = None, base: str = BASE
 ) -> tuple[int, dict[str, Any]]:
     """Run the example; return its exit code and the result file."""
     names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-    code = await kf.main(["run", *arguments(path, keys), *names])
+    code = await kf.main(["run", *arguments(path, keys, base), *names])
     return code, read(path)
 
 
@@ -544,6 +550,16 @@ async def cleanup(
 def lost(loom: ScriptedLoom) -> None:
     """Scripted after a call: the server did what it asked and the answer did not arrive."""
     raise httpx.ReadError("the connection closed before the response")
+
+
+def page() -> httpx.Response:
+    """A 200 that is no answer of the server: a proxy's page."""
+    return httpx.Response(200, text="<html>Bad gateway</html>")
+
+
+def garbled(loom: ScriptedLoom) -> httpx.Response:
+    """Scripted after a call: the server did what it asked and a page came back."""
+    return page()
 
 
 def checks(result: dict[str, Any]) -> dict[str, bool]:
@@ -693,12 +709,14 @@ async def test_a_refusal_a_grade_and_the_window_search_carry_their_request_id(
 ) -> None:
     _, result = await run(kf, tmp_path / "result.json")
     ids = {check["name"]: check["request_id"] for check in result["checks"]}
-    # The second search is the review window's.
+    # The second search is the review window's, and the reviewer's third decision is
+    # the acceptance of its own proposal.
     decided = {
         "curator_promote_refused": server.ops("memory.promote", CURATOR)[0],
         "stale_write_refused_with_the_current_hash": server.ops("memory.set", CURATOR)[1],
         "stale_approval_refused_with_the_current_hash": server.ops("memory.promote", REVIEWER)[1],
         "window_no_hit_governed": server.ops("memory.search")[1],
+        "reviewer_cannot_accept_its_own_proposal": server.ops(DECIDE, REVIEWER)[2],
         "run_1_graded_once": server.ops("run.grade")[0],
         "promotion_audited_to_the_reviewer": server.ops("memory.promote", REVIEWER)[2],
     }
@@ -789,6 +807,22 @@ async def test_preflight_names_a_scoped_token(
     assert code == 3 and len(found) == 1
     assert found[0]["kind"] == "token" and "scoped token" in found[0]["detail"]
     assert not server.ops("memory.definitions.list")
+
+
+@pytest.mark.parametrize(
+    "base",
+    ["example.invalid", "localhost:7777", "ftp://example.invalid", " " + BASE, "http://[::1"],
+    ids=["no scheme", "a host and a port", "another scheme", "a leading space", "no URL at all"],
+)
+async def test_a_base_url_the_client_does_not_take_is_a_named_input_miss(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, base: str
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json", base=base)
+    assert (code, result["status"]) == (3, "not_ready")
+    [found] = stage(result, "preflight")["misses"]
+    assert (found["kind"], found["what"]) == ("input", "--base-url")
+    assert found["detail"] == "not an http or https URL with a host"
+    assert not server.calls and stage(result, "setup")["status"] == "not_run"
 
 
 @pytest.mark.parametrize(
@@ -1017,10 +1051,14 @@ async def test_the_evidence_read_waits_for_the_recorded_search(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
     graded = {"run": {"grade": "pass"}}
+    served = {"recalled": 1, "recalled_keys": [kf.DEFINITION_KEY]}
     assert kf.evidence_shown({**graded, "recalled": -1}, "pass") is True
-    assert kf.evidence_shown({**graded, "recalled": 1}, "pass") is True
-    assert kf.evidence_shown({**graded, "recalled": 0}, "pass") is False
-    assert kf.evidence_shown({**graded, "recalled": 1}, "fail") is False
+    assert kf.evidence_shown({**graded, **served}, "pass") is True
+    assert kf.evidence_shown({**graded, "recalled": 0, "recalled_keys": []}, "pass") is False
+    # Another key alone is not the run's search for the definition.
+    other = {"recalled": 1, "recalled_keys": [kf.PROCEDURE_KEY]}
+    assert kf.evidence_shown({**graded, **other}, "pass") is False
+    assert kf.evidence_shown({**graded, **served}, "fail") is False
 
     # The grader's reads of run 1 pass; the evidence reads then lack the trace twice.
     server.trace_log = True
@@ -1031,6 +1069,25 @@ async def test_the_evidence_read_waits_for_the_recorded_search(
     evidence = stage(result, "evidence")["request_ids"]
     reads = [c for c in server.ops("run.get", REPORTER) if c["request_id"] in evidence]
     assert len(reads) == 4
+
+
+async def test_a_recorded_search_that_never_shows_fails_the_evidence_read(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # A server that records what it returned to a run and never shows either run's search.
+    never_traced(server)
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 1 and stage(result, "evidence")["status"] == "failed"
+    passed = checks(result)
+    assert not passed["run_1_evidence_read"] and not passed["run_2_evidence_read"]
+    for found in result["runs"].values():
+        # What the run reports is what the server answered: recorded, and empty.
+        assert found["returned"] == {"state": "recorded", "count": 0, "keys": []}
+        assert found["graded"]["state"] == "graded"
+        assert found["client_reported"]["keys"] == [kf.DEFINITION_KEY, kf.PROCEDURE_KEY]
+    evidence = stage(result, "evidence")["request_ids"]
+    reads = [c for c in server.ops("run.get", REPORTER) if c["request_id"] in evidence]
+    assert len(reads) == 2 * kf.VISIBILITY_READS
 
 
 def test_a_fixture_number_in_sent_or_returned_text_is_found(kf: ModuleType, tmp_path: Path) -> None:
@@ -1105,12 +1162,26 @@ async def test_writes_are_sent_once(kf: ModuleType, server: ScriptedLoom, tmp_pa
         "run.begin": 2,
         "run.complete": 2,
         "run.grade": 2,
-        "memory.proposal_decide": 3,
     }
     assert {op: len(server.ops(op)) for op in once} == once
     promoted = [c["body"]["approved_sha256"] for c in server.ops("memory.promote", REVIEWER)]
     assert len(promoted) == 3 and len(set(promoted)) == 3
     assert len({c["body"]["run_id"] for c in server.ops("run.complete")}) == 2
+    # One decision per proposal and decider: the curator's refused one, the rejection of
+    # the personal request, the acceptance of the team note, and the reviewer's refused
+    # acceptance and rejection of its own note.
+    decisions = [(c["subject"], c["body"]["decision"]) for c in server.ops(DECIDE)]
+    assert decisions == [
+        (CURATOR, "accept"),
+        (REVIEWER, "reject"),
+        (REVIEWER, "accept"),
+        (REVIEWER, "accept"),
+        (REVIEWER, "reject"),
+    ]
+    assert [c["body"]["memory_keys"] for c in server.ops(DECIDE)[3:]] == [
+        [kf.REVIEWER_NOTE_KEY],
+        [kf.REVIEWER_NOTE_KEY],
+    ]
 
 
 async def test_a_refused_write_is_not_sent_again(
@@ -1122,6 +1193,33 @@ async def test_a_refused_write_is_not_sent_again(
         code == 1 and stage(result, "run_1")["detail"] == "run.complete as reporter: 503 OVERLOADED"
     )
     assert len(server.ops("run.complete")) == 1 and not server.ops("run.grade")
+
+
+@pytest.mark.parametrize(
+    "op,call,stopped,what",
+    [
+        ("memory.set", 1, "setup", "memory.set as reviewer"),
+        ("run.complete", 1, "run_1", "run.complete as reporter"),
+    ],
+    ids=["the first definition", "the close of run 1"],
+)
+async def test_a_write_answered_by_a_page_is_not_accepted_and_not_sent_again(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    op: str,
+    call: int,
+    stopped: str,
+    what: str,
+) -> None:
+    # The server wrote, and a 200 that is not its answer came back.
+    server.script[(op, call)] = garbled
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 1 and stage(result, stopped)["status"] == "failed"
+    assert stage(result, stopped)["detail"] == f"{what}: INVALID_RESPONSE"
+    assert len(server.ops(op)) == call and not server.ops("run.grade")
+    later = kf.STAGES[kf.STAGES.index(stopped) + 1 :]
+    assert {stage(result, name)["status"] for name in later} <= {"not_run", "not_exercised"}
 
 
 async def test_the_grade_is_sent_once_after_the_run_closed(
@@ -1256,13 +1354,31 @@ async def test_negative_checks_confirm_visibility_first(
     assert result["observations"]["candidate_readable_by_ordinary_read"] is True
 
 
-@pytest.mark.parametrize("landed", [True, False])
-async def test_a_lost_promote_response_is_recovered_by_a_read_and_never_resent(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, landed: bool
+# How a promotion ends without an answer the client can use, whether the server
+# published, and what the example then says of the call.
+UNANSWERED: list[tuple[str, Callable[[], Any], bool, str]] = [
+    ("lost after it published", lambda: lost, True, ""),
+    ("never arrived", lambda: httpx.ReadError("the connection closed"), False, "NETWORK"),
+    ("a page after it published", lambda: garbled, True, ""),
+    ("a page and nothing published", page, False, "INVALID_RESPONSE"),
+    ("a 503", lambda: coded(503, "BACKEND_UNAVAILABLE"), False, "503 BACKEND_UNAVAILABLE"),
+]
+
+
+@pytest.mark.parametrize(
+    "ending,landed,said", [row[1:] for row in UNANSWERED], ids=[row[0] for row in UNANSWERED]
+)
+async def test_a_promote_without_a_usable_answer_is_settled_by_reads_and_never_resent(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ending: Callable[[], Any],
+    landed: bool,
+    said: str,
 ) -> None:
     # The fifth promotion is the reviewer's approval of the amended text.
-    unsent = httpx.ReadError("the connection closed before the request arrived")
-    server.script[("memory.promote", 5)] = lost if landed else unsent
+    server.script[("memory.promote", 5)] = ending()
     code, result = await run(kf, tmp_path / "result.json")
     assert len(server.ops("memory.promote", REVIEWER)) == 3
     assert server.ops("memory.promote")[-1]["subject"] == REVIEWER
@@ -1272,9 +1388,10 @@ async def test_a_lost_promote_response_is_recovered_by_a_read_and_never_resent(
         event = server.state["shared"][f"{TEAM}|{kf.DEFINITION_KEY}"]["promotion_event"]
         assert result["ids"]["promotion_events"][-1] == event
         assert checks(result)["promotion_audited_to_the_reviewer"] is True
+        assert "memory.promote got no usable answer; the reads show it" in capsys.readouterr().err
     else:
         assert code == 1 and publication["status"] == "failed"
-        assert "memory.promote got no answer" in publication["detail"]
+        assert publication["detail"] == f"memory.promote got no usable answer: {said}"
         assert stage(result, "run_2")["status"] == "not_run"
 
 
@@ -1372,6 +1489,12 @@ def drop_the_reflection(loom: ScriptedLoom) -> None:
 
 def leak(loom: ScriptedLoom) -> None:
     row_of("procedural")(loom)["value"]["steps"].append("Expect about 1200 accounts.")
+
+
+def never_traced(loom: ScriptedLoom) -> None:
+    """Keep the trace log, and from the last grade on show no run's labelled search."""
+    loom.trace_log = True
+    loom.script[("run.grade", 2)] = lambda loom: setattr(loom, "trace_late", 10**6)
 
 
 DEFINITION, PROCEDURE = row_of("definition"), row_of("procedural")
@@ -1560,6 +1683,11 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         {"team_note_served_once_accepted"},
     ),
     (
+        "a proposer's acceptance of its own proposal is decided",
+        wrong("a proposer accepts"),
+        {"reviewer_cannot_accept_its_own_proposal"},
+    ),
+    (
         "the row the reviewer reads holds another text",
         after("memory.promote", 4, edit(DEFINITION, value=OTHER)),
         {"reviewer_read_the_amended_text"},
@@ -1637,6 +1765,11 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     (
         "run.get loses what the client reported",
         after("run.grade", 2, forget_reliance),
+        {"run_1_evidence_read", "run_2_evidence_read"},
+    ),
+    (
+        "the trace log never shows a run's labelled search",
+        never_traced,
         {"run_1_evidence_read", "run_2_evidence_read"},
     ),
     (
@@ -1886,19 +2019,29 @@ def erased(loom: ScriptedLoom) -> list[str]:
     return [call["body"]["scope_value"] for call in loom.ops("erasure.request")]
 
 
-async def test_an_erasure_whose_request_got_no_answer_is_read_from_the_ledger(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "ending,said",
+    [(lost, "NETWORK"), (garbled, "200 INVALID_RESPONSE")],
+    ids=["no response", "a page"],
+)
+async def test_an_erasure_whose_request_got_no_usable_answer_is_read_from_the_ledger(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ending: Callable[[ScriptedLoom], Any],
+    said: str,
 ) -> None:
     path = tmp_path / "result.json"
     await run(kf, path)
     # The server erased the team namespace, and its answer did not arrive.
-    server.script[("erasure.request", 1)] = lost
+    server.script[("erasure.request", 1)] = ending
     assert await cleanup(kf, path) == 0
     record = read(path)
     assert record["cleanup"] == "completed"
     assert [e["erasure_id"] for e in record["erasures"]] == list(server.state["erasures"])
     assert [e["status"] for e in record["erasures"]] == ["completed", "completed"]
-    assert f"{TEAM}: erasure.request got no answer: 0 NETWORK" in capsys.readouterr().err
+    assert f"{TEAM}: erasure.request got no usable answer: {said}" in capsys.readouterr().err
     # One request per namespace, and one ledger read for the unanswered one.
     assert erased(server) == [TEAM, OWN]
     assert [call["subject"] for call in server.ops("erasure.list")] == [REVIEWER]
@@ -1908,8 +2051,8 @@ async def test_an_erasure_whose_request_got_no_answer_is_read_from_the_ledger(
 
 @pytest.mark.parametrize(
     "unanswered",
-    [httpx.ReadError("the connection closed"), coded(503, "BACKEND_UNAVAILABLE")],
-    ids=["no response", "a 503"],
+    [httpx.ReadError("the connection closed"), coded(503, "BACKEND_UNAVAILABLE"), page()],
+    ids=["no response", "a 503", "a page"],
 )
 async def test_an_unanswered_erasure_request_the_ledger_does_not_show_is_not_sent_again(
     kf: ModuleType,
@@ -1999,6 +2142,84 @@ async def test_no_token_reaches_the_result_file_or_a_stream(
         assert not [secret for secret in secrets if secret in text]
 
 
+SECRET = tokens()["curator"]
+RESULT = ["--result", "result.json"]
+INVALID = "a value is missing or not accepted; see --help"
+# A command line the example does not take, and the error it prints. `cleanup` has no
+# flag for the curator's key, so the word after that flag is a token.
+USAGE: list[tuple[str, list[str], str]] = [
+    (
+        "a key flag the command lacks",
+        ["cleanup", *RESULT, "--curator-api-key", SECRET],
+        "unrecognized arguments: --curator-api-key and 1 value",
+    ),
+    (
+        "a key flag the command lacks, with =",
+        ["cleanup", *RESULT, f"--curator-api-key={SECRET}"],
+        "unrecognized arguments: --curator-api-key",
+    ),
+    (
+        "a mistyped key flag",
+        ["run", *RESULT, "--reviewer-api-ky", SECRET],
+        "unrecognized arguments: --reviewer-api-ky and 1 value",
+    ),
+    ("a stray word", ["run", *RESULT, SECRET], "unrecognized arguments: 1 value"),
+    (
+        "an abbreviated flag",
+        ["run", *RESULT, f"--re={SECRET}"],
+        "unrecognized arguments: --re",
+    ),
+    (
+        "a key flag before the command",
+        ["--reviewer-api-key", SECRET, "run", *RESULT],
+        f"argument command: {INVALID}",
+    ),
+    (
+        "a value for a flag that takes none",
+        ["cleanup", *RESULT, f"--accept-org-cache-loss={SECRET}"],
+        f"argument --accept-org-cache-loss: {INVALID}",
+    ),
+    (
+        "a key flag without its value",
+        ["run", *RESULT, "--curator-api-key"],
+        f"argument --curator-api-key: {INVALID}",
+    ),
+    (
+        "no result file",
+        ["run", "--curator-api-key", SECRET],
+        "a command, run or cleanup, and its --result are required",
+    ),
+]
+
+
+@pytest.mark.parametrize("argv,said", [row[1:] for row in USAGE], ids=[row[0] for row in USAGE])
+async def test_a_usage_error_names_options_and_prints_no_other_word(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    said: str,
+) -> None:
+    with pytest.raises(SystemExit) as usage:
+        await kf.main(argv)
+    printed = capsys.readouterr()
+    # The whole token, and its claims alone.
+    for text in (printed.out, printed.err):
+        assert SECRET not in text and SECRET.split(".")[1] not in text
+    assert usage.value.code == 2 and printed.err.rstrip().endswith(f"error: {said}")
+    assert not server.calls
+
+
+def test_an_unrecognized_word_is_named_only_when_it_has_the_form_of_an_option(
+    kf: ModuleType,
+) -> None:
+    assert kf.unrecognized(["--curator-api-key", SECRET]) == "--curator-api-key and 1 value"
+    assert kf.unrecognized(["--a=1", "--a", "--b-c", "v", "w"]) == "--a, --b-c and 2 values"
+    assert kf.unrecognized(["--only"]) == "--only"
+    # None of these has the form: each is counted, and none is printed.
+    assert kf.unrecognized(["-x", "--Upper", "--9", "--", "--a_b=1", SECRET]) == "6 values"
+
+
 async def test_a_password_in_the_base_url_reaches_neither_the_file_nor_a_stream(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2026,10 +2247,20 @@ async def test_a_password_in_the_base_url_reaches_neither_the_file_nor_a_stream(
     [
         ({"base": ""}, "--base-url: not set"),
         ({"base": "http://another.invalid"}, f"--base-url: the run used {BASE}"),
+        ({"base": "http://[::1"}, f"--base-url: the run used {BASE}"),
+        # It reads as the run's address, and the client does not take it.
+        ({"base": " " + BASE}, "--base-url: not an http or https URL with a host"),
         ({"keys": owners(reviewer="")}, "--reviewer-api-key: not set"),
         ({"keys": owners(reporter="")}, "--reporter-api-key: not set"),
     ],
-    ids=["no base URL", "another base URL", "no reviewer key", "no reporter key"],
+    ids=[
+        "no base URL",
+        "another base URL",
+        "no URL at all",
+        "the run's URL after a space",
+        "no reviewer key",
+        "no reporter key",
+    ],
 )
 async def test_cleanup_refuses_a_server_or_a_credential_it_was_not_given(
     kf: ModuleType,

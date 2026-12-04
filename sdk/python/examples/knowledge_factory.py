@@ -59,6 +59,7 @@ DEFINITION_KEY = "definition/active-account"
 PROCEDURE_KEY = "procedure_weekly_account_report"
 PERSONAL_KEY = "preference/percent-format"
 NOTE_KEY = "note/column-names"
+REVIEWER_NOTE_KEY = "note/reporting-week"
 SOURCE_URI = "urn:loom:example:kf:data-dictionary"
 QUESTION = "What is an active account?"
 GOAL = "Prepare the weekly account report"
@@ -70,6 +71,10 @@ MARKER = "kf-example-run:"
 REGISTERED = "{role}_namespace_registered_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
+# What is wrong with a base URL the SDK refuses, which it does when a client is built.
+ADDRESS = "not an http or https URL with a host"
+# The form of an option's name: the one word of a command line a usage error prints.
+OPTION_NAME = re.compile(r"--[a-z][a-z0-9-]*")
 # Every search: this namespace only, no reranker and no model call, the whole value of
 # a governed hit, and every agent's rows (the SDK identity would narrow to one agent).
 # No `memory_type`: the term leg, which serves a governed definition, is off with one.
@@ -178,10 +183,23 @@ class Stop(Exception):
         self.status, self.detail, self.request_id = status, detail, request_id
 
 
+def refused(status: int) -> bool:
+    """Whether a call ended in a refusal, a 4xx: the server did nothing for it. After a
+    5xx, no response, or an answer the client could not read, it may have acted."""
+    return 400 <= status < 500
+
+
+def ended(status: int, code: str) -> str:
+    """How a call ended, as a message names it: the status, when a response carried one
+    the client could read, and the code."""
+    return f"{status or ''} {code}".strip()
+
+
 @dataclass(frozen=True)
 class Answer:
-    """One call as it ended: the body of a 200, or the status and code of a refusal.
-    `status` is 0 when no response arrived."""
+    """One call as it ended: the body of a 200, or the status and code of an error.
+    `status` is 0 when no response arrived or the client could not read the one that
+    did, and `code` then says which."""
 
     data: dict[str, Any]
     status: int
@@ -191,7 +209,7 @@ class Answer:
 
     @property
     def text(self) -> str:
-        return f"{self.status} {self.code}".strip()
+        return ended(self.status, self.code)
 
 
 def classify(status: int, detail: dict[str, Any]) -> str:
@@ -233,8 +251,12 @@ def miss(kind: str, what: str, detail: str) -> dict[str, str]:
 
 
 def without_userinfo(url: str) -> str:
-    """`url` as the result file and the output hold it: no `user:password@`."""
-    parts = urlsplit(url)
+    """`url` as the result file and the output hold it: no `user:password@`. Empty for
+    a text that does not parse as a URL."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
     return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
@@ -321,10 +343,11 @@ def evidence_of(got: dict[str, Any], grader: Any) -> dict[str, Any]:
 
 def evidence_shown(got: dict[str, Any], grade: str) -> bool:
     """Whether a `run.get` answer shows the grade and, where Loom records what it
-    returned, the run's labelled search: both are written after the call that caused
-    them has answered."""
+    returned, the definition among the keys of the run's labelled search: both are
+    written after the call that caused them has answered."""
     graded = (got.get("run") or {}).get("grade") == grade
-    return graded and int(got.get("recalled", -1)) != 0
+    recorded = int(got.get("recalled", -1)) >= 0
+    return graded and (not recorded or DEFINITION_KEY in (got.get("recalled_keys") or []))
 
 
 def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[str, Any]:
@@ -512,9 +535,12 @@ class Factory:
             else:
                 got = await agent.call_with_meta(op, **fields)
         except LoomError as error:
+            # An error below 400 is an answer the SDK could not read, such as a proxy's
+            # page under a 200. The server may have acted, as when no response arrives.
+            status = error.status if error.status >= 400 else 0
             # The server's own code: the SDK names a class for a status that carries none.
-            code = str(error.detail.get("code") or ("" if error.status else error.code))
-            answer = Answer({}, error.status, code, error.request_id, dict(error.detail))
+            code = str(error.detail.get("code") or ("" if status else error.code))
+            answer = Answer({}, status, code, error.request_id, dict(error.detail))
         else:
             answer = Answer(got.data, got.status, request_id=got.request_id)
             self.note_numbers(op, "returned", got.data)
@@ -566,9 +592,9 @@ class Factory:
         )
         return bool(passed)
 
-    def refusal(self, name: str, answer: Answer, status: int = 403) -> bool:
-        """A check that passes when the server refused the call with `status`."""
-        return self.check(name, answer.status == status, answer.text, answer.request_id)
+    def refusal(self, name: str, answer: Answer) -> bool:
+        """A check that passes when the server refused the call for the caller's role."""
+        return self.check(name, answer.status == 403, answer.text, answer.request_id)
 
     def superseded(self, name: str, answer: Answer, current: str) -> bool:
         """A check that passes when the server refused a call that names a hash the row
@@ -638,10 +664,10 @@ class Factory:
 
     async def publish(self, sha256: str, rationale: str) -> tuple[str, str]:
         """Approve the text with hash `sha256` in one `memory.promote`. The op is not
-        idempotent, so a call that got no answer is never resent: the definitions list,
-        the source row and the lineage, read until they show the promotion or the wait
-        is spent, say whether it published. Returns the promotion event and the call's
-        request id."""
+        idempotent, so a call that got no usable answer is never resent: the definitions
+        list, the source row and the lineage, read until they show the promotion or the
+        wait is spent, say whether it published. Returns the promotion event and the
+        call's request id."""
         answer = await self.send(
             REVIEWER,
             "memory.promote",
@@ -652,7 +678,7 @@ class Factory:
         )
         if answer.status == 200:
             return str(answer.data["promotion_event"]), answer.request_id
-        if 0 < answer.status < 500:
+        if refused(answer.status):
             self.accepted(answer, "memory.promote as reviewer")
 
         async def read() -> tuple[dict[str, Any], ...]:
@@ -669,13 +695,16 @@ class Factory:
 
         (_, _, lineage), _, seen = await self.until(read, published)
         if seen:
-            say("  memory.promote got no answer; the reads show it published")
+            say("  memory.promote got no usable answer; the reads show it published")
             return str(lineage["promotion_event"]), answer.request_id
-        raise Stop("failed", f"memory.promote got no answer: {answer.text}", answer.request_id)
+        detail = f"memory.promote got no usable answer: {answer.text}"
+        raise Stop("failed", detail, answer.request_id)
 
     # ---- stage 0: preflight ----------------------------------------------------------
 
     def input_misses(self) -> list[dict[str, str]]:
+        """What the inputs lack. The three clients are built here, once the address and
+        the tokens are set: the SDK refuses a malformed address when a client is built."""
         args = self.args
         names = ("base_url", "org", "team_namespace", "reporter_namespace")
         out = unset(args, (*names, *(f"{role}_api_key" for role in ROLES)))
@@ -690,6 +719,11 @@ class Factory:
             out.append(miss("input", "tokens", "the three tokens must differ"))
         if self.result_taken:
             out.append(miss("input", "--result", "the file holds a run; name another path"))
+        if args.base_url and all(tokens):
+            try:
+                self.agents = {role: self.client(role) for role in ROLES}
+            except LoomError:
+                out.append(miss("input", "--base-url", ADDRESS))
         return out
 
     async def identity_misses(self) -> list[dict[str, str]]:
@@ -700,7 +734,7 @@ class Factory:
                 # A route, not an op: `call` cannot reach it, so the transport does.
                 who = await agent.transport.request_json("GET", "/v1/whoami")
             except LoomError as error:
-                out.append(miss("token", role, f"whoami: {error.status} {error.code}"))
+                out.append(miss("token", role, f"whoami: {ended(error.status, error.code)}"))
                 continue
             if not who.get("authenticated"):
                 out.append(miss("token", role, "the deployment did not verify the token"))
@@ -725,7 +759,7 @@ class Factory:
                 # The answer `probe` fetched, which carries the token's claims.
                 self.claims[role] = (await agent.capabilities()).claims
             except LoomError as error:
-                detail = f"ops.capabilities: {error.status} {error.code}"
+                detail = f"ops.capabilities: {ended(error.status, error.code)}"
                 if classify(error.status, error.detail) == "unavailable":
                     out[("op", "ops.capabilities")] = miss("op", "ops.capabilities", detail)
                 else:
@@ -811,7 +845,6 @@ class Factory:
         """Name everything the run lacks before the first write. No write op is sent."""
         misses = self.fixture_misses + self.input_misses()
         if not any(found["kind"] == "input" for found in misses):
-            self.agents = {role: self.client(role) for role in ROLES}
             misses += await self.identity_misses()
             if len(self.subjects) == len(ROLES):
                 misses += await self.capability_misses()
@@ -1087,6 +1120,7 @@ class Factory:
         await self.review_approvals()
         await self.review_proposal()
         await self.review_note()
+        await self.review_own_proposal()
         first = self.held.first_event
         lineage = await self.shown(self.lineage, lambda got: got.get("promotion_event") == first)
         published = lineage.get("promotion_event") == first
@@ -1240,6 +1274,31 @@ class Factory:
         _, _, served = await self.until(lambda: self.search_returns(NOTE_KEY, note["note"]), bool)
         self.check("team_note_served_once_accepted", decided.get("decided") == 1 and served)
 
+    async def review_own_proposal(self) -> None:
+        """A proposal's own writer cannot accept it. The reviewer proposes a note and
+        accepts it with the hash its write answered: the server answers the call,
+        decides nothing and leaves the row proposed. The reviewer then rejects the
+        note, which takes no second person and succeeds only for a row still proposed."""
+        key, note = REVIEWER_NOTE_KEY, self.fixture["curation.json"]["reviewer_note"]
+        wrote = await self.call(REVIEWER, "memory.set", memory_key=key, value=note, proposed=True)
+        answer = await self.send(
+            REVIEWER,
+            "memory.proposal_decide",
+            memory_keys=[key],
+            decision="accept",
+            approved_sha256={key: wrote["content_sha256"]},
+        )
+        results = answer.data.get("results") or []
+        kept = [(found.get("decided"), found.get("status")) for found in results]
+        undecided = answer.data.get("decided") == 0 and kept == [(False, "proposed")]
+        reason = "Its proposer cannot accept it."
+        rejected = await self.call(
+            REVIEWER, "memory.proposal_decide", memory_keys=[key], decision="reject", reason=reason
+        )
+        passed = undecided and rejected.get("decided") == 1
+        name = "reviewer_cannot_accept_its_own_proposal"
+        self.check(name, passed, answer.text, answer.request_id)
+
     # ---- stage 6: publication ------------------------------------------------------------
 
     async def publication(self) -> None:
@@ -1296,8 +1355,7 @@ class Factory:
             )
             run.update(evidence_of(got, self.held.graders[name]))
             reported = run["client_reported"].get("keys") == want
-            read = run["graded"].get("grade") == grade and reported
-            self.check(f"{name}_evidence_read", read)
+            self.check(f"{name}_evidence_read", evidence_shown(got, grade) and reported)
         run_1 = self.result["runs"]["run_1"]["run_id"]
         problem = await self.shown(
             lambda: self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}"),
@@ -1410,19 +1468,13 @@ async def run(args: argparse.Namespace) -> int:
 # ---- cleanup ---------------------------------------------------------------------------------
 
 
-def unanswered(error: LoomError) -> bool:
-    """Whether a call ended with no response or a 5xx, after which the server may have
-    acted. A status below 500 is a refusal: it did not."""
-    return not 0 < error.status < 500
-
-
 async def request_erasure(
     agent: Agent, path: str, record: dict[str, Any], requester: str
 ) -> dict[str, Any]:
     """Ask once for the erasure of the namespace of `agent` and return its entry in the
     file. The entry is written before the request is sent: the erasure runs inside the
-    request, so one that gets no answer may have erased, and the entry keeps every
-    later pass from asking again. A refusal removes the entry and is raised."""
+    request, so one that gets no usable answer may have erased, and the entry keeps
+    every later pass from asking again. A refusal removes the entry and is raised."""
     name = agent.namespace
     entry = {"namespace": name, "erasure_id": "", "status": REQUESTED, "residue_count": None}
     record["erasures"].append(entry)
@@ -1431,8 +1483,9 @@ async def request_erasure(
     try:
         receipt = await agent.call("erasure.request", body, timeout_s=ERASURE_REQUEST_S)
     except LoomError as error:
-        if unanswered(error):
-            say(f"{name}: erasure.request got no answer: {error.status} {error.code}")
+        if not refused(error.status):
+            how = ended(error.status, error.code)
+            say(f"{name}: erasure.request got no usable answer: {how}")
             return entry
         record["erasures"].remove(entry)
         write_result(path, record)
@@ -1460,14 +1513,15 @@ async def requested(agent: Agent) -> dict[str, Any] | None:
 async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
     """Erase the namespace of `agent`, or follow the erasure the file records for it,
     until it stops running. Returns whether it completed with no residue. Raises
-    LoomError when the request is refused, or a read is refused or gets no answer."""
+    LoomError when the request is refused, or a read is refused or gets no usable
+    answer."""
     name = agent.namespace
     entry = next((found for found in record["erasures"] if found["namespace"] == name), None)
     if entry is None:
         entry = await request_erasure(agent, path, record, requester)
     if not entry["erasure_id"]:
-        # The request got no answer, in this pass or an earlier one. The ledger says
-        # whether it began an erasure, and no second request is sent either way.
+        # The request got no usable answer, in this pass or an earlier one. The ledger
+        # says whether it began an erasure, and no second request is sent either way.
         row = await requested(agent)
         if row is None:
             again = f"to ask again, remove its entry from `erasures` in {path}"
@@ -1524,7 +1578,7 @@ def cleanup_misses(args: argparse.Namespace, run: dict[str, Any]) -> list[dict[s
     hold `admin` on its namespaces."""
     out = unset(args, ("base_url", f"{REVIEWER}_api_key", f"{REPORTER}_api_key"))
     given = without_userinfo(args.base_url).rstrip("/")
-    if given and given != run["base_url"].rstrip("/"):
+    if args.base_url and given != run["base_url"].rstrip("/"):
         out.append(miss("input", "--base-url", f"the run used {run['base_url']}"))
     return out
 
@@ -1543,7 +1597,12 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
         clients = {}
         for role, name in owners:
             key, base = getattr(args, f"{role}_api_key"), args.base_url
-            agent = Agent(run["org"], name, AGENTS[role], base_url=base, api_key=key, **OPTIONS)
+            try:
+                agent = Agent(run["org"], name, AGENTS[role], base_url=base, api_key=key, **OPTIONS)
+            except LoomError:
+                # An address that reads as the run's and that the SDK does not take.
+                say(f"cleanup: refused: --base-url: {ADDRESS}")
+                return "refused"
             clients[role] = await stack.enter_async_context(agent)
         try:
             states = {
@@ -1566,8 +1625,8 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
                 else:
                     say(f"{name}: absent, nothing to erase")
         except LoomError as error:
-            how = "got no answer" if unanswered(error) else "was refused"
-            say(f"cleanup: a call {how}: {error.status} {error.code}")
+            how = "was refused" if refused(error.status) else "got no usable answer"
+            say(f"cleanup: a call {how}: {ended(error.status, error.code)}")
             outcome = "failed"
     return outcome
 
@@ -1602,16 +1661,31 @@ async def cleanup(args: argparse.Namespace) -> int:
     return EXIT[outcome]
 
 
+def unrecognized(words: list[str]) -> str:
+    """The words a command does not take, as its usage error names them: each option's
+    name, cut at `=`, and a count of the others. A word that is not an option's name
+    may be a token, the value of a key flag the command lacks: it is never printed."""
+    heads = [word.partition("=")[0] for word in words]
+    names = list(dict.fromkeys(head for head in heads if OPTION_NAME.fullmatch(head)))
+    values = sum(1 for head in heads if not OPTION_NAME.fullmatch(head))
+    counted = [f"{values} value" + ("" if values == 1 else "s")] if values else []
+    return " and ".join([*([", ".join(names)] if names else []), *counted])
+
+
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    commands = parser.add_subparsers(dest="command", required=True)
+    """The parsed command line. A message of argparse may quote a word of the command
+    line, and a word may be a token: no abbreviation is taken, the text of an argparse
+    error is never printed, and the errors raised here name options only."""
+    strict: dict[str, Any] = {"allow_abbrev": False, "exit_on_error": False}
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], **strict)
+    commands = parser.add_subparsers(dest="command")
     # `cleanup` acts with the two tokens that hold `admin` on the run's namespaces.
     for command, text, roles in (
         ("run", "run the stages and write the result", ROLES),
         ("cleanup", "erase the namespaces a run registered", (REVIEWER, REPORTER)),
     ):
-        sub = commands.add_parser(command, help=text)
-        sub.add_argument("--result", required=True, help="the result file of the run")
+        sub = commands.add_parser(command, help=text, **strict)
+        sub.add_argument("--result", default="", help="the result file of the run; required")
         sub.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", ""))
         for role in roles:
             variable = f"LOOM_{role.upper()}_API_KEY"
@@ -1628,7 +1702,16 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="accept that the erasure deletes the org's replay cache and cached query vectors",
     )
-    return parser.parse_args(argv)
+    try:
+        args, rest = parser.parse_known_args(argv)
+    except argparse.ArgumentError as error:
+        named = f"argument {error.argument_name}" if error.argument_name else "the command line"
+        parser.error(f"{named}: a value is missing or not accepted; see --help")
+    if rest:
+        parser.error("unrecognized arguments: " + unrecognized(rest))
+    if not (args.command and args.result):
+        parser.error("a command, run or cleanup, and its --result are required")
+    return args
 
 
 async def main(argv: list[str] | None = None) -> int:

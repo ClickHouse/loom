@@ -674,6 +674,13 @@
         "request_id": ""
       },
       {
+        "name": "reviewer_cannot_accept_its_own_proposal",
+        "stage": "review",
+        "passed": true,
+        "detail": "200",
+        "request_id": "<request_id>"
+      },
+      {
         "name": "published_definition_unchanged_by_the_review_checks",
         "stage": "review",
         "passed": true,

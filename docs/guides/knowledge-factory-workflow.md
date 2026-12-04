@@ -71,8 +71,12 @@ identity and capability reads of preflight.
 | 3    | `not_ready`   | The setup is wrong: a token, a grant, a fixture file, a namespace that is in use |
 | 4    | `unavailable` | The deployment does not serve an op or a request field the run needs             |
 
+A usage error names the options the command does not take and counts every other word
+without printing it: such a word may be a token.
+
 Before the first write, preflight names everything the run lacks, each as one entry of
-`stages[0].misses`. It reads each token's identity (`GET /v1/whoami`) and claims, asks
+`stages[0].misses`. It checks the inputs, a base URL that is not an http or https URL
+with a host among them, reads each token's identity (`GET /v1/whoami`) and claims, asks
 the deployment for every op and request field of the run, and checks that the team
 namespace is absent and holds no grant.
 
@@ -100,7 +104,7 @@ Three things to know before running:
 | `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail                                                                                                                         |
 | `report`        |                    | Not exercised                                                                                                                                                                                                                                                         |
 | `investigation` | curator            | `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`; the same write sent a second time answers 409                                                                                               |
-| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted                                                          |
+| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted, a note the reviewer proposed and cannot accept          |
 | `publication`   | reviewer           | `memory.get` of the amended text, `memory.promote` of that read's hash, `memory.lineage`, `audit.list`                                                                                                                                                                |
 | `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes                                                                                                                                              |
 | `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`                                                                                                                                                                                                          |
@@ -118,14 +122,14 @@ knowledge: no text the example sends, and no text Loom returns, holds one of the
 | The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                    | Preflight requires a person's token for the reviewer                        |
 | The approver is not the author                              | Not enforced for a promotion                                                                | By tokens: the curator holds `writer`; the result shows author and approver |
 | Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                |                                                                             |
-| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) | Not exercised: the reviewer accepts a proposal the curator wrote            |
+| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) | The reviewer cannot accept a note it proposed: 200 with nothing decided     |
 | A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                           | The same search returns the row once it is accepted                         |
 | A `writer` cannot change an active team row without review  | Not enforced                                                                                | A limit, below                                                              |
 | The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
 | The link from the problem to the correction                 | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
 | The revision a run was served                               | Not recorded for a governed hit                                                             | Prints `not_recorded`                                                       |
 | An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                | The reviewer's token grades; the audit row shows who called                 |
-| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                            | One call; a lost response is settled by a read                              |
+| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                            | One call; one that gets no usable answer is settled by reads                |
 
 [Governed definitions in search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 explains when a definition is governed and how a query matches its term.
@@ -152,9 +156,11 @@ explains when a definition is governed and how a query matches its term.
    stays `proposed`, is in no result of a search for its text and is rejected by the
    reviewer. A second proposal, a team note, is the control: the same search for its
    text does not return it while it is proposed and returns it once the reviewer
-   accepted the hash of the entry it read in the list. The example does not exercise
-   the rule that a proposal's own writer cannot accept it: the curator's decision is
-   refused for its role.
+   accepted the hash of the entry it read in the list. A proposal's own writer cannot
+   accept it: the reviewer proposes a note and accepts it with the hash its write
+   answered. The call answers 200 with `decided: 0`, and the key's result reads
+   `decided: false` and `status: "proposed"`. The reviewer then rejects the note, which
+   takes no second person. The check reads these fields and not the reason text.
 6. The fresh run is served the published text. Its first search result is governed,
    `term_leg` is `complete`, the served value equals the approved one, and the report
    equals the expected report for week 2.
@@ -163,7 +169,8 @@ explains when a definition is governed and how a query matches its term.
    and both get that part right.
 8. Evidence is three objects per run and none fills in for another: what Loom returned
    (`returned`), what the client reported it relied on (`client_reported`), and the
-   grade with the caller Loom recorded (`graded`).
+   grade with the caller Loom recorded (`graded`). Where the server records what it
+   returned, the check fails unless `returned` holds the definition's key.
 9. Every link between the stages is typed and says who holds it: `loom`, or `client`
    for a link that is only text the example wrote.
 
@@ -215,7 +222,8 @@ read did carry.
 
 `returned` reads `not_recorded` unless the server keeps the search trace log
 (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then lists the keys the run's labelled search
-returned. `recalled: -1` on `run.get` means not recorded, not zero
+returned, and the run's evidence check fails when the definition's key is not among
+them once the wait is spent. `recalled: -1` on `run.get` means not recorded, not zero
 ([runs](../features/runs.md#recalled-is-not-relied-on)).
 
 ## Coverage
@@ -249,17 +257,19 @@ It refuses, with no erasure request sent:
 
 - a call without `--accept-org-cache-loss`: an erasure also deletes the org's replay
   cache and its cached query vectors, which is why the org must be disposable
-- a base URL or one of the two tokens that is not set, and a base URL other than the
-  one the result file records, each compared without `user:password@`
+- a base URL or one of the two tokens that is not set, a base URL other than the one
+  the result file records, each compared without `user:password@`, and one that is
+  not an http or https URL with a host
 - a namespace whose tags lack the marker in the result file
 
 `cleanup` asks for the erasure of each namespace once, however many times it runs.
 The erasure runs inside its request, so `cleanup` writes an entry for the namespace to
 the result file before it sends the request, with status `requested` and no id, and
-the erasure's id as soon as the request answers. A request that gets no answer, or a
-5xx, may have erased: `cleanup` reads the erasure's id from `erasure.list` and sends
-no second request. When the ledger shows no erasure of the namespace, the pass ends
-`failed` and a later pass reads the ledger again. To have the erasure asked for
+the erasure's id as soon as the request answers. A request that gets no usable answer
+may have erased: no response, a 5xx, or a 2xx whose body is not the server's JSON,
+such as a proxy's page. `cleanup` then reads the erasure's id from `erasure.list` and
+sends no second request. When the ledger shows no erasure of the namespace, the pass
+ends `failed` and a later pass reads the ledger again. To have the erasure asked for
 again, remove that namespace's entry from `erasures` in the result file. A request
 the server refused with a 4xx erased nothing and leaves no entry.
 
@@ -302,10 +312,12 @@ them runs in the agent host. In the example a script plays every part.
   `term_leg` `complete` and no governed hit. `governed` is on a hit only when true.
 - **After a 409 on a promotion, read the text again.** Never send `current_sha256` back
   unseen: it names text the approver has not read.
-- **A lost response to `memory.promote` is settled by a read**, never by sending it
-  again. The example reads the definitions list, the source row and the lineage until
-  they show the promotion. Only the lineage names it, by its rationale: the row held the
-  approved hash before.
+- **A `memory.promote` that gets no usable answer is settled by reads**, never by
+  sending it again: no response, a 5xx, or a 2xx whose body is not the server's JSON.
+  The example reads the definitions list, the source row and the lineage until they
+  show the promotion. Only the lineage names it, by its rationale: the row held the
+  approved hash before. Any other write that ends this way fails the run and is not
+  sent again.
 - **`grade_source` is text the caller sent.** The audit row says who graded.
 - **Run 1's fail grade stays with the key.** Grades are counted against each key a run
   relied on, so the corrected revision carries the earlier failure
