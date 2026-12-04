@@ -89,6 +89,19 @@ def _directory() -> RecordingCH:
     return ch
 
 
+def _page_row(namespace: str, branch: str) -> Any:
+    """The registry row of a branch of `acme/widgets` a member of `o` added from the page."""
+    return repo_config(
+        org="o",
+        namespace=namespace,
+        repo="acme/widgets",
+        git_remote="https://github.com/acme/widgets.git",
+        git_branch=branch,
+        source="registry",
+        row_kind="page",
+    )
+
+
 @pytest.fixture
 def derivations(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     """The entries above as the configured ones, the directory they are gated by, and
@@ -131,17 +144,7 @@ def derivations(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     monkeypatch.setattr(index_status, "_repo_status", status)
     monkeypatch.setattr(repos, "_configured_from_env", counted)
     _directory().install(monkeypatch)
-    org, namespace = PAGE_BRANCH
-    page = repo_config(
-        org=org,
-        namespace=namespace,
-        repo="acme/widgets",
-        git_remote="https://github.com/acme/widgets.git",
-        git_branch="25.3",
-        source="registry",
-        row_kind="page",
-    )
-    repos.set_registry_repos([page], frozenset({PAGE_BRANCH}))
+    repos.set_registry_repos([_page_row(PAGE_BRANCH[1], "25.3")], frozenset({PAGE_BRANCH}))
     index_status.reset_repo_status_cache()
     namespace_classification.reset()
     yield count
@@ -465,15 +468,21 @@ def _namespaces(org: str = "o") -> list[str]:
 async def test_a_block_reads_a_registry_snapshot_that_replaces_the_one_it_read(
     derivations: list[int],
 ) -> None:
-    """A branch added from the page, and a maintainer's access row that restricts an
-    operator entry, are in the next answer, with nothing derived again."""
+    """The next answer is the new snapshot's, with nothing derived again: a branch it
+    adds from the page is listed, the page branch it no longer holds is not, and a
+    maintainer's access row restricts an operator entry."""
     access = repo_config(
         org="o", namespace="code-gears", classification="restricted", row_kind="access"
     )
+    added = ("o", "code-widgets-24-8")
     with repos.derived_once():
         assert "code-widgets-25-3" in _namespaces()
+        assert "code-widgets-24-8" not in _namespaces()
         assert namespace_classification.config_classification("o", "code-gears") == "standard"
-        repos.set_registry_repos([access], frozenset())
+        repos.set_registry_repos(
+            [access, _page_row(added[1], "24.8")], frozenset({PAGE_BRANCH, added})
+        )
+        assert "code-widgets-24-8" in _namespaces()
         assert "code-widgets-25-3" not in _namespaces()
         assert namespace_classification.config_classification("o", "code-gears") == "restricted"
     assert derivations == [1]
