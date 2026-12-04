@@ -738,6 +738,27 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
 });
 
+test("a bug report's picks are sent at a medium or high risk label when the model words them high or medium", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  const reply = (risk, word) => ({
+    "code.search": {
+      ...REPLIES["code.search"],
+      retrieval_confidence: 0.5,
+      retrieval_risk: risk,
+      ...(word ? { pick_confidence: word } : {}),
+    },
+  });
+  const asked = async (risk, word, env) => (await contractFixture(t, reply(risk, word), env)).ask(report);
+  for (const risk of ["medium", "high"]) {
+    for (const word of ["high", "medium"])
+      assert.match(context(await asked(risk, word)), /src\/parser\.py:10-14/, `${word} ${risk}`);
+    // not sure, and no word (no pick model, a pick skipped, cut or failed): the label gates the answer
+    for (const word of ["low", ""]) assert.deepEqual(await asked(risk, word), SILENT, `${word} ${risk}`);
+  }
+  // A confidence the caller names is a floor under every answer, a picked one included.
+  assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);
+});
+
 test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   const question = "How are nested record prefixes combined before validation?";
