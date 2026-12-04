@@ -19860,7 +19860,7 @@ class RunListOutput(TypedDict, total=False):
 
 
 class RunRelianceInput(TypedDict, total=False):
-    "What one run was served, at which revisions, and what its client reported relying on."
+    "What run `run_id` was served, at which revisions, and what its client reported relying on."
 
     org: Required[str]
     namespace: Required[str]
@@ -19868,7 +19868,7 @@ class RunRelianceInput(TypedDict, total=False):
 
 
 class RunRelianceBody(TypedDict, total=False):
-    "What one run was served, at which revisions, and what its client reported relying on."
+    "What run `run_id` was served, at which revisions, and what its client reported relying on."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

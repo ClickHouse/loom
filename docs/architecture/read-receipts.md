@@ -334,7 +334,17 @@ gives the answer's states and limits.
   that exists, and an upper bound at its close would drop the reads a resumed session
   labels after the close. The read takes the `(org, namespace)` prefix of the key and
   then tests the bloom filter on every granule of the namespace, so its cost grows with
-  the receipts the namespace keeps, not with the deployment's.
+  the receipts the namespace keeps, not with the deployment's. The statement reads and
+  groups every receipt under the label before its `LIMIT`, so its cost also grows with
+  the receipts that carry the run's id.
+- **What the read costs.** Measured on a local ClickHouse, warm, for one run of 20 items
+  with two threads: in a namespace of 4 million receipts the filter test takes 3 to 7 ms
+  and the statement 36 to 55 ms; in one of 16 million, 14 to 38 ms and 49 to 111 ms. At
+  that rate, 0.9 to 2.4 ms a million receipts, the filter test alone takes the op's
+  300 ms budget at 125 to 340 million receipts in one namespace. A `budget.violated`
+  event for `run.reliance` is the sign that a namespace has reached that size. A run id
+  on 2 million receipts of distinct revisions makes one call use about 600 MB and take
+  over a second.
 - **No hash in the answer.** A receipt written before a row was redacted or labelled
   high-sensitivity keeps that read's hash for the receipt's lifetime, and the hash of a
   short secret names it as well as the value does. The op groups and matches on the hash
@@ -342,7 +352,12 @@ gives the answer's states and limits.
   answered with no version.
 - **No reader in the answer.** The statement selects no reader column.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
-  receipt that was not read.
+  receipt that was not read. A run id on a read is client input, so the receipt read is
+  the caller's to shape and runs under the caller-shaped ceilings
+  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. One
+  past the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
+  [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
+  fails the op.
 
 ## Cost
 

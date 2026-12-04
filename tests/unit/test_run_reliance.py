@@ -17,8 +17,10 @@ from unittest.mock import patch
 
 import pytest
 
+import server.core.ch as ch_core
+from server.core.errors import ValidationError
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
-from server.tasks.api.models_run import RunRelianceInput, RunRelianceOutput
+from server.tasks.api.models_run import RunCompleteInput, RunRelianceInput, RunRelianceOutput
 from server.tasks.domain.reliance import (
     Reported,
     Revision,
@@ -178,6 +180,7 @@ def _reliance(
     )
 
 
+# `-` is the label of a read made outside a run; `run.begin` never stores a row under it.
 @pytest.mark.parametrize("run_id", ["zz", "-"])
 def test_an_unknown_run_reads_no_receipt(env, run_id: str) -> None:
     fake, h = env
@@ -188,7 +191,7 @@ def test_an_unknown_run_reads_no_receipt(env, run_id: str) -> None:
     assert [kind for kind, _, _ in fake.calls] == ["one"]
 
 
-def test_the_receipt_read_binds_the_addressed_org_and_namespace_and_the_run_rows_id(env) -> None:
+def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> None:
     fake, h = env
     fake.one.append(_run_row(org="o", namespace="n", run_id="r1", memories_used=["k1", "k2"]))
 
@@ -267,6 +270,16 @@ def test_a_cut_answer_says_so_and_keeps_every_reported_item(env) -> None:
     assert rows[-1]["item_key"] not in {i.key for i in out.items}
 
 
+def test_a_report_holds_no_more_keys_than_the_cap() -> None:
+    # Reported items sort first, so the cut keeps them all only while this holds.
+    (bound,) = [
+        m.max_length
+        for m in RunCompleteInput.model_fields["memories_used"].metadata
+        if hasattr(m, "max_length")
+    ]
+    assert bound <= runs_store.DERIVED_LIMIT
+
+
 def test_a_cut_answer_keeps_the_first_pairs_of_an_item(env) -> None:
     fake, h = env
     # Highest version first, as the statement sorts them; one pair more than is kept.
@@ -279,6 +292,33 @@ def test_a_cut_answer_keeps_the_first_pairs_of_an_item(env) -> None:
     assert out.truncated is True
     listed = [int(r.versions[0]) for r in out.items[0].revisions]
     assert listed == [V1 + n for n in range(runs_store.RECEIPT_PAIRS, 0, -1)]
+
+
+def _read_both_ways(versions: int) -> list[tuple[str, int]]:
+    """`versions` versions of one item, each read with its hash and without, highest
+    first as the statement sorts them."""
+    return [pair for n in range(versions, 0, -1) for pair in ((f"{n:064x}", V1 + n), ("", V1 + n))]
+
+
+def test_the_pair_cap_counts_a_version_read_with_and_without_its_hash_twice(env) -> None:
+    fake, h = env
+    half = runs_store.RECEIPT_PAIRS // 2
+    fake.one.extend([_run_row(), _run_row()])
+    # Half the cap's count of versions fills it; the pair past it names no revision.
+    fake.all.append([_receipts("k", [*_read_both_ways(half), ("", 0)])])
+    # One version more is two pairs more: the statement returns one pair more than is kept.
+    fake.all.append([_receipts("k", _read_both_ways(half + 1)[: runs_store.RECEIPT_PAIRS + 1])])
+
+    nothing_dropped, lowest_dropped = _reliance(h), _reliance(h)
+
+    # Cut, with every version the record holds listed.
+    assert nothing_dropped.truncated is True
+    listed = [[int(v) for v in r.versions] for r in nothing_dropped.items[0].revisions]
+    assert listed == [[V1 + n] for n in range(half, 0, -1)]
+    # Cut, with fewer versions listed than the cap's count: the highest of them.
+    assert lowest_dropped.truncated is True
+    listed = [[int(v) for v in r.versions] for r in lowest_dropped.items[0].revisions]
+    assert listed == [[V1 + n] for n in range(half + 1, 1, -1)]
 
 
 def test_an_answer_within_both_caps_is_not_cut(env) -> None:
@@ -327,9 +367,52 @@ def test_a_failed_receipt_read_fails_the_op(env) -> None:
         _reliance(h)
 
 
-def test_a_run_closed_again_with_no_report_lists_no_reported_item(env) -> None:
+def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> None:
     fake, h = env
-    # The run's last close named no memory, so the row holds no report.
+    fake.one.append(_run_row())
+    shaped: list[tuple[str, bool]] = []
+    query_one, query_all = fake.query_one, fake.query_all
+
+    async def one(sql, params=None):
+        shaped.append(("one", ch_core.caller_shaped_var.get()))
+        return await query_one(sql, params)
+
+    async def every(sql, params=None):
+        shaped.append(("all", ch_core.caller_shaped_var.get()))
+        return await query_all(sql, params)
+
+    fake.query_one, fake.query_all = one, every
+
+    _reliance(h)
+
+    # A run id on a read is client input, so the read grouped by it is the caller's to
+    # shape; the point read of the run's row is not.
+    assert shaped == [("one", False), ("all", True)]
+
+
+def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row(memories_used=["k1"]))
+    over = RuntimeError(
+        "Code: 241. DB::Exception: Query memory limit exceeded: would use 3.74 GiB "
+        "(attempt to allocate chunk of 4.00 MiB), maximum: 3.73 GiB: While executing "
+        "AggregatingTransform. (MEMORY_LIMIT_EXCEEDED)"
+    )
+
+    async def capped(sql, params=None):
+        # As the client does for a statement's own cap inside the scope.
+        ch_core._raise_if_caller_cap(over)
+        raise over
+
+    fake.query_all = capped
+
+    with pytest.raises(ValidationError, match=r"narrow it \(one run id for each run\)"):
+        _reliance(h)
+
+
+def test_a_closed_run_with_no_report_lists_no_reported_item(env) -> None:
+    fake, h = env
+    # The row holds no report.
     fake.one.append(_run_row(status="completed", memories_used=[]))
     fake.all.append([_receipts("k1", [(H1, V1)])])
 
@@ -364,18 +447,22 @@ def test_only_the_domain_module_spells_a_state() -> None:
 
 
 def test_the_op_is_viewer_read_only_experimental_and_unlisted() -> None:
-    from server.identity.domain.read_scope import NARROW_SAFE_OPS, SCOPED_OPS
+    from server.identity.domain.read_scope import honours_read_scope
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.operations.toolsets import _MCP_HIDDEN_OPS, listed_under_all
+    from server.transport import mcp_op
 
     op = OPERATIONS_BY_NAME["run.reliance"]
     assert op.required_role == Role.VIEWER and op.read_only and op.idempotent and not op.audit
     assert op.maturity == "experimental"
     # Callable by name through `loom_op`, in no listing.
     assert not listed_under_all(op) and op.name not in _MCP_HIDDEN_OPS
+    # The catalogue row lists no identity key as an argument, so its purpose names the one
+    # the caller must send.
+    assert "`run_id`" in mcp_op._row(op)["purpose"]
     # A run's receipts name rows other users wrote: a narrowed token is refused.
-    assert op.name not in SCOPED_OPS and op.name not in NARROW_SAFE_OPS
+    assert not honours_read_scope(op.name)
 
 
 def test_the_reference_row_of_items_names_each_state() -> None:

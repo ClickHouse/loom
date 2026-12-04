@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import sequential_reads
+from server.core.ch import caller_shaped, sequential_reads
 from server.core.leases import key_exists
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import MEMORY
@@ -467,35 +467,38 @@ async def receipted_items(
     last served first, each with its highest recorded (hash, version) pairs; and whether
     the answer is cut (more than DERIVED_LIMIT items, or more than RECEIPT_PAIRS pairs of
     one)."""
-    # One row an item, so the cap never splits one, and a report holds fewer keys than
+    # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The pairs are sorted
     # before they are cut, or which of them survive would differ between two calls.
     # No time bound: a read can carry the run's id before its row is written and after
     # it closes.
-    rows = await ch.query_all(
-        """
-        SELECT kind, item_key, max(ts) AS last_served,
-               arraySlice(
-                   arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
-                   1, {pairs:UInt32}
-               ) AS seen
-        FROM loom.read_receipts
-        WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
-        GROUP BY kind, item_key
-        ORDER BY (kind = {memory:String} AND has({reported:Array(String)}, item_key)) DESC,
-                 last_served DESC, kind, item_key
-        LIMIT {lim:UInt32}
-        """,
-        params={
-            "org": org,
-            "ns": ns,
-            "rid": run_id,
-            "reported": reported,
-            "memory": MEMORY,
-            "pairs": RECEIPT_PAIRS + 1,
-            "lim": DERIVED_LIMIT + 1,
-        },
-    )
+    # A run id on a read is client input and the aggregate grows with the receipts that
+    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    with caller_shaped("one run id for each run"):
+        rows = await ch.query_all(
+            """
+            SELECT kind, item_key, max(ts) AS last_served,
+                   arraySlice(
+                       arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
+                       1, {pairs:UInt32}
+                   ) AS seen
+            FROM loom.read_receipts
+            WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
+            GROUP BY kind, item_key
+            ORDER BY (kind = {memory:String} AND has({reported:Array(String)}, item_key)) DESC,
+                     last_served DESC, kind, item_key
+            LIMIT {lim:UInt32}
+            """,
+            params={
+                "org": org,
+                "ns": ns,
+                "rid": run_id,
+                "reported": reported,
+                "memory": MEMORY,
+                "pairs": RECEIPT_PAIRS + 1,
+                "lim": DERIVED_LIMIT + 1,
+            },
+        )
     cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
     served = [
         Served(

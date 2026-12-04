@@ -165,7 +165,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.reliance`
 
-What one run was served, at which revisions, and what its client reported relying on.
+What run `run_id` was served, at which revisions, and what its client reported relying on.
 
 `POST /v1/run.reliance` · MCP `loom_run_reliance` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -179,7 +179,7 @@ What one run was served, at which revisions, and what its client reported relyin
 | --- | --- | --- |
 | `found` | `bool` | False when the namespace holds no run with this id; `items` is then empty. |
 | `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a served revision), `not_recorded` (reported, no record: not a mismatch). |
-| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all, and the 32 highest recorded versions of each. |
+| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all, and the 32 highest recorded (content hash, version) pairs of each. |
 
 ## `run.retract_credit`
 

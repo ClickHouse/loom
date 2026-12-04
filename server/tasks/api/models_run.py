@@ -407,7 +407,7 @@ class RunGetOutput(BaseModel):
 
 
 class RunRelianceInput(BaseModel):
-    """What one run was served, at which revisions, and what its client reported relying on.
+    """What run `run_id` was served, at which revisions, and what its client reported relying on.
 
     Each item has one state."""
 
@@ -449,8 +449,10 @@ class RunRelianceOutput(BaseModel):
     # items first, in the order reported; then the others, last served first.
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all, and the 32 highest recorded versions of
-    # each.
+    # most recently, 500 recorded items in all, and the 32 highest recorded (content hash,
+    # version) pairs of each. A version read with and without its hash is two pairs, and a
+    # receipt that names no revision is one: an item past its 32 pairs can list fewer than
+    # 32 versions, or every version the record holds.
     truncated: bool = False
 
 

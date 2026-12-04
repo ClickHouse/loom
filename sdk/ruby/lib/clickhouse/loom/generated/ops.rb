@@ -2631,7 +2631,7 @@ module ClickHouse
         end
 
         # `run.reliance` (viewer, read-only, experimental).
-        # What one run was served, at which revisions, and what its client reported relying on.
+        # What run `run_id` was served, at which revisions, and what its client reported relying on.
         # Required: org, namespace, run_id.
         def reliance(body = nil, request_options: nil, **fields)
           call_op("run.reliance", body, fields, request_options)

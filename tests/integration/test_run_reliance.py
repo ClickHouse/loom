@@ -3,9 +3,10 @@
 A read under a run lists the item at the version the read held; a report of a key
 reads beside the versions served and never names one of them; a report with no read
 on record says the recall is not recorded, also for a read made with receipts off. The
-op answers alike over HTTP, the Python SDK, the CLI and MCP by name, a run id two
-namespaces share lists each namespace's own items, and a cut answer keeps the
-reported item and each item's highest versions.
+op answers alike over HTTP, the Python SDK and the CLI, and lists the same items and
+states over MCP by name, where an answer leaves out its empty fields. A run id two
+namespaces share lists each namespace's own items, and a cut answer keeps the reported
+item and each item's highest versions.
 """
 
 from __future__ import annotations
@@ -151,7 +152,7 @@ async def test_a_report_without_a_record_is_not_recorded_also_with_receipts_off(
     assert states["read_while_on"]["state"] == "returned"
 
 
-async def test_http_the_sdk_the_cli_and_mcp_by_name_answer_alike(
+async def test_the_sdk_and_the_cli_answer_as_http_and_mcp_by_name_lists_the_same_items_and_states(
     control_plane_url: str, ch_client: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from loom import Agent, cli
@@ -159,10 +160,12 @@ async def test_http_the_sdk_the_cli_and_mcp_by_name_answer_alike(
     ns = _ns("alike")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        # its own content: a write that repeats another key's content stores no row
+        await a.memory.set("never_read", SECOND, memory_type="semantic")
         run = await _begin(a)
         await _read(a, "memory.get", run, memory_key="snapshots")
         await _landed(ch_client, ns, run_id=run)
-        await a.run.complete(run, memories_used=["snapshots"])
+        await a.run.complete(run, memories_used=["snapshots", "never_read"])
 
         body = {"org": ORG, "namespace": ns, "run_id": run}
         over_http = (await a.transport.post_with_meta("/v1/run.reliance", body)).data
@@ -178,14 +181,22 @@ async def test_http_the_sdk_the_cli_and_mcp_by_name_answer_alike(
     over_mcp = _loom_op(control_plane_url, token, "run.reliance", {"namespace": ns, "run_id": run})
     assert not over_mcp.get("isError"), over_mcp
 
-    [item] = over_http["items"]
-    assert (item["key"], item["state"]) == ("snapshots", "reported")
-    for answer in (from_sdk, from_cli, over_mcp["structuredContent"]):
+    assert {item["key"]: item["state"] for item in over_http["items"]} == {
+        "snapshots": "reported",
+        "never_read": "not_recorded",
+    }
+    for answer in (from_sdk, from_cli):
         assert {k: answer[k] for k in ("found", "items", "truncated")} == {
             "found": True,
             "items": over_http["items"],
             "truncated": False,
         }
+    listed = over_mcp["structuredContent"]
+    assert (listed["found"], listed["truncated"]) == (True, False)
+    # an MCP answer leaves out an empty field (docs/reference/mcp.md, Results)
+    assert listed["items"] == [
+        {k: v for k, v in item.items() if v not in ("", [])} for item in over_http["items"]
+    ]
 
 
 async def test_the_same_run_id_in_another_namespace_lists_that_namespace_only(
