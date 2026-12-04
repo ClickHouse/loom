@@ -1171,7 +1171,12 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
         return ["code-repo"]
 
     async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
-        link = {"state": "fresh", "complete": 1, "qualified_name": "a::run", "namespace": "code-repo"}
+        link = {
+            "state": "fresh",
+            "complete": 1,
+            "qualified_name": "a::run",
+            "namespace": "code-repo",
+        }
         return {"code-repo/rule": [link]} if "code-repo" in nss else {}
 
     monkeypatch.setattr(for_file, "_linked", linked)
