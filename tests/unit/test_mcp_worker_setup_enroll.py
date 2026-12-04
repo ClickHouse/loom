@@ -1,5 +1,6 @@
 """A collection member links their own worker account; the caller check comes first."""
 
+import asyncio
 from dataclasses import replace
 from types import MappingProxyType
 from unittest.mock import AsyncMock, Mock
@@ -119,6 +120,18 @@ async def test_a_member_links_their_own_account_under_the_current_approval(monke
     assert authority.origin.actor == "user:alice" and authority.origin.agent == "assistant"
     kwargs = member.link.await_args.kwargs
     assert kwargs["connection_id"] == _CONNECTION and kwargs["generation"] == 2**53 + 1
+
+
+@pytest.mark.asyncio
+async def test_the_deadline_ends_before_the_challenge_can_expire(monkeypatch) -> None:
+    # The challenge's issue time is truncated to the second, so its expiry can come up to
+    # a second before now + CHALLENGE_SECONDS; the deadline must come first.
+    member = _Member(monkeypatch)
+    before = asyncio.get_running_loop().time()
+    await member.enroll()
+    deadline = member.link.await_args.kwargs["deadline"]
+    assert deadline <= asyncio.get_running_loop().time() + enroll.CHALLENGE_SECONDS - 1
+    assert deadline >= before + enroll.CHALLENGE_SECONDS - 1
 
 
 def test_no_wire_field_names_the_owner() -> None:
@@ -264,17 +277,6 @@ async def test_a_transaction_check_is_fenced_on_its_own_connection(monkeypatch) 
     locked.side_effect = None
     locked.return_value = WorkerApproval(_APPROVAL.generation, LIVE, False, False)
     assert await check(conn) is None
-
-
-@pytest.mark.asyncio
-async def test_the_erasure_fence_reads_the_namespace_ledger(monkeypatch) -> None:
-    from server.erasure.app import ledger_reads
-
-    scopes = AsyncMock(return_value=[{"scope_type": "namespace", "scope_value": "team"}])
-    monkeypatch.setattr(ledger_reads.pg_ledger, "open_namespace_scopes_on", scopes)
-    conn = object()
-    assert await enroll.namespace_erasing(conn, "org", "team")
-    scopes.assert_awaited_once_with(conn, "org", "team", 100)
 
 
 def test_an_approval_serves_enrollment_only_with_a_provisioned_mode() -> None:

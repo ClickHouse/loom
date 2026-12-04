@@ -49,8 +49,10 @@ async def handle_worker_enroll(input: WorkerEnrollInput) -> WorkerEnrollOutput:
         authority = await _authority(input, auth, owner)
         if authority is None:
             return WorkerEnrollOutput(status="unavailable")
-        # A challenge expires after `CHALLENGE_SECONDS`, so a later answer cannot link.
-        deadline = asyncio.get_running_loop().time() + CHALLENGE_SECONDS
+        # A challenge expires `CHALLENGE_SECONDS` after its whole-second issue time, which
+        # may be up to a second before now: end a second sooner, so an enrollment that
+        # outlasts its challenge answers `timeout`, not a refusal of the expired grant.
+        deadline = asyncio.get_running_loop().time() + CHALLENGE_SECONDS - 1
         try:
             linked = await link_worker_account(
                 authority,
