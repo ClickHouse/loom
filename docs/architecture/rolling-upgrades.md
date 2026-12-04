@@ -1048,7 +1048,52 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
     the delta N-1 reads, and the mixed-version gate does not check this rule.
 
-71. **A SCIP delta that lists skipped files** (`skipped_files`, written by
+71. **A `/help` address** (N drops the dashboard's docs view and opens docs on the docs
+    site): an N-1 tab pushed `/help?page=<page>#<anchor>` entries, and after the
+    ReloadBar's reload on N, Back or Forward onto one reaches N in the same document. N
+    replaces the entry with that page and section on the docs site (`helpAddressDocs` in
+    `frontend/src/lib/docsLinks.ts`), which describes the latest `main` and can be ahead
+    of N. The server keeps serving the `help` page segment for bookmarks, which N answers
+    the same way at boot (`frontend/src/main.tsx`), so this answer stays as long as the
+    segment is served. A sign-in an N-1 tab started on its docs view and finished on N
+    within ten minutes (`SIGN_IN_TTL_MS` in `frontend/src/lib/linkToken.ts`) lands on the
+    landing page instead: `returnToSignInStart` restores the start address after the boot
+    check has run. The mixed-version gate does not check this rule;
+    `frontend/e2e/help-address.spec.ts` ("an entry an earlier build pushed opens its page on
+    the docs site on Back after a reload") checks the history entry, and no test checks the
+    sign-in case.
+
+72. **An agent's usage label names its run and principal** (migration
+    `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at` (default
+    `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and `actor` and a
+    minmax index on `credited_at`, and stamps the run and principal on every `used`,
+    `evidence` and `harm` label it writes. N-1 stamps neither, so its labels read as the
+    server's own events and `run.retract_credit` never reaches them. A compensation is an
+    event of an existing `event_type` with a negative `event_count`, and every reader of the
+    table (the totals view, the fold, the search payload, the label gauge) sums
+    `event_count`, so N-1 nets it as N does: nothing double counts and nothing new is
+    parsed. Two differences while an N-1 process leads the fold: it skips a memory whose
+    every total is zero after a retraction and leaves its last folded boost, and it takes a
+    compensation's time as the memory's last activity, so a retracted memory's decay
+    restarts. What it folded so stays after N leads: no counter N compares is behind, so the
+    memory is folded again only at its next event. N counts the compensations, writes the
+    base back and keeps as the last activity the later of the last recall, the newest credit
+    that still counts, and the memory's own last write. N saves its watermark as the fold's
+    cursor at the end of every complete pass that pending mutations did not skip, so an N
+    leader that starts cold folds what the last one had not reached; an N-1 leader reads
+    that cursor as a partial scan's and resumes from it too, and N reads the reset an N-1
+    pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
+    columns, and its census does not count them, so it verifies clean while it leaves the
+    namespace's events, or the user's principal and run on the labels N stamped; step 19 of
+    the [upgrade procedure](../operations/upgrades.md#upgrade-procedure) and the rollback
+    note run those erasures again once N serves alone. N-1 ignores `run.complete`'s
+    `memories_delivered` and credits every `memories_used` key, so the Python SDK's
+    `RunScope` sends as `memories_used` only the used keys among those it delivered (or an
+    answer cited), and N-1 credits the same keys as N.
+    `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
+    check N's side, and the mixed-version gate does not check this rule.
+
+73. **A SCIP delta that lists skipped files** (`skipped_files`, written by
     `scripts/scip_harness/scip_to_delta.py`) is `delta_version` 2; one that lists none
     stays 1. N's `code_scip_apply` applies both and marks each skipped file stale. N-1's
     applies version 1 only and ignores `skipped_files`, so it fails a version-2 batch
@@ -1123,17 +1168,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     replaces its rows and no stale mark is written. Apply a kept file with the CLI of
     the build that wrote it, during a rollout or a rollback. N's reader refuses a version
     it does not apply. No gate holds the rollout.
-71. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
-    `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
-    reference to a term the index holds no definition of apart from the file's `edges`,
-    and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
-    its target is a function. The delta stays `delta_version` 1. N-1 does not know the
-    list: Pydantic ignores it, so an N-1 apply of the same delta, in a code-only rollout
-    where the workers' leader is still N-1 or after a rollback, writes the edges it wrote
-    before and none of the held ones, and nothing fails. An edge N-1 left out stays out
-    until N applies the file again. A held edge is never an `edges` entry, so N-1 cannot
-    write one into a const or a field. `tests/unit/test_scip_ts_kind_prepass.py` checks
-    the delta N-1 reads, and the mixed-version gate does not check this rule.
+
 
 ## What checks them
 

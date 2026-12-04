@@ -595,10 +595,14 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # An OPEN pull request whose head the mirror holds. With no `files` / `diff` the
     # PR's own range (merge-base .. head) is the diff; either way its post-image is
     # parsed and merged over the index: the functions the PR ADDS become seeds
-    # (`touched_symbols` rows with `via: "added"`, tier `overlay`) and the call sites
-    # inside the PR count as hop-1 callers. `overlay: true` on the answer; 0 = the index
-    # only.
+    # (`touched_symbols` rows with `via: "added"`, tier `overlay`), the call sites
+    # inside the PR count as hop-1 callers, and the lines the diff adds are placed on the
+    # head's functions. `overlay: true` on the answer; 0 = the index only.
     pr_number: int = Field(default=0, ge=0)
+    # The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open
+    # PR's overlay is its new side), so a line the diff adds sits in the function of the
+    # index that spans it there; '' with no `pr_number` places no added line.
+    new_side_sha: str = Field(default="", max_length=64, json_schema_extra=MCP_HIDDEN)
 
 
 class CodeImpactOutput(_LessonsOut):
@@ -617,10 +621,10 @@ class CodeImpactOutput(_LessonsOut):
     # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
     # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
     # definition; a test-map row of a seed or impacted path is `why: "test_map"`
-    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. A change
-    # linked to tests only by `static_call` rows at two or more hops and `file_neighbor`
-    # rows lists at most four of them; code.test_gate's `tests_unnamed` says how many more
-    # there are.
+    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. At most
+    # four leads (`static_call` rows at two or more hops, `test_map` and `file_neighbor`
+    # rows) are listed beside the other rows; code.test_gate's `tests_unnamed` says how
+    # many more there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
@@ -669,7 +673,12 @@ class CodeImpactOutput(_LessonsOut):
     # constructor seed with no edge in an index that predates constructor
     # calls through factories), scip_stale_files (a file the namespace holds
     # marked skipped may hold a caller), truncated (the walk or its page stopped short
-    # of the graph)}.
+    # of the graph), unmapped_changes (diff shape: a changed source line sits in
+    # no function, such as module-level code, a class body, a file with no
+    # definition, or a line the diff adds with no new side read or in a function the
+    # index holds no row of), new_side_unread (diff shape: the new side of a changed
+    # source file was asked for and not read), new_side_failed (with new_side_sha: a read
+    # of it failed, and a later call may read it)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)
