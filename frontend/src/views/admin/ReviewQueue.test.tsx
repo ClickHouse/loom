@@ -298,6 +298,23 @@ describe("ReviewQueue", () => {
     selected(/Duplicates/);
   });
 
+  it("Back to an address that names no tab leaves the open tab as it is", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(countReview).mockResolvedValue({ total: 0, proposals: 2 });
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // The first count moves the page to Proposals and writes no tab.
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(address()).toBe(QUEUE);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    selected(/Proposals/);
+    expect(address()).toBe(QUEUE);
+  });
+
   it("a picked tab is written to the address, Conflicts included", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
