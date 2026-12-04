@@ -1,8 +1,14 @@
 import asyncio
+import json
 import unittest
 from dataclasses import replace
 from unittest.mock import create_autospec, patch
 from uuid import UUID
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, WorkerReadRefused
 from server.knowledge.app.mcp_worker_selection import SelectionAuthority, verify_worker_selection
@@ -62,14 +68,16 @@ class TestSelectionVerification(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt.source_id, self.authority.source_id)
         self.assertEqual(receipt.selection_generation, self.authority.selection_generation)
 
-    async def test_the_grant_is_as_old_as_its_oldest_check(self):
-        clock = iter(range(1_000, 2_000, 10))
+    async def test_the_grant_is_as_old_as_its_oldest_check_counted_from_its_request(self):
+        # Each check takes ten wall seconds; the first starts at 1,000.
+        now = [1_000]
 
         async def check(scope, *, require_current):
             await self._check_only(scope, require_current=require_current)
+            now[0] += 10
 
         self.channel.check_access.side_effect = check
-        with patch("server.knowledge.app.mcp_worker_selection.time.time", lambda: next(clock)):
+        with patch("server.knowledge.app.mcp_worker_selection.time.time", lambda: now[0]):
             receipt = await self._verify()
         self.assertEqual(receipt.confirmed_at, 1_000)
         self.assertEqual(
@@ -91,48 +99,163 @@ class TestSelectionVerification(unittest.IsolatedAsyncioTestCase):
 
 def test_the_largest_selection_is_proved_with_time_left_to_confirm() -> None:
     seconds = setup.proof_seconds(setup.MAX_SETUP_RESOURCES)
-    # 120 rounds of two checks and the final authority check, two seconds each; the
-    # oldest evidence then has 58 seconds left for the preview and its confirmation.
+    # 120 rounds of two checks and the final authority check, two seconds each. The
+    # oldest stamp, in whole seconds, is at most a second before the proof starts, and
+    # setup reads whole seconds too, so at least 56 seconds remain to preview and confirm.
     assert seconds == 242
-    assert setup.MAX_SELECTION_GRANT_AGE_SECONDS - seconds == 58
+    assert setup.MAX_SELECTION_GRANT_AGE_SECONDS - seconds - 2 == 56
 
 
-class TestSelectionCapacity(unittest.IsolatedAsyncioTestCase):
-    """A worker that takes one fixed time per check, at a scaled-down check bound."""
+class _VirtualTimeLoop(asyncio.SelectorEventLoop):
+    """An event loop whose clock jumps to its next timer whenever nothing is ready, so a
+    fake worker's fixed check time costs no wall time and no scheduling jitter."""
 
-    async def _prove(self, count: int, check_seconds: float, per_check: float, *, first=None):
+    def __init__(self) -> None:
+        super().__init__()
+        self._virtual = 0.0
+
+    def time(self) -> float:
+        return self._virtual
+
+    def _run_once(self) -> None:
+        ready, scheduled = self._ready, self._scheduled  # type: ignore[attr-defined]
+        if not ready and scheduled:
+            self._virtual = max(self._virtual, scheduled[0].when())
+        super()._run_once()  # type: ignore[misc]
+
+
+def _prove(count: int, per_check: float, *, first: float | None = None) -> tuple[int, float]:
+    """Prove `count` identities against a worker taking `per_check` virtual seconds per
+    check (`first` for the first identity); return the identities checked and the
+    virtual time the proof took."""
+    connection = ReaderConnection("alice", UUID(int=1), UUID(int=2), 3, "b" * 64)
+    authority = SelectionAuthority("org", "team", UUID(int=4), UUID(int=5), 6, 7, connection)
+    channel = create_autospec(WorkerReadChannel, instance=True)
+    checked: list[str] = []
+
+    async def check(scope, *, require_current):
+        assert await require_current() == scope
+        slow = first is not None and scope.resource_id == "urn:d:0"
+        await asyncio.sleep(first if slow else per_check)
+        assert await require_current() == scope
+        checked.append(scope.resource_id)
+
+    async def current():
+        return authority
+
+    async def prove() -> float:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await verify_worker_selection(
+            authority, items, mode="snapshot", channel=channel, current=current
+        )
+        return loop.time() - started
+
+    channel.check_access.side_effect = check
+    items = tuple(ResourceIdentity(id=f"urn:d:{n}", type="resource") for n in range(count))
+    with asyncio.Runner(loop_factory=_VirtualTimeLoop) as runner:
+        elapsed = runner.run(prove())
+    return len(checked), elapsed
+
+
+def test_the_largest_selection_is_proved_by_a_worker_within_the_check_bound() -> None:
+    largest = setup.MAX_SETUP_RESOURCES
+    assert _prove(largest, setup.SELECTION_CHECK_SECONDS / 2)[0] == largest
+    with pytest.raises(WorkerReadRefused, match="^denied$"):
+        _prove(largest + 1, setup.SELECTION_CHECK_SECONDS / 2)
+
+
+def test_checks_near_their_bound_still_prove_the_largest_selection() -> None:
+    largest = setup.MAX_SETUP_RESOURCES
+    checked, elapsed = _prove(largest, 0.9 * setup.SELECTION_CHECK_SECONDS)
+    assert checked == largest
+    assert elapsed <= setup.proof_seconds(largest)
+
+
+def test_a_check_past_its_bound_times_out() -> None:
+    with pytest.raises(WorkerReadRefused, match="^timeout$"):
+        _prove(4, 1.5 * setup.SELECTION_CHECK_SECONDS)
+    # One slow identity fails the proof even when the whole proof is well in time.
+    with pytest.raises(WorkerReadRefused, match="^timeout$"):
+        _prove(10, 0.0, first=1.2 * setup.SELECTION_CHECK_SECONDS)
+
+
+class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
+    """The proof through a real channel: access checks have slots of their own."""
+
+    def setUp(self) -> None:
+        self.key = Ed25519PrivateKey.generate()
         connection = ReaderConnection("alice", UUID(int=1), UUID(int=2), 3, "b" * 64)
-        authority = SelectionAuthority("org", "team", UUID(int=4), UUID(int=5), 6, 7, connection)
-        channel = create_autospec(WorkerReadChannel, instance=True)
-        checked: list[str] = []
+        self.authority = SelectionAuthority(
+            "org", "team", UUID(int=4), UUID(int=5), 6, 7, connection
+        )
+        self.release_live = asyncio.Event()
+        self.live_started = asyncio.Event()
 
-        async def check(scope, *, require_current):
-            assert await require_current() == scope
-            slow = first is not None and scope.resource_id == "urn:d:0"
-            await asyncio.sleep(first if slow else per_check)
-            assert await require_current() == scope
-            checked.append(scope.resource_id)
+    async def _answer(self, request: httpx.Request) -> httpx.Response:
+        claims = jwt.decode(
+            request.headers["authorization"].removeprefix("Bearer "),
+            options={"verify_signature": False},
+        )
+        grant = claims["grant"]
+        if request.url.path == "/v1/live":
+            self.live_started.set()
+            await self.release_live.wait()
+            return httpx.Response(503)
+        await asyncio.sleep(0.01)  # two checks overlap
+        body = {
+            "status": "ok",
+            "request_id": grant["request_id"],
+            "fetched_at": claims["iat"],
+            "content_sha256": "a" * 64,
+            "document": None,
+        }
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            stream=httpx.ByteStream(json.dumps(body).encode()),
+        )
 
+    def _channel(self, max_inflight: int) -> WorkerReadChannel:
+        channel = WorkerReadChannel(
+            worker_id=self.authority.connection.worker_id,
+            origin="https://worker.example.test",
+            issuer="loom",
+            signing_key=self.key,
+            grant_seconds=5,
+            max_response_bytes=4096,
+            max_inflight=max_inflight,
+            _transport=httpx.MockTransport(self._answer),
+        )
+        self.addAsyncCleanup(channel.close)
+        return channel
+
+    async def _prove(self, channel: WorkerReadChannel, count: int):
         async def current():
-            return authority
+            return self.authority
 
-        channel.check_access.side_effect = check
         items = tuple(ResourceIdentity(id=f"urn:d:{n}", type="resource") for n in range(count))
-        with patch.object(setup, "SELECTION_CHECK_SECONDS", check_seconds):
-            await verify_worker_selection(
-                authority, items, mode="snapshot", channel=channel, current=current
-            )
-        return checked
+        return await verify_worker_selection(
+            self.authority, items, mode="snapshot", channel=channel, current=current
+        )
 
-    async def test_the_largest_selection_is_proved_by_a_worker_within_the_check_bound(self):
-        checked = await self._prove(setup.MAX_SETUP_RESOURCES, 0.04, 0.02)
-        self.assertEqual(len(checked), setup.MAX_SETUP_RESOURCES)
-        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await self._prove(setup.MAX_SETUP_RESOURCES + 1, 0.04, 0.02)
+    async def test_one_live_slot_still_proves_a_selection_two_at_a_time(self):
+        receipt = await self._prove(self._channel(max_inflight=1), 6)
+        self.assertEqual(receipt.source_id, self.authority.source_id)
 
-    async def test_a_check_past_its_bound_times_out(self):
-        with self.assertRaisesRegex(WorkerReadRefused, "^timeout$"):
-            await self._prove(4, 0.02, 0.05)
-        # One slow identity fails the proof even when the whole proof is well in time.
-        with self.assertRaisesRegex(WorkerReadRefused, "^timeout$"):
-            await self._prove(10, 0.05, 0.0, first=0.08)
+    async def test_a_proof_succeeds_while_live_reads_hold_every_live_slot(self):
+        channel = self._channel(max_inflight=1)
+        scope = self.authority.scope(ResourceIdentity(id="urn:live", type="resource"))
+
+        async def still(scope=scope):
+            return scope
+
+        live = asyncio.create_task(channel.run(scope, require_current=still))
+        await self.live_started.wait()
+        with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+            await channel.run(scope, require_current=still)
+        receipt = await self._prove(channel, 4)
+        self.assertEqual(receipt.selection_generation, self.authority.selection_generation)
+        self.release_live.set()
+        with self.assertRaisesRegex(WorkerReadRefused, "^unavailable$"):
+            await live

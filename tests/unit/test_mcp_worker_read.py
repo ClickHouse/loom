@@ -170,6 +170,14 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await channel.check_access(self.scope, require_current=self._authorized)
 
+    async def test_an_oversized_access_answer_is_unsupported(self) -> None:
+        async def padded(request: httpx.Request) -> httpx.Response:
+            return _json_response({"status": "ok", "padding": "x" * 2048})
+
+        channel = self._channel(httpx.MockTransport(padded), max_response_bytes=25_000_000)
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await channel.check_access(self.scope, require_current=self._authorized)
+
     async def test_enrollment_posts_the_grant_to_its_own_path_within_its_capacity(self) -> None:
         seen: list[tuple[str, bytes, str]] = []
 

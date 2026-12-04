@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from server.core.diagnostics import private_work
+from server.knowledge.domain.mcp_worker_setup import SELECTION_PARALLELISM
 from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerFailure
 
 WorkerOperation = Literal["live", "check_access"]
@@ -27,6 +28,11 @@ _ENROLLMENT_PATH = "/v1/enroll"
 _MAX_ENROLLMENT_BODY = 8192 + 64
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
+# Access checks (the selection proof, a stored-copy confirmation) have their own slots,
+# as many as a proof runs at once, so they and live reads never refuse each other here.
+_CHECK_CAPACITY = SELECTION_PARALLELISM
+# not a setting: the fixed check-access answer (ids, a digest, a time), with margin
+_MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
 _CLOCK_SKEW_S = 1
 # not a setting: the live text limit, the worker's own `content_bytes` ceiling.
@@ -217,8 +223,11 @@ class WorkerReadChannel:
         self._key = signing_key
         self._seconds = grant_seconds
         self._maximum = max_response_bytes
-        self._max_inflight = max_inflight
-        self._inflight = 0
+        self._slots: dict[WorkerOperation, int] = {
+            "live": max_inflight,
+            "check_access": _CHECK_CAPACITY,
+        }
+        self._busy: dict[WorkerOperation, int] = {"live": 0, "check_access": 0}
         self._enrolling = 0
         self._client = httpx.AsyncClient(
             trust_env=False,
@@ -227,7 +236,7 @@ class WorkerReadChannel:
             timeout=grant_seconds,
             verify=tls or True,
             limits=httpx.Limits(
-                max_connections=max_inflight + _ENROLLMENT_CAPACITY,
+                max_connections=max_inflight + _CHECK_CAPACITY + _ENROLLMENT_CAPACITY,
                 max_keepalive_connections=max_inflight,
             ),
         )
@@ -310,9 +319,9 @@ class WorkerReadChannel:
         *,
         check_first: bool = False,
     ) -> T:
-        if self._inflight >= self._max_inflight:
+        if self._busy[operation] >= self._slots[operation]:
             raise WorkerReadRefused("overloaded")
-        self._inflight += 1
+        self._busy[operation] += 1
         try:
             with private_work():
                 async with asyncio.timeout(self._seconds):
@@ -327,9 +336,8 @@ class WorkerReadChannel:
                         signing_key=self._key,
                         lifetime_seconds=self._seconds,
                     )
-                    payload = await self._post(
-                        _PATHS[operation], issued.token, maximum=self._maximum
-                    )
+                    maximum = self._maximum if operation == "live" else _MAX_CHECK_BODY
+                    payload = await self._post(_PATHS[operation], issued.token, maximum=maximum)
                     reading = validate(payload, issued)
                     if await require_current() != scope:
                         raise WorkerReadRefused("denied")
@@ -341,4 +349,4 @@ class WorkerReadChannel:
         except httpx.HTTPError:
             raise WorkerReadRefused("unavailable") from None
         finally:
-            self._inflight -= 1
+            self._busy[operation] -= 1

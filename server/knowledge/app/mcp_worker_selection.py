@@ -94,7 +94,7 @@ async def _check_all(
     current: Callable[[], Awaitable[SelectionAuthority | None]],
 ) -> int:
     """Each check rechecks authority before its request and after its reply, and is
-    stamped with Loom's clock when it completes; the oldest stamp is returned."""
+    stamped with Loom's clock before its request; the oldest stamp is returned."""
     stamps: list[int] = []
 
     async def verify(item: ResourceIdentity) -> None:
@@ -105,9 +105,11 @@ async def _check_all(
                 raise WorkerReadRefused("denied")
             return scope
 
+        # Stamped before the request, so the evidence's age counts from the earliest
+        # moment the worker's answer can describe.
+        stamps.append(int(time.time()))
         async with asyncio.timeout(setup.SELECTION_CHECK_SECONDS):
             await channel.check_access(scope, require_current=require_current)
-        stamps.append(int(time.time()))
 
     parallelism = setup.SELECTION_PARALLELISM
     for start in range(0, len(items), parallelism):
