@@ -493,6 +493,12 @@ def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy)
             raise MCPSourceError("config")
         for part in path:
             _string(part, 128)
+    # A field path names a value inside the document object, so it cannot be empty;
+    # only the document path may name the result itself.
+    if not all(
+        path for path in (mapping.id_path, mapping.text_path, *optional) if path is not None
+    ):
+        raise MCPSourceError("config")
 
 
 def _json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -760,6 +760,20 @@ def test_mapping_refuses_text_results_and_non_object_schemas() -> None:
             validate_mcp_tool_mapping(refused, policy=MCPDataPolicy())
 
 
+@pytest.mark.parametrize(
+    "field", ["id_path", "text_path", "title_path", "uri_path", "revision_path"]
+)
+def test_mapping_refuses_an_empty_field_path(field: str) -> None:
+    _, mapping = _mapped_source()
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        validate_mcp_tool_mapping(replace(mapping, **{field: ()}), policy=MCPDataPolicy())
+
+
+def test_mapping_accepts_an_empty_document_path() -> None:
+    _, mapping = _mapped_source()
+    validate_mcp_tool_mapping(replace(mapping, document_path=()), policy=MCPDataPolicy())
+
+
 _DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
 
