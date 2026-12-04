@@ -301,6 +301,8 @@ it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
 documents has a run too. A write that names no run carries the session's run,
 and a read is labelled with it: its receipts, its request ledger row and its
 exposure row are filed under it.
+[Reading the table](../architecture/read-receipts.md#reading-the-table) names
+the calls that are filed otherwise.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,

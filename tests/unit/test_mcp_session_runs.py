@@ -714,12 +714,18 @@ def test_a_delete_after_this_processs_begin_failed_still_asks_the_ledger(
             {"session_id": "app-1"},
             ("sa:t", "u", "app-1"),  # the session the call names, not the MCP one
         ),
-        ({"read_scope": "own_session", "read_user_id": "u"}, {}, None),  # refused at the gate
+        # The scope does not resolve from what the call names: no session for an
+        # `own_session` token, another user than the pin.
+        ({"read_scope": "own_session", "read_user_id": "u"}, {}, None),
+        ({"read_user_id": "u"}, {"user_id": "v"}, None),
     ],
 )
 def test_the_caller_is_the_one_the_calls_read_scope_resolves(
     claims: dict[str, str], arguments: dict[str, str], expected: Any
 ) -> None:
+    """The caller is resolved from the call's arguments. None is a call with no run, not
+    a refused call: the gate resolves the scope from the op's input, so an op whose input
+    has no user or session field can be served where this answers None."""
     from server.auth.jwt import AuthInfo
 
     auth = AuthInfo(
@@ -733,6 +739,98 @@ def test_the_caller_is_the_one_the_calls_read_scope_resolves(
     caller = mcp_runs.Caller.of_call(auth, arguments)
     got = None if caller is None else (caller.subject, caller.user_id, caller.session_id)
     assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("claims", "named", "user"),
+    [
+        pytest.param(
+            {"read_scope": "own_user", "read_user_id": "erin"},
+            {"user_id": "dana"},
+            "erin",
+            id="a pinned token names another user",
+        ),
+        pytest.param({}, {"read_scope": "own_user"}, "-", id="a scope is named without its user"),
+    ],
+)
+def test_a_read_whose_arguments_resolve_no_scope_is_served_with_no_run(
+    ledger: _Ledger,
+    monkeypatch: pytest.MonkeyPatch,
+    claims: dict[str, str],
+    named: dict[str, str],
+    user: str,
+) -> None:
+    """A limit, held as it is. The input of `knowledge.get` has no user, session or read
+    scope field, so the read scope gate, which reads the input, resolves the token's own
+    scope and serves the read. The session's run resolves its caller from the arguments,
+    where a pin refuses another user and a named scope lacks its user, so the call has
+    none: its receipt names no run, and the call begins none. The same call without
+    those arguments is labelled."""
+    import dataclasses
+
+    from server.core import instances
+    from server.memory.app import read_receipts
+    from server.memory.store import read_receipts as receipts_store
+    from server.settings import settings
+    from tests.unit.mcp_probe import serve_probe
+
+    base = OPERATIONS_BY_NAME["knowledge.get"]
+    assert {"user_id", "session_id", "read_scope"}.isdisjoint(base.input_model.model_fields)
+
+    @read_receipts.records_receipts()
+    async def handler(input: Any) -> Any:
+        read_receipts.note_document("n", "doc://a", revision=3)
+        return base.output_model.model_construct()
+
+    probe = serve_probe(monkeypatch)
+    op = dataclasses.replace(base, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "acme", "namespace": "n", "agent": "planner"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(read_receipts, "_enqueue", rows.extend)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    live = [{"schema_version": receipts_store.MIGRATION}]
+    monkeypatch.setattr(instances, "live_rows", lambda: live)
+    token = dataclasses.replace(probe["tokens"]["alice"], subject="svc-reader", **claims)
+    label = session_run_id("acme", "svc-reader", "c")
+
+    async def _read(**more: str) -> None:
+        arguments = {"org": "acme", "namespace": "n", "source_uri": "doc://a", **more}
+        call = {"name": op.mcp_tool_name, "arguments": arguments}
+        out = await mcp_call._call_tool(1, call, auth=token, mcp_session_id="c")
+        await mcp_runs.drain_ledger_writes()
+        assert out["result"]["isError"] is False, out
+
+    async def _run() -> None:
+        await _read(**named)
+        assert ledger.begins == []
+        await _read()
+        assert [b.run_id for b in ledger.begins] == [label]
+
+    asyncio.run(_run())
+    filed = [(r["actor"], r["user_id"], r["run_id"]) for r in rows]
+    assert filed == [("svc-reader", user, "-"), ("svc-reader", user, label)]
+
+
+def test_a_pinned_token_naming_another_user_is_served_by_the_ops_the_page_names() -> None:
+    """The gate refuses a pinned token that names another user where the op's input has
+    a user field. It serves the call on an op that takes the session's run, has no such
+    field and may be called by a token narrowed below the namespace. `knowledge.search`
+    is one, and MCP serves it only to the assistant toolset, whose sessions have no run."""
+    from server.identity.domain.read_scope import honours_read_scope
+
+    reached = {
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if mcp_runs.takes_run(op)
+        and "user_id" not in op.input_model.model_fields
+        and honours_read_scope(name)
+    }
+    assert reached == {"knowledge.get", "knowledge.search", "memory.get_by_id", "search.query"}
 
 
 @pytest.mark.parametrize("warm", [True, False])

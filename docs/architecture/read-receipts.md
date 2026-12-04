@@ -394,22 +394,31 @@ When writing a statement over the table:
 - **Never ask for `run_id = '-'` alone.** It is every read made outside a run. A
   statement that filters on a run prunes by month and org and then tests the bloom
   filter on what is left.
-- **Over MCP, a receipted read has the session's run unless it names one.** The
+- **Over MCP, a receipted read has the session's run, with exceptions.** The
   session's run labels an op whose input has a `run_id` field and, by name, each
   receipted op whose input has none: `search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file` and `procedure.match` (`_LABELLED_READS` in
   `server/transport/mcp_runs.py`, which also lists `knowledge.search`, an op only the
   assistant toolset serves). The op ledger row of each such call carries the same run.
-  Three kinds of call are filed otherwise: a read that names a `run_id`, under that run;
-  a call of the assistant toolset, under the answer it serves; and a call in a session
-  that has no run, under `-`. A session has no run when its calls send no
-  `Mcp-Session-Id` and when its token has no default namespace (`session_label`); a
-  `run.begin` in such a session records no `session_run`. For a minute after a web
-  process failed to begin the session's run, the session's reads that reach that process
-  are filed under `-` too (`run_id_for`). A `run.begin` in that minute still records the
-  session's run: the id is the same on every process, and the reads after the minute,
-  or on another process, carry it. A run opened with `run.begin` is read through its own
-  id and the session's run its row names, as the statement above does.
+  Four kinds of call are filed otherwise: a read that names a `run_id`, under that run;
+  a call of the assistant toolset, under the answer it serves; a call in a session
+  that has no run, under `-`; and a call whose arguments resolve no read scope, under
+  `-`. A session has no run when its calls send no `Mcp-Session-Id` and when its token
+  has no default namespace (`session_label`); a `run.begin` in such a session records
+  no `session_run`. A call's arguments resolve no read scope when a token pinned to a
+  user names another `user_id`, and when they name a `read_scope` whose user or session
+  neither they nor the token supply. The session's run takes its caller from the
+  arguments (`Caller.of_call`), and the read scope gate reads the op's input, so such
+  a call is refused only where the input has the field. Where it has none, the
+  read is served under the token's own scope, and the call neither begins nor joins the
+  session's run: `knowledge.get`, `memory.get_by_id` and `search.query` have no
+  `user_id` field and serve a pinned token as its user, and an op with no `read_scope`
+  field does not see one the arguments name. For a minute after a web process failed to
+  begin the session's run, the session's reads that reach that process are filed under
+  `-` too (`run_id_for`). A `run.begin` in that minute still records the session's run:
+  the id is the same on every process, and the reads after the minute, or on another
+  process, carry it. A run opened with `run.begin` is read through its own id and the
+  session's run its row names, as the statement above does.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
@@ -626,8 +635,9 @@ own id alone.
   the same key.
 - A receipt holds no content, no prompt and no query text.
 - A request that runs a mirror leg writes no receipt.
-- Over MCP every receipted op is labelled with the session's run: an op whose input takes
-  no `run_id` is in `_LABELLED_READS`.
+- Over MCP the session's run labels every receipted op, not every call of one: an op
+  whose input takes no `run_id` is in `_LABELLED_READS`, and
+  [reading the table](#reading-the-table) lists the calls that are filed otherwise.
 - An op that serves a run's receipts by `metadata.session_run` must scope them to what
   its caller may read itself: the value chooses which receipts, never whose. No op serves
   receipts by it.
