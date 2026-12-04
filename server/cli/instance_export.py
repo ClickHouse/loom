@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from server.cli.instance_bundle import BundleWriter
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
 # SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
 _SCIM = "\\0scim:"
@@ -306,12 +307,15 @@ async def _documents(
         for org, names in selected.items():
             for ns in names:
                 # An end user's document stays behind: the writer takes its user from the
-                # caller's token only, so the target could not erase it as theirs.
+                # caller's token only, so the target could not erase it as theirs. So does
+                # a knowledge source's copy: the source, registered again, writes its own,
+                # and keeps only those up to date.
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
-                    "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-'",
-                    {"org": org, "ns": ns},
+                    "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
+                    "AND actor != {sync:String}",
+                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
@@ -334,7 +338,7 @@ async def _left_behind(
     """What the target rebuilds or its owners redo, named in the manifest for the plan: of
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
     keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in names]
-    p = {"orgs": orgs, "keys": keys}
+    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR}
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
@@ -360,7 +364,10 @@ async def _left_behind(
         "UNION ALL SELECT 'memory_records', org, count() FROM loom.memory_records FINAL "
         f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
         "UNION ALL SELECT 'documents_of_end_users', org, count() FROM loom.documents FINAL "
-        f"WHERE {scope} AND superseded_at IS NULL AND user_id != '-' GROUP BY org",
+        f"WHERE {scope} AND superseded_at IS NULL AND user_id != '-' GROUP BY org "
+        "UNION ALL SELECT 'documents_of_sources', org, count() FROM loom.documents FINAL "
+        f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' "
+        "AND actor = {sync:String} GROUP BY org",
         params=p,
     )
     return {"code_repos": repos, "knowledge_sources": sources, "rows": rows}

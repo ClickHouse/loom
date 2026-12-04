@@ -510,10 +510,11 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
     namespace, and on a merged one when the map carries its grants. Never written: a
     dropped subject's, a subject's the source revoked, one the person already holds at
     that role or higher, one a target admin revoked from them. The person is matched as the
-    gate matches them: under every spelling the directory ties to the subject, case folded;
-    a pending request is no grant, so the source's replaces it. A grant is written under
+    gate matches them, case folded: a grant under a verified spelling admits, and a
+    revocation under any spelling the directory ties to the subject reaches them; a
+    pending request is no grant, so the source's replaces it. A grant is written under
     the subject `grants.create` would write it under (a verified email's handle)."""
-    from server.auth.aliases import canonical_subject, spellings
+    from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
@@ -532,7 +533,7 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
             have[k] = ""
         elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):
             have[k] = str(r["role"])
-    spelled: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    spelled: dict[tuple[str, str], tuple[str, set[str], set[str]]] = {}
     rows = []
     for g in run.bundle.records("grants"):
         d = by_source.get((g["org"], g["namespace"]))
@@ -544,14 +545,19 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
             continue
         if (d.target_org, subject) not in spelled:
             stored = await canonical_subject(d.target_org, subject)
-            every = [stored, *await spellings(d.target_org, subject)]
-            spelled[(d.target_org, subject)] = (stored, sorted({n.lower() for n in every}))
-        stored, folded = spelled[(d.target_org, subject)]
-        priors = [have.get((d.target_org, d.target, n)) for n in folded]
-        if "" in priors:
+            verified = await verified_spellings(d.target_org, subject)
+            every = await spellings(d.target_org, subject)
+            spelled[(d.target_org, subject)] = (
+                stored,
+                {n.lower() for n in (stored, *verified)},
+                {n.lower() for n in (stored, *every)},
+            )
+        stored, admits, reaches = spelled[(d.target_org, subject)]
+        if any(have.get((d.target_org, d.target, n)) == "" for n in reaches):
             run.count(d, "grants_revoked_on_target")
             continue
-        if any(p is not None and grant_rank(p) >= grant_rank(g["role"]) for p in priors):
+        held_roles = [have.get((d.target_org, d.target, n)) for n in admits]
+        if any(r and grant_rank(r) >= grant_rank(g["role"]) for r in held_roles):
             continue
         have[(d.target_org, d.target, stored.lower())] = str(g["role"])
         rows.append(
@@ -794,13 +800,13 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
             run.count(d, "memories", sum(1 for w in out.written if w.version))
 
 
-async def _authority_document(org: str, namespace: str, uri: str) -> bool:
-    """Under the Postgres authority, whether the namespace holds or has held `uri`: a
+async def _authority_documents(org: str, namespace: str, uris: list[str]) -> set[str]:
+    """Under the Postgres authority, which of `uris` the namespace holds or has held: a
     head committed since its last publication to ClickHouse is there only."""
     from server.core import pg
     from server.knowledge.store import pg_documents
 
-    return pg.enabled() and bool(await pg_documents.heads(org, namespace, [uri]))
+    return set(await pg_documents.heads(org, namespace, uris)) if pg.enabled() else set()
 
 
 async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
@@ -811,18 +817,19 @@ async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
     from server.knowledge.app.writes import handle_knowledge_upsert
 
     by_source = {(d.source_org, d.source): d for d in decisions}
-    seen: dict[tuple[str, str], set[str]] = {}
+    uris: dict[tuple[str, str], list[str]] = {}
+    for doc in run.bundle.records("documents"):
+        if (d := by_source.get((doc["org"], doc["namespace"]))) is not None:
+            uris.setdefault((d.target_org, d.target), []).append(str(doc["source_uri"]))
+    seen = {
+        k: await _seen(run.ch, "source_uri", *k) | await _authority_documents(*k, v)
+        for k, v in uris.items()
+    }
     for doc in run.bundle.records("documents"):
         d = by_source.get((doc["org"], doc["namespace"]))
         if d is None:
             continue
-        if (d.target_org, d.target) not in seen:
-            seen[(d.target_org, d.target)] = await _seen(
-                run.ch, "source_uri", d.target_org, d.target
-            )
-        if doc["source_uri"] in seen[(d.target_org, d.target)] or await _authority_document(
-            d.target_org, d.target, doc["source_uri"]
-        ):
+        if doc["source_uri"] in seen[(d.target_org, d.target)]:
             run.count(d, "documents_present")
             continue
         original = None
@@ -851,7 +858,7 @@ async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
 
 
 async def apply(
-    ch: Any, bundle: Bundle, p: Plan, rules: MapFile, targets: Mapping[str, TargetOrg]
+    ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]
 ) -> dict[str, Any]:
     """Write the plan; return the receipt."""
     run = _Run(ch, bundle, p, targets)
@@ -873,7 +880,7 @@ async def apply(
                 await _blacklist(run, d, patterns)
             else:
                 run.refusals[(d.source_org, d.source)] = refusals(patterns, d)
-    await _grants(run, todo, rules.sso_same_issuer)
+    await _grants(run, todo, p.sso_same_issuer)
     await _memories(run, todo)
     await _documents(run, todo)
     content = carried(bundle)

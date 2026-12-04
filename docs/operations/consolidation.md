@@ -15,7 +15,7 @@ run, with their settings. To move a whole deployment onto new hosts, see
 | Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                           |
 | Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                            |
 | Memories: every live head, with its `created_at`, validity and attestation                  | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                               |
-| Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote: the manifest lists them to register again                                                                      |
+| Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote and the documents they synced: the manifest lists them to register again, and counts the documents              |
 |                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                      |
 
 A namespace's settings move except those naming the source's services or rows:
@@ -66,7 +66,8 @@ Memories reach vector search once the embedding worker's next full pass embeds t
    ```
 
 6. Hand out the receipt's `set_up_again` list, and register the repositories and
-   knowledge sources the manifest's `left_behind` names.
+   knowledge sources the manifest's `left_behind` names. A source registered again
+   writes its documents again, and keeps them up to date.
 
 ## The map
 
@@ -114,10 +115,11 @@ subjects: # "<org>/<subject>": rule
   also carries its links. An account single sign-on made on the source lands as one it
   did not make on the target, so the target never gives back an owner grant the source
   revoked. An account the source revoked, by an operator or by SCIM, lands with no
-  password, email or links, and its grants stay behind: nobody signs in to it, so the
-  plan checks none of its emails.
-- **Subjects.** A grant to an email stays a grant to that email: it admits whoever proves
-  the address at sign-in on the target. A `user:` subject is kept in a target org only
+  password, email or links, and its grants stay behind, the grants to its emails too:
+  nobody signs in to it, so the plan checks none of its emails.
+- **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
+  target, as on the source; it lands under the account that verified the address there,
+  if one did (see Grants). A `user:` subject is kept in a target org only
   the import lands in. In one that serves others, or that two source orgs land in, it may
   name another person, so it needs `keep`, a mapping to another `user:` subject, or
   `drop`. Its decision moves that end user's memories too; two end users of one source
@@ -126,10 +128,10 @@ subjects: # "<org>/<subject>": rule
   to a person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
   other subject needs a mapping or `drop`.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
-  verified email's account handle). It is left out when the person, under any spelling
-  the directory ties to the subject and in any case, already holds that role or higher
-  there, or a target admin revoked them there. A pending request is no grant: the
-  source's grant replaces it.
+  verified email's account handle). It is left out when the person already holds that
+  role or higher there under a verified spelling, or a target admin revoked them there
+  under any spelling the directory ties to the subject, in any case. A pending request
+  is no grant: the source's grant replaces it.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again
@@ -151,6 +153,10 @@ holds in any state, and no grant the person holds at that role or higher, or was
 from. Under the Postgres memory authority, what the authority holds counts, its
 publication to ClickHouse owed or not. These rows live as long as the audit log keeps
 rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
+
+An erasure that runs on the target while an import is unfinished removes what the
+target holds then, and a purge leaves no row for a later run to find: as after a
+[restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same erasure again once the import finishes.
 
 ## Related
 

@@ -7589,7 +7589,7 @@
          "allow_abbrev": true,
          "defaults": {
           "dry_run": true,
-          "apply_gated": true,
+          "apply_gated": false,
           "func": "server.cli.instance:_cmd_import"
          },
          "groups": [

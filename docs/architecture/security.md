@@ -1267,7 +1267,7 @@ no search leg returns it. The other reads that could serve its value follow thre
   version, which served no value, is not) and `memory.evidence` each write a
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
   carry `high` rows on purpose and write one per row. `loom instance export` is an
-  operator's dump, like `dev/backup_loom.py`: it reads ClickHouse with the deployment's
+  operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
   own credentials, carries `high` rows into its owner-only bundle, and writes none. A conversation row has no label, so
   `erasure.export` labels `high` a turn or thread whose text reads as high and audits it
   the same way. `memory.copy_to` and `memory.cross_promote` read a `high` row by key and

@@ -193,6 +193,19 @@ def test_a_namespace_anyone_could_join_asks_for_approval_in_a_shared_org() -> No
     )
     p = _plan(rows, subjects={"x", "user:7"}, target=merged, rules=rules)
     assert p.proposals["subjects"] == {"acme/user:7": "drop"}
+    # A name this import landed counts as its own only while the row is the one it wrote.
+    marks = frozenset({("notes", f"{SOURCE}/acme/notes")})
+    for row, opens in (
+        ({"kind": "memory", "created_at": datetime(2026, 1, 1)}, True),
+        (LANDED, False),
+    ):
+        p = _plan(
+            rows,
+            subjects={"x"},
+            target=TargetOrg({"notes": row}, frozenset(), landed=marks),
+            rules=rules,
+        )
+        assert {d.source: d.approval for d in p.namespaces}["team"] is opens
 
 
 def test_the_digest_names_whether_sign_on_links_land() -> None:
@@ -246,13 +259,18 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         landed.subjects,
         landed=marks,
     )
+    # Its row is no longer the import's, so the org serves others: its end users are asked.
+    renamed = {
+        "namespaces": {"acme/team": {"rename": "team-legacy"}},
+        "subjects": {"acme/user:7": "drop"},
+    }
     p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": ["acme/alice"]})
-    assert p.proposals == {"namespaces": {"acme/team": {"rename": "team-legacy"}}}
+    assert p.proposals == renamed
     deleted = TargetOrg(
         {**names, "team": {**LANDED, "active": False}}, landed.subjects, landed=marks
     )
     p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": ["acme/alice"]})
-    assert p.proposals == {"namespaces": {"acme/team": {"rename": "team-legacy"}}}
+    assert p.proposals == renamed
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=marks, done=marks)
     p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
@@ -312,6 +330,21 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
         revoked={"carol"},
     )
     assert any("the source revoked 'carol'" in s for s in mapped.problems)
+    # No one signs in by its emails on the source; with none of them landing, a grant to
+    # one would admit whoever proves it on the target.
+    links = {"acme": {"carol": ["carol.sso@x"]}}
+    p = _plan(rows, subjects={"C@x", "carol.sso@x"}, revoked={"carol"}, links=links)
+    assert {s.subject: (s.action, s.note) for s in p.subjects if "@" in s.subject} == {
+        e: ("drop", "a revoked account's email") for e in ("C@x", "carol.sso@x")
+    }
+    mapped = _plan(
+        rows,
+        subjects={"c@x"},
+        target=TargetOrg({}, frozenset({"carla"})),
+        rules={"subjects": {"acme/c@x": "carla"}},
+        revoked={"carol"},
+    )
+    assert any("the source revoked 'c@x'" in s for s in mapped.problems)
 
 
 def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
@@ -344,6 +377,9 @@ def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name(
     target = TargetOrg({}, frozenset({"group:eng", "everyone", "carla"}))
     typo = _plan(rows, target=target, rules={"namespaces": {"acme/teem": "skip"}})
     assert typo.problems == ["namespaces.acme/teem: names nothing in this bundle"]
+    # A namespace is no subject: its entry belongs under namespaces.
+    wrong = _plan(rows, target=target, rules={"subjects": {"acme/team": "skip"}})
+    assert wrong.problems == ["subjects.acme/team: names nothing in this bundle"]
     for rules, named in (
         ({"subjects": {"acme/alice": "group:eng"}}, "group:eng"),  # an account onto one
         ({"subjects": {"acme/bob@x": "everyone"}}, "everyone"),
@@ -394,5 +430,35 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     assert await imp._seen(None, "memory_id", "o", "n") == {"m-ch", "m0", "m1", "m2"}
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
-    assert await imp._authority_document("o", "n", "held.md")
-    assert not await imp._authority_document("o", "n", "new.md")
+    assert await imp._authority_documents("o", "n", ["held.md", "new.md"]) == {"held.md"}
+
+
+def test_an_original_changed_since_the_dry_run_stops_the_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dry run reads every original back; one changed before the apply reads it stops
+    the run with a line that says to run it again."""
+    import argparse
+    import asyncio
+    from types import SimpleNamespace
+
+    from server.cli import _ch, instance
+    from server.cli import instance_import as imp
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return {}, {}
+
+    async def changed(*_: Any) -> Any:
+        raise BundleError("original ab12: its bytes are not the manifest's")
+
+    plan = SimpleNamespace(problems=[], digest="d1")
+    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={"orgs": ["a"]}))
+    monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
+    monkeypatch.setattr(_ch, "check_acceptance", nothing)
+    for name, fake in (("load_target", nothing), ("check", nothing), ("apply", changed)):
+        monkeypatch.setattr(imp, name, fake)
+    monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
+    monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
+    args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
+    with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
+        instance._cmd_import(args)

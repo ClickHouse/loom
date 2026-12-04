@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +52,7 @@ def register_instance_cli(sub: Any) -> None:
         help="The digest the dry run printed: --apply refuses a plan that changed since",
     )
     add_apply_flags(i, writes="write the plan")
-    i.set_defaults(func=_cmd_import)
+    i.set_defaults(func=_cmd_import, apply_gated=False)  # its own hint names the digest
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -152,6 +153,11 @@ def _cmd_import(args: argparse.Namespace) -> int:
         if p.problems:
             return 1
         if args.dry_run:
+            print(
+                "dry run: nothing was written; re-run with --apply --expect-plan "
+                f"{p.digest} to write",
+                file=sys.stderr,
+            )
             return 0
         if args.expect_plan != p.digest:
             print(f"--expect-plan {args.expect_plan!r} is not this plan ({p.digest}): review it")
@@ -160,7 +166,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
         # reviewed plan.
         await check_acceptance(orgs=target_orgs)
         try:
-            receipt = await apply(ch, bundle, p, rules, targets)
+            receipt = await apply(ch, bundle, p, targets)
         except BundleError as e:  # a file changed since the dry run read it
             raise SystemExit(f"{e}: the import stopped part way; run it again") from None
         print(json.dumps(receipt, indent=2, default=str))

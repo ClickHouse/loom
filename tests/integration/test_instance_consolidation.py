@@ -24,9 +24,11 @@ import httpx
 import pytest
 import yaml
 
+from server.auth.jit import JIT_TAG
 from server.auth.login import resolve_identity_for_email
-from server.cli.instance_bundle import Bundle
+from server.cli.instance_bundle import ORIGINALS, Bundle
 from server.core.ch import get_client
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from tests.integration._resources import unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +47,17 @@ TOKEN = "the deploy token is tok3-" + "7" * 280
 # The account SCIM revokes: a revocation names a subject on the whole deployment, so its
 # handle is this run's own.
 CAROL = f"carol-{secrets.token_hex(4)}"
+POLICY = {
+    "policy_id": "read-before-delete",
+    "effect": "require",
+    "actions": ["memory.delete"],
+    "condition": {"op": "formerly", "within": "1h", "operation": ["memory.get"]},
+    "description": "a delete follows a read",
+    "enabled": False,
+    "mode": "shadow",
+}
+# A created namespace's own rows, each compared field for field but for its org and name.
+CARRIED = ("namespace_types", "namespace_policies", "namespace_guides")
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +68,10 @@ async def ch() -> Any:
     await client.disconnect()
 
 
-async def _account(ch: Any, org: str, name: str, email: str, active: bool = True) -> None:
+async def _account(
+    ch: Any, org: str, name: str, email: str, active: bool = True, sso: bool = False
+) -> None:
+    """A password account, or one single sign-on made (no password, JIT's tag)."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     await ch.insert(
         "loom.namespaces",
@@ -65,15 +81,23 @@ async def _account(ch: Any, org: str, name: str, email: str, active: bool = True
                 "namespace": name,
                 "owner_email": name,
                 "contact_email": email,
-                "password_hash": HASH,
+                "password_hash": "" if sso else HASH,
                 "description": "",
-                "tags": [],
+                "tags": [JIT_TAG] if sso else [],
                 "active": active,
                 "visibility": "private",
                 "created_at": now,
                 "updated_at": now,
             }
         ],
+    )
+
+
+async def _link(ch: Any, org: str, name: str, email: str, linked: bool) -> None:
+    row = {"email": email, "org": org, "namespace": name, "linked": int(linked)}
+    row |= {"linked_by": "test-suite", "linked_at": datetime.now(UTC), "hosted_domain": ""}
+    await ch.insert(
+        "loom.sso_links", [row | {"version": 1 if linked else 2, "issuer": "https://idp.test"}]
     )
 
 
@@ -119,8 +143,25 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         "loom.revoked_tokens",
         [{"jti": "\x00scim:" + CAROL.upper(), "expires_at": expires, "reason": "scim"}],
     )
-    src.op("namespace.register", namespace="team", owner_email="alice", visibility="public")
-    for subject, role in (("alice", "writer"), ("bob", "viewer"), (CAROL, "viewer")):
+    src.op(
+        "namespace.register",
+        namespace="team",
+        owner_email="alice",
+        visibility="public",
+        tag_registry=[{"memory_type": "decision", "retention_days": 30, "hot_quota": 5}],
+    )
+    src.op("policy.set", namespace="team", **POLICY)
+    src.op(
+        "namespace.guide_set",
+        namespace="team",
+        content="# Team\nDeploys go through make.",
+        summary="how the team deploys",
+        expected_revision=0,
+        note="first guide",
+    )
+    # A grant to the revoked account's email: no one signs in by it on the source.
+    grants = (("alice", "writer"), ("bob", "viewer"), (CAROL, "viewer"))
+    for subject, role in (*grants, (f"{CAROL}@src.test", "viewer")):
         src.op("grants.create", namespace="team", subject=subject, role=role)
     for key in KEYS:
         src.set("team", key, f"the team's {key} rule")
@@ -136,9 +177,17 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         original_filename="runbook.md",
         blob_content_type="text/markdown",
     )
+    # A knowledge source's copy of a file, which the source writes again once registered.
+    await ch.execute(
+        "INSERT INTO loom.documents SELECT * REPLACE ('synced.md' AS source_uri, "
+        "{sync:String} AS actor) FROM (SELECT * FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = 'team' AND source_uri = 'runbook.md')",
+        {"org": src.org, "sync": SYNC_WORKER_ACTOR},
+    )
     src.op("namespace.register", namespace="notes", owner_email="alice")
-    for subject in ("erin@src.test", "dave@src.test"):
-        src.op("grants.create", namespace="notes", subject=subject, role="viewer")
+    for subject, role in (("erin@src.test", "viewer"), ("dave@src.test", "viewer")):
+        src.op("grants.create", namespace="notes", subject=subject, role=role)
+    src.op("grants.create", namespace="notes", subject="frank", role="writer")
     src.op(
         "memory.set",
         namespace="notes",
@@ -190,6 +239,9 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
             "SELECT namespace, pattern, scope, toString(pattern_id) FROM loom.blacklist FINAL "
             "WHERE org = {org:String}"
         ),
+        "carried": [
+            await rows(f"SELECT count() FROM loom.{t} WHERE org = {{org:String}}") for t in CARRIED
+        ],
     }
 
 
@@ -204,6 +256,9 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     await _account(ch, dst_org, "alice", "alice@dst.test")
     dst.op("namespace.register", namespace="team", owner_email="alice")
     dst.op("grants.create", namespace="team", subject="bob", role="viewer")
+    # frank's self-signup email holds writer there, which admits no one as frank.
+    await _account(ch, dst_org, "frank", "frank@src.test")
+    dst.op("grants.create", namespace="team", subject="frank@src.test", role="writer")
     dst.set("team", KEYS[0], "the target's own rule")
     # On its team erin asked to join, which grants nothing, and a revocation spelled
     # otherwise is dave's.
@@ -237,12 +292,21 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         "subjects": {
             f"{src_org}/alice": {"claim": "alice-legacy"},  # the target's alice
             f"{src_org}/bob": {"claim": "bob-legacy"},  # a grant there names bob
-            # The minted token's subject: no account, email or principal the target knows.
+            # No account, email or principal the target knows: the minted token's subject,
+            # and frank, whom the map then names.
             f"{src_org}/test-suite": "drop",
+            f"{src_org}/frank": "drop",
         },
     }
     proposals["namespaces"][f"{src_org}/notes"] = {"merge": "team", "grants": True}
+    proposals["subjects"][f"{src_org}/frank"] = "frank"
     mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}, **proposals}))
+    # The dry run reads every original back: one changed since the export refuses it.
+    original = bundle / ORIGINALS / hashlib.sha256(ORIGINAL).hexdigest()
+    original.write_bytes(b"# Runbook\nRestart by hand.\n")
+    altered = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
+    assert altered.returncode == 1 and "copy the whole bundle" in altered.stdout, altered.stdout
+    original.write_bytes(ORIGINAL)
     dry = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
     assert dry.returncode == 0, dry.stdout + dry.stderr
     digest = re.search(r"^plan (\w+)$", dry.stdout, re.M)
@@ -293,6 +357,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("alice-legacy", "alice-legacy", "alice@src.test", HASH, "inherit"),
         ("bob-legacy", "bob-legacy", "bob@src.test", HASH, "inherit"),
         (CAROL, CAROL, "", "", "inherit"),  # revoked: no password, email or link
+        ("frank", "frank", "frank@src.test", HASH, "inherit"),
         ("team", "alice", "", "", "inherit"),
         # Public on the source: in an org that serves others a self-join waits for approval.
         ("team-legacy", "alice-legacy", "", "", "approval"),
@@ -307,12 +372,29 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("team-legacy", "alice-legacy", "writer"),
         ("team-legacy", "bob-legacy", "viewer"),
     ]
-    # The merge carries erin's grant past her request; dave's revocation stands.
+    # The merge carries erin's grant past her request and frank's past an email of his no
+    # one verified; dave's revocation stands.
     assert {r["subject"]: r["role"] for r in grants if r["namespace"] == "team"} == {
         "bob": "viewer",
         "erin@src.test": "viewer",
+        "frank": "writer",
+        "frank@src.test": "writer",
         "test-suite": "admin",
     }
+    for table in CARRIED:
+        both = [
+            await ch.query_all(
+                f"SELECT * EXCEPT (org, namespace) FROM loom.{table} "
+                "WHERE org = {org:String} AND namespace = {ns:String}" + SEQ,
+                params={"org": org, "ns": ns},
+            )
+            for org, ns in ((src_org, "team"), (dst_org, "team-legacy"))
+        ]
+        assert both[0] and both[0] == both[1], table
+    synced = dst.op("knowledge.get", namespace="team-legacy", source_uri="synced.md")
+    assert not synced["found"]
+    left = Bundle.open(bundle).manifest["left_behind"]["rows"]
+    assert [(r["kind"], r["n"]) for r in left] == [("documents_of_sources", 1)]
     assert await resolve_identity_for_email(f"{CAROL}@src.test") is None
     state = await _state(ch, dst)
     created = ("alice-legacy", "bob-legacy", CAROL, "team-legacy")
@@ -357,11 +439,16 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
 ) -> None:
     """A `--namespace` export brings the accounts its grants name as rows only, and counts
     what it leaves behind of that namespace only. Their landings stay unfinished, so a
-    later export of the whole org brings their own content."""
+    later export of the whole org brings their own content, and an account single sign-on
+    made, with its link."""
     src_org, dst_org = unique_org("insrc"), unique_org("indst")
     src = _Api(control_plane_url, mint_test_token(org=src_org, roles=["admin"]), src_org)
     dst = _Api(control_plane_url, mint_test_token(org=dst_org, roles=["admin"]), dst_org)
     await _account(ch, src_org, "dana", f"dana@{src_org}.test")
+    # Single sign-on made fay on the source, with a link.
+    fay, email = f"u-fay-{secrets.token_hex(4)}", f"fay@{src_org}.test"
+    await _account(ch, src_org, fay, email, sso=True)
+    await _link(ch, src_org, fay, email, linked=True)
     src.op("namespace.register", namespace="team", owner_email="dana")
     src.op("grants.create", namespace="team", subject="dana", role="writer")
     src.set("team", "deploys", "the team's deploy rule")
@@ -380,13 +467,14 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
         done = _cli("export", "--org", src_org, *only, "--out", str(out))
         assert done.returncode == 0, done.stderr
     await _account(ch, src_org, "dana", f"dana@{src_org}.test", active=False)
+    await _account(ch, src_org, fay, email, active=False, sso=True)
+    await _link(ch, src_org, fay, email, linked=False)
     left = [Bundle.open(b).manifest["left_behind"]["rows"] for b in (one, whole)]
     assert left[0] == [] and [(r["kind"], r["n"]) for r in left[1]] == [("conversations", 1)]
 
     mapping = tmp_path / "map.yaml"
-    mapping.write_text(
-        yaml.safe_dump({"orgs": {src_org: dst_org}, "subjects": {f"{src_org}/test-suite": "drop"}})
-    )
+    rules = {"orgs": {src_org: dst_org}, "subjects": {f"{src_org}/test-suite": "drop"}}
+    mapping.write_text(yaml.safe_dump(rules | {"sso_same_issuer": True}))
     audit = (
         "SELECT event_type, namespace FROM loom.audit_log WHERE org = {org:String} "
         "AND event_type LIKE 'instance.import%' ORDER BY event_type, namespace" + SEQ
@@ -429,6 +517,26 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     assert rows == [
         ("instance.import", "dana"),
         ("instance.import", "team"),
+        ("instance.import", fay),
         ("instance.import.done", "dana"),
         ("instance.import.done", "team"),
+        ("instance.import.done", fay),
     ]
+    # fay lands with her link, and without JIT's tag: the target never finishes the
+    # source's provisioning of her.
+    p = {"org": dst_org, "ns": fay}
+    row = await ch.query_one(
+        "SELECT password_hash, contact_email, tags FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}" + SEQ,
+        params=p,
+    )
+    assert row is not None and tuple(row.values()) == ("", email, [])
+    link = await ch.query_one(
+        "SELECT email, linked, linked_by, hosted_domain, issuer FROM loom.sso_links FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}" + SEQ,
+        params=p,
+    )
+    assert link is not None
+    assert tuple(link.values()) == (email, 1, "process:cli:instance", "", "https://idp.test")
+    who = await resolve_identity_for_email(email)
+    assert who is not None and who[1] == dst_org

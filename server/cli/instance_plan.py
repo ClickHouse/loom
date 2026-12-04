@@ -278,7 +278,9 @@ class _Org:
     # it, across every source org: single sign-on refuses an email two accounts hold.
     emails: dict[str, str]
     shared: bool  # the target org serves others, or another source org lands in it
-    revoked: set[str]  # the source subjects revoked outright, lower-cased
+    # The source subjects revoked outright, and the emails of this org's revoked accounts,
+    # lower-cased.
+    revoked: set[str]
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
         self.plan.problems.append(f"{self.org}: {text}")
@@ -512,6 +514,11 @@ def _plan_subject(o: _Org, subject: str) -> None:
             o.subject(SubjectDecision(o.org, subject, "keep", subject))
         return
     if "@" in subject:
+        if subject.lower() in o.revoked:
+            # On the source single sign-on admits no one by an address a revoked account
+            # names; that account lands with none, so on the target it would.
+            o.subject(SubjectDecision(o.org, subject, "drop", note="a revoked account's email"))
+            return
         # An email grant admits whoever proves the address at sign-in, on the target as on
         # the source; it is never tied to an account whose email the source did not verify.
         o.subject(SubjectDecision(o.org, subject, "keep", subject, note="email"))
@@ -589,11 +596,16 @@ def plan(
             continue
         p.orgs[org] = target_org
         target = targets[target_org]
-        ours = {
-            name
-            for name, key in target.landed
-            if key.startswith(f"{source}/") and key.split("/")[1] in landing[target_org]
-        }
+        # The names this import landed there and still holds: finished, or the row the
+        # one it wrote. A name someone registered since is someone else's.
+        ours = set()
+        for name, key in target.landed:
+            _, src_org, src = key.split("/", 2)
+            row, was = target.namespaces.get(name), by_org.get(src_org, {}).get(src)
+            if key.startswith(f"{source}/") and src_org in landing[target_org]:
+                if (name, key) in target.done or (row and was and landed_row(row, was)):
+                    ours.add(name)
+        here = by_org.get(org, {})
         o = _Org(
             source=source,
             org=org,
@@ -602,13 +614,20 @@ def plan(
             target=target,
             signs_in=signs_in,
             links=links.get(org, {}),
-            rows=by_org.get(org, {}),
+            rows=here,
             selected=selected[org],
             plan=p,
             taken=taken.setdefault(target_org, {}),
             emails=emails,
             shared=len(landing[target_org]) > 1 or bool(set(target.namespaces) - ours),
-            revoked=revoked,
+            revoked=revoked
+            | {
+                e.strip().lower()
+                for name, row in here.items()
+                if name.lower() in revoked
+                for e in (str(row.get("contact_email") or ""), *links.get(org, {}).get(name, []))
+                if e.strip()
+            },
         )
         rows = o.rows
         accounts = {n for n in o.selected if is_account(rows[n])}
@@ -622,17 +641,20 @@ def plan(
             _plan_subject(o, subject)
         _check_users(o)
         for s in p.subjects:
-            if s.source_org == org and s.subject.lower() in revoked and s.action == "map":
+            if s.source_org == org and s.subject.lower() in o.revoked and s.action == "map":
                 o.problem(
                     f"subjects.{org}/{s.subject}: the source revoked {s.subject!r}; mapping it "
                     f"gives its content to {s.target!r}, whose access stays: claim or drop it"
                 )
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.
     names = {f"{org}/{n}" for org, ns in selected.items() for n in ns}
+    accounts = {
+        f"{org}/{n}" for org, ns in selected.items() for n in ns if is_account(by_org[org][n])
+    }
     known = {
         "orgs": set(selected),
         "namespaces": names,
-        "subjects": names | {f"{org}/{s}" for org, subs in grant_subjects.items() for s in subs},
+        "subjects": accounts | {f"{org}/{s}" for org, subs in grant_subjects.items() for s in subs},
     }
     for section, keys in (
         ("orgs", rules.orgs),
