@@ -45,7 +45,8 @@ class KnowledgeReportsSubmitInput(BaseModel):
     target_sha256: str = Field(
         default="",
         pattern=r"^([0-9a-f]{64})?$",
-        description="Hash of the content you read, when you have it.",
+        description="The content hash you read, when you have it: memory.get's content_sha256"
+        " for a memory, the SHA-256 of knowledge.get's content for a document.",
     )
     target_doc_id: str = Field(
         default="",
