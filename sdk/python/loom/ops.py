@@ -331,6 +331,7 @@ OpName = Literal[
     "observe.record",
     "ops.capabilities",
     "ops.health",
+    "ops.incidents",
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
@@ -715,6 +716,7 @@ OP_NAMES: tuple[str, ...] = (
     "observe.record",
     "ops.capabilities",
     "ops.health",
+    "ops.incidents",
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
@@ -4310,6 +4312,18 @@ OPS: dict[str, OpSpec] = {
         500,
         False,
         False,
+    ),
+    "ops.incidents": OpSpec(
+        "ops.incidents",
+        "OpsIncidentsInput",
+        "OpsIncidentsBody",
+        "OpsIncidentsOutput",
+        True,
+        "viewer",
+        "experimental",
+        250,
+        False,
+        True,
     ),
     "ops.projection_failures.list": OpSpec(
         "ops.projection_failures.list",
@@ -18537,6 +18551,35 @@ class OpsHealthCheck(TypedDict, total=False):
     detail: NotRequired[str]
     data: NotRequired[dict[str, Any]]
     repair: NotRequired[str]
+
+
+class OpsIncidentsInput(TypedDict, total=False):
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
+
+    org: NotRequired[str]
+
+
+class OpsIncidentsBody(TypedDict, total=False):
+    "Whether Loom is degraded now, from its checks, providers, workers and calls."
+
+    org: NotRequired[str]
+
+
+class OpsIncidentsOutput(TypedDict, total=False):
+    "The deployment's current incidents, as the server that answers sees them. A"
+
+    status: Required[Literal["ok", "degraded"]]
+    incidents: NotRequired[list["OpsIncident"]]
+    window_minutes: Required[int]
+    requests: Required[Literal["read", "not_permitted", "unread"]]
+
+
+class OpsIncident(TypedDict, total=False):
+    kind: Required[Literal["readiness", "provider", "worker", "requests"]]
+    subject: Required[str]
+    severity: Required[Literal["warn", "error"]]
+    detail: Required[str]
+    age_s: NotRequired[Optional[float]]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):

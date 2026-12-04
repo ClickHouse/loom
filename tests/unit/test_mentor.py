@@ -26,7 +26,7 @@ import pytest
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
-from server.observability import ledger
+from server.observability import degradations, ledger
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_outcome, mcp_primer, mcp_tools
 from server.transport.mcp_op import OP_MENTION
@@ -1264,6 +1264,7 @@ def test_a_failed_evidence_read_leaves_its_rungs_uncounted(
             M_REPORTED: RuntimeError("x"),
         }
     )
+    degradations.begin()
     out = _brief(monkeypatch, ch)
     ladder = {e.rung: e.count for e in out.usage_evidence}
     assert ladder["attempt"] is None and ladder["returned_hit"] is None
@@ -1271,6 +1272,10 @@ def test_a_failed_evidence_read_leaves_its_rungs_uncounted(
     # The other reads still answer.
     assert ladder["indexed_write"] == 3 and ladder["task_outcome"] == 0
     assert out.skipped == ["calls: RuntimeError", "reported_keys: RuntimeError"]
+    assert sorted(degradations.current()) == [
+        "mentor.brief: calls_unread (RuntimeError)",
+        "mentor.brief: reported_keys_unread (RuntimeError)",
+    ]
     assert out.ledger_from is None and out.ledger_retention_days == 0
 
 
@@ -1282,12 +1287,53 @@ def test_mentor_brief_when_the_mentor_is_off_is_an_honest_empty_brief(
     monkeypatch.setattr(settings, "mentor_ttl_seconds", 0, raising=False)
     ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
     monkeypatch.setattr(handler, "get_client", lambda: ch)
+    degradations.begin()
     out = asyncio.run(
         handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent="a"))
     )
     assert out.healthy is True and out.hints == [] and out.skipped == ["profile: unavailable"]
     # The ladder reads no profile, so it still answers.
     assert {e.rung: e.count for e in out.usage_evidence}["attempt"] == 1
+    # A mentor turned off is no fallback.
+    assert degradations.current() == []
+
+
+@pytest.mark.parametrize(("org", "namespace"), [("o", ""), ("", "ns")])
+def test_a_brief_for_an_empty_scope_names_no_failed_profile_read(
+    monkeypatch: pytest.MonkeyPatch, org: str, namespace: str
+) -> None:
+    """`mentor_profile` reads nothing for an empty org or namespace: no fallback."""
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    monkeypatch.setattr(settings, "mentor_ttl_seconds", 60, raising=False)
+    ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    degradations.begin()
+    out = asyncio.run(
+        handler.handle_mentor_brief(MentorBriefInput(org=org, namespace=namespace, agent="a"))
+    )
+    assert out.skipped == ["profile: unavailable"]
+    assert degradations.current() == []
+
+
+def test_a_profile_whose_read_failed_is_named_in_degraded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    async def _failed(*_a: Any, **_k: Any) -> Any:
+        return None  # what `mentor_profile` answers for a failed or remembered read
+
+    monkeypatch.setattr(settings, "mentor_ttl_seconds", 60, raising=False)
+    monkeypatch.setattr(m, "mentor_profile", _failed)
+    ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    degradations.begin()
+    out = asyncio.run(
+        handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent="a"))
+    )
+    assert out.skipped == ["profile: unavailable"]
+    assert degradations.current() == ["mentor.brief: profile_unread"]
 
 
 def test_planes_cover_every_registered_op_prefix() -> None:

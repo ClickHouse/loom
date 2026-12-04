@@ -34,6 +34,7 @@ from typing import Any
 
 from server.code.store.index import is_generated_path, is_noise_path
 from server.core.relative_paths import without_dot_slashes
+from server.observability import degradations
 
 logger = logging.getLogger("loom.code_symbol_context")
 
@@ -147,6 +148,7 @@ async def context_paths(
     try:
         facts = await repo.prs_by_number(org, ns, [int(pr_number)])
     except Exception as e:  # noqa: BLE001 — context is a ranking aid, never fatal
+        degradations.partial("code_index", "pr_context_unread", e)
         logger.debug("code.symbol pr_number context read failed: %s", e)
         return []
     row = facts.get(int(pr_number)) or {}
@@ -179,6 +181,7 @@ async def rank_by_context(
                 near_paths=near,
             )
         except Exception as e:  # noqa: BLE001 — falls back to path distance
+            degradations.partial("code_index", "co_change_unread", e)
             logger.debug("code.symbol co-change read failed: %s", e)
             co_change = {}
     return rank_definitions(rows, near, co_change)

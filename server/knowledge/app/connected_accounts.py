@@ -45,7 +45,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is
 from server.knowledge.store import connected_accounts as store
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -1043,7 +1043,9 @@ async def validate_indexed(source: KnowledgeSource, auth: AuthInfo | None) -> No
 
 
 async def available(account: ConnectedAccount) -> bool:
-    """An owner-visible active projection must honor the same authoritative fence."""
+    """An owner-visible active projection must honor the same authoritative fence. A
+    refusal answers False; a read that fails answers False too, noted, since the caller
+    asks about their own account only."""
     if not account.active or not account.credential_enc:
         return False
     try:
@@ -1053,7 +1055,10 @@ async def available(account: ConnectedAccount) -> bool:
         return bool(
             unseal(CREDENTIAL_PURPOSE, account.credential_enc, warn=False)
         ) and await _fence_current(account)
-    except Exception:  # noqa: BLE001 — unknown registration standing is never reported usable
+    except ValidationError:  # a refusal: standing lost, or the provider unconfigured
+        return False
+    except Exception as e:  # noqa: BLE001 — unknown registration standing is never reported usable
+        degradations.partial("knowledge", "connection_unchecked", e)
         return False
 
 

@@ -21,7 +21,7 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSea
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
-from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.core.errors import ModelCallDeferred, ModelCallRefused, caller_text
 from server.llm import customer
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
@@ -72,6 +72,9 @@ class _Repo:
 
     async def unit_signals(self, *a: Any, **k: Any) -> dict[str, Any]:
         return {}
+
+    async def symbol_stats(self, *a: Any, **k: Any) -> dict[str, Any]:
+        return {}  # the fan-in read answers; a missing read would make the search a fallback's
 
 
 class _Embedder:
@@ -356,9 +359,17 @@ def test_a_header_line_shows_the_line_that_declares_the_unit() -> None:
 
 
 def _handle(
-    monkeypatch: Any, model: Any, *, over_cap: bool = False, **kw: Any
+    monkeypatch: Any,
+    model: Any,
+    *,
+    over_cap: bool = False,
+    noted: bool = False,
+    literal_cut: bool = False,
+    **kw: Any,
 ) -> tuple[dict[str, Any], list[Any]]:
-    """The registered op's reply over `_Repo`, and what it wrote to the memo."""
+    """The registered op's reply over `_Repo`, and what it wrote to the memo. `noted`: a
+    read inside the search falls back and says so in `degraded`. `literal_cut`: the
+    definition leg's literal read reached its bound, which names nothing."""
     import server.operations  # noqa: F401 — handlers import wire models lazily
     from server.code.app import search_memo as memo
     from server.code.app.search import handler
@@ -385,10 +396,17 @@ def _handle(
         return {"commit": "c" * 40}
 
     async def thresholds(org: str, ns: str) -> tuple[float, float, float]:
+        if noted:
+            from server.observability import degradations
+
+            degradations.partial("code_index", "lexical_leg_dropped", "DatabaseError")
         return 0.30, 0.22, 0.62
 
     async def cap(org: str, ns: str, **k: Any) -> bool:
         return over_cap
+
+    async def no_coverage_note(repo: Any, org: str, ns: str) -> str:
+        return ""  # `_Repo` has no counts read, whose failure would keep the answer from the memo
 
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", cap)
     monkeypatch.setattr(memo, "enabled", lambda _input: True)
@@ -396,7 +414,31 @@ def _handle(
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
     monkeypatch.setattr(handler, "CodeRepo", lambda: _Repo())
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
+    if literal_cut:
+        from server.code.app.search import definitions, gather
+
+        class _Slow:
+            async def literal_function_chunks(self, *_a: Any, **_k: Any) -> list[Any]:
+                await asyncio.sleep(60)
+                return []
+
+        async def cut(*_a: Any, work: dict[str, int], **_k: Any) -> list[dict[str, Any]]:
+            # the literal read, past its bound
+            return await definitions._literal_leg(
+                _Slow(),  # type: ignore[arg-type]
+                "o",
+                "n",
+                "m",
+                ["quota-exceeded"],
+                seconds=0.001,
+                work=work,
+                path_prefix="",
+                scope=None,
+            )
+
+        monkeypatch.setattr(gather, "_definition_leg", cut)
     monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(
         "server.llm.client.get_llm_client_without_fallback", lambda name, **k: model
@@ -422,6 +464,26 @@ def test_the_reply_carries_the_confidence_and_a_failed_pick_is_not_replayed(
     assert failed["retrieval_work"]["pick_failed"] == 1 and puts == []
 
 
+def test_a_search_served_from_a_fallback_is_not_memoized(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replay would serve it later without its `degraded`."""
+    plain, puts = _handle(monkeypatch, _picks(2, 1))
+    assert len(puts) == 1
+    noted, puts = _handle(monkeypatch, _picks(2, 1), noted=True)
+    assert noted["results"] == plain["results"] and puts == []
+
+
+def test_a_search_whose_literal_read_was_cut_is_not_memoized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cut names nothing, but under load it can drop a rare literal's function: the
+    run says so in its work counters and is not kept for the memo's lifetime."""
+    plain, puts = _handle(monkeypatch, _picks(2, 1))
+    assert "literal_read_cut" not in plain["retrieval_work"] and len(puts) == 1
+    cut, puts = _handle(monkeypatch, _picks(2, 1), literal_cut=True)
+    assert cut["results"] == plain["results"] and puts == []
+    assert cut["retrieval_work"]["literal_read_cut"] == 1
+
+
 class _Held(_Model):
     """A pick model whose call is held: `error` is raised in place of an answer."""
 
@@ -444,12 +506,16 @@ class _Held(_Model):
 def test_a_pick_the_gateway_refuses_for_the_caller_keeps_the_ranking_and_says_so(
     monkeypatch: pytest.MonkeyPatch, answer: Exception
 ) -> None:
+    from server.observability import degradations
+
     plain, _ = _handle(monkeypatch, _picks(2, 1))
     model = _Held(answer)
+    degradations.begin()
     held, puts = _handle(monkeypatch, model, rerank="builtin:pick")
     # the gateway was asked once, and its answer is not the search's
     assert len(model.calls) == 1
     assert held["results"] == plain["results"] and "pick_confidence" not in held
+    assert degradations.current() == [f"llm: pick_skipped ({caller_text(answer)})"]
     # a caller that asked for the pick reads that none was made, and the gateway may
     # take the caller back: the answer is not kept for the memo's lifetime
     assert held["retrieval_work"]["pick_failed"] == 1 and puts == []
@@ -535,3 +601,28 @@ def test_only_code_search_takes_the_pick_and_an_empty_confidence_is_off_the_wire
     assert "pick_confidence" not in CodeSearchOutput(results=[], route="hybrid").model_dump()
     served = CodeSearchOutput(results=[], route="hybrid", pick_confidence="medium")
     assert served.model_dump()["pick_confidence"] == "medium"
+
+
+def test_a_search_is_kept_by_its_own_notes_not_by_its_requests_earlier_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A note the request made before the search ran (a code.ask step, a fan-out's other
+    namespace) leaves the search's own answer whole: it is memoized, its pool row lists
+    none of it, and the response still names it. A note of its own keeps it out."""
+    from server.code.app import search_cursor as paging
+    from server.observability import degradations
+
+    pools: list[Any] = []
+    monkeypatch.setattr(paging, "enabled", lambda: True)
+    monkeypatch.setattr(paging, "encode", lambda **k: "cursor")
+    monkeypatch.setattr(paging, "put_pool", lambda o, n, k, payload, **kw: pools.append(payload))
+    earlier = "rerank: input_order_kept (x)"
+    for own in (False, True):
+        degradations.begin()
+        degradations.partial("rerank", "input_order_kept", "x")
+        out, puts = _handle(monkeypatch, _picks(2, 1), noted=own)
+        mine = ["code_index: lexical_leg_dropped (DatabaseError)"] if own else []
+        assert len(puts) == (0 if own else 1)
+        assert [p["degraded"] for p in pools] == [mine] and out["next_cursor"] == "cursor"
+        assert degradations.current() == [earlier, *mine]
+        pools.clear()

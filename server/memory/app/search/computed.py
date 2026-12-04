@@ -22,6 +22,7 @@ from server.memory.app.search.evidence import (
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.memory.domain.query_intent import QueryIntent
@@ -90,7 +91,8 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         return out or None
                     except VectorInputTooLargeError:
                         raise
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
+                        degradations.partial("memory.search", "aggregate_unexpanded", e)
                         log.warning("derived canonical expand failed (non-fatal): %s", e)
                         return None
 
@@ -142,7 +144,8 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                     result = agg
         except VectorInputTooLargeError:
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the hits answer without the computed count
+            degradations.partial("memory.search", "aggregate_dropped", e)
             log.warning("derived aggregate leg failed (non-fatal): %s", e)
     cache["v"] = result
     return result
@@ -180,7 +183,8 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 to_observation=to_observation,
                 run_id=str(getattr(input, "run_id", "") or ""),
             )
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the hits answer without the date difference
+            degradations.partial("memory.search", "temporal_diff_dropped", e)
             log.warning("temporal diff leg failed (non-fatal): %s", e)
     cache["v"] = result
     return result
@@ -271,7 +275,8 @@ async def _floor_and_computed_evidence(
     evidence_support_count = 0
     try:
         evidence_support_count = await _evidence_support_count(input, final_hits)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
+        degradations.partial("memory.search", "evidence_support_unread", e)
         log.warning("evidence support lookup failed (non-fatal): %s", e)
     _clock.mark("evidence_support")
     return final_hits, derived_aggregate, evidence_support_count

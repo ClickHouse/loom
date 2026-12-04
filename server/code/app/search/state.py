@@ -66,7 +66,9 @@ class CodeSearchResult:
     @property
     def failure_reason(self) -> str:
         unavailable = [
-            name for name in ("lexical", "vector") if self.retrieval_work.get(f"{name}_leg_failed")
+            name
+            for name in ("lexical", "vector", "definition")
+            if self.retrieval_work.get(f"{name}_leg_failed")
         ]
         return "retrieval unavailable: " + ", ".join(unavailable) if unavailable else ""
 

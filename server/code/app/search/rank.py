@@ -26,6 +26,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.memory.domain.rerank_names import BUILTIN_PICK
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -134,6 +135,7 @@ async def _rank_units(
         if signals:
             ranked = _apply_outcome_boost(ranked, signals)
     except Exception as e:  # noqa: BLE001 — ranking signal is best-effort
+        degradations.partial("code_index", "outcome_boost_dropped", e)
         logger.debug("outcome boost skipped: %s", e)
 
     # ---- personalization tie-break: before the rerank, whose order says nothing

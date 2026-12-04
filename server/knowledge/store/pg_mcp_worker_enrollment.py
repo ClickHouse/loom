@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import asyncpg
 
 from server.core import pg
+from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
     require_authority_transaction,
@@ -15,6 +17,7 @@ from server.knowledge.store.pg_worker_row_lock import (
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from uuid import UUID
 
     from asyncpg import Connection, Record
@@ -65,6 +68,14 @@ _PRUNE_STALE = """
 DELETE FROM loom.mcp_worker_enrollment_challenges
 WHERE org = $1 AND connection_id = $2
   AND (consumed OR expires_at <= extract(epoch FROM statement_timestamp()))
+"""
+
+# A challenge whose enrollment failed after it was issued: spent, so it can never be
+# consumed and no longer blocks the connection's next issue.
+_SPEND = """
+UPDATE loom.mcp_worker_enrollment_challenges SET consumed = true
+WHERE org = $1 AND connection_id = $2 AND nonce = $3 AND NOT consumed
+RETURNING true
 """
 
 _ISSUE = """
@@ -190,6 +201,13 @@ def _origin_args(origin: WriteOrigin) -> tuple[str, str, str, str]:
     return origin.agent, origin.session_id, origin.actor, origin.source_class
 
 
+@asynccontextmanager
+async def owner_transaction(account: AccountKey) -> AsyncIterator[Connection]:
+    """The account's namespace scope, taken before the account enrollment lock."""
+    async with row_lock.scope_transaction(account.org, account.namespace) as conn:
+        yield conn
+
+
 async def lock_account(conn: Connection, account: AccountKey) -> None:
     """Lock one account ID, including before its first write; use Read Committed."""
     require_authority_transaction(conn)
@@ -217,6 +235,14 @@ async def consume_challenge(
     """
     await lock_account(conn, challenge.account)
     return (await conn.fetchval(_CONSUME, *_challenge_args(challenge), resource_space)) is True
+
+
+async def spend_challenge(conn: Connection, challenge: Challenge) -> bool:
+    """Spend an issued challenge whose enrollment failed, so its owner can retry at once
+    rather than wait for it to expire; false when it was already spent."""
+    await lock_account(conn, challenge.account)
+    args = (challenge.account.org, challenge.account.connection_id, challenge.nonce)
+    return (await conn.fetchval(_SPEND, *args)) is True
 
 
 async def current_reader_account(
