@@ -1439,9 +1439,9 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as
-    nothing (lib/test-cost.mjs). So is a run that anything follows in its
-    command but `tail`, `head`, `grep` and `echo`, a redirect of the run to
-    a file aside (`onlyRuns` in lib/test-gate.mjs): a runner started after
+    nothing (`fileRun` in lib/test-gate.mjs). So is a run that anything
+    follows in its command but `tail`, `head`, `grep` and `echo`, a
+    redirect of the run to a file aside (`onlyRuns`): a runner started after
     it (`&& make test`, `; tox`) writes the result file and prints the last
     line. So is a run that anything stands before in its command but `cd`,
     `export`, `source` and `.` (`onlySetsUp`): a command before it may

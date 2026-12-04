@@ -1678,10 +1678,16 @@ async def test_a_procedure_read_over_mcp_is_left_out_of_the_object_store_gauge()
 @pytest.mark.asyncio
 async def test_a_hooks_read_of_a_test_cost_row_is_left_out_of_the_object_store_gauge() -> None:
     cost = "repo:315f533aed/test-cost/pytest"
+    typed = "repo:4be07d21c6/test-cost/pytest"
     rows = [
         _memory_row(cost, minutes_ago=10, value="a whole run of tests/test_big.py takes 140 s"),
+        # A cost row of a structured type: its reads are no typed reads either.
+        _memory_row(
+            typed, minutes_ago=10, memory_type="procedural", value="a whole run takes 90 s"
+        ),
         # One read a session, over HTTP: the key in the column, a hit or a miss alike.
         *(_ledger_row("memory.get", key=cost) for _ in range(150)),
+        *(_ledger_row("memory.get", key=typed) for _ in range(30)),
         *(_ledger_row("memory.get", key="repo:9f3c2a71be/test-cost/pytest") for _ in range(100)),
         *(_ledger_row("memory.get", key="team/fact") for _ in range(3)),
         # A read of several keys names none, and stays counted.
@@ -1696,10 +1702,10 @@ async def test_a_hooks_read_of_a_test_cost_row_is_left_out_of_the_object_store_g
     s = audit.summary
     assert (s.gets, s.typed_gets, s.searches) == (4, 0, 0)
     # The window's calls were recorded all the same.
-    assert s.ledger_calls == 254
+    assert s.ledger_calls == 284
     exact = _finding(audit, "exact_key_store")
     assert exact.count == 4 and exact.severity == "info" and exact.samples == []
-    # Counted, the same reads are an object store: 254 gets and no search.
+    # Counted, the same reads are an object store: 254 gets beside the typed 30, no search.
     counted = na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
@@ -1707,7 +1713,7 @@ async def test_a_hooks_read_of_a_test_cost_row_is_left_out_of_the_object_store_g
     counted.params["hook_keys"] = "no/such/key"
     await counted.summary_ledger()
     await counted.exact_key_store()
-    assert counted.summary.gets == 254
+    assert (counted.summary.gets, counted.summary.typed_gets) == (284, 30)
     assert _finding(counted, "exact_key_store").severity == "critical"
 
 
