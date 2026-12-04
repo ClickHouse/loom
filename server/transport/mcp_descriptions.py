@@ -463,11 +463,30 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Grants (per-namespace access control) ----
     "grants.create": (
         "Grant another subject (user or service-account) viewer / writer "
-        "/ admin role on a namespace. Call when an admin wants to invite "
-        'someone or change their role — "add Bob as writer on X", '
-        '"give Carol admin on Y". The caller must already be admin on '
-        "the target namespace. Lowering someone's current role is refused "
-        "(409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."
+        "/ admin role on a namespace. Call to grant a service account, a group "
+        'or everyone, or to change a role — "give Carol admin on Y"; to add a '
+        "person by login handle or email, call grants.invite. The caller must "
+        "already be admin on the target namespace. Lowering someone's current "
+        "role is refused (409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."
+    ),
+    "grants.invite": (
+        "Give a person a role on a namespace by login handle or email. Call when "
+        'an admin wants to add someone — "add bob@example.com as writer on X". '
+        "An account that signs in under it is granted at once; any other email gets "
+        "a single-use invitation link (emailed when the server sends mail) to pass "
+        "on; a handle no account holds is refused."
+    ),
+    "grants.list_invites": (
+        "List a namespace's open invitations: the address, role, maker and expiry "
+        "of each link not yet accepted, cancelled or expired. Caller must be admin."
+    ),
+    "grants.cancel_invite": (
+        "Cancel an open invitation by its invite_id, so its link admits nobody. "
+        "Caller must be admin on the namespace."
+    ),
+    "grants.accept_invite": (
+        "Accept an invitation link as the signed-in person: it grants its role on "
+        "the namespace it names. Call with the secret from the link's fragment."
     ),
     "grants.list": (
         "List active grants on a namespace — who has access, at which "

@@ -213,22 +213,28 @@ class GrantsUnshareAgentOutput(BaseModel):
 
 
 class GrantsInviteInput(BaseModel):
+    """Give a person a role on a namespace by login handle or email."""
+
     org: str
     namespace: str
     # The person to give `role`: a login handle or an email. An account that signs in
     # under it (by its handle or a verified email) is granted the role at once; an email
-    # no account holds gets an invitation link; a handle no account holds is refused.
+    # no account holds gets an invitation link, or, where sign-in is single sign-on only,
+    # a grant that reaches that person at their first sign-in; a handle no account holds
+    # is refused.
     to: str = Field(min_length=1, max_length=320)
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
     role: GrantRoleStr
 
 
 class GrantsInviteOutput(BaseModel):
-    # "granted": an account holds `to` and now has the role; "invited": no account
-    # holds the email, and `link_path` opens the invitation.
+    # "granted": the grant is written under `subject`; "invited": no account holds the
+    # email, and `link_path` opens the invitation.
     outcome: Literal["granted", "invited"]
+    # The role given, as asked.
     role: GrantRoleStr
-    # On "granted", the login handle the grant is written under.
+    # On "granted", the subject the grant is written under: the account's login handle,
+    # or, where sign-in is single sign-on only, the email as typed.
     subject: str = ""
     # On "invited": the invitation, for grants.cancel_invite.
     invite_id: str = ""
@@ -237,13 +243,15 @@ class GrantsInviteOutput(BaseModel):
     link_path: str = ""
     # `link_path` on the server's public_base_url; "" when that is unset.
     url: str = ""
-    # On "invited": when the link stops working (UTC), seven days on.
+    # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
     expires_at: datetime | None = None
     # On "invited": the link was emailed to `to` (the server has mail settings).
     emailed: bool = False
 
 
 class GrantsListInvitesInput(BaseModel):
+    """List a namespace's open invitations."""
+
     org: str
     namespace: str
 
@@ -265,8 +273,11 @@ class GrantsListInvitesOutput(BaseModel):
 
 
 class GrantsCancelInviteInput(BaseModel):
+    """Cancel an open invitation, so its link admits nobody."""
+
     org: str
     namespace: str
+    # The invitation, as grants.invite and grants.list_invites return it.
     invite_id: str = Field(min_length=1, max_length=64)
 
 
@@ -276,6 +287,8 @@ class GrantsCancelInviteOutput(BaseModel):
 
 
 class GrantsAcceptInviteInput(BaseModel):
+    """Accept an invitation link as the signed-in person."""
+
     org: str
     # The namespace the link names.
     namespace: str

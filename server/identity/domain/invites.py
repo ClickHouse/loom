@@ -2,7 +2,7 @@
 
 The link carries a random secret; Loom keeps only its SHA-256 (`invite_id`), so a row
 read out of storage is not a working link. An invitation is open until it is
-accepted, cancelled or `expires_at` passes.
+accepted, cancelled or `expires_at` passes; a state this build does not know is closed.
 """
 
 from __future__ import annotations
@@ -11,12 +11,10 @@ import hashlib
 import secrets
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlencode
 
 from server.core.datetimes import as_aware_utc
-
-InviteState = Literal["open", "accepted", "cancelled"]
 
 
 def new_secret() -> str:
@@ -43,17 +41,20 @@ class Invite:
     created_by: str
     created_at: datetime
     expires_at: int
-    state: InviteState = "open"
+    # The maker's admin came from their own grant there, so accepting reads it again.
+    recheck_maker: bool = True
+    state: str = "open"
     accepted_by: str = ""
     changed_at: datetime | None = None
 
     def is_open(self, now: int) -> bool:
         return self.state == "open" and now < self.expires_at
 
-    def settled(self, state: InviteState, by: str, at: datetime) -> Invite:
-        return replace(
-            self, state=state, accepted_by=by if state == "accepted" else "", changed_at=at
-        )
+    def accepted(self, by: str, at: datetime) -> Invite:
+        return replace(self, state="accepted", accepted_by=by, changed_at=at)
+
+    def cancelled(self, at: datetime) -> Invite:
+        return replace(self, state="cancelled", changed_at=at)
 
     def row(self) -> dict[str, Any]:
         out = asdict(self)
@@ -62,21 +63,17 @@ class Invite:
 
     @classmethod
     def from_row(cls, r: dict[str, Any]) -> Invite:
-        state = str(r.get("state") or "open")
         return cls(
             org=str(r["org"]),
             namespace=str(r["namespace"]),
             invite_id=str(r["invite_id"]),
-            email=str(r.get("email") or ""),
+            email=str(r["email"]),
             role=str(r["role"]),
-            created_by=str(r.get("created_by") or ""),
+            created_by=str(r["created_by"]),
+            recheck_maker=bool(r["recheck_maker"]),
             created_at=as_aware_utc(r["created_at"]),
             expires_at=int(r["expires_at"]),
-            state="accepted"
-            if state == "accepted"
-            else "cancelled"
-            if state == "cancelled"
-            else "open",
-            accepted_by=str(r.get("accepted_by") or ""),
-            changed_at=as_aware_utc(r.get("changed_at")),
+            state=str(r["state"]),
+            accepted_by=str(r["accepted_by"]),
+            changed_at=as_aware_utc(r["changed_at"]),
         )

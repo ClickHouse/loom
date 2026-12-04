@@ -146,6 +146,23 @@ def test_grants_accept_invite_audits_the_invitation_by_its_hash() -> None:
     }
 
 
+def test_grants_invite_audits_who_got_the_role_never_the_address() -> None:
+    from server.identity.api.models_grants import GrantsInviteInput
+
+    asked = GrantsInviteInput(org="acme", namespace="team", to="m@example.com", role="writer")
+    granted = {"outcome": "granted", "role": "writer", "subject": "mlex"}
+    assert _subject("grants.invite", asked, granted) == {
+        "org": "acme",
+        "namespace": "team",
+        "role": "writer",
+        "outcome": "granted",
+        "subject": "mlex",
+    }
+    invited = {"outcome": "invited", "role": "writer", "subject": "", "invite_id": "h"}
+    subject = _subject("grants.invite", asked, invited)
+    assert subject["invite_id"] == "h" and "m@example.com" not in json.dumps(subject)
+
+
 def test_the_matcher_tells_credentials_from_lookalikes() -> None:
     for name in (
         "password",

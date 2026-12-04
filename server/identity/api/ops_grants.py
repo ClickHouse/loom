@@ -43,6 +43,7 @@ from server.identity.app.invites import (
     handle_grants_cancel_invite,
     handle_grants_invite,
     handle_grants_list_invites,
+    invite_audit_subject,
 )
 from server.operations.base import Operation, Role
 
@@ -141,6 +142,7 @@ grants_invite = Operation(
     idempotent=False,
     required_role=Role.ADMIN,
     audit=True,
+    audit_subject=invite_audit_subject,
 )
 
 grants_list_invites = Operation(

@@ -109,3 +109,51 @@ def test_a_handle_an_account_signs_in_as_is_granted_at_once(control_plane_url: s
     )
     assert r.status_code == 200, r.text
     assert (r.json()["outcome"], r.json()["link_path"]) == ("granted", "")
+
+
+def _invite(base: str, token: str, org: str, ns: str, to: str) -> tuple[str, str]:
+    r = _post(
+        base, token, "grants.invite", {"org": org, "namespace": ns, "to": to, "role": "writer"}
+    )
+    assert r.status_code == 200, r.text
+    made = r.json()
+    return made["invite_id"], parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
+
+
+def test_a_cancelled_link_is_unlisted_and_admits_nobody(control_plane_url: str) -> None:
+    org = unique_org("invite")
+    ns = f"ns-{uuid.uuid4().hex[:8]}"
+    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    _register(control_plane_url, admin, org, ns, "ann-admin")
+    invite_id, secret = _invite(control_plane_url, admin, org, ns, "michael@example.com")
+
+    body = {"org": org, "namespace": ns, "invite_id": invite_id}
+    r = _post(control_plane_url, admin, "grants.cancel_invite", body)
+    assert (r.status_code, r.json()) == (200, {"cancelled": True}), r.text
+    listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
+    assert listed.json()["rows"] == []
+    person = _person_token(org=org, subject="mlex", namespaces=[f"home-{ns}"], roles=["viewer"])
+    accept = {"org": org, "namespace": ns, "secret": secret}
+    assert _post(control_plane_url, person, "grants.accept_invite", accept).status_code == 404
+
+
+def test_a_link_stops_when_its_maker_loses_admin(control_plane_url: str) -> None:
+    org = unique_org("invite")
+    ns = f"ns-{uuid.uuid4().hex[:8]}"
+    ann = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    _register(control_plane_url, ann, org, ns, "ann-admin")  # ann's admin is her own grant
+    _, secret = _invite(control_plane_url, ann, org, ns, "michael@example.com")
+
+    # Another admin stays, so ann's grant can go.
+    grant = {"org": org, "namespace": ns, "subject": "bea-admin", "role": "admin"}
+    assert _post(control_plane_url, ann, "grants.create", grant).status_code == 200
+    bea = _person_token(org=org, subject="bea-admin", namespaces=[ns], roles=["admin"])
+    revoke = {"org": org, "namespace": ns, "subject": "ann-admin"}
+    r = _post(control_plane_url, bea, "grants.revoke", revoke)
+    assert r.status_code == 200 and r.json()["revoked"] is True, r.text
+
+    person = _person_token(org=org, subject="mlex", namespaces=[f"home-{ns}"], roles=["viewer"])
+    accept = {"org": org, "namespace": ns, "secret": secret}
+    r = _post(control_plane_url, person, "grants.accept_invite", accept)
+    assert r.status_code == 404, r.text
+    assert "no longer administers" in r.text

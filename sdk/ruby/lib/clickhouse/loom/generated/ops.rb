@@ -1175,6 +1175,7 @@ module ClickHouse
       # The `grants.*` operations.
       class GrantsOps < OpGroup
         # `grants.accept_invite` (viewer, writes, experimental).
+        # Accept an invitation link as the signed-in person.
         # Required: org, namespace, secret.
         def accept_invite(body = nil, request_options: nil, **fields)
           call_op("grants.accept_invite", body, fields, request_options)
@@ -1188,6 +1189,7 @@ module ClickHouse
         end
 
         # `grants.cancel_invite` (admin, writes, Idempotency-Key, experimental).
+        # Cancel an open invitation, so its link admits nobody.
         # Required: org, namespace, invite_id.
         def cancel_invite(body = nil, request_options: nil, **fields)
           call_op("grants.cancel_invite", body, fields, request_options)
@@ -1200,6 +1202,7 @@ module ClickHouse
         end
 
         # `grants.invite` (admin, writes, experimental).
+        # Give a person a role on a namespace by login handle or email.
         # Required: org, namespace, to, role.
         def invite(body = nil, request_options: nil, **fields)
           call_op("grants.invite", body, fields, request_options)
@@ -1212,6 +1215,7 @@ module ClickHouse
         end
 
         # `grants.list_invites` (admin, writes, Idempotency-Key, experimental).
+        # List a namespace's open invitations.
         # Required: org, namespace.
         def list_invites(body = nil, request_options: nil, **fields)
           call_op("grants.list_invites", body, fields, request_options)

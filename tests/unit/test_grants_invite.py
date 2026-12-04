@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from server.auth import fail_closed
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
@@ -34,6 +35,7 @@ from server.identity.api.models_grants import (
 from server.identity.app import invite_mail
 from server.identity.app import invites as mod
 from server.identity.domain import invites as domain
+from server.identity.domain.grants import GrantState
 from server.identity.store import invites as invites_repo
 from server.operations.base import Role
 from server.settings import settings
@@ -50,6 +52,11 @@ class World:
         self.verified = {"sso@example.com": "sso-handle"}
         self.grants: list[tuple[GrantsCreateInput, str | None]] = []
         self.grant_error: BaseException | None = None
+        # The grant row lands before `grant_error` is raised (a lost reply).
+        self.grant_lands = False
+        # What each maker's own grant on the namespace reads as.
+        self.maker_roles: dict[str, Role | None] = {"admin-ann": Role.ADMIN}
+        self.active = True
         self.mail: list[dict[str, Any]] = []
         self.may_mail = True
 
@@ -75,15 +82,35 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return subject.lower() in w.accounts
 
     async def is_active(org: str, namespace: str, **_: Any) -> bool:
-        return True
+        return w.active
 
     async def canonical(org: str, subject: str, **_: Any) -> str:
         return w.verified.get(subject.lower(), subject)
 
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
+        if w.grant_lands:
+            w.grants.append((input, issuer))
         if w.grant_error is not None:
             raise w.grant_error
-        w.grants.append((input, issuer))
+        if not w.grant_lands:
+            w.grants.append((input, issuer))
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
+        return w.maker_roles.get(subject)
+
+    async def find_active_grant(org: str, namespace: str, subject: str, **_: Any) -> Any:
+        held = [
+            g for g, _ in w.grants if (g.org, g.namespace, g.subject) == (org, namespace, subject)
+        ]
+        if not held:
+            return None
+        return GrantState(
+            role=held[-1].role,
+            granted_by="",
+            status="active",
+            pending_role=None,
+            pending_since=None,
+        )
 
     async def no_ceiling(*_a: Any, **_k: Any) -> None:
         return None
@@ -103,6 +130,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr(mod, "create_grant", create_grant)
+    monkeypatch.setattr(mod, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
     monkeypatch.setattr(mod, "_enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(mod, "invite_change", claimed)
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
@@ -114,6 +143,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     signed_in("admin-ann")
     yield w
     set_current_auth(None)
+    fail_closed.reset()
 
 
 def signed_in(subject: str, *, org: str = "o", service: bool = False) -> None:
@@ -230,6 +260,17 @@ async def test_mail_waits_for_the_settings_then_counts_inviter_and_address(
 
 
 @pytest.mark.asyncio
+async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_address(
+    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(invite_mail, "can_send", lambda: True)
+    to_one = [await mod._may_mail("o", f"ann-{i}", "m@example.com") for i in range(4)]
+    assert to_one == [True, True, True, False]
+    by_one = [await mod._may_mail("o", "bea", f"p{i}@example.com") for i in range(21)]
+    assert by_one == [True] * 20 + [False]
+
+
+@pytest.mark.asyncio
 async def test_the_link_lets_one_person_in_once_as_granted_by_its_maker(world: World) -> None:
     secret = secret_of((await invite("michael@example.com")).link_path)
     signed_in("mlex")
@@ -268,6 +309,95 @@ async def test_a_failed_grant_leaves_the_link_open(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failure_after_the_grant_landed_leaves_the_link_used(world: World) -> None:
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    world.grant_error, world.grant_lands = BackendUnavailableError("lost reply"), True
+    signed_in("mlex")
+    with pytest.raises(BackendUnavailableError):
+        await accept(secret)
+    iid = domain.invite_id(secret)
+    assert [w.state for w in world.writes if w.invite_id == iid] == ["open", "accepted"]
+    world.grant_error, world.grant_lands = None, False
+    signed_in("someone-else")
+    with pytest.raises(NotFoundError):
+        await accept(secret)
+    assert [g.subject for g, _ in world.grants] == ["mlex"]
+
+
+@pytest.mark.asyncio
+async def test_an_invitation_never_outlasts_its_makers_admin(world: World) -> None:
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    assert world.invites[domain.invite_id(secret)].recheck_maker is True
+    world.maker_roles["admin-ann"] = Role.WRITER  # lowered, or None when revoked
+    signed_in("mlex")
+    with pytest.raises(NotFoundError, match="no longer administers"):
+        await accept(secret)
+    assert world.invites[domain.invite_id(secret)].state == "open"
+    assert world.grants == []
+
+
+@pytest.mark.asyncio
+async def test_a_maker_their_token_made_admin_is_not_read_again(world: World) -> None:
+    world.maker_roles = {}  # no grant of their own: a platform admin or an operator's token
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    assert world.invites[domain.invite_id(secret)].recheck_maker is False
+    signed_in("mlex")
+    assert (await accept(secret)).role == "writer"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_makers_grant_is_read_again_and_refuses(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(*_a: Any) -> Role | None:
+        fail_closed.note_unreadable()
+        return None
+
+    monkeypatch.setattr(mod, "grant_role_for", unreadable)
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    assert world.invites[domain.invite_id(secret)].recheck_maker is True
+    signed_in("mlex")
+    with pytest.raises(NotFoundError):
+        await accept(secret)
+    assert world.grants == []
+
+
+@pytest.mark.asyncio
+async def test_an_inactive_namespace_gets_no_invitation(world: World) -> None:
+    world.active = False
+    with pytest.raises(NotFoundError, match="not an active namespace"):
+        await invite("michael@example.com")
+    assert world.invites == {}
+
+
+@pytest.mark.asyncio
+async def test_where_sign_in_is_single_sign_on_only_an_email_is_granted_as_typed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    out = await invite("New@Example.com")
+    assert (out.outcome, out.subject, out.link_path) == ("granted", "New@Example.com", "")
+    assert [(g.subject, g.role) for g, _ in world.grants] == [("New@Example.com", "writer")]
+    assert world.invites == {} and world.mail == []
+
+
+def test_a_state_this_build_does_not_know_is_closed() -> None:
+    made = datetime(2026, 1, 1, tzinfo=UTC)
+    open_row = domain.Invite(
+        org="o",
+        namespace="ns",
+        invite_id="h",
+        email="m@example.com",
+        role="writer",
+        created_by="ann",
+        created_at=made,
+        expires_at=2**31,
+    ).row()
+    assert domain.Invite.from_row(open_row).is_open(0)
+    assert not domain.Invite.from_row({**open_row, "state": "revoked"}).is_open(0)
+
+
+@pytest.mark.asyncio
 async def test_an_expired_or_cancelled_link_admits_nobody(world: World) -> None:
     expired = secret_of((await invite("a@example.com")).link_path)
     iid = domain.invite_id(expired)
@@ -277,6 +407,10 @@ async def test_an_expired_or_cancelled_link_admits_nobody(world: World) -> None:
         GrantsCancelInviteInput(org="o", namespace="ns", invite_id=cancelled)
     )
     assert out.cancelled is True
+    assert (world.invites[cancelled].state, world.invites[cancelled].accepted_by) == (
+        "cancelled",
+        "",
+    )
     again = await mod.handle_grants_cancel_invite(
         GrantsCancelInviteInput(org="o", namespace="ns", invite_id=cancelled)
     )
@@ -413,7 +547,7 @@ async def test_every_write_of_an_invitation_carries_every_column() -> None:
         expires_at=1,
     )
     await invites_repo.put(invite, ch=ch)  # type: ignore[arg-type]
-    await invites_repo.put(invite.settled("accepted", "lee", made), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(invite.accepted("lee", made), ch=ch)  # type: ignore[arg-type]
     assert [sorted(r) for r in ch.rows] == [sorted(column_names("namespace_invites"))] * 2
     assert [(r["state"], r["accepted_by"], r["version"]) for r in ch.rows] == [
         ("open", "", 1),

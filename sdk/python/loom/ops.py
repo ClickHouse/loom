@@ -10431,12 +10431,16 @@ class TraversalNode(TypedDict, total=False):
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
+    "Accept an invitation link as the signed-in person."
+
     org: Required[str]
     namespace: Required[str]
     secret: Required[str]
 
 
 class GrantsAcceptInviteBody(TypedDict, total=False):
+    "Accept an invitation link as the signed-in person."
+
     org: NotRequired[str]
     namespace: NotRequired[str]
     secret: Required[str]
@@ -10476,12 +10480,16 @@ class GrantsApproveOutput(TypedDict, total=False):
 
 
 class GrantsCancelInviteInput(TypedDict, total=False):
+    "Cancel an open invitation, so its link admits nobody."
+
     org: Required[str]
     namespace: Required[str]
     invite_id: Required[str]
 
 
 class GrantsCancelInviteBody(TypedDict, total=False):
+    "Cancel an open invitation, so its link admits nobody."
+
     org: NotRequired[str]
     namespace: NotRequired[str]
     invite_id: Required[str]
@@ -10518,6 +10526,8 @@ class GrantsCreateOutput(TypedDict, total=False):
 
 
 class GrantsInviteInput(TypedDict, total=False):
+    "Give a person a role on a namespace by login handle or email."
+
     org: Required[str]
     namespace: Required[str]
     to: Required[str]
@@ -10525,6 +10535,8 @@ class GrantsInviteInput(TypedDict, total=False):
 
 
 class GrantsInviteBody(TypedDict, total=False):
+    "Give a person a role on a namespace by login handle or email."
+
     org: NotRequired[str]
     namespace: NotRequired[str]
     to: Required[str]
@@ -10576,11 +10588,15 @@ class GrantEntry(TypedDict, total=False):
 
 
 class GrantsListInvitesInput(TypedDict, total=False):
+    "List a namespace's open invitations."
+
     org: Required[str]
     namespace: Required[str]
 
 
 class GrantsListInvitesBody(TypedDict, total=False):
+    "List a namespace's open invitations."
+
     org: NotRequired[str]
     namespace: NotRequired[str]
 
