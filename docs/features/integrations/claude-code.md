@@ -424,6 +424,46 @@ another that reads them. It asks for no call for a single definition, which cost
 agent one command of its own. The third line names the tools that answer with a symbol's
 callers and the tests linked to it.
 
+The block is the same for the `code` and `both` [modes](#modes) and names code tools
+only. Memory needs no line: the hooks put the session primer and the first prompt's
+recall into the session, and a line asking for `loom_context_pack` would fetch the same
+context again. Besides a checkout whose prompts get pointers, setup writes nothing, and
+says why, in two cases:
+
+- **`memory` mode**, which leaves the code index out: its MCP entry lists no code tool.
+- **A checkout that a session looked up and found in no index**, where the search has
+  nothing to answer. Run setup again after the repository is indexed.
+
+What a run of setup does and leaves alone:
+
+- **Idempotent.** A second run changes nothing. After a plugin update changes the
+  wording the same command replaces the block in place; after the `prompt_pack` option
+  changes, or the repository becomes indexed, it writes the block or removes it.
+- **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
+  leaves empty.
+- **A file it cannot change safely stops it.** Setup names the file, exits with an
+  error and leaves the file as it is in four cases: a start marker with no end marker
+  after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,
+  also in your own text); more than one block; bytes that are not UTF-8; a file that
+  cannot be read. Delete the stray marker line or the extra block, or save the file as
+  UTF-8, and run setup again.
+- **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
+  checkout, and `/loom:loom-status` shows an `instructions` warning; both name the
+  command. Neither appears in memory mode or in a checkout a lookup found in no index,
+  nor where prompts get pointers and the file holds no block. The SessionStart line
+  appears only when that session's own lookup found the checkout in an index: not in a
+  checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
+  answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
+  declines the block and for a harness that runs each session in a fresh directory. No
+  hook writes to the repository.
+- **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
+  Setup uses the Claude MCP endpoint's mode or the mode saved by the last session.
+  Without either, it uses `LOOM_MODE`.
+
+The block leaves the agent its own tools: it reads working-copy changes locally, and
+checks what Loom returns against the files. An instruction guides the agent's choice; it does not prove a lookup
+occurred.
+
 ### Where prompts get pointers
 
 Where prompts get the code index's pointers ([`prompt_pack`](#what-a-prompt-gets): at
@@ -475,45 +515,6 @@ last ten minutes found in no index.
 its prompt context off reads the file the repository holds, hears at SessionStart what
 a session with the context on would, and leaves the setting setup reads as the
 install's `prompt_pack` has it.
-
-The block is the same for the `code` and `both` [modes](#modes) and names code tools
-only. Memory needs no line: the hooks put the session primer and the first prompt's
-recall into the session, and a line asking for `loom_context_pack` would fetch the same
-context again. Setup also writes nothing, and says why, in two cases:
-
-- **`memory` mode**, which leaves the code index out: its MCP entry lists no code tool.
-- **A checkout that a session looked up and found in no index**, where the search has
-  nothing to answer. Run setup again after the repository is indexed.
-
-What a run of setup does and leaves alone:
-
-- **Idempotent.** A second run changes nothing. After a plugin update changes the
-  wording the same command replaces the block in place; after the `prompt_pack` option
-  changes, or the repository becomes indexed, it writes the block or removes it.
-- **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
-  leaves empty.
-- **A file it cannot change safely stops it.** Setup names the file, exits with an
-  error and leaves the file as it is in four cases: a start marker with no end marker
-  after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,
-  also in your own text); more than one block; bytes that are not UTF-8; a file that
-  cannot be read. Delete the stray marker line or the extra block, or save the file as
-  UTF-8, and run setup again.
-- **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
-  checkout, and `/loom:loom-status` shows an `instructions` warning; both name the
-  command. Neither appears in memory mode or in a checkout a lookup found in no index,
-  nor where prompts get pointers and the file holds no block. The SessionStart line
-  appears only when that session's own lookup found the checkout in an index: not in a
-  checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
-  answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
-  declines the block and for a harness that runs each session in a fresh directory. No
-  hook writes to the repository.
-- **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
-  Setup uses the Claude MCP endpoint's mode or the mode saved by the last session.
-  Without either, it uses `LOOM_MODE`.
-
-The block leaves the agent its own tools: it reads working-copy changes locally, and
-checks what Loom returns against the files. An instruction guides the agent's choice; it does not prove a lookup
-occurred.
 
 ## Claude does not call Loom tools
 
