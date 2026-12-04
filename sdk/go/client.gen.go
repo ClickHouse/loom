@@ -1502,11 +1502,23 @@ type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
 
+// KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
+type KnowledgeSourceWorkerPreviewInput = wire.KnowledgeSourceWorkerPreviewInput
+
+// KnowledgeSourceWorkerPreviewOutput is the response from knowledge.source.worker_preview.
+type KnowledgeSourceWorkerPreviewOutput = wire.KnowledgeSourceWorkerPreviewOutput
+
 // KnowledgeSourceWorkerProfilesInput is the request to knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInput
 
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
+
+// KnowledgeSourceWorkerRegisterInput is the request to knowledge.source.worker_register.
+type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInput
+
+// KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
+type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
@@ -2744,6 +2756,9 @@ type QueryResultColumn = wire.QueryResultColumn
 // QuerySnapshot is a model used by Loom operations.
 type QuerySnapshot = wire.QuerySnapshot
 
+// ReaderPolicy is a model used by Loom operations.
+type ReaderPolicy = wire.ReaderPolicy
+
 // RecallByAgent is a model used by Loom operations.
 type RecallByAgent = wire.RecallByAgent
 
@@ -2770,6 +2785,9 @@ type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
+
+// ResourceIdentity is a model used by Loom operations.
+type ResourceIdentity = wire.ResourceIdentity
 
 // RunBeginInput is the request to run.begin.
 type RunBeginInput = wire.RunBeginInput
@@ -3245,6 +3263,12 @@ type WorkerEnrollOutput = wire.WorkerEnrollOutput
 // WorkerMode is a model used by Loom operations.
 type WorkerMode = wire.WorkerMode
 
+// WorkerPreviewInput is a model used by Loom operations.
+type WorkerPreviewInput = wire.WorkerPreviewInput
+
+// WorkerPreviewOutput is a model used by Loom operations.
+type WorkerPreviewOutput = wire.WorkerPreviewOutput
+
 // WorkerProfileChoice is a model used by Loom operations.
 type WorkerProfileChoice = wire.WorkerProfileChoice
 
@@ -3256,6 +3280,12 @@ type WorkerProfilesInput = wire.WorkerProfilesInput
 
 // WorkerProfilesOutput is a model used by Loom operations.
 type WorkerProfilesOutput = wire.WorkerProfilesOutput
+
+// WorkerRegisterInput is a model used by Loom operations.
+type WorkerRegisterInput = wire.WorkerRegisterInput
+
+// WorkerRegisterOutput is a model used by Loom operations.
+type WorkerRegisterOutput = wire.WorkerRegisterOutput
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput = wire.WorkingMemoryAppendInput
@@ -5938,6 +5968,17 @@ func (s KnowledgeService) SourceWorkerEnroll(ctx context.Context, in KnowledgeSo
 	return callOperation[KnowledgeSourceWorkerEnrollOutput](s.client, ctx, "knowledge.source.worker_enroll", in)
 }
 
+// SourceWorkerPreview calls knowledge.source.worker_preview.
+func (s KnowledgeService) SourceWorkerPreview(ctx context.Context, in KnowledgeSourceWorkerPreviewInput) (*KnowledgeSourceWorkerPreviewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerPreviewOutput](s.client, ctx, "knowledge.source.worker_preview", in)
+}
+
 // SourceWorkerProfiles calls knowledge.source.worker_profiles.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceWorkerProfiles(ctx context.Context, opts ...Option[KnowledgeSourceWorkerProfilesInput]) (*KnowledgeSourceWorkerProfilesOutput, error) {
@@ -5949,6 +5990,17 @@ func (s KnowledgeService) SourceWorkerProfiles(ctx context.Context, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerProfilesOutput](s.client, ctx, "knowledge.source.worker_profiles", in)
+}
+
+// SourceWorkerRegister calls knowledge.source.worker_register.
+func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in KnowledgeSourceWorkerRegisterInput) (*KnowledgeSourceWorkerRegisterOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
 }
 
 // Synthesize calls knowledge.synthesize.
