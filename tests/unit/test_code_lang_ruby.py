@@ -569,6 +569,36 @@ def test_a_call_inside_a_sql_string_binds_from_its_method_not_the_statement() ->
     }
 
 
+def test_a_call_inside_sql_that_creates_an_object_binds_from_its_method() -> None:
+    src = b"""require "pg"
+class Migration
+  def up
+    execute <<~SQL
+      CREATE TABLE users (name text DEFAULT '#{default_name}')
+    SQL
+    execute <<~SQL
+      CREATE FUNCTION bump(i int) RETURNS int AS $$ SELECT i + #{step} $$ LANGUAGE sql
+    SQL
+  end
+  def purge = execute("CREATE INDEX idx ON users (#{column})")
+  def default_name; end
+  def step; end
+  def column; end
+end
+"""
+    pf, err = parse_for_ingest("db/migrate/001_users.rb", src)
+    assert err == "" and pf is not None
+    assert {"table", "function", "index"} <= {s.kind for s in pf.symbols if s.start_line > 4}
+    edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
+    assert [
+        (e.from_qualified_name.split("::", 1)[1], e.to_qualified_name, e.line) for e in edges
+    ] == [
+        ("Migration#up", "db.migrate.001_users::Migration#default_name", 5),
+        ("Migration#up", "db.migrate.001_users::Migration#step", 8),
+        ("Migration#purge", "db.migrate.001_users::Migration#column", 11),
+    ]
+
+
 def test_a_base_class_in_another_file_binds_at_the_repository_rung() -> None:
     base = parse_ruby("lib/base.rb", b"module Ledger\n  class Account; end\nend\n")
     sub = parse_ruby("lib/report.rb", b"module Ledger\n  class Report < Account; end\nend\n")
