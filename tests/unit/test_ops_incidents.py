@@ -16,6 +16,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import readiness
 from server.core.errors import BackendUnavailableError, WrongCellError
+from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
@@ -494,11 +495,11 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
     ch.on("loom.code_index_state", _sources).install(monkeypatch)
 
-    for step in (0, 6, 50, 11):
+    for step in (0, 6, 50, 11, 6, 53, 1):
         clock.advance(step)
         await _incidents()
 
-    assert reads == [1000.0, 1067.0]
+    assert reads == [1000.0, 1067.0, 1127.0]
 
 
 @pytest.mark.asyncio
@@ -519,6 +520,26 @@ async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatc
     assert (admin.params["col_prefix"], admin.params["col_readable"]) == ("col-", ["col-board"])
     assert "startsWith(namespace, {col_prefix:String})" in admin.sql
     assert "col_prefix" not in platform.params and "col_prefix" not in platform.sql
+
+
+@pytest.mark.asyncio
+async def test_org_admins_with_the_same_grants_share_a_read_whatever_their_own_collection(
+    monkeypatch,
+) -> None:
+    """A person's own collection holds no source (`_source_refusal`), so it neither keys
+    the read nor joins the statement: each admin reaching it does not add a read."""
+
+    async def readable(auth, org):
+        return sorted(["col-board", personal_name(org, auth.subject)])
+
+    monkeypatch.setattr("server.auth.sharing.readable", readable)
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    await _incidents()
+    await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
+
+    (read,) = ch.statements("loom.code_index_state")
+    assert read.params["col_readable"] == ["col-board"]
 
 
 @pytest.mark.asyncio

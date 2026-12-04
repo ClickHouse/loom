@@ -269,7 +269,7 @@ async def _sources_read(org: str) -> OpsIncidentSources:
     a read and none is served a wider one. A reach that could not be read is `unread`:
     `sharing.readable` answers an unread tree or grant as no shared collection, which
     would be a narrower count passed off as the whole."""
-    from server.auth import fail_closed
+    from server.auth import fail_closed, sharing
     from server.auth.context import collection_clause
 
     fail_closed.reset()
@@ -280,6 +280,11 @@ async def _sources_read(org: str) -> OpsIncidentSources:
         return _sources_unread(error_kind(e))
     if fail_closed.unreadable():
         return _sources_unread("CollectionsUnread")
+    if scope:
+        # A person's own collection holds no source: left out, so callers with the same
+        # grants share a read.
+        shared = [ns for ns in params["col_readable"] if not sharing.is_personal(ns)]
+        params = {**params, "col_readable": shared}
     # The readable collections the statement runs with; no clause reads every one.
     reach = ",".join(params["col_readable"]) if scope else "*"
     sources, _ = await _cached(

@@ -164,15 +164,15 @@ token (never an org admin) and a `*` token that names no org read none. The othe
 are deployment state, the same for every org: a readiness or provider incident names the
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
-`/v1/health?include=workers` shows only the answering process's workers. Each of its
-ClickHouse reads runs at most once every 5 seconds per process (the worker streaks) or
-per org (the request counts), and the failing sources once a minute per org and
-collection reach, since a source's sync state changes once a pass and each read parses
-every one of the org's. That holds however many clients poll during an outage, and each
-read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A person's reach holds their own
-personal collection, so each person who polls as an org admin has a read of the failing
-sources of their own. A read that failed is named in the response's `degraded` while its
-failure is cached, as long as an answer would be, and the other reads still answer.
+`/v1/health?include=workers` shows only the answering process's workers. In each
+process, each of its ClickHouse reads runs at most once every 5 seconds (the worker
+streaks, and the request counts per org), and the failing sources once a minute per org
+and collection reach, since a source's sync state changes once a pass and each read
+parses every one of the org's. A person's own collection holds no source and is left out
+of the reach, so org admins with the same grants share a read. That holds however many
+clients poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`.
+A read that failed is named in the response's `degraded` while its failure is cached, as
+long as an answer would be, and the other reads still answer.
 The caller's collection reach, which the failing sources need, comes from the grant
 cache every call uses and is cut at the same bound.
 
