@@ -1,7 +1,7 @@
 {
   "name": "loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.167",
+  "version": "1.2.173",
   "description": "Shared long-term memory and code intelligence for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -28,21 +28,15 @@
   "userConfig": {
     "server_url": {
       "type": "string",
-      "title": "Loom server URL",
-      "description": "Where the Loom control plane answers (no trailing slash). Leave the default to use $LOOM_BASE_URL, else http://localhost:7777.",
-      "default": "${LOOM_BASE_URL:-http://localhost:7777}"
+      "title": "Loom MCP endpoint",
+      "description": "Full MCP endpoint, including /mcp and any reverse-proxy prefix. With schema_profile=plugin, set mode=memory or mode=code to use one plane, or omit mode to use both. LOOM_BASE_URL sets the default control-plane base.",
+      "default": "${LOOM_BASE_URL:-http://localhost:7777}/mcp?toolset=coding&schema_profile=plugin"
     },
     "token": {
       "type": "string",
       "title": "Loom token (JWT)",
       "sensitive": true,
       "description": "A writer token from Settings \u2192 Tokens in the dashboard, `loom mint-token`, or `loom init --agent`. Leave empty to use $LOOM_API_KEY, ~/.loom/config.json or ~/.loom/token."
-    },
-    "mode": {
-      "type": "string",
-      "title": "Mode",
-      "description": "Which of Loom's planes the session uses: `both` (default), `memory` (session memory and recall; no code tool is listed and no code-index request is sent) or `code` (the code index; no memory tool is listed and nothing of the session is captured or extracted). Every mode keeps the run ledger: the first prompt, the last reply and usage counters.",
-      "default": "both"
     },
     "local_first": {
       "type": "boolean",

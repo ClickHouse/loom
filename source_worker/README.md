@@ -1,0 +1,407 @@
+# MCP source worker
+
+The companion runs outside the Loom service. It executes approved reads through
+remote Streamable HTTP MCP servers. It accepts anonymous connections and
+preissued bearer tokens bound to an approved resource audience and origin. It
+does not run local server commands, acquire OAuth grants, refresh tokens or
+infer read operations from tool descriptions. Resources and operator-approved
+tool mappings use the same size, request, schema and deadline bounds.
+
+The worker package contains no Loom server, database client or indexing code.
+Loom integration, refresh and publication are separate from this package.
+
+## Running the companion
+
+Run `loom-source-worker`, or build the image from the repository root with
+`docker build -f source_worker/Dockerfile .`. The worker serves a private Unix
+socket. Put a TLS proxy in front of that socket and limit it to the authorized
+Loom service. Disable proxy access, header, body and trace logging and response
+caching. Forward only `POST /v1/live`, `POST /v1/check-access` and, with
+enrollment on, `POST /v1/enroll`. Neither read route accepts a query string or
+request body; the enrollment route accepts no query string and only the body
+`{}` as `application/json`. The worker verifies an issuer-pinned, short-lived
+Ed25519 grant in the authorization header, scoped to the worker, operation,
+requester, connection, tenant and selected resource. Do not forward this grant
+to an upstream server.
+
+Mount these files and directories in the worker:
+
+- `/etc/loom-source-worker/config.json`: identity, issuer, profiles and limits.
+- `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify
+  grants.
+- `/etc/loom-source-worker/vault-ca.pem`: credential service CA roots, read
+  only when `vault.custom_ca` is `true`; otherwise the bundled public CA set
+  applies.
+- `/run/loom-source-worker/credentials/vault-token`: credential service token.
+- `/run/loom-source-worker/credentials/enrollment-key.pem`: the Ed25519 private
+  key, in unencrypted PKCS #8 PEM, that signs enrollment statements, read only
+  when `enrollment` is `true`.
+- `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
+
+Run the proxy and worker under the same numeric UID, `10001` in the image. The
+worker requires an owned `0700` directory and creates the socket with mode
+`0600`. Share only the socket directory with the proxy. Keep the credential
+mount out of the proxy and Loom containers. The Vault token file must be a
+regular file owned by root or the worker UID, with mode `0400` or `0440` and
+readable by the worker, and so must the enrollment key. Give that token read
+access only to its dedicated KV v2 connection prefix. Store each record under
+the worker UUID and opaque connection UUID; the record binds the owner,
+organization, profile and generation to that connection. The generation must
+match the current secret version. Rotate or revoke at the credential backend; do
+not copy the credential into a Loom registration or task. Limit egress to the
+approved credential, DNS and upstream endpoints. The worker reads the connection
+record from the credential backend when a read starts, rechecks it before each
+upstream HTTP request (and again after the first one resolves the endpoint
+name), around each MCP operation and after a read that did not time out, so size
+the backend's rate limits by upstream requests per read rather than by reads.
+
+The required configuration fields are `transport` (`tls_proxy_unix`),
+`worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
+the permitted organizations, optional HTTPS citation origins and the approved
+client configuration. Write `vault.origin` and each `link_origins` entry exactly
+as `https://host[:port]`: a lowercase host, no default `:443`, and no trailing
+slash, path, query or userinfo. A mapped read must return the exact selected
+identity. Keep the signer and worker profile digest in agreement. Any account,
+profile, selection or authority change requires a current grant. An access check
+returns a content digest and fetch time without the body.
+
+`enrollment` (default `false`) serves `POST /v1/enroll`. Generate the enrollment
+key for this worker alone: startup refuses one whose public key is the grant
+verifier. Give Loom only its public half, as the worker's enrollment verifier.
+
+`read_limits` sets `concurrent` (1 to 256 reads), `concurrent_per_org` (1 to
+`concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
+4,000,000). A document's text is capped by the smaller of `content_bytes` and
+the profile's `max_content_bytes`, and each text string in a reply by
+`data_policy.max_string_bytes` (at most 1,000,000); a larger one, or an empty
+document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives
+only as a `resources/read` reply split into several parts.
+
+Read slots stay occupied until the worker sends the response, the deadline
+expires, or the request disconnects. Startup rejects configurations where
+`concurrent × content_bytes` exceeds 8 MiB, or `concurrent × max_wire_bytes`
+for any profile exceeds 16 MiB. These limits account for admitted document
+and wire bytes. They do not measure process memory or qualify infrastructure
+buffering. Set smaller limits for the intended MCP server and deployment.
+
+A grant is reusable until its expiry for the same read, within the worker's
+capacity limits. It never authorizes a stored write. The issuer must check
+selection and requester authority before issuing it and before delivering a
+result. The worker rechecks its connection during the read and before reply.
+
+## Resource profile and credential example
+
+The names and IDs below are synthetic. Use the service's approved HTTPS endpoint
+and the audience for which its token was issued. Every address the endpoint
+resolves to must be globally routable; the worker refuses an endpoint with any
+other address, such as a private, loopback or multicast one. The stored audience
+must exactly match `bearer_audience`, including any path. The configured
+audience and endpoint must have the same HTTPS origin. Neither may have
+userinfo, a query, a fragment, `%`, `\`, whitespace, a `.` or `..` path segment
+or port 0, and the audience must also be ASCII: write an internationalized host
+in its `xn--` form. For an anonymous profile, omit `bearer_audience` and use an
+`anonymous` record without a token, audience or expiration.
+
+Save the worker configuration as `config.json`:
+
+```json
+{
+  "transport": "tls_proxy_unix",
+  "worker_id": "83d061b4-2542-4db7-adc0-4b81b3280c08",
+  "issuer": "source-grants",
+  "vault": { "origin": "https://vault.example:8200", "mount": "worker-connections" },
+  "read_limits": {
+    "concurrent": 8,
+    "concurrent_per_org": 2,
+    "timeout_seconds": 20,
+    "content_bytes": 100000
+  },
+  "profiles": [
+    {
+      "organizations": ["tenant"],
+      "link_origins": ["https://docs.example"],
+      "config": {
+        "endpoint": "https://mcp.example/rpc",
+        "bearer_audience": "https://mcp.example/rpc",
+        "limits": { "max_wire_bytes": 2000000 }
+      }
+    }
+  ]
+}
+```
+
+`vault` also takes `timeout_seconds`, the deadline for one whole credential
+lookup (default 3, at most 10), and `custom_ca`, which switches the credential
+service TLS roots from the bundled public CA set (certifi) to `vault-ca.pem`
+(default `false`). The worker does not read the image's or host's system trust
+store.
+
+A profile's `config` may set these `limits` up to the ceiling shown, each with
+its default first:
+
+- `timeout_seconds` (30, 30) and `request_seconds` (10, 30): the MCP session
+  and each upstream request. A read never runs longer than
+  `read_limits.timeout_seconds` or its grant.
+- `max_pages` (8, 32): `tools/list` discovery pages.
+- `max_results` (100, 1000): tools in discovery, per page and in total, and
+  content parts of a `resources/read` reply.
+- `max_content_bytes` (1,000,000, 4,000,000): the document text.
+- `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
+  read. At the default, the 16 MiB budget above allows at most four concurrent
+  reads.
+- `max_requests` (64, 256): upstream HTTP requests per read, not counting the
+  closing `DELETE`.
+
+`data_policy` caps the parser: `max_nodes` (4096), `max_depth` (16),
+`max_items` (1000) and `max_string_bytes` (1,000,000), each also its ceiling.
+
+A profile without `read` reads the selected resource with `resources/read`. Its
+identity must be written exactly as pydantic's `AnyUrl` serializes it under the
+WHATWG URL standard, which is the form the MCP SDK sends, and must not carry
+userinfo; any other spelling returns `unsupported` without sending
+`resources/read`. For example, `urn:example:doc`, `file:///path`,
+`https://host/doc` and `mcp://Host:443/doc` are read as written, while
+`https://Host/doc`, `https://host:443/doc`, `https://host`, `file:/path` and
+`mcp://host/a b` are refused.
+
+A profile with `read` calls one approved tool instead. Replace the profile's
+`config` above with this one to read through a `read_document` tool:
+
+```json
+{
+  "endpoint": "https://mcp.example/rpc",
+  "bearer_audience": "https://mcp.example/rpc",
+  "limits": { "max_wire_bytes": 2000000 },
+  "read": {
+    "name": "read_document",
+    "argument_name": "id",
+    "input_schema": {
+      "type": "object",
+      "properties": { "id": { "type": "string" } },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "text": { "type": "string" },
+        "uri": { "type": "string" }
+      },
+      "required": ["id", "title", "text", "uri"],
+      "additionalProperties": false
+    }
+  }
+}
+```
+
+`read` requires these fields:
+
+- `name`: the tool to call.
+- `argument_name`: the argument that carries the selected resource ID.
+- `input_schema` and `output_schema`: JSON Schemas whose top-level type is
+  `object`. The tool's `inputSchema` and `outputSchema` in `tools/list` must
+  equal them exactly, or the read is refused. The root may name its dialect
+  with a `$schema` of exactly `https://json-schema.org/draft/2020-12/schema` or
+  `http://json-schema.org/draft-07/schema#`; validation always uses Draft
+  2020-12. A schema node may use only these keywords; any other keyword, such as
+  `pattern` or `deprecated`, is refused:
+  - `type`: one type, or a list of one type and `"null"`.
+  - The keywords for that type: `properties`, `required`,
+    `additionalProperties` (a boolean or a schema), `minProperties` and
+    `maxProperties` for `object`; `items`, `minItems` and `maxItems` for
+    `array`; `minLength`, `maxLength` and the `format` annotation (not
+    asserted) for `string`; `minimum`, `maximum`, `exclusiveMinimum` and
+    `exclusiveMaximum` for `integer` and `number`.
+  - `enum` with at most 32 values, and `const`.
+  - The annotations `title`, `description`, `default` and `examples`.
+  - `anyOf` with exactly two branches, one of them exactly `{"type": "null"}`,
+    and no `type` beside it.
+  - `$ref` to `#/$defs/<name>`, with only annotations beside it. A reference
+    cycle is refused.
+  - `$defs`, only at the root, where it may sit beside any of the above.
+
+  `properties` and `$defs` each hold at most 64 entries.
+
+The optional fields are:
+
+- `fixed_arguments`: constant arguments sent with every call.
+- `result_format`: `structured` (default) reads `structuredContent`;
+  `json_text` parses the single text block as JSON.
+- `document_path`: the path to the document object in the result, default `[]`.
+- `id_path`, `title_path`, `text_path`, `uri_path`: paths within that object,
+  defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. The title
+  and URI paths are optional: a `null` path, or a last key that is absent,
+  `null` or empty, uses the ID. The text path cannot be `null`. A returned URI
+  with userinfo answers `unsupported`.
+- `revision_path`: the optional path to a revision string, default `null`; an
+  absent, `null` or empty revision counts as none.
+- `require_output_schema`: default `true`; set `false` only for a tool that
+  advertises no `outputSchema`.
+
+The value at `id_path` must equal the selected resource ID.
+
+Use the installed worker version to compute each profile digest. A digest covers
+the parsed defaults as well as the profile's tenant and link settings. Run this
+offline with the intended configuration; it does not read the token.
+
+```sh
+python - <<'PYTHON'
+from pathlib import Path
+from loom_source_worker.main import profile_digests
+
+print(profile_digests(Path("config.json").read_bytes()))
+PYTHON
+```
+
+Because a digest covers a profile's parsed defaults, a worker version that adds
+a profile field or changes a profile default can change a profile's digest, and
+records and grants bound to the old digest are refused as `denied`. Before
+switching versions, compute each digest with the new version; for each profile
+whose digest changed, rewrite its records at their existing paths with the new
+`profile_digest` and the next `generation`, and have the issuer sign grants with
+the new digest and generation; then switch the worker. Reads of a rewritten
+record are refused until the new version is serving, so make the switch straight
+after the rewrite.
+
+For a first secret version, write this record under
+`83d061b4-2542-4db7-adc0-4b81b3280c08/507d2572-b7e0-4a8c-8b87-195dd473ca29`
+in the `worker-connections` KV v2 mount. Replace the two uppercase placeholders
+and set `expires_at` to the issued token's actual Unix expiration in seconds.
+When writing through the KV v2 API, send this record as its `data` object.
+Production tokens belong in the secret store; keep them out of commands,
+configuration and logs. The record's generation must match Vault's version.
+
+```json
+{
+  "binding": {
+    "worker_id": "83d061b4-2542-4db7-adc0-4b81b3280c08",
+    "org": "tenant",
+    "owner": "alice",
+    "connection_id": "507d2572-b7e0-4a8c-8b87-195dd473ca29",
+    "generation": 1,
+    "profile_digest": "PROFILE_DIGEST"
+  },
+  "state": "active",
+  "auth": "bearer",
+  "audience": "https://mcp.example/rpc",
+  "token": "UPSTREAM_TOKEN",
+  "expires_at": 2000000000
+}
+```
+
+Use the same profile digest in this grant payload. The issuer must derive each
+field from current authority and selection, and use a fresh request UUID.
+
+```json
+{
+  "version": 1,
+  "request_id": "63f8514d-7bcd-4144-b43e-78785d04b08b",
+  "operation": "live",
+  "binding": {
+    "worker_id": "83d061b4-2542-4db7-adc0-4b81b3280c08",
+    "org": "tenant",
+    "namespace": "collection",
+    "source_id": "d07561a2-791b-4fef-a5f2-8bdaf903000a",
+    "selection_generation": 1,
+    "requester": "alice",
+    "connection_id": "507d2572-b7e0-4a8c-8b87-195dd473ca29",
+    "connection_generation": 1,
+    "profile_digest": "PROFILE_DIGEST",
+    "resource_id": "urn:example:document:one"
+  }
+}
+```
+
+Load the payload with `loom_source_worker.protocol.ReadGrant.model_validate_json`
+and sign it with `issue_read_grant(grant, issuer="source-grants", key=signing_key,
+lifetime_seconds=10)` on the issuer. Mount only the corresponding public key
+in the worker. Send the resulting grant as the authorization bearer on the
+matching route. For `/v1/check-access`, use operation `check_access`.
+The worker accepts a grant whose issue time is up to 2 seconds ahead of its own
+clock and refuses one at its expiry with no leeway, so keep the issuer and
+worker clocks synchronized.
+
+## Enrollment
+
+Enrollment lets Loom link an account to a record the operator wrote, without the
+credential leaving the worker. Loom sends `POST /v1/enroll` with the body `{}`
+as `application/json` and a grant signed by the same issuer key as read grants.
+Its claims are `iss` (the configured `issuer`), `aud`
+(`urn:loom:source-worker:<worker_id>:enrollment`), `iat`, `exp` (at most 30
+seconds later), `operation` (`enroll`) and `binding`: `org`, `requester`,
+`worker_id`, `profile_digest`, `nonce`, `connection_id` and `generation`. The
+worker refuses the grant unless it reads that connection's record, as for a
+read, with that owner, organization, profile digest and generation, a profile
+that admits the organization and a credential that suits the profile.
+
+It then answers `200` with `{"statement": "<token>"}`: a token signed with the
+enrollment key whose claims are `iss` (`urn:loom:source-worker:<worker_id>`),
+the same `aud`, the grant's own `iat` and `exp`, and the grant's `binding`
+unchanged. The statement carries no credential, bearer audience, endpoint or
+document data. Enrollment holds one of four slots of its own, separate from read
+slots, until it replies or the request disconnects.
+
+## Responses
+
+The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
+`409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503`
+for `unavailable`, and `504` for `timeout`. DNS resolver outages, connection
+errors, upstream 408, 429 and 5xx and an expired stateful MCP session return
+`unavailable`. A credential backend 401 or 403, which refuses the worker's own
+token or policy, and any other backend error return `unavailable`; a missing
+record, a deleted or destroyed version, an expired bearer token and a bearer
+record without its token or audience return `reconnect`, and a revoked or
+mismatched record `denied`. DNS timeouts and a credential lookup past
+`vault.timeout_seconds` return `timeout`. Prohibited addresses return `denied`,
+as does an endpoint name that does not resolve or resolves to no address. Any
+retry needs current authority and a new session; the worker does not retry
+inside the failed read. The handler refuses a body or query with `400` and
+`invalid`. The enrollment handler answers the same statuses for a refused grant
+or record, `429 overloaded` when its slots are full, and `400 invalid` for a
+query string, a body other than `{}`, another content type, a content or
+transfer encoding, or a body not sent within 5 seconds. With `enrollment` off,
+the route answers `404`.
+
+The handler's `429 overloaded` means no read slot is available. The listener
+enforces a separate connection and task limit before the handler runs. When that
+limit is reached, the listener returns a plain-text `503` that the TLS proxy
+passes through. Callers must handle that `503` without expecting the worker's
+JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
+that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
+three routes, query strings included, `413` for a read route body over one byte
+or an enrollment body over two, `400` for a one-byte read route body or an
+enrollment request whose declared length is not two bytes, chunked transfer
+encoding, a duplicate `Authorization` header, an oversized header or a missing,
+untrusted or expired client certificate (some TLS stacks see a handshake alert
+for the last two instead), `414` for a request line over the header buffer, and
+`502` while the worker is stopped or restarting.
+
+## Docker Compose
+
+`compose.yaml` starts the worker and its TLS proxy only when the `source-worker`
+profile is selected. It needs Docker Engine 28 or later, which provides the
+isolated gateway mode of the `worker-ingress` network. Place the worker
+configuration and public grant verifier, and with `vault.custom_ca` the
+`vault-ca.pem` roots, under `operator/worker/config`, the credential service
+token and any enrollment key under `operator/worker/credentials`, and the TLS
+server chain, private key and trusted client CA under `operator/proxy`. Supply
+these files through deployment secret management and keep them out of the image
+and repository. The proxy reads `server-chain.pem`, `server-key.pem` and
+`client-ca.pem` from `operator/proxy`; nginx runs as UID and GID `10001`, so
+make `server-key.pem` readable only by root and GID `10001`, for example owned
+by `root:10001` with mode `0440`.
+
+The proxy is reachable only from the internal `worker-ingress` network. Attach
+the approved grant issuer to that network and configure it to verify the proxy
+certificate by name and present its own client certificate. The manifest does
+not publish a host port. Only the worker joins the egress network. Restrict that
+network to approved MCP hosts, DNS and the credential backend through host or
+infrastructure policy; Compose network membership alone does not allowlist
+outbound destinations.
+
+The hosted package test uses owned SDK resource and mapped-tool servers with
+synthetic accounts. The separate deployment smoke uses the Compose image and
+proxy with synthetic certificates and a credential fixture. These tests do not
+qualify production credential infrastructure or a particular external service.

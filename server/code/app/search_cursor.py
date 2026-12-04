@@ -338,7 +338,10 @@ def search_pool_payload(
     served: int,
     pool: list[CodeUnit],
     calibration: dict[str, Any],
+    degraded: list[str],
 ) -> dict[str, Any]:
+    """The pool row's payload. `degraded`: the first page's notes, which every later page
+    serves again, since the pool holds what that page's fallbacks left."""
     return {
         "v": CURSOR_VERSION,
         "kind": "s",
@@ -349,4 +352,5 @@ def search_pool_payload(
         "served": int(served),
         "pool": [pool_entry(u) for u in pool[: pool_cap()]],
         "calib": calibration,
+        "degraded": list(degraded),
     }

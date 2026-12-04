@@ -32,6 +32,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import readiness
 from server.core.secrets_at_rest import seal, unseal
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.repo_registry")
@@ -149,7 +150,7 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
 
 async def read_registry(ch: Any | None = None) -> bool:
     """Read loom.code_repos into the snapshot now. False when that read failed
-    and the last snapshot was kept; True with self-service off."""
+    and the last snapshot was kept, noted; True with self-service off."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
@@ -164,10 +165,11 @@ async def read_registry(ch: Any | None = None) -> bool:
         set_registry_repos([row_to_config(r) for r in active], page)
         _LOADED_AT = time.monotonic()
         return True
-    except Exception as e:  # noqa: BLE001 — keep the last snapshot
+    except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
         logger.warning(
             "code_repos: refresh failed, keeping %d entries: %s", len(registry_repos()), e
         )
+        degradations.partial("code_index", "registry_unread", e)
         return False
 
 

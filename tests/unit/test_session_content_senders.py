@@ -107,6 +107,7 @@ def test_independent_delivery_roots_are_present_in_the_actual_census():
         ('const OP = "observe.record"; postBounded(OP, body);', {"observe.record"}),
         ('enqueue({op: "session.brief_save", body});', {"session.brief_save"}),
         ("fetch(`${base}/v1/ui.vitals`, {body: JSON.stringify(vitals)});", {"ui.vitals"}),
+        ("httpFetch(`${base}/v1/observe.record`, {body});", {"observe.record"}),
         ("function post(op, body) {}\npost(name, body);", {"<dynamic>"}),
         (
             'fetch(key: string): Promise<Value> { return client.call("context.fetch", {key}); }',

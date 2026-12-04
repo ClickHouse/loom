@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
 import {
   detailsHidden,
+  isWorkerSource,
   kindLabel,
   sourceConfigText,
   sourceItemText,
@@ -15,6 +16,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
 
 const UNAVAILABLE = "Not available to you";
+const WORKER = "Not shown for worker sources";
 // The server withholds an owner's details too when it cannot verify their connection,
 // grant or destination.
 const UNVERIFIED = "Your access to this source could not be verified";
@@ -43,9 +45,11 @@ export function SourceDetailsDialog({
     [org, namespace, name],
   );
   const okTurn = detail?.sync.status === "ok";
-  // The server shows a connected source's details only to its verified owner.
-  const hidden = !!detail && detailsHidden(detail);
-  const unavailable = detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
+  // The server shows a connected source's details only to its verified owner, and a
+  // worker source's to nobody.
+  const worker = !!detail && isWorkerSource(detail);
+  const hidden = !!detail && (detailsHidden(detail) || worker);
+  const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -101,7 +105,11 @@ export function SourceDetailsDialog({
             <SectionHeading label="Documents" level={3} count={hidden ? undefined : detail.documents.length} />
             {hidden ? (
               <p className="text-sm text-text-muted">
-                {detail.owned_by_caller ? `${UNVERIFIED}.` : "The documents are not available to you."}
+                {worker
+                  ? "A worker source's documents are not shown."
+                  : detail.owned_by_caller
+                    ? `${UNVERIFIED}.`
+                    : "The documents are not available to you."}
               </p>
             ) : detail.documents.length === 0 ? (
               <p className="text-sm text-text-muted">No document yet.</p>

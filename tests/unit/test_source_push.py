@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -21,6 +22,8 @@ from server.knowledge.api.models_source_push import (
 from server.knowledge.app import source_push as app
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
 from server.knowledge.domain.sources import KnowledgeSource
+
+_REQUIRE_SERVED = app.sources._require_served
 
 
 @pytest.fixture
@@ -608,3 +611,82 @@ async def test_registry_maintenance_cursor_follows_the_namespace_key(scan: str) 
             return []
 
     assert await getattr(source_push, scan)(after, ch=Ch()) == []
+
+
+@pytest.mark.asyncio
+async def test_confirm_refuses_a_source_a_worker_took_before_the_lease(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    reads: list[KnowledgeSource] = []
+
+    async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
+        # A worker takes the row right after the unleased read; every later read sees it.
+        reads.append(env.src)
+        env.src = dataclasses.replace(env.src, credential_mode="worker")
+        return reads[-1]
+
+    monkeypatch.setattr(app.sources, "_source_or_404", changing)
+    with pytest.raises(app.ValidationError) as refused:
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        )
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED" and len(reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_push_setup_refuses_a_worker_source_for_good(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    env.src = dataclasses.replace(env.src, credential_mode="worker")
+    # The real served check, which also refuses a worker row but as a retryable code.
+    monkeypatch.setattr(app.sources, "_require_served", _REQUIRE_SERVED)
+    for call in (
+        lambda: app.handle_configure(
+            PushConfigureInput(org="org", namespace="docs", name="source")
+        ),
+        lambda: app.handle_status(PushStatusInput(org="org", namespace="docs", name="source")),
+        lambda: app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        ),
+    ):
+        with pytest.raises(app.ValidationError) as refused:
+            await call()
+        assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    # Webhook delivery and Drive renewal read the source through `_fresh`, whose refusal
+    # names nothing: the public callback answers it with a bare 403.
+    with pytest.raises(DeliveryRefused, match="^push setup no longer current$"):
+        await app._fresh(env.reg)
+
+
+@pytest.mark.asyncio
+async def test_confirm_refuses_a_source_added_again_before_the_lease(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    reads: list[KnowledgeSource] = []
+
+    async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
+        # Removed and added again under the same name right after the unleased read.
+        reads.append(env.src)
+        env.src = dataclasses.replace(env.src, source_id=str(uuid.uuid4()))
+        return reads[-1]
+
+    monkeypatch.setattr(app.sources, "_source_or_404", changing)
+    writes = len(env.writes)
+    with pytest.raises(app.SourceReplacedError):
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        )
+    # Nothing was confirmed: the pending setup stays as it was.
+    assert len(reads) == 2 and len(env.writes) == writes and env.reg.status == "pending"
