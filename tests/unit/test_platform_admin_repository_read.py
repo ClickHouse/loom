@@ -80,6 +80,15 @@ async def test_platform_admin_reaches_a_standard_namespace_without_claim_or_gran
     await authz.check_authorized(auth, role, ORG, STANDARD)
 
 
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER])
+@pytest.mark.parametrize("org", ["*", "-"])
+async def test_platform_authority_covers_nothing_in_an_org_that_names_no_tenant(
+    repository, role, org
+):
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(_admin(), role, org, STANDARD)
+
+
 @pytest.mark.parametrize("authority", ["scoped", "impersonated", "delegated"])
 async def test_platform_role_reaches_no_standard_namespace_through_token_authority(
     repository, monkeypatch, authority
@@ -160,7 +169,14 @@ async def test_a_write_the_claim_covers_reads_no_registry(repository, monkeypatc
 
 @pytest.mark.registry_rows
 @pytest.mark.parametrize(
-    ("row", "registered"), [({"active": True}, True), ({"active": False}, False), (None, False)]
+    ("row", "registered"),
+    [
+        ({"active": True, "row_kind": "page"}, True),
+        ({"active": True, "row_kind": ""}, True),
+        ({"active": True, "row_kind": "access"}, False),
+        ({"active": False, "row_kind": "page"}, False),
+        (None, False),
+    ],
 )
 async def test_the_registry_read_counts_only_an_active_row(monkeypatch, row, registered):
     from server.settings import settings

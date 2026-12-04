@@ -649,10 +649,8 @@ async def _bind_caller_identity(
     # A blank or "-" namespace names none, as the gates read it. The default namespace
     # is one of the caller's own org: a call naming another org gets none, and fails
     # validation naming `namespace` unless it names one.
-    unnamed = not present(arguments.get("namespace")) and present(arguments.get("org")) in (
-        None,
-        (defaults or {}).get("org"),
-    )
+    in_home_org = present(arguments.get("org")) in (None, (defaults or {}).get("org"))
+    unnamed = not present(arguments.get("namespace")) and in_home_org
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
@@ -680,7 +678,7 @@ async def _bind_caller_identity(
     if (
         defaults
         and defaults["namespace"]
-        and gates.org_for_op(op.name, arguments.get("org"), auth) == defaults["org"]
+        and gates.org_for_op(op.name, arguments.get("org"), auth) in (None, defaults["org"])
         and "lesson_namespaces" in op.input_model.model_fields
     ):
         # A code read's lessons include the caller's own memories, from its memory home,

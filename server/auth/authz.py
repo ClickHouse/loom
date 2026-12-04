@@ -33,6 +33,7 @@ from server.auth.fail_closed import (
     note_unreadable,
     unreadable,
 )
+from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
@@ -646,8 +647,9 @@ async def _platform_covers(
     member write (`member_writes`) stays the grant's; a repository outside them is one
     platform authority reads anyway. A write also leaves out an active registry row read
     now, and an `ns_write` claim still bounds it. A registry that cannot be read covers
-    no write: the grant check decides, and a refusal is unverified."""
-    if not is_own_platform_admin(auth):
+    no write: the grant check decides, and a refusal is unverified. A blank, `-` or `*`
+    org names no tenant, so platform authority covers nothing there."""
+    if org in ORG_FREE or not is_own_platform_admin(auth):
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)
