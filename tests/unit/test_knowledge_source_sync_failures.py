@@ -362,20 +362,22 @@ def test_a_model_outage_on_a_large_source_is_the_workers_failure(
     assert ctx.failures == _noted("mining", "not_run")
 
 
-def test_an_org_with_nothing_to_mine_does_not_dilute_a_model_outage(
+def test_one_orgs_failing_documents_are_not_the_others_failure(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The only org with documents to mine has all of them fail: an org with nothing to
+    mine has not failed, so one org never makes the worker fail for the other."""
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
     _turns(monkeypatch, set())
     _documents(monkeypatch, 3)
-    world.mine_answer = lambda uri: ExtractReport(uri, False, error="model down")
+    world.mine_answer = lambda uri: ExtractReport(uri, False, error="no chunks")
 
-    _, ctx = asyncio.run(_supervised())
+    result, ctx = asyncio.run(_supervised())
 
-    assert len(world.mined) == 3
-    assert ctx.failures == _noted("mining", "not_run")
+    assert len(world.mined) == 3 and result.failed == 3
+    assert ctx.failures == []
 
 
 def test_the_only_document_mined_in_a_pass_failing_is_not_the_workers_failure(

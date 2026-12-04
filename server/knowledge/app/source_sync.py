@@ -444,9 +444,8 @@ async def run_sync(
             break
     result.turns.note("sync", orgs)
     await _extract_pending(order, run, result)
-    # Mining follows changes: an org with nothing to mine tells nothing of the model, so
-    # only the orgs it mined for count, from two documents tried.
-    result.mining.note("mining", set(), unit="documents", least=2)
+    # One document tried tells nothing of the model: an org counts from two.
+    result.mining.note("mining", orgs, unit="documents", least=2)
     if not order and not mirrored and not result.retired:
         pass_context.mark_idle()
     return result

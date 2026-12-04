@@ -690,14 +690,16 @@ neither the worker nor `ops.incidents` degraded for the other orgs. A source ano
 copy holds counts neither way, and a refused credential (`credential_invalid`) of a
 namespace's source never counts: it is its org's to rotate, however many orgs hold one.
 
-The mining leg counts instead the documents the pass tried, and only the orgs it mined
-for: an org has failed when most of the documents tried for it failed, from at least
-two. One
-document that fails to mine, the only one a pass tries included, is that document's, in
-its source's `extract_error`. A pass that runs any mirrored turn is private, and the
-worker's streak stays as it was: while auth is on, on a deployment with an active
-mirrored source, no leg's failure reaches the streak, and the pass's status row reads
-`SYNC_FAILED`.
+The mining leg counts the documents the pass tried instead of sources: an org has failed
+when most of the documents tried for it failed, from at least two. One document that
+fails to mine, the only one a pass tries included, is that document's, in its source's
+`extract_error`. Since an org with nothing to mine has not failed, a model outage while
+fewer than half the orgs have changed documents is not counted toward the streak; each
+source's `extract_error` shows it, and so does the `provider` incident of
+[`ops.incidents`](../operations/monitoring.md#opsincidents) on the process that made the
+calls. A pass that runs any mirrored turn is private, and the worker's streak stays as it
+was: while auth is on, on a deployment with an active mirrored source, no leg's failure
+reaches the streak, and the pass's status row reads `SYNC_FAILED`.
 
 ### A recording source
 
