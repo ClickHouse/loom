@@ -48,8 +48,8 @@ MAX_SOURCE_SAMPLE = 5
 _WORKER_WINDOW_HOURS = 6
 # not a setting: polls within it share one read of each ClickHouse source
 _SOURCE_TTL_S = 5.0
-# Each org polling holds two entries (its request counts, its sources); past this the
-# cache starts over.
+# Each org polling holds an entry for its request counts and one for each caller's
+# sources; past this the cache starts over.
 # not a setting: a memory bound, not a behaviour
 _CACHE_MAX = 1024
 
@@ -226,15 +226,30 @@ async def _requests(org: str, minutes: int) -> list[OpsIncident]:
 
 
 async def _sources(org: str) -> OpsIncidentSources:
-    """The org's failing document sources: how many, and the latest few."""
+    """The org's failing document sources the caller may read: how many, and the latest
+    few. A collection shows only to whom its grants reach, org admins included; a
+    platform admin reads every one."""
+    from server.auth.context import collection_clause
     from server.knowledge.app.sources import failing_sources
 
-    failing, sample = await failing_sources(org, sample=MAX_SOURCE_SAMPLE)
+    scope, params = await collection_clause(org)
+    failing, sample = await failing_sources(
+        org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params
+    )
     return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource(**row) for row in sample],
         read="read",
     )
+
+
+def _caller(org: str) -> str:
+    """The cache key of the org's sources for the current caller: the collections it
+    reads are its own, so no caller is served another's read."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    return f"{org}\n{auth.subject}" if auth is not None else org
 
 
 async def _org_reads(
@@ -248,7 +263,7 @@ async def _org_reads(
         return [], reach, OpsIncidentSources(read=reach)
     (calls, answered), (sources, _) = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), list[OpsIncident]()),
-        _cached("sources", org, lambda: _sources(org), OpsIncidentSources(read="unread")),
+        _cached("sources", _caller(org), lambda: _sources(org), OpsIncidentSources(read="unread")),
     )
     return calls, "read" if answered else "unread", sources
 

@@ -133,6 +133,7 @@ _REGISTRY = [
     ("o1", "team", "fresh", "namespace", "shared", "gdrive", 1, 1),
     ("o1", "paused", "old", "namespace", "shared", "gdrive", 1, 1),  # an inactive namespace
     ("o2", "team", "decks", "namespace", "shared", "gdrive", 1, 1),  # another org's
+    ("o1", "col-board", "minutes", "namespace", "shared", "gdrive", 1, 1),  # a collection's
 ]
 
 # (org, namespace, state key, status, last turn, version)
@@ -155,6 +156,7 @@ _STATES = [
     ("o1", "paused", "knowledge_source:old", "failed", "2026-03-09T00:00:00+00:00", 1),
     ("o1", "team", "code_cursor:main", "failed", "2026-03-09T00:00:00+00:00", 1),  # no source's
     ("o2", "team", "knowledge_source:decks", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "col-board", "knowledge_source:minutes", "failed", "2026-03-08T00:00:00+00:00", 1),
 ]
 
 
@@ -190,18 +192,48 @@ async def test_the_sources_read_counts_and_samples_the_orgs_own_failing_sources(
 
     ch: Any = LocalCH(*_source_rows())
 
+    # No collection clause: a platform admin, or auth off, reads every collection.
     failing, sample = await sources.failing_sources("o1", sample=5, ch=ch)
 
-    assert failing == 3
+    assert failing == 4
     assert sample == [
+        {"namespace": "col-board", "name": "minutes", "status": "failed"},
         {"namespace": "ops", "name": "runbooks", "status": "rate_limited"},
         {"namespace": "team", "name": "decks", "status": "credential_invalid"},
         {"namespace": "team", "name": "broke", "status": "failed"},
     ]
     failing, sample = await sources.failing_sources("o1", sample=2, ch=ch)
-    assert failing == 3 and [s["name"] for s in sample] == ["runbooks", "decks"]
+    assert failing == 4 and [s["name"] for s in sample] == ["minutes", "runbooks"]
     assert await sources.failing_sources("o2", sample=5, ch=ch) == (
         1,
         [{"namespace": "team", "name": "decks", "status": "failed"}],
     )
     assert await sources.failing_sources("o3", sample=5, ch=ch) == (0, [])
+
+
+@pytest.mark.parametrize("readable", [[], ["col-board"]], ids=["no-grant", "granted"])
+async def test_the_sources_read_leaves_out_the_collections_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, readable: list[str]
+) -> None:
+    """The fragment `collection_clause` gives an org admin, run on the statement."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.auth import context
+    from server.knowledge.store import sources
+
+    admin = SimpleNamespace(has_role=lambda role: False)
+    monkeypatch.setattr(context, "current_auth", lambda: admin)
+    monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=readable))
+    where, params = await context.collection_clause("o1")
+    ch: Any = LocalCH(*_source_rows())
+
+    failing, sample = await sources.failing_sources(
+        "o1", sample=5, scope=where, scope_params=params, ch=ch
+    )
+
+    names = [s["name"] for s in sample]
+    if readable:
+        assert (failing, names) == (4, ["minutes", "runbooks", "decks", "broke"])
+    else:
+        assert (failing, names) == (3, ["runbooks", "decks", "broke"])

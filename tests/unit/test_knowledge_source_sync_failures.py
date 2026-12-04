@@ -275,6 +275,35 @@ def test_a_documents_failed_mining_is_its_sources_unless_most_fail(
     assert ctx.failures == (_noted("mining", "not_run") if failing == "abc" else [])
 
 
+@pytest.mark.parametrize("failing", ["1", "123"])
+def test_one_failing_document_does_not_fail_its_source(
+    world: _World, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """A deployment with one source of three documents: one document that fails to mine
+    is that document's, in its source's `extract_error`; most of them failing is the
+    source's mining failing."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    _sources(world, "a")
+    _turns(monkeypatch, set())
+
+    async def revisions(org: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        return [
+            {"source_uri": f"https://docs.example.com/{tag}/{i}", "source_revision": "r1"}
+            for i in "123"
+        ]
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+    world.mine_answer = lambda uri: (
+        ExtractReport(uri, False, error="no chunks") if uri[-1] in failing else None
+    )
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert len(world.mined) == 3 and result.failed == len(failing)
+    assert ctx.failures == (_noted("mining", "not_run") if failing == "123" else [])
+
+
 @pytest.mark.parametrize("failing", ["b", "abc"])
 def test_a_removed_sources_failed_retirement_is_its_own_unless_most_fail(
     world: _World, monkeypatch: pytest.MonkeyPatch, failing: str

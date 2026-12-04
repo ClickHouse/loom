@@ -219,14 +219,14 @@ class SourceTally:
         the leg ran for) had most of their sources in the leg fail; an org the leg had
         nothing to do for has not failed. That is an outage of what every source relies
         on (the store, the model), or a deployment with one org. One org's failures,
-        however many of the sources are its own, are in their sync states
-        (`knowledge.source.list`, `ops.incidents`' `sources`), and no failure of the
-        worker every org shares."""
-        served = orgs | set(self.ran)
+        however many of the sources are its own, are its own (a source's sync state, and
+        for a state write that failed the server's log), and no failure of the worker
+        every org shares."""
+        serving = orgs | set(self.ran)
         failing = sum(self.failed[org] * 2 > n for org, n in self.ran.items())
-        if failing * 2 > len(served):
+        if failing * 2 > len(serving):
             kind = self.kinds.most_common(1)[0][0]
-            msg = f"{leg} failed for most sources in {failing} of {len(served)} orgs"
+            msg = f"{leg} failed for most sources in {failing} of {len(serving)} orgs"
             pass_context.note_failure(SourcesFailed(f"{msg} (most often {kind})"), WORKER)
 
 
@@ -1827,7 +1827,9 @@ async def _extract_source(
         result.failed += 1
         log.warning("knowledge_source_sync: mining %s failed: %s", _cursor_of(src), e)
         raised = type(e).__name__
-    result.mining.add(src, raised or ((mined.error or "failed") if mined.failures else ""))
+    # One document that fails is its own, in the source's `extract_error`; most of the
+    # source's documents failing is the source's mining failing.
+    result.mining.add(src, raised or (mined.error if mined.failures * 2 > len(docs) else ""))
     result.extracted += mined.extracted
     result.flagged_pinned += mined.flagged
     result.unextracted += mined.unextracted

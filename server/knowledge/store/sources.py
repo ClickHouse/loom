@@ -518,7 +518,8 @@ async def read_states(
 # removed source stays, so the registry's active row is joined in; a mirror's own state
 # rows and a mirrored or worker source's are left out. `provider_removed` ends only a meet
 # recording source's turn, which the sync does not count as failed.
-_FAILING_SOURCES_SQL = f"""
+def _failing_sources_sql(scope: str) -> str:
+    return f"""
 SELECT
     namespace,
     substring(state_key, {{start:UInt64}}) AS source_name,
@@ -527,7 +528,7 @@ SELECT
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
-  AND {not_reserved_sql()}
+  AND {not_reserved_sql()}{scope}
   AND JSONExtractString(detail, 'status') NOT IN ('', 'ok', 'provider_removed')
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
@@ -546,13 +547,21 @@ LIMIT {{limit:UInt64}}
 
 
 async def failing_sources(
-    org: str, *, sample: int, ch: _CHClient | None = None
+    org: str,
+    *,
+    sample: int,
+    scope: str = "",
+    scope_params: dict[str, Any] | None = None,
+    ch: _CHClient | None = None,
 ) -> tuple[int, list[dict[str, str]]]:
     """How many of the org's sources shown to their namespace's readers ended their last
-    turn failing, and `sample` of them ({namespace, name, status}), the latest first."""
+    turn failing, and `sample` of them ({namespace, name, status}), the latest first.
+    `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
+    the caller cannot read (`collection_clause`)."""
     rows = await (ch or _default_client()).query_all(
-        _FAILING_SOURCES_SQL,
+        _failing_sources_sql(scope),
         params={
+            **(scope_params or {}),
             "org": org,
             "prefix": STATE_KEY_PREFIX,
             "start": len(STATE_KEY_PREFIX) + 1,

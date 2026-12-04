@@ -180,7 +180,9 @@ whose last sync turn failed: `failing`, how many, and `sample`, at most 5 of the
 `rate_limited` or `credential_invalid`. It counts only the sources every reader of their
 namespace sees, never a mirrored or a person's connected one, whose state is its mirror's.
 It is read under the same rule as the request counts, and `sources.read` answers in the
-same words. A failing document source is never an incident and never makes `status`
+same words. It leaves out the collections the caller holds no grant for, since an org
+admin reaches a collection only through a grant (a platform admin reads every one). A
+failing document source is never an incident and never by itself makes `status`
 `degraded`: a revoked credential is its org's to rotate, and `status` stays Loom's own
 health. The `knowledge_source_sync` worker becomes a `worker` incident only after 3
 passes in a row in which one of its legs (the sync turns, the mining, the retirement of

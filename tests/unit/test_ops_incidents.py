@@ -29,10 +29,11 @@ def _token(
     org: str = "acme",
     namespaces: tuple[str, ...] = ("*",),
     roles: tuple[Role, ...] = (Role.VIEWER,),
+    subject: str = "viewer",
     **kw: Any,
 ) -> AuthInfo:
     return AuthInfo(
-        subject="viewer",
+        subject=subject,
         org=org,
         namespaces=namespaces,
         roles=roles,
@@ -55,6 +56,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         "server.auth.context.restricted_hidden", AsyncMock(return_value=([], False))
     )
+    monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=[]))
     provider_health.reset()
     degradations.begin()
     yield
@@ -437,6 +439,39 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
 
     assert [s.params["org"] for s in ch.statements("loom.code_index_state")] == ["acme", "other"]
     assert other.sources.failing == 7  # the route answers every org alike here
+
+
+@pytest.mark.asyncio
+async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatch) -> None:
+    """An org admin reaches a collection only through a grant, so the sources of the
+    others are neither counted nor named; a platform admin reads every collection. Each
+    caller's answer is its own: it is never served from another caller's read."""
+    monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=["col-board"]))
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    await _incidents()
+    await _incidents(auth=_token(roles=(Role.PLATFORM_ADMIN,), subject="root"))
+    await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
+
+    admin, platform, other = ch.statements("loom.code_index_state")
+    assert (admin.params["col_prefix"], admin.params["col_readable"]) == ("col-", ["col-board"])
+    assert "startsWith(namespace, {col_prefix:String})" in admin.sql
+    assert "col_prefix" not in platform.params and "col_prefix" not in platform.sql
+    assert other.params["col_readable"] == ["col-board"]
+
+
+@pytest.mark.asyncio
+async def test_an_unread_collection_reach_answers_unread(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "server.auth.sharing.readable", AsyncMock(side_effect=RuntimeError("grants down"))
+    )
+    ch = _ch(monkeypatch, sources=_FAILING)
+
+    out = await _incidents()
+
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
+    assert ch.statements("loom.code_index_state") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
 
 
 @pytest.mark.asyncio

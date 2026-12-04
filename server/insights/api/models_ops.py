@@ -170,9 +170,10 @@ class OpsIncidentsInput(BaseModel):
     It lists failing readiness checks, providers and workers, and the share of the org's
     calls that failed on the server; beside them, the org's document sources whose last
     sync failed. Only a caller that reads the org whole (an org admin over `*`, a platform
-    admin) reads the calls and the sources; `requests` and `sources.read` say whether
-    they were read. Identity is optional: the org is the token's (role check only; no
-    namespace is addressed)."""
+    admin) reads the calls and the sources, and the sources leave out the collections it
+    holds no grant for; `requests` and `sources.read` say whether they were read.
+    Identity is optional: the org is the token's (role check only; no namespace is
+    addressed)."""
 
     org: str = ""
 
@@ -212,11 +213,12 @@ class OpsFailingSource(BaseModel):
 class OpsIncidentSources(BaseModel):
     """The org's own document sources whose last sync turn failed.
 
-    Those every reader of their namespace sees, never a mirrored one. A source's failure
-    is its own (its `sync.status` in `knowledge.source.list`), so it never makes `status`
-    `degraded` by itself: a revoked credential is its org's to fix, not a Loom outage.
-    The sync worker becomes an incident only when most orgs' sources fail for 3 passes in
-    a row (an outage, or a deployment with one org)."""
+    Those every reader of their namespace sees, never a mirrored one, in the namespaces
+    and the collections the caller reads. A source's failure is its own (its
+    `sync.status` in `knowledge.source.list`), so it never makes `status` `degraded` by
+    itself: a revoked credential is its org's to fix, not a Loom outage. The sync worker
+    becomes an incident only when most orgs' sources fail for 3 passes in a row (an
+    outage, or a deployment with one org)."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0
