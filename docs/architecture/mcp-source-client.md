@@ -93,21 +93,23 @@ reader authority.
 ## Bounds and cancellation
 
 Discovery, pagination, results, content and HTTP responses have finite limits. A session
-has an overall deadline, including idle time, as well as request bounds. The SDK context
-managers live in one task per open client. A failed or cancelled operation makes its
-client terminal and closes and joins that task before returning, including when an SDK
-request deadline expires while HTTP response data is still arriving. Another client's SDK
-scope remains independent. A known background transport failure or an expired deadline
-refuses discovery and result publication, including cached discovery. Unexpected HTTP
-status or response media types are terminal before protocol handoff. A JSON-RPC request
-expects HTTP 200; a notification or response expects HTTP 202. Optional GET and DELETE
-responses with status 405 remain supported. Cancellation publishes no partial read
-evidence. The transport retains cleanup ownership while checking authority after response
-headers arrive and before handing the response to the protocol client. The owner drains
-SDK requests before it sends a session DELETE through the same checked transport. A caller
+has an overall deadline, including idle time, as well as request bounds; the closing
+DELETE that ends the session is outside the request count, so a session that used every
+request still closes, and the deadline still bounds it. The SDK context managers live in
+one task per open client. A failed or cancelled operation makes its client terminal and
+closes and joins that task before returning, including when an SDK request deadline
+expires while HTTP response data is still arriving. Another client's SDK scope remains
+independent. A known background transport failure or an expired deadline refuses
+discovery and result publication, including cached discovery. Unexpected HTTP status or
+response media types are terminal before protocol handoff. A JSON-RPC request expects
+HTTP 200; a notification or response expects HTTP 202. Optional GET and DELETE responses
+with status 405 remain supported. Cancellation publishes no partial read evidence. The
+transport retains cleanup ownership while checking authority after response headers
+arrive and before handing the response to the protocol client. The owner drains SDK
+requests before it sends a session DELETE through the same checked transport. A caller
 that arrives after teardown has started waits for the pool to close. Closing a request
-does not prove that remote processing has stopped. Errors expose bounded codes rather than
-upstream content, endpoints or credentials.
+does not prove that remote processing has stopped. Errors expose bounded codes rather
+than upstream content, endpoints or credentials.
 
 Only an omitted optional mapped cursor ends that listing. Every present mapped cursor must
 be a nonempty bounded string; an explicit null is refused. Issued cursors are bound to

@@ -9,8 +9,20 @@ from server.knowledge.domain.mcp_worker_source import (
     WorkerSourceRefused,
     decode_worker_source,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    WorkerSourceHistory,
+)
 from server.knowledge.store.sources import get_source
+
+ITEMS = [{"type": "resource", "id": "urn:resource:Résumé"}]
+
+
+def _history(config: dict, items: list = ITEMS) -> WorkerSourceHistory:
+    """The raw columns a worker-aware build stores for this registration."""
+    raw = json.dumps({WORKER_REGISTRATION: json.dumps(config)})
+    return WorkerSourceHistory("", "mcp", raw, json.dumps(items), "")
 
 
 class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
@@ -38,8 +50,7 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
             credential_mode="worker",
             owner_subject="alice",
             connection_id=connection,
-            config={WORKER_REGISTRATION: json.dumps(self.config)},
-            items=[{"type": "resource", "id": "urn:resource:Résumé"}],
+            worker_history=_history(self.config),
         )
 
     def test_preserves_exact_selection_and_opaque_worker_connection(self) -> None:
@@ -50,7 +61,8 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
 
     def test_never_interprets_older_or_inactive_authority(self) -> None:
         cases = (
-            {"config": {WORKER_REGISTRATION: json.dumps({**self.config, "version": 2})}},
+            {"worker_history": _history({**self.config, "version": 2})},
+            {"worker_history": None},
             {"kind": "linear"},
             {"credential_mode": "connected"},
             {"credential_enc": "legacy"},
@@ -73,12 +85,10 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
         for fields in cases:
             config = {**self.config, **fields}
             with self.subTest(fields=tuple(fields)), self.assertRaises(WorkerSourceRefused):
-                decode_worker_source(
-                    replace(self.source, config={WORKER_REGISTRATION: json.dumps(config)})
-                )
-        repeated = self.source.items * 2
+                decode_worker_source(replace(self.source, worker_history=_history(config)))
+        repeated = _history(self.config, ITEMS * 2)
         with self.assertRaises(WorkerSourceRefused):
-            decode_worker_source(replace(self.source, items=repeated))
+            decode_worker_source(replace(self.source, worker_history=repeated))
 
     async def test_a_stored_worker_row_decodes_from_its_raw_history(self) -> None:
         # This build writes no active worker row, so the row is the one a worker-aware
@@ -95,8 +105,8 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
             "access": MIRRORED_ACCESS,
             "owner_subject": self.source.owner_subject,
             "connection_id": self.source.connection_id,
-            "config_json": json.dumps(self.source.config),
-            "items_json": json.dumps(self.source.items),
+            "config_json": _history(self.config).config_json,
+            "items_json": json.dumps(ITEMS),
             "active": True,
             "pending_delete": False,
         }

@@ -22,6 +22,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { recordingFromAppends, writeRecording } from "../lib/recording.mjs";
+import { useHooksServer } from "../lib/plugin-options.mjs";
 import { readPrivateFile, removeFile, writeCursor } from "../lib/tmp-state.mjs";
 
 // The cursor and the job file sit in a shared tmp dir: read and write them
@@ -40,6 +41,8 @@ const cursor = {
 async function main() {
   const jobPath = process.argv[2];
   if (!jobPath) return;
+  // A replay from the agent's shell goes to the hooks' server.
+  useHooksServer();
   // Every request is bounded by requestTimeoutMs; the posts run in parallel,
   // then the appends: two bounds, plus slack.
   scheduleExit(0, 2 * requestTimeoutMs() + 5000);

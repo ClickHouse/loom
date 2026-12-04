@@ -90,11 +90,13 @@ def _matches_row(source: KnowledgeSource, config: WorkerSourceConfig) -> bool:
 def decode_worker_source(
     source: KnowledgeSource,
 ) -> tuple[WorkerSourceConfig, tuple[ResourceIdentity, ...]]:
-    # A stored worker row keeps its registration only in its raw history bytes, which
-    # the registry never interprets; a row built in memory carries them decoded.
+    # A worker row keeps its registration only in its raw history bytes, which the
+    # registry never interprets.
     history = source.worker_history
-    raw_config = json_object(history.config_json) if history is not None else source.config
-    raw_items = stored_items(history.items_json) if history is not None else source.items
+    if history is None:
+        raise WorkerSourceRefused("worker source unavailable")
+    raw_config = json_object(history.config_json)
+    raw_items = stored_items(history.items_json)
     if (
         source.kind != "mcp"
         or source.credential_mode != "worker"

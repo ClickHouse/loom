@@ -4,7 +4,7 @@
 // Zero dependencies, Node >= 18 (global fetch, AbortSignal.timeout): this
 // runs inside the user's coding-agent environment and must start at once.
 // A hook runs on the agent's critical path against a remote server, so no
-// request may outlast its bound and nothing here throws.
+// request may outlast its bound; invalid plugin configuration refuses network work.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
@@ -32,12 +32,22 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
+/** The cached round trip to the hooks' server; null without one, also for an
+ *  invalid endpoint, whose hooks still need a bound to exit by (a request
+ *  there throws in `opUrl`). */
 function readRttCache() {
-  if (_rttCache === undefined) _rttCache = readJsonFile(rttCachePath(tmpdir(), resolveServerUrl()), null);
+  if (_rttCache !== undefined) return _rttCache;
+  try {
+    _rttCache = readJsonFile(rttCachePath(tmpdir(), resolveServerUrl()), null);
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    _rttCache = null;
+  }
   return _rttCache;
 }
 
@@ -105,11 +115,11 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 
-/** The install's mode: the `mode` option, which also picks the listing of
- *  Claude Code's MCP entry, else LOOM_MODE (the wirings with no install
- *  option: Codex, a hand-wired client). Anything else is `both`. */
+/** The owned Claude endpoint's mode, which also determines its listing, and
+ *  null when that endpoint is invalid. Other clients read LOOM_MODE. */
 export function pluginMode(env = process.env) {
-  const v = String(env.CLAUDE_PLUGIN_OPTION_MODE || env.LOOM_MODE || "")
+  if (claudeEntryInUse(env)) return claudeEndpointOrNull(env)?.mode ?? null;
+  const v = String(env.LOOM_MODE || "")
     .trim()
     .toLowerCase();
   return MODES.includes(v) ? v : "both";
@@ -223,11 +233,10 @@ export function gateHoldsStop(env = process.env) {
 
 // --- auth + scoping ----------------------------------------------------------
 
-// File-based config for a hosted/remote Loom: ~/.loom/config.json may hold
-// { url, token, namespace, org } so a user points the plugin at their server
-// with ONE file — no shell exports in ~/.zshrc. Env vars still take priority
-// (overrides / CI); this is the file-based default beneath them. Read once
-// (hook processes are short-lived) and never throws.
+// ~/.loom/config.json may hold { url, token, namespace, org }. Claude's
+// configured MCP endpoint selects its destination; the file can supply its
+// token and scope. Other clients use the file's URL beneath environment
+// overrides. Read once per short-lived hook process; missing files do not throw.
 /** ~/.loom/config.json, or LOOM_CONFIG_FILE. */
 export function loomConfigPath(env = process.env) {
   return env.LOOM_CONFIG_FILE || join(homedir(), ".loom", "config.json");
@@ -352,8 +361,12 @@ const AGENT_LAST_S = 30;
 const AGENT_RETRY_S = 30;
 
 function usable(saved, env, now, minLeft) {
+  // saved.server is the exchange child's resolveServerUrl(), which may differ
+  // from this process's by a trailing slash.
   const ours =
-    saved.client_id === env.LOOM_CLIENT_ID && saved.server === resolveServerUrl() && saved.proof === proofHash(env);
+    saved.client_id === env.LOOM_CLIENT_ID &&
+    normalizeUrl(saved.server) === normalizeUrl(resolveServerUrl()) &&
+    saved.proof === proofHash(env);
   return ours && Number(saved.exp) - now > minLeft && Boolean(saved.token);
 }
 
@@ -426,13 +439,49 @@ export function normalizeUrl(url) {
     .replace(/\/+$/, "");
 }
 
-/** Base URL of the Loom control plane: env, then the plugin's install-time
- *  option, then ~/.loom/config.json, then the plugin's shipped
- *  default, then localhost. */
+/** Whether this process belongs to Claude Code's configured plugin entry. */
+export function claudeEntryInUse(env = process.env) {
+  return (
+    !pluginDefaults().server_url &&
+    hookClient(process.argv, env) === "claude-code" &&
+    Boolean(
+      env.CLAUDE_PLUGIN_ROOT ||
+        env.CLAUDE_PLUGIN_OPTION_SERVER_URL !== undefined ||
+        env.CLAUDE_CODE_MCP_SERVER_URL !== undefined,
+    )
+  );
+}
+
+/** The base a `server_url` option names for a client that reads it as a base
+ *  URL: a complete MCP endpoint's base (Claude Code's plugin under another
+ *  client name), else the value as given. */
+export function optionBase(value) {
+  if (!value) return "";
+  try {
+    return parseEndpoint(value).base;
+  } catch {
+    return value;
+  }
+}
+
+let hooksBase = "";
+
+/** For a command in the agent's shell: the hooks' base exactly as their
+ *  endpoint gives it (`useHooksServer`), which `resolveServerUrl` returns
+ *  unnormalized, as the hooks use it. */
+export function useHooksBase(base) {
+  hooksBase = base;
+  process.env.LOOM_BASE_URL = base;
+}
+
+/** Claude's endpoint selects its control-plane base. Other clients keep the
+ *  environment/config/default base-URL contract. */
 export function resolveServerUrl() {
+  if (claudeEntryInUse()) return claudeEndpoint().base;
+  if (hooksBase) return hooksBase;
   return normalizeUrl(
     process.env.LOOM_BASE_URL ||
-      process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL ||
+      optionBase(process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL) ||
       loomConfig().url ||
       pluginDefaults().server_url ||
       "http://localhost:7777",
@@ -730,14 +779,19 @@ function scopeFor(cwd) {
 // agent, the run-id prefix, the `source:` tag and the consumer label, so the
 // server can tell the two apart without either plugin carrying its own copy
 // of the scripts. LOOM_CLIENT is the env-var form for
-// hand-wired clients; an unnamed client is Claude Code.
+// hand-wired clients; an unnamed client is Claude Code. Only a hook names its
+// client there, after its event: a script run from the agent's shell takes the
+// user's arguments (`loom-brief.mjs get <key>`), never a client.
 const _CLIENT_RE = /^[a-z][a-z0-9-]{1,31}$/;
+const _HOOK_EVENT_RE = /^[A-Z][A-Za-z]+$/;
 const _RUN_PREFIX = { "claude-code": "cc", codex: "cx" };
 
 export function hookClient(argv = process.argv, env = process.env) {
-  const fromArgv = String(argv[3] || "")
-    .trim()
-    .toLowerCase();
+  const fromArgv = _HOOK_EVENT_RE.test(String(argv[2] || ""))
+    ? String(argv[3] || "")
+        .trim()
+        .toLowerCase()
+    : "";
   if (_CLIENT_RE.test(fromArgv)) return fromArgv;
   const fromEnv = String(env.LOOM_CLIENT || "")
     .trim()
@@ -909,7 +963,7 @@ const _hookScript = new AsyncLocalStorage();
 
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
-// header set, one error shape. Nothing here throws or rejects.
+// header set, one error shape. Endpoint validation can throw before requestJson.
 
 /**
  * One bounded JSON request: `{ status, body, error }`, status 0 when no
@@ -945,8 +999,13 @@ export async function requestJson(
   }
 }
 
+/** The op's URL on `serverUrl`, else on the hooks' server. Under Claude Code's
+ *  entry a caller's server must be the endpoint's base: the token goes to no
+ *  other, and an invalid endpoint throws before any request. */
 function opUrl(opName, serverUrl) {
-  return `${serverUrl || resolveServerUrl()}/v1/${opName}`;
+  const configured = resolveServerUrl();
+  if (claudeEntryInUse() && serverUrl && serverUrl !== configured) throw new EndpointError();
+  return `${serverUrl || configured}/v1/${opName}`;
 }
 
 /**
@@ -1303,6 +1362,11 @@ export function runHookMain(main) {
       if (answer && typeof answer === "object") printHookAnswer(answer);
     })
     .catch((e) => {
+      if (e instanceof EndpointError) {
+        if (basename(process.argv[1] || "") === "loom-session-start.mjs") process.stdout.write(`${e.message}\n`);
+        scheduleExit(0, DEFAULT_BOUND_MS);
+        return;
+      }
       reportSwallowed(e, basename(process.argv[1] || ""));
       scheduleExit(0);
     });
