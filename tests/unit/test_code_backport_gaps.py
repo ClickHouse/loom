@@ -26,6 +26,7 @@ import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBackportGapInput, CodeBackportGapsInput
 from server.code.store import backport_gaps as gr
 from server.core.errors import AuthInsufficientError
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -799,6 +800,7 @@ async def test_history_deadline_and_error_leave_the_floor(wired, monkeypatch) ->
 
     monkeypatch.setattr(ph, "branch_history", _hang)
     monkeypatch.setattr(settings, "code_backport_history_budget_ms", 50)
+    degradations.begin()
     out = await h.handle_code_backport_gap(
         CodeBackportGapInput(
             org=ORG, namespace=NS, pr_number=115670, history=True, branches=["26.6", "26.5"]
@@ -808,6 +810,41 @@ async def test_history_deadline_and_error_leave_the_floor(wired, monkeypatch) ->
     assert by["26.6"]["presence"]["history"]["reason"] == "error:RuntimeError"
     assert by["26.5"]["presence"]["history"]["reason"] == "deadline"
     assert all(b["basis"] == "symbol" and b["epistemic"] == "lower_bound" for b in out.branches)
+    # the stage's wall is a fixed setting, so a cut is a slow read and is named
+    assert {
+        "git_mirror: branch_history_unread (RuntimeError)",
+        "git_mirror: branch_history_timed_out",
+    } <= set(degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_a_symbol_presence_read_cut_or_failed_is_named(monkeypatch) -> None:
+    import server.code.app.search_fanout as fanout
+
+    class _Repo:
+        async def symbol_names_present(self, org, ns, names):
+            if ns == "failed":
+                raise RuntimeError("boom")
+            await asyncio.sleep(5)
+            return {}
+
+    async def _authorize(org, namespaces, *, op="code.search"):
+        return None
+
+    async def _as_of(repo, org, ns):
+        return {"commit": "head"}
+
+    monkeypatch.setattr(fanout, "authorize", _authorize)
+    monkeypatch.setattr(h, "index_as_of", _as_of)
+    degradations.begin()
+    out = await h._symbol_presence("o", _Repo(), ["failed", "slow"], ["f"], 50)
+    assert out == {
+        "f": {"failed": ("unknown", "error:RuntimeError"), "slow": ("unknown", "deadline")}
+    }
+    assert degradations.current() == [
+        "code_index: symbol_presence_unread (RuntimeError)",
+        "code_index: symbol_presence_timed_out",
+    ]
 
 
 def test_branch_refs_come_from_the_configuration(monkeypatch) -> None:

@@ -281,7 +281,7 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
         # The mentor is off (TTL 0), the scope is empty (nothing is read), or the
         # read failed and is remembered: an honest empty brief, not an error. Only
         # the failure is a fallback.
-        if int(settings.mentor_ttl_seconds) > 0 and inp.org and inp.namespace:
+        if svc.profile_read_applies(inp.org, inp.namespace):
             degradations.partial("mentor.brief", "profile_unread")
         return MentorBriefOutput(
             org=inp.org,

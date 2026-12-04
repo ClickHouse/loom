@@ -274,11 +274,14 @@ async def _symbol_presence(
     result: dict[str, dict[str, tuple[str, str]]] = {s: {} for s in symbols}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
+            # the stage's wall is a fixed setting, not a caller's deadline: a slow read
+            degradations.partial("code_index", "symbol_presence_timed_out")
             for s in symbols:
                 result[s][ns] = ("unknown", "deadline")
             continue
         err = t.exception()
         if err is not None:
+            degradations.partial("code_index", "symbol_presence_unread", type(err).__name__)
             logger.debug("backport_gap: presence read failed on %s: %s", ns, err)
             for s in symbols:
                 result[s][ns] = ("unknown", f"error:{type(err).__name__}")
@@ -385,10 +388,13 @@ async def _patch_stage(
     out: dict[str, pp.PatchPresence] = {}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
+            degradations.partial("code_index", "patch_presence_timed_out")  # a fixed wall
             out[ns] = pp.PatchPresence(reason="deadline")
         elif t.exception() is not None:
-            logger.debug("backport_gap: patch read failed on %s: %s", ns, t.exception())
-            out[ns] = pp.PatchPresence(reason=f"error:{type(t.exception()).__name__}")
+            err = t.exception()
+            degradations.partial("code_index", "patch_presence_unread", type(err).__name__)
+            logger.debug("backport_gap: patch read failed on %s: %s", ns, err)
+            out[ns] = pp.PatchPresence(reason=f"error:{type(err).__name__}")
         else:
             out[ns] = t.result()
     return groups, out
@@ -592,10 +598,13 @@ async def _history_stage(
     out: dict[str, ph.HistoryPresence] = {}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
+            degradations.partial("git_mirror", "branch_history_timed_out")  # a fixed wall
             out[ns] = ph.HistoryPresence(reason="deadline")
         elif t.exception() is not None:
-            logger.debug("backport_gap: history read failed on %s: %s", ns, t.exception())
-            out[ns] = ph.HistoryPresence(reason=f"error:{type(t.exception()).__name__}")
+            err = t.exception()
+            degradations.partial("git_mirror", "branch_history_unread", type(err).__name__)
+            logger.debug("backport_gap: history read failed on %s: %s", ns, err)
+            out[ns] = ph.HistoryPresence(reason=f"error:{type(err).__name__}")
         else:
             out[ns] = t.result()
     return out

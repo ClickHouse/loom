@@ -331,6 +331,7 @@ server/memory/app/inline_records.py::_write_inline_record_projection::1         
 server/memory/app/inspect.py::_record_exposure::1                                      telemetry
 server/memory/app/intent_marks.py::flush::1                                            write
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
+server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings

@@ -74,6 +74,8 @@ class RepoSearch:
     request: RepoSearchRequest
     base: CheckedSearch
     extra: CheckedSearch | None
+    # The notes its legs made while they ran, their renders' groups among them
+    held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.Held([]))
 
     _lost: bool = dataclasses.field(default=False, init=False)
     _base_used: bool = dataclasses.field(default=False, init=False)
@@ -132,7 +134,9 @@ class RepoSearch:
             self.extra = None
 
     def discard(self) -> None:
-        """Take both legs' notes back: the caller serves nothing of this search."""
+        """Take its legs' notes back, its renders' with them: the caller serves nothing
+        of this search."""
+        self.held.swap([])
         for child in self.children:
             child.discard()
 
@@ -254,25 +258,14 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
 
     if any(child.input.org != plan.org for child in (request.base, request.extra) if child):
         raise ValueError("document read scope changed")
-    finished: list[CheckedSearch] = []
-
-    async def extra_leg() -> CheckedSearch | None:
-        leg = await search_repo_docs(request, plan)
-        if leg is not None:
-            finished.append(leg)
-        return leg
-
     with private_work() if plan.marked else nullcontext():
-        try:
+        # A search that fails lists nothing its legs noted: the caller names the failure.
+        with degradations.scoped() as legs:
             base, extra = await gather_or_cancel(
-                run_checked_search(request.base, plan), extra_leg()
+                run_checked_search(request.base, plan), search_repo_docs(request, plan)
             )
-        except BaseException:
-            for leg in finished:
-                leg.discard()  # nothing of this search is served; the caller names the failure
-            raise
         assert base is not None
-        return RepoSearch(request, base, extra)
+        return RepoSearch(request, base, extra, degradations.hold(legs))
 
 
 def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> list[_SearchHit]:

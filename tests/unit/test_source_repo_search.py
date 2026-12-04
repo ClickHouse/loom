@@ -545,3 +545,38 @@ async def test_a_failed_base_takes_the_finished_extra_legs_notes_with_it(monkeyp
     with pytest.raises(RuntimeError, match="base failed"):
         await repo_docs.run_repo_search(request, source_access.ReadPlan("acme", marked=True))
     assert degradations.current() == []
+
+
+async def _lexical_noting_search(monkeypatch):
+    """A repository search whose base leg noted its lexical leg dropped while it ran, then
+    rendered with a rerank note of its own."""
+
+    async def run(request, plan):
+        degradations.partial("knowledge", "lexical_leg_dropped", "TimeoutError")
+        out = KnowledgeSearchOutput(results=[hit("home:a", 0.9, "home")], embedding_model="fake")
+        held = degradations.hold(["rerank: input_order_kept (TimeoutError)"])
+        renderer = SimpleNamespace(marked=False, render=None)
+        return search.CheckedSearch(out, None, renderer, [], 0, held=held)
+
+    monkeypatch.setattr(search, "run_checked_search", run)
+    request = repo_docs.RepoSearchRequest(
+        search.SearchRequest(INPUT, ("home",), ()), None, "", asyncio.get_running_loop().time()
+    )
+    return await repo_docs.run_repo_search(request, source_access.ReadPlan("acme"))
+
+
+async def test_a_pass_left_out_takes_its_legs_notes_with_it(monkeypatch):
+    degradations.begin()
+    wider = await _lexical_noting_search(monkeypatch)
+    wider.discard()
+    assert degradations.current() == []
+
+
+async def test_a_served_pass_lists_its_legs_notes_once(monkeypatch):
+    degradations.begin()
+    degradations.partial("knowledge", "lexical_leg_dropped", "TimeoutError")
+    await _lexical_noting_search(monkeypatch)
+    assert degradations.current() == [
+        "knowledge: lexical_leg_dropped (TimeoutError)",
+        "rerank: input_order_kept (TimeoutError)",
+    ]

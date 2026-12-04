@@ -274,13 +274,19 @@ async def _knowledge_section(
     top_k = int(first.request.base.input.top_k)
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
-        nonlocal wider, widening_error
-        try:
-            wider = await repo_docs.run_repo_search(first.request.wider(k), plan)
-        except Exception as error:
-            widening_error = error
-            raise
+        nonlocal wider
+        wider = await repo_docs.run_repo_search(first.request.wider(k), plan)
         return wider.output
+
+    async def eager(k: int) -> KnowledgeSearchOutput:
+        nonlocal widening_error
+        try:
+            return await expanded(k)
+        except Exception as error:  # noqa: BLE001 — the ranking that is served names it
+            # A first ranking whose widening failed is never served: `cached` raises the
+            # error again for the renewed ranking if it still needs the wider result.
+            widening_error = error
+            return first.output
 
     try:
         if not plan.marked:
@@ -289,7 +295,7 @@ async def _knowledge_section(
         await first.current()
         if not first.fresh():
             return await _ordinary_knowledge(first, None, agent)
-        initial = await _filtered_knowledge(first.output, expanded, agent, top_k)
+        initial = await _filtered_knowledge(first.output, eager, agent, top_k)
         if wider is None and widening_error is None:
             if first.fresh():
                 for proof in first.publication_proofs:
