@@ -170,10 +170,11 @@ explains when a definition is governed and how a query matches its term.
 7. The correction leaves a question it does not concern unaffected. The report's title
    and account count rest on the procedure row: both runs read the same revision of it
    and both get that part right.
-8. Evidence is three objects per run and none fills in for another: what Loom returned
-   (`returned`), what the client reported it relied on (`client_reported`), and the
-   grade with the caller Loom recorded (`graded`). Where the server records what it
-   returned, the check fails unless `returned` holds the definition's key.
+8. Evidence is three objects per run and none fills in for another: what `run.get`
+   reports Loom returned (`returned`), what the client reported it relied on
+   (`client_reported`), and the grade with the caller Loom recorded (`graded`). Where
+   `run.get` reports the keys the labelled search returned, the check fails unless
+   `returned` holds the definition's key.
 9. Every link between the stages is typed and says who holds it: `loom`, or `client`
    for a link that is only text the example wrote.
 
@@ -233,7 +234,8 @@ receipt: it is read with SQL
 the server keeps the search trace log (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then lists
 the keys the run's labelled search returned, and the run's evidence check fails when the
 definition's key is not among them once the wait is spent. `recalled: -1` on `run.get`
-means not recorded, not zero ([runs](../features/runs.md#recalled-is-not-relied-on)).
+means that it holds no count, not zero
+([runs](../features/runs.md#recalled-is-not-relied-on)).
 
 ## Coverage
 
@@ -299,13 +301,13 @@ namespace with its grant, the audit rows, and the erasure ledger rows.
 Loom holds the knowledge, its review state and each run's evidence. The loop around
 them runs in the agent host. In the example a script plays every part.
 
-| Part                               | The host                                                                     | Loom                                                                                                     |
-| ---------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| The reporting agent, on a schedule | Starts each run, labels its reads with it, reports what it relied on         | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                           |
-| The sweep that finds work          | Lists failed and ungraded runs, and questions no source answered             | `run.list` with `grade`; [`knowledge.gaps.list`](../features/knowledge.md#knowledge-gaps) where it is on |
-| The curator                        | Reads the failed run and the source document, writes the candidate           | `memory.set` with `if_match_sha256` and `source_resource_id`                                             |
-| The evaluator                      | Decides each grade and names itself in `source`                              | `run.grade` records the grade and its caller, and judges nothing                                         |
-| The display of what an answer used | Shows the keys a run reported and, where recorded, those its search returned | `run.get`: `memories_used`, `recalled_keys`                                                              |
+| Part                               | The host                                                                   | Loom                                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| The reporting agent, on a schedule | Starts each run, labels its reads with it, reports what it relied on       | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                           |
+| The sweep that finds work          | Lists failed and ungraded runs, and questions no source answered           | `run.list` with `grade`; [`knowledge.gaps.list`](../features/knowledge.md#knowledge-gaps) where it is on |
+| The curator                        | Reads the failed run and the source document, writes the candidate         | `memory.set` with `if_match_sha256` and `source_resource_id`                                             |
+| The evaluator                      | Decides each grade and names itself in `source`                            | `run.grade` records the grade and its caller, and judges nothing                                         |
+| The display of what an answer used | Shows the keys a run reported and, where listed, those its search returned | `run.get`: `memories_used`, `recalled_keys`                                                              |
 
 ## Limits
 

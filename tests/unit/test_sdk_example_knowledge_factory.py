@@ -607,8 +607,9 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
             assert entry["needs"]
     assert "control_unaffected_by_the_correction" in checks(result)
 
-    # Loom keeps the revision a run was served as a read receipt, which no op serves. The
-    # entry needs that op, and a run stage says it read no revision, not that none is kept.
+    # Where receipts are written, Loom keeps the revision a run was served as a read
+    # receipt, which no op serves. The entry needs that op, and a run stage says it read
+    # no revision, not that none is kept.
     assert kf.COVERAGE["revision_receipts"]["needs"] == "read_receipts_op"
     revisions = {entry["stage"]: entry.get("revision") for entry in result["stages"]}
     assert (revisions["run_1"], revisions["run_2"]) == ("not_read", "not_read")
@@ -1065,7 +1066,7 @@ async def test_returned_has_both_branches(
         "state": "not_graded"
     }
 
-    # A server that records what it returned to a run: the labelled search, by key.
+    # A server whose `run.get` holds what Loom returned to a run: the labelled search, by key.
     server.trace_log = True
     code, result = await run(kf, tmp_path / "result.json")
     recorded = {"state": "recorded", "count": 2}
@@ -1104,7 +1105,8 @@ async def test_the_evidence_read_waits_for_the_recorded_search(
 async def test_a_recorded_search_that_never_shows_fails_the_evidence_read(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
-    # A server that records what it returned to a run and never shows either run's search.
+    # A server whose `run.get` holds what Loom returned to a run, and that never shows
+    # either run's search.
     never_traced(server)
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 1 and stage(result, "evidence")["status"] == "failed"

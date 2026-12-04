@@ -355,7 +355,7 @@ def evidence_of(got: dict[str, Any], grader: Any) -> dict[str, Any]:
 
 
 def evidence_shown(got: dict[str, Any], grade: str) -> bool:
-    """Whether a `run.get` answer shows the grade and, where Loom records what it
+    """Whether a `run.get` answer shows the grade and, where it holds what Loom
     returned, the definition among the keys of the run's labelled search: both are
     written after the call that caused them has answered."""
     graded = (got.get("run") or {}).get("grade") == grade
@@ -972,8 +972,8 @@ class Factory:
         )
         credit = {field: closed.get(field) for field in expected["credit"]}
         self.check(f"{name}_credit_counts", credit == expected["credit"], json.dumps(credit))
-        # Loom keeps the revision the labelled reads held as read receipts, which no op
-        # serves: the run did not read it, which is not to say that Loom holds none.
+        # The governed hit carries no revision. Where receipts are written, Loom keeps the
+        # one it served as a read receipt, which no op serves, so the stage says `not_read`.
         self.entry().update(served=served, revision="not_read")
         self.result["runs"][name] = {
             "run_id": run_id,

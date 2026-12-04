@@ -152,7 +152,7 @@ def trace_log_url() -> Iterator[str]:
 
 @pytest_asyncio.fixture(scope="module")
 async def traced(example: ModuleType, trace_log_url: str, results: Path) -> Setup:
-    """A whole run on a server that records what a search returned to a run."""
+    """A whole run on a server whose `run.get` holds what a search returned to a run."""
     return await Setup(trace_log_url, results / "traced.json").run(example)
 
 
@@ -362,7 +362,7 @@ async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
     got = await first.call("reviewer", "run.get", run_id=run_1["run_id"])
     assert run_1["returned"] == example.evidence_of(got, None)["returned"]
 
-    # A server with the trace log on records the search each run labelled.
+    # With the trace log on, `run.get` holds the search each run labelled.
     assert traced.code == 0, [c for c in traced.result["checks"] if not c["passed"]]
     recorded = copy.deepcopy(traced.result)
     for run in recorded["runs"].values():
