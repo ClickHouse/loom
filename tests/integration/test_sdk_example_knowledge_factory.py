@@ -72,20 +72,22 @@ class Setup:
         }
         self.keys = {**made, **self.keys}
 
-    def flags(self) -> list[str]:
+    def flags(self, *roles: str) -> list[str]:
         out = ["--result", str(self.path), "--base-url", self.base]
-        for role, key in self.keys.items():
-            out += [f"--{role}-api-key", key]
+        for role in roles:
+            out += [f"--{role}-api-key", self.keys[role]]
         return out
 
     async def run(self, example: ModuleType) -> Setup:
         names = ["--org", self.org, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-        self.code = await example.main(["run", *self.flags(), *names])
+        self.code = await example.main(["run", *self.flags(*SUBJECTS), *names])
         self.result = read(self.path)
         return self
 
     async def cleanup(self, example: ModuleType) -> tuple[int, dict[str, Any]]:
-        code = await example.main(["cleanup", *self.flags(), "--accept-org-cache-loss"])
+        """With the two tokens `cleanup` takes: the curator's is no flag of it."""
+        owners = self.flags("reviewer", "reporter")
+        code = await example.main(["cleanup", *owners, "--accept-org-cache-loss"])
         return code, read(self.path)
 
     async def send(self, who: str, op: str, /, **body: Any) -> httpx.Response:
@@ -154,77 +156,6 @@ async def traced(example: ModuleType, trace_log_url: str, results: Path) -> Setu
     return await Setup(trace_log_url, results / "traced.json").run(example)
 
 
-# ---- what the scenario rests on ---------------------------------------------------------
-
-
-async def test_a_writer_writes_the_namespace_wide_definition_row(
-    example: ModuleType, control_plane_url: str, tmp_path: Path
-) -> None:
-    held = Setup(control_plane_url, tmp_path / "unused.json")
-    value = example.load_fixture()[0]["definition.json"]
-    row = {"agent": "-", "memory_key": example.DEFINITION_KEY}
-    wrote = await held.call(
-        "curator",
-        "memory.set",
-        **row,
-        memory_type="definition",
-        value=value,
-        if_match_sha256="absent",
-    )
-    assert wrote["status"] == "active"
-
-    async def stored() -> dict[str, Any] | None:
-        got = await held.call("curator", "memory.get", **row)
-        return got if got.get("found") else None
-
-    got = await eventually(stored, description="the definition row the writer wrote")
-    assert got["value"] == value and got["content_sha256"] == wrote["content_sha256"]
-    assert got["actor"] == f"process:{SUBJECTS['curator']}"
-    # Writing it is not publishing it: that takes an admin.
-    approval = {"approved_sha256": wrote["content_sha256"], "rationale": "The writer's own."}
-    assert (await held.send("curator", "memory.promote", **row, **approval)).status_code == 403
-
-
-async def test_a_candidate_replay_leaves_one_new_content_hash(
-    example: ModuleType, control_plane_url: str, tmp_path: Path
-) -> None:
-    held = Setup(control_plane_url, tmp_path / "unused.json")
-    fixture = example.load_fixture()[0]
-    row = {"agent": "-", "memory_key": example.DEFINITION_KEY, "memory_type": "definition"}
-    first = await held.call(
-        "curator", "memory.set", **row, value=fixture["definition.json"], if_match_sha256="absent"
-    )
-    candidate = {**row, "value": fixture["curation.json"]["candidate"]}
-    candidate["if_match_sha256"] = first["content_sha256"]
-    body = {"org": held.org, "namespace": TEAM, **candidate}
-    headers = {"Authorization": f"Bearer {held.keys['curator']}"}
-    async with httpx.AsyncClient(base_url=held.base, timeout=120, headers=headers) as client:
-
-        async def write(key: str) -> httpx.Response:
-            return await client.post(
-                "/v1/memory.set", json=body, headers={"Idempotency-Key": f"{held.org}-{key}"}
-            )
-
-        wrote, again = await write("candidate"), await write("candidate")
-        assert wrote.status_code == again.status_code == 200, again.text
-        assert again.headers.get("x-idempotent-replay") == "true"
-        assert again.json()["content_sha256"] == wrote.json()["content_sha256"]
-        # Under another key the same body is a new write against a revision that is gone.
-        stale = await write("another")
-    assert stale.status_code == 409, stale.text
-    detail = stale.json()["detail"]
-    assert detail["code"] == "PRECONDITION_FAILED"
-    assert detail["current_sha256"] == wrote.json()["content_sha256"]
-
-    async def hashes() -> set[str] | None:
-        history = await held.call("curator", "memory.history", **row)
-        found = {entry["content_sha256"] for entry in history["rows"]}
-        return found if len(found) > 1 else None
-
-    kept = await eventually(hashes, description="the candidate in the row's history")
-    assert kept == {first["content_sha256"], wrote.json()["content_sha256"]}
-
-
 # ---- the run ----------------------------------------------------------------------------
 
 
@@ -237,9 +168,9 @@ async def test_the_example_passes_against_a_live_server(
     assert result["qualified"] is False
     assert result["runs"]["run_2"]["report"] == expected["reports"]["week-2"]
     passed = first.checks()
-    # Only an admin publishes, and the three refusals changed nothing.
+    # Only an admin publishes or decides a proposal, and the three refusals changed nothing.
     refused = ("curator_promote_refused", "reporter_promote_refused")
-    assert all(passed[name] for name in (*refused, "curator_proposal_accept_refused"))
+    assert all(passed[name] for name in (*refused, "curator_proposal_decide_refused"))
     assert passed["definitions_list_unchanged_by_refused_promotions"]
     # An approval names the text it approved.
     assert passed["stale_approval_refused_with_the_current_hash"]
@@ -307,13 +238,6 @@ async def test_two_runs_in_two_orgs_give_the_same_result(first: Setup, second: S
     assert comparable(first.result) == comparable(second.result)
     ids = [setup.result["runs"]["run_2"]["run_id"] for setup in (first, second)]
     assert ids[0] != ids[1]
-
-
-async def test_run_credit_counts_under_outcome_none(first: Setup, expected: dict[str, Any]) -> None:
-    details = {check["name"]: check["detail"] for check in first.result["checks"]}
-    for name, run in expected["runs"].items():
-        credit = json.loads(details[f"{name}_credit_counts"])
-        assert credit == run["credit"] and credit["harm_applied"] == 0
 
 
 async def test_history_holds_one_content_hash_per_candidate(
@@ -550,9 +474,11 @@ async def test_a_second_run_with_spent_names_is_not_ready(
     assert again.result["stages"][1]["status"] == "not_run"
 
 
-async def test_cleanup_after_a_stop_between_the_two_registrations(
+@pytest_asyncio.fixture
+async def partial(
     example: ModuleType, control_plane_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> Setup:
+    """A run stopped after the reporter's registration and before the reviewer's."""
     register = example.Factory.register
 
     async def stopped(self: Any, role: str, namespace: str) -> Any:
@@ -564,8 +490,38 @@ async def test_cleanup_after_a_stop_between_the_two_registrations(
     held = await Setup(control_plane_url, tmp_path / "partial.json").run(example)
     assert held.code == 1 and held.result["stages"][1]["detail"] == "stopped by the test"
     assert await held.absent("reviewer", TEAM) and not await held.absent("reporter", OWN)
+    return held
 
-    code, record = await held.cleanup(example)
+
+async def test_cleanup_after_a_stop_between_the_two_registrations(
+    example: ModuleType, partial: Setup
+) -> None:
+    code, record = await partial.cleanup(example)
     assert (code, record["cleanup"]) == (0, "completed")
     assert [e["namespace"] for e in record["erasures"]] == [OWN]
-    assert await held.absent("reviewer", TEAM)
+    assert await partial.absent("reviewer", TEAM)
+
+
+async def test_cleanup_reads_an_erasure_whose_answer_was_lost_from_the_ledger(
+    example: ModuleType, partial: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[str] = []
+    send = httpx.AsyncClient.send
+
+    async def lossy(self: httpx.AsyncClient, request: httpx.Request, **more: Any) -> Any:
+        sent.append(request.url.path)
+        answer = await send(self, request, **more)
+        if request.url.path == "/v1/erasure.request":
+            raise httpx.ReadError("the connection closed before the answer arrived")
+        return answer
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", lossy)
+    code, record = await partial.cleanup(example)
+    assert (code, record["cleanup"]) == (0, "completed")
+    # The erasure ran inside the request: its id comes from the ledger, not a second request.
+    assert sent.count("/v1/erasure.request") == 1 and "/v1/erasure.list" in sent
+    [erased] = record["erasures"]
+    assert (erased["namespace"], erased["status"], erased["residue_count"]) == (OWN, "completed", 0)
+    receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
+    status = await partial.call("reporter", "erasure.status", **receipt)
+    assert (status["found"], status["scope_value"]) == (True, OWN)

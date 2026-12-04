@@ -15,5 +15,8 @@
   "personal_request": {
     "request": "Show percentages with one decimal.",
     "percent_decimals": 1
+  },
+  "team_note": {
+    "note": "Column names come from the data dictionary."
   }
 }

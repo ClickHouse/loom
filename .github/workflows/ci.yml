@@ -1194,7 +1194,6 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
           tests/integration/test_erasure.py
-          tests/integration/test_sdk_example_knowledge_factory.py
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py

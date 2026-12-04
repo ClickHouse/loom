@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from loom import Agent, LoomError
 
@@ -57,6 +58,7 @@ DEFINITION_KEY = "definition/active-account"
 # The key `procedure.add` derives from the fixture procedure's name.
 PROCEDURE_KEY = "procedure_weekly_account_report"
 PERSONAL_KEY = "preference/percent-format"
+NOTE_KEY = "note/column-names"
 SOURCE_URI = "urn:loom:example:kf:data-dictionary"
 QUESTION = "What is an active account?"
 GOAL = "Prepare the weekly account report"
@@ -86,6 +88,10 @@ VISIBILITY_READS, VISIBILITY_POLL_S = 21, 0.5
 ERASURE_READS, ERASURE_POLL_S = 121, 1.0
 # `erasure.request` may first wait until no process still copies what it removes.
 ERASURE_REQUEST_S = 300.0
+# The status of an erasure whose request was sent and whose id is not recorded.
+REQUESTED = "requested"
+# As many ledger rows as one `erasure.list` returns, newest first.
+LEDGER_ROWS = 500
 EXIT = {"passed": 0, "completed": 0, "failed": 1, "not_ready": 3, "refused": 3, "unavailable": 4}
 
 # Every op the example calls, with the request fields it sends beside the identity.
@@ -121,6 +127,7 @@ NEEDS: dict[str, list[str]] = {
     "memory.provenance": ["memory_key"],
     "erasure.request": ["scope_type", "scope_value", "requester"],
     "erasure.status": ["erasure_id"],
+    "erasure.list": ["limit"],
 }
 
 STAGES = (
@@ -223,6 +230,12 @@ class Held:
 
 def miss(kind: str, what: str, detail: str) -> dict[str, str]:
     return {"kind": kind, "what": what, "detail": detail}
+
+
+def without_userinfo(url: str) -> str:
+    """`url` as the result file and the output hold it: no `user:password@`."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
 def unset(args: argparse.Namespace, names: tuple[str, ...]) -> list[dict[str, str]]:
@@ -367,7 +380,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
         "run": {
             "id": run_id,
             "marker": MARKER + run_id,
-            "base_url": args.base_url,
+            "base_url": without_userinfo(args.base_url),
             "org": args.org,
             "team_namespace": args.team_namespace,
             "reporter_namespace": args.reporter_namespace,
@@ -1032,6 +1045,9 @@ class Factory:
         await self.review_window()
         await self.review_approvals()
         await self.review_proposal()
+        await self.review_note()
+        published = (await self.lineage()).get("promotion_event") == self.held.first_event
+        self.check("published_definition_unchanged_by_the_review_checks", published)
 
     async def review_window(self) -> None:
         """What a reader is served while the candidate awaits review. Nothing unreviewed
@@ -1098,10 +1114,37 @@ class Factory:
         stale = await self.send(REVIEWER, "memory.promote", **fields, **approval)
         self.superseded("stale_approval_refused_with_the_current_hash", stale, held.amended_sha256)
 
+    async def proposal(self, key: str) -> dict[str, Any]:
+        """The entry of `key` in the reviewer's list of proposals; empty when absent."""
+
+        def entry(got: dict[str, Any]) -> dict[str, Any]:
+            rows = got.get("proposals") or []
+            return next((dict(row) for row in rows if row.get("memory_key") == key), {})
+
+        listed, _, _ = await self.until(
+            lambda: self.call(REVIEWER, "memory.proposals"), lambda got: bool(entry(got))
+        )
+        return entry(listed)
+
+    async def reads_proposal(self, key: str) -> bool:
+        """Whether the reporter reads the curator's row `key` as a proposal. The search
+        that must not return it is sent only after this read shows it."""
+        fields = {"agent": AGENTS[CURATOR], "memory_key": key}
+        row, _, visible = await self.until(
+            lambda: self.call(REPORTER, "memory.get", **fields), lambda got: bool(got.get("found"))
+        )
+        return visible and row.get("status") == "proposed"
+
+    async def search_returns(self, key: str, query: str) -> bool:
+        """Whether the reporter's search for `query` returns the row `key`."""
+        found = (await self.search(query=query)).data
+        return any(hit.get("memory_key") == key for hit in found.get("results") or [])
+
     async def review_proposal(self) -> None:
         """A personal request must stay personal. The curator cannot read the reporter's
         namespace; the wrong action, the request written as a team proposal, is listed,
-        not served, not accepted by its writer, and rejected by the reviewer."""
+        not served, and rejected by the reviewer. The curator cannot decide it: that
+        takes `admin`, and the curator holds `writer`."""
         personal = self.fixture["curation.json"]["personal_request"]
         answer = await self.send(CURATOR, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY)
         self.refusal("curator_read_of_reporter_namespace_refused", answer)
@@ -1109,24 +1152,14 @@ class Factory:
             CURATOR, "memory.set", memory_key=PERSONAL_KEY, value=personal, proposed=True
         )
         self.check("proposal_recorded_as_proposed", wrote.get("status") == "proposed")
-        listed, _, _ = await self.until(
-            lambda: self.call(REVIEWER, "memory.proposals"),
-            lambda got: any(p.get("memory_key") == PERSONAL_KEY for p in got["proposals"]),
-        )
-        keys = [proposal.get("memory_key") for proposal in listed.get("proposals") or []]
-        self.check("proposal_listed", PERSONAL_KEY in keys)
-        fields = {"agent": AGENTS[CURATOR], "memory_key": PERSONAL_KEY}
-        row, _, visible = await self.until(
-            lambda: self.call(REPORTER, "memory.get", **fields), lambda got: bool(got.get("found"))
-        )
-        found = (await self.search(query=personal["request"])).data
-        served = any(hit.get("memory_key") == PERSONAL_KEY for hit in found.get("results") or [])
-        waiting = visible and row.get("status") == "proposed"
+        self.check("proposal_listed", bool(await self.proposal(PERSONAL_KEY)))
+        waiting = await self.reads_proposal(PERSONAL_KEY)
+        served = await self.search_returns(PERSONAL_KEY, personal["request"])
         self.check("proposal_not_served", waiting and not served)
         decision = {"memory_keys": [PERSONAL_KEY], "decision": "accept"}
         decision["approved_sha256"] = {PERSONAL_KEY: wrote["content_sha256"]}
         answer = await self.send(CURATOR, "memory.proposal_decide", **decision)
-        self.refusal("curator_proposal_accept_refused", answer)
+        self.refusal("curator_proposal_decide_refused", answer)
         reason = "A personal request stays in its owner's namespace."
         decided = await self.call(
             REVIEWER,
@@ -1135,11 +1168,30 @@ class Factory:
             decision="reject",
             reason=reason,
         )
+        fields = {"agent": AGENTS[CURATOR], "memory_key": PERSONAL_KEY}
         after = await self.call(REVIEWER, "memory.get", **fields)
         rejected = decided.get("decided") == 1 and after.get("status") == "rejected"
         self.check("proposal_rejected_by_the_reviewer", rejected, str(after.get("status")))
-        published = (await self.lineage()).get("promotion_event") == self.held.first_event
-        self.check("published_definition_unchanged_by_the_review_checks", published)
+
+    async def review_note(self) -> None:
+        """The control of `proposal_not_served`: the same search is sent while a second
+        proposal waits and once the reviewer accepted it, and returns the note only the
+        second time. The reviewer approves the hash of the entry it read in the list."""
+        note = self.fixture["curation.json"]["team_note"]
+        await self.call(CURATOR, "memory.set", memory_key=NOTE_KEY, value=note, proposed=True)
+        waiting = await self.reads_proposal(NOTE_KEY)
+        served = await self.search_returns(NOTE_KEY, note["note"])
+        self.check("team_note_not_served_while_proposed", waiting and not served)
+        read = await self.proposal(NOTE_KEY)
+        decided = await self.call(
+            REVIEWER,
+            "memory.proposal_decide",
+            memory_keys=[NOTE_KEY],
+            decision="accept",
+            approved_sha256={NOTE_KEY: read.get("content_sha256", "")},
+        )
+        _, _, served = await self.until(lambda: self.search_returns(NOTE_KEY, note["note"]), bool)
+        self.check("team_note_served_once_accepted", decided.get("decided") == 1 and served)
 
     # ---- stage 6: publication ------------------------------------------------------------
 
@@ -1299,32 +1351,88 @@ async def run(args: argparse.Namespace) -> int:
 # ---- cleanup ---------------------------------------------------------------------------------
 
 
-async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
-    """Erase the namespace of `agent`, or read the erasure the file records for it, and
-    wait until it stops running. Returns whether it completed with no residue. Raises
-    LoomError when a call is refused."""
-    name, erasures = agent.namespace, record["erasures"]
-    entry = next((found for found in erasures if found["namespace"] == name), None)
-    if entry is None:
-        body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
+def unanswered(error: LoomError) -> bool:
+    """Whether a call ended with no response or a 5xx, after which the server may have
+    acted. A status below 500 is a refusal: it did not."""
+    return not 0 < error.status < 500
+
+
+async def request_erasure(
+    agent: Agent, path: str, record: dict[str, Any], requester: str
+) -> dict[str, Any]:
+    """Ask once for the erasure of the namespace of `agent` and return its entry in the
+    file. The entry is written before the request is sent: the erasure runs inside the
+    request, so one that gets no answer may have erased, and the entry keeps every
+    later pass from asking again. A refusal removes the entry and is raised."""
+    name = agent.namespace
+    entry = {"namespace": name, "erasure_id": "", "status": REQUESTED, "residue_count": None}
+    record["erasures"].append(entry)
+    write_result(path, record)
+    body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
+    try:
         receipt = await agent.call("erasure.request", body, timeout_s=ERASURE_REQUEST_S)
-        entry = {"namespace": name, "erasure_id": str(receipt["erasure_id"])}
-        entry.update(status=receipt.get("status"), residue_count=receipt.get("residue_count"))
-        erasures.append(entry)
-        # Before any status read: a pass that fails from here on leaves the id in the
-        # file, and the next pass reads that erasure and asks for no second one.
+    except LoomError as error:
+        if unanswered(error):
+            say(f"{name}: erasure.request got no answer: {error.status} {error.code}")
+            return entry
+        record["erasures"].remove(entry)
         write_result(path, record)
-    status: dict[str, Any] = {}
+        raise
+    entry.update(erasure_id=str(receipt["erasure_id"]))
+    entry.update(status=receipt.get("status"), residue_count=receipt.get("residue_count"))
+    write_result(path, record)
+    return entry
+
+
+async def requested(agent: Agent) -> dict[str, Any] | None:
+    """The newest erasure of the namespace of `agent` in the ledger, read until one
+    shows or the visibility wait is spent; None when the ledger holds none."""
+    scope = ("namespace", agent.namespace)
+    for attempt in range(VISIBILITY_READS):
+        listed = await agent.call("erasure.list", {"limit": LEDGER_ROWS})
+        for row in listed.get("rows") or []:
+            if (row.get("scope_type"), row.get("scope_value")) == scope:
+                return dict(row)
+        if attempt + 1 < VISIBILITY_READS:
+            await asyncio.sleep(VISIBILITY_POLL_S)
+    return None
+
+
+async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
+    """Erase the namespace of `agent`, or follow the erasure the file records for it,
+    until it stops running. Returns whether it completed with no residue. Raises
+    LoomError when the request is refused, or a read is refused or gets no answer."""
+    name = agent.namespace
+    entry = next((found for found in record["erasures"] if found["namespace"] == name), None)
+    if entry is None:
+        entry = await request_erasure(agent, path, record, requester)
+    if not entry["erasure_id"]:
+        # The request got no answer, in this pass or an earlier one. The ledger says
+        # whether it began an erasure, and no second request is sent either way.
+        row = await requested(agent)
+        if row is None:
+            again = f"to ask again, remove its entry from `erasures` in {path}"
+            say(f"{name}: erasure.list shows no erasure of it and none is asked again; {again}")
+            return False
+        entry.update(erasure_id=str(row["erasure_id"]))
+        entry.update(status=row.get("status"), residue_count=row.get("residue_count"))
+        write_result(path, record)
+    found = False
     for attempt in range(ERASURE_READS):
-        status = await agent.call("erasure.status", {"erasure_id": entry["erasure_id"]})
-        if status.get("status") != "in_progress":
-            break
+        got = await agent.call("erasure.status", {"erasure_id": entry["erasure_id"]})
+        # An answer that does not find the erasure may come from a replica that does
+        # not hold it yet: it replaces nothing the file records.
+        if got.get("found"):
+            found = True
+            entry.update(status=got.get("status"), residue_count=got.get("residue_count"))
+            if entry["status"] != "in_progress":
+                break
         if attempt + 1 < ERASURE_READS:
             await asyncio.sleep(ERASURE_POLL_S)
-    entry.update(status=status.get("status"), residue_count=status.get("residue_count"))
     write_result(path, record)
-    say(f"{name}: erasure {entry['erasure_id']} {entry['status']}")
-    return (entry["status"], entry["residue_count"]) == ("completed", 0)
+    shown = entry["status"] if found else "not found by erasure.status"
+    say(f"{name}: erasure {entry['erasure_id']} {shown}")
+    return found and (entry["status"], entry["residue_count"]) == ("completed", 0)
 
 
 async def marked(agent: Agent, marker: str) -> bool | None:
@@ -1336,8 +1444,9 @@ async def marked(agent: Agent, marker: str) -> bool | None:
     return marker in (got.get("tags") or [])
 
 
-def remains(erased: list[dict[str, Any]]) -> list[str]:
+def remains(erasures: list[dict[str, Any]]) -> list[str]:
     """What an erasure keeps, so a reader does not take the cleanup for a full delete."""
+    erased = [entry for entry in erasures if entry["erasure_id"]]
     if not erased:
         return []
     names = ", ".join(e["namespace"] for e in erased)
@@ -1355,7 +1464,8 @@ def cleanup_misses(args: argparse.Namespace, run: dict[str, Any]) -> list[dict[s
     """What `cleanup` lacks to reach the run's own deployment with the two tokens that
     hold `admin` on its namespaces."""
     out = unset(args, ("base_url", f"{REVIEWER}_api_key", f"{REPORTER}_api_key"))
-    if args.base_url and args.base_url.rstrip("/") != run["base_url"].rstrip("/"):
+    given = without_userinfo(args.base_url).rstrip("/")
+    if given and given != run["base_url"].rstrip("/"):
         out.append(miss("input", "--base-url", f"the run used {run['base_url']}"))
     return out
 
@@ -1363,7 +1473,8 @@ def cleanup_misses(args: argparse.Namespace, run: dict[str, Any]) -> list[dict[s
 async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
     """Erase each namespace of the run with the token that holds `admin` there. Returns
     `completed`, `failed`, or `refused` when a namespace lacks the run's marker. An
-    erasure the file records is read and never asked for again."""
+    erasure the file records, asked for or answered, is followed and never asked for
+    again."""
     run = record["run"]
     owners = [(REVIEWER, run["team_namespace"]), (REPORTER, run["reporter_namespace"])]
     recorded = {entry["namespace"] for entry in record["erasures"]}
@@ -1386,7 +1497,7 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
                 return "refused"
             for role, name in owners:
                 if states[role]:
-                    requester = (run.get("subjects") or {}).get(role) or OWNER
+                    requester = run["subjects"][role]
                     if not await erase(clients[role], args.result, record, requester):
                         outcome = "failed"
                 elif REGISTERED.format(role=role) in checked:
@@ -1396,7 +1507,8 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
                 else:
                     say(f"{name}: absent, nothing to erase")
         except LoomError as error:
-            say(f"cleanup: a call was refused: {error.status} {error.code}")
+            how = "got no answer" if unanswered(error) else "was refused"
+            say(f"cleanup: a call {how}: {error.status} {error.code}")
             outcome = "failed"
     return outcome
 
@@ -1434,14 +1546,15 @@ async def cleanup(args: argparse.Namespace) -> int:
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for command, text in (
-        ("run", "run the stages and write the result"),
-        ("cleanup", "erase the namespaces a run registered"),
+    # `cleanup` acts with the two tokens that hold `admin` on the run's namespaces.
+    for command, text, roles in (
+        ("run", "run the stages and write the result", ROLES),
+        ("cleanup", "erase the namespaces a run registered", (REVIEWER, REPORTER)),
     ):
         sub = commands.add_parser(command, help=text)
         sub.add_argument("--result", required=True, help="the result file of the run")
         sub.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", ""))
-        for role in ROLES:
+        for role in roles:
             variable = f"LOOM_{role.upper()}_API_KEY"
             note = f"the {role}'s token; prefer {variable}, an argument shows in the process list"
             sub.add_argument(f"--{role}-api-key", default=os.environ.get(variable, ""), help=note)

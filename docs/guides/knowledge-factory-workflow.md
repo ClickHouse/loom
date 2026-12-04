@@ -100,7 +100,7 @@ Three things to know before running:
 | `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail                                                                                                                         |
 | `report`        |                    | Not exercised                                                                                                                                                                                                                                                         |
 | `investigation` | curator            | `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`; the same write sent a second time answers 409                                                                                               |
-| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected                                                                                             |
+| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted                                                          |
 | `publication`   | reviewer           | `memory.get` of the amended text, `memory.promote` of that read's hash, `memory.lineage`, `audit.list`                                                                                                                                                                |
 | `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes                                                                                                                                              |
 | `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`                                                                                                                                                                                                          |
@@ -117,8 +117,9 @@ knowledge: no text the example sends, and no text Loom returns, holds one of the
 | A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash      | Both of the curator's writes send it                                        |
 | The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                    | Preflight requires a person's token for the reviewer                        |
 | The approver is not the author                              | Not enforced for a promotion                                                                | By tokens: the curator holds `writer`; the result shows author and approver |
-| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) |                                                                             |
-| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                           |                                                                             |
+| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                |                                                                             |
+| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) | Not exercised: the reviewer accepts a proposal the curator wrote            |
+| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                           | The same search returns the row once it is accepted                         |
 | A `writer` cannot change an active team row without review  | Not enforced                                                                                | A limit, below                                                              |
 | The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
 | The link from the problem to the correction                 | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
@@ -131,10 +132,11 @@ explains when a definition is governed and how a query matches its term.
 
 ## What the example checks
 
-1. Only an administrator publishes. The curator's and the reporter's `memory.promote`
-   and the curator's `memory.proposal_decide` answer 403, and the definitions list is
-   unchanged after them. After publication `memory.lineage` names the reviewer as
-   `promoted_by` and `memory.get` names the curator as `actor`.
+1. Only an administrator publishes, and a `writer` cannot decide a proposal. The
+   curator's and the reporter's `memory.promote` and the curator's
+   `memory.proposal_decide` answer 403, and the definitions list is unchanged after
+   them. After publication `memory.lineage` names the reviewer as `promoted_by` and
+   `memory.get` names the curator as `actor`.
 2. An approval names the text it approved. The reviewer's approval of the hash it read
    before the curator amended the candidate answers 409 with the current hash. The
    reviewer reads the row again, compares it with the text it accepts and approves the
@@ -145,9 +147,14 @@ explains when a definition is governed and how a query matches its term.
 4. Nothing unreviewed is served as governed. While the candidate awaits review the
    definition is `lapsed` with reason `changed`, no search hit is governed, and the
    reporter, given that search, produces no report.
-5. A proposal is not served. The curator cannot read the reporter's namespace. The
-   personal request it writes as a team proposal is listed, stays `proposed`, is in no
-   search result, is not accepted by its writer and is rejected by the reviewer.
+5. A proposal is served only once it is accepted. The curator cannot read the
+   reporter's namespace. The personal request it writes as a team proposal is listed,
+   stays `proposed`, is in no result of a search for its text and is rejected by the
+   reviewer. A second proposal, a team note, is the control: the same search for its
+   text does not return it while it is proposed and returns it once the reviewer
+   accepted the hash of the entry it read in the list. The example does not exercise
+   the rule that a proposal's own writer cannot accept it: the curator's decision is
+   refused for its role.
 6. The fresh run is served the published text. Its first search result is governed,
    `term_leg` is `complete`, the served value equals the approved one, and the report
    equals the expected report for week 2.
@@ -188,9 +195,9 @@ With the names and ids of the result file, each read as the token named:
 | Field          | Holds                                                                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `mode`         | `deterministic`: every role is scripted                                                                                                |
-| `status`       | `passed`, `failed`, `not_ready` or `unavailable`                                                                                       |
+| `status`       | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                  |
 | `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                  |
-| `run`          | The run's id and marker, the base URL, the org, the two namespaces and the three subjects                                              |
+| `run`          | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects                 |
 | `stages`       | Each stage's status and request ids; a `revision` where the stage read one; `served` for the two runs                                  |
 | `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                     |
 | `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it  |
@@ -233,9 +240,9 @@ python sdk/python/examples/knowledge_factory.py cleanup --result kf-result.json 
 ```
 
 `cleanup` needs the result file, the run's base URL and the reviewer's and the
-reporter's tokens. It erases the two namespaces of the run with `erasure.request`,
-each with the token that holds `admin` there, and waits for `erasure.status` to read
-`completed` with no residue
+reporter's tokens; it has no flag for the curator's. It erases the two namespaces of
+the run with `erasure.request`, each with the token that holds `admin` there, and
+waits for `erasure.status` to read `completed` with no residue
 ([erasure](../features/memory/retention-and-erasure.md#erasure)).
 
 It refuses, with no erasure request sent:
@@ -243,13 +250,25 @@ It refuses, with no erasure request sent:
 - a call without `--accept-org-cache-loss`: an erasure also deletes the org's replay
   cache and its cached query vectors, which is why the org must be disposable
 - a base URL or one of the two tokens that is not set, and a base URL other than the
-  one the result file records
+  one the result file records, each compared without `user:password@`
 - a namespace whose tags lack the marker in the result file
 
-An erasure's id is written to the result file as soon as its request answers. A later
-`cleanup` reads the status of the erasures the file records and sends none, also after
-a pass that failed. It exits 0 when every erasure completed with no residue, 1 when one
-did not or a namespace the run registered is absent, and 3 when it refused.
+`cleanup` asks for the erasure of each namespace once, however many times it runs.
+The erasure runs inside its request, so `cleanup` writes an entry for the namespace to
+the result file before it sends the request, with status `requested` and no id, and
+the erasure's id as soon as the request answers. A request that gets no answer, or a
+5xx, may have erased: `cleanup` reads the erasure's id from `erasure.list` and sends
+no second request. When the ledger shows no erasure of the namespace, the pass ends
+`failed` and a later pass reads the ledger again. To have the erasure asked for
+again, remove that namespace's entry from `erasures` in the result file. A request
+the server refused with a 4xx erased nothing and leaves no entry.
+
+A later `cleanup` reads the status of the erasures the file records and sends no
+request for them, also after a pass that failed. An `erasure.status` answer that does
+not find the erasure is read again, for as long as one that reads `in_progress`, and
+replaces nothing the file records. `cleanup` exits 0 when every erasure completed
+with no residue, 1 when one did not or a namespace the run registered is absent, and
+3 when it refused.
 
 What remains, as the result's `remains` lists it: the registry rows of both
 namespaces, the admin grants their registration wrote, the reviewer's provisioned
@@ -296,7 +315,7 @@ them runs in the agent host. In the example a script plays every part.
   `--namespace-role`. A reviewer signed in through an identity provider, and a token
   pinned to one user, are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `run.grade`, `audit.list`, `erasure.status`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `run.grade`, `audit.list`, `erasure.status`, `erasure.list`
 
 ## Related
 

@@ -646,7 +646,7 @@
         "request_id": ""
       },
       {
-        "name": "curator_proposal_accept_refused",
+        "name": "curator_proposal_decide_refused",
         "stage": "review",
         "passed": true,
         "detail": "403 AUTH_INSUFFICIENT",
@@ -657,6 +657,20 @@
         "stage": "review",
         "passed": true,
         "detail": "rejected",
+        "request_id": ""
+      },
+      {
+        "name": "team_note_not_served_while_proposed",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "team_note_served_once_accepted",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
         "request_id": ""
       },
       {
