@@ -511,9 +511,16 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
 # gap lists other people's questions.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = ("knowledge.gaps.", "knowledge.query_history.")
-# Single ops refused the same way: a live source read answers only a namespace-scoped
-# caller.
-NARROW_REFUSED_OPS = frozenset({"knowledge.source.live"})
+# Single ops refused the same way: a live source read and worker setup answer only a
+# namespace-scoped caller.
+NARROW_REFUSED_OPS = frozenset(
+    {
+        "knowledge.source.live",
+        "knowledge.source.worker_approve",
+        "knowledge.source.worker_enroll",
+        "knowledge.source.worker_profiles",
+    }
+)
 
 
 def honours_read_scope(op_name: str) -> bool:

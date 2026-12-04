@@ -95,6 +95,15 @@ ON CONFLICT (org, nonce) DO NOTHING
 RETURNING true
 """
 
+# The account's own unconsumed, unexpired challenge, in its collection and under its owner.
+_LIVE_CHALLENGE = f"""
+SELECT EXISTS (
+    SELECT FROM loom.mcp_worker_enrollment_challenges
+    WHERE {_ACCOUNT_SCOPE} AND NOT consumed
+      AND expires_at > extract(epoch FROM statement_timestamp())
+)
+"""
+
 _LOCK = """
 SELECT pg_advisory_xact_lock(hashtextextended(
     jsonb_build_array('mcp_worker_account'::text, $1::text, $2::uuid)::text, 0))
@@ -223,6 +232,13 @@ async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteO
     await lock_account(conn, challenge.account)
     await conn.execute(_PRUNE_STALE, challenge.account.org, challenge.account.connection_id)
     return (await conn.fetchval(_ISSUE, *_challenge_args(challenge), *_origin_args(origin))) is True
+
+
+async def challenge_live(conn: Connection, account: AccountKey) -> bool:
+    """Whether the account itself, not merely its connection ID, holds a live challenge;
+    run after `issue_challenge` refused, which holds the account lock."""
+    require_authority_transaction(conn)
+    return (await conn.fetchval(_LIVE_CHALLENGE, *_account_args(account))) is True
 
 
 async def consume_challenge(

@@ -68,6 +68,8 @@ class _Flow:
         self.committed: list[str] = []
         # Like `_ISSUE`, an unspent committed challenge refuses the connection's next issue.
         self.live: set[UUID] = set()
+        # Whether a live challenge is the owner's own account's (`challenge_live`).
+        self.live_is_own = True
         self.spent: list[UUID] = []
         self.spend_fails = False
         self.spend_hangs = False
@@ -136,6 +138,11 @@ class _Flow:
         monkeypatch.setattr(enrollment, "issue_challenge", issue)
         monkeypatch.setattr(enrollment, "consume_challenge", consume)
         monkeypatch.setattr(enrollment, "spend_challenge", spend)
+
+        async def live(conn, account):
+            return bool(self.live) and self.live_is_own
+
+        monkeypatch.setattr(enrollment, "challenge_live", live)
 
     async def _generation(self, conn) -> int:
         return self.generations.pop(0) if len(self.generations) > 1 else self.generations[0]
@@ -287,15 +294,68 @@ async def test_a_cancellation_at_the_issue_commit_still_spends(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_refused_issue_makes_no_spend(monkeypatch) -> None:
+@pytest.mark.parametrize(("own", "reason"), [(True, "overloaded"), (False, "denied")])
+async def test_a_refused_issue_makes_no_spend(monkeypatch, own, reason) -> None:
     flow = _Flow(monkeypatch)
     spends = AsyncMock()
     monkeypatch.setattr(enrollment, "spend_challenge", spends)
     flow.live.add(UUID(int=99))  # another link's live challenge on this connection
-    with pytest.raises(EnrollmentRefused):
+    flow.live_is_own = own
+    with pytest.raises(EnrollmentRefused) as refused:
         await flow.link()
+    # Only the owner's own enrollment in flight is retryable; anyone else's use of the
+    # connection ID reads as any refusal.
+    assert refused.value.reason == reason
     assert flow.issued == []
     spends.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("overloaded", "overloaded"),
+        ("timeout", "timeout"),
+        ("unavailable", "unavailable"),
+        ("denied", "denied"),
+        ("reconnect", "denied"),
+        ("unsupported", "denied"),
+    ],
+)
+async def test_a_worker_failure_keeps_its_retryable_reason(monkeypatch, failure, reason) -> None:
+    flow = _Flow(monkeypatch)
+
+    async def failing(worker_id: UUID, grant: str) -> bytearray:
+        raise WorkerReadRefused(failure)
+
+    flow.authority.route.channel.request_enrollment = failing
+    with pytest.raises(EnrollmentRefused) as refused:
+        await flow.link()
+    assert refused.value.reason == reason
+    assert flow.spent == [flow.issued[0].nonce]
+
+
+@pytest.mark.asyncio
+async def test_a_passed_deadline_answers_timeout(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+
+    async def silent(worker_id: UUID, grant: str) -> bytearray:
+        await asyncio.Future[None]()
+        raise AssertionError("the deadline did not cancel the request")
+
+    flow.authority.route.channel.request_enrollment = silent
+    async with asyncio.timeout(5):
+        with pytest.raises(EnrollmentRefused) as refused:
+            await flow.link(seconds=0.05)
+    assert refused.value.reason == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_a_changed_approval_is_denied_not_retryable(monkeypatch) -> None:
+    flow = _Flow(monkeypatch, generations=(3, 3, 3, 4))
+    with pytest.raises(EnrollmentRefused) as refused:
+        await flow.link()
+    assert refused.value.reason == "denied"
 
 
 @pytest.mark.asyncio

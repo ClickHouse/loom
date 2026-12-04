@@ -915,6 +915,67 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
 
+## `knowledge.source.worker_approve`
+
+Set or revoke the collection's approval of one provisioned worker profile.
+
+`POST /v1/knowledge.source.worker_approve` · MCP `loom_knowledge_source_worker_approve` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the approval belongs to. |
+| `worker_id` | `UUID` | required | Worker of the profile, as the profile list names it. |
+| `profile_digest` | `str` | required | Digest of the profile. |
+| `modes` | `list[WorkerMode]` | required | Modes to approve; an empty list revokes the approval. |
+| `team_access` | `bool` | `False` | Approve team reads; needs at least one mode. |
+| `expected_generation` | `str` | required | The `approval_generation` last read; 0 creates the first approval. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'stale', 'unavailable']` | `ok` carries the new generation; `stale`: the approval changed since it was read, so read it again and retry; `denied`: the caller cannot make this change; `unavailable`: no source workers are provisioned. |
+| `approval_generation` | `str \| None` | The approval's new generation when `status` is `ok`. |
+
+## `knowledge.source.worker_enroll`
+
+Link the caller's own operator-provisioned worker account to an approved profile.
+
+`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approval the account serves. |
+| `worker_id` | `UUID` | required | Worker of the approved profile, as the operator names it. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account, as the operator gave it. |
+| `connection_generation` | `str` | required | Exact decimal generation of that account, as the operator gave it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'timeout', 'unavailable']` | `ok`: the account is linked; `denied`: it cannot be linked here; `overloaded` (enrollment busy) and `timeout` may be retried; `unavailable`: this collection's profile cannot enroll accounts now. |
+| `connection_id` | `UUID \| None` | The linked account's opaque ID when `status` is `ok`. |
+| `connection_generation` | `str \| None` | Its exact decimal generation when `status` is `ok`. |
+
+## `knowledge.source.worker_profiles`
+
+List provisioned source worker profiles and their current collection approval.
+
+`POST /v1/knowledge.source.worker_profiles` · MCP `loom_knowledge_source_worker_profiles` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approvals are read. |
+| `limit` | `int` | `20` | Profiles per page, 1 to 50; 20 by default. |
+| `after` | `WorkerProfileCursor \| None` | `None` | The previous page's `next_page`; omit for the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'unavailable']` | `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. |
+| `profiles` | `list[WorkerProfileChoice]` | Provisioned profiles and approvals of removed ones, by worker and digest. |
+| `next_page` | `WorkerProfileCursor \| None` | Cursor of the next page; none on the last. |
+
 ## `knowledge.synthesize`
 
 Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the…
