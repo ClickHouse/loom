@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from server.core.ch import own_write_reads
 from server.core.repo_base import _CHClient, _default_client
 
 
@@ -89,6 +90,22 @@ async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) ->
         """,
         params={"org": org, "ns": namespace},
     )
+    return row is not None
+
+
+async def has_account(org: str, subject: str, *, ch: _CHClient | None = None) -> bool:
+    """Does an active account of `org` sign in as `subject` (its login handle, in any
+    case)? Read past an account another replica just made."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT 1 AS one FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND ifNull(active, true) = true
+              AND owner_email != '' AND lower(owner_email) = lower({sub:String})
+            LIMIT 1
+            """,
+            params={"org": org, "sub": subject},
+        )
     return row is not None
 
 

@@ -460,6 +460,14 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
+    # The mail server an invitation is emailed through: `smtps://user:password@host:465`
+    # (TLS from the start) or `smtp://user:password@host:587` (STARTTLS, which a login
+    # requires). Empty: no email is sent, and whoever makes an invitation sends its link.
+    smtp_url: str = ""
+    # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty
+    # sends none, as does an empty smtp_url or public_base_url (the link needs it).
+    mail_from: str = ""
+
     # How callers authenticate: "single-user" (no auth, one anonymous identity),
     # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
     # mints short-lived Loom JWTs with the shared HS256 secret; Loom only validates).
@@ -6570,9 +6578,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
+    "grants.accept_invite": 150,
     "grants.approve": 80,
+    "grants.cancel_invite": 80,
     "grants.create": 50,
+    # A mail server's round trip when the invitation is emailed.
+    "grants.invite": 3000,
     "grants.list": 80,
+    "grants.list_invites": 80,
     "grants.pending_for_me": 150,
     "grants.revoke": 80,
     "grants.share_agent": 80,

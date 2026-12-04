@@ -883,6 +883,10 @@ settings:
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
 
+  # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty sends
+  # none, as does an empty smtp_url or public_base_url (the link needs it). [restart]
+  # mail_from: ""
+
   # How callers authenticate: "single-user" (no auth, one anonymous identity),
   # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
   # mints short-lived Loom JWTs with the shared HS256 secret; Loom only validates).

@@ -3393,6 +3393,27 @@ ENGINE = MergeTree
 ORDER BY (org, namespace, revision)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.namespace_invites
+CREATE TABLE IF NOT EXISTS loom.namespace_invites
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `invite_id` String,
+    `email` String DEFAULT '',
+    `role` LowCardinality(String),
+    `created_by` String,
+    `created_at` DateTime64(3, 'UTC'),
+    `expires_at` UInt32,
+    `state` LowCardinality(String) DEFAULT 'open',
+    `accepted_by` String DEFAULT '',
+    `changed_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, invite_id)
+TTL toDateTime(expires_at) + toIntervalDay(7)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.namespace_ontology
 CREATE TABLE IF NOT EXISTS loom.namespace_ontology
 (

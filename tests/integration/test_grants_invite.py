@@ -1,0 +1,111 @@
+"""An admin invites a person by an email no account holds; the person, signed in under
+another login handle, accepts the link once and holds the role under that handle,
+granted by the admin. Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL,
+LOOM_CH_*)."""
+
+from __future__ import annotations
+
+import uuid
+from urllib.parse import urlsplit
+
+import httpx
+
+from tests.integration._resources import unique_org
+
+
+def _person_token(*, org: str, subject: str, namespaces: list[str], roles: list[str]) -> str:
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=namespaces,
+        roles=roles,
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+
+
+def _post(base: str, token: str, op: str, payload: dict) -> httpx.Response:
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+
+
+def _register(base: str, token: str, org: str, namespace: str, owner: str) -> None:
+    body = {"org": org, "namespace": namespace, "owner_email": owner}
+    r = _post(base, token, "namespace.register", body)
+    assert r.status_code == 200, r.text
+
+
+def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
+    control_plane_url: str,
+) -> None:
+    org = unique_org("invite")
+    ns = f"ns-{uuid.uuid4().hex[:8]}"
+    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    _register(control_plane_url, admin, org, ns, "ann-admin")
+
+    r = _post(
+        control_plane_url,
+        admin,
+        "grants.invite",
+        {"org": org, "namespace": ns, "to": "michael@example.com", "role": "writer"},
+    )
+    assert r.status_code == 200, r.text
+    made = r.json()
+    assert made["outcome"] == "invited"
+    secret = urlsplit(made["link_path"]).fragment
+    listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
+    assert [row["email"] for row in listed.json()["rows"]] == ["michael@example.com"]
+
+    # The person signs in under a handle that is not the email.
+    person = _person_token(org=org, subject="mlex", namespaces=[f"home-{ns}"], roles=["viewer"])
+    body = {"org": org, "namespace": ns, "secret": secret}
+    r = _post(control_plane_url, person, "grants.accept_invite", body)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"namespace": ns, "role": "writer"}
+
+    grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
+    mine = [g for g in grants.json()["rows"] if g["subject"] == "mlex"]
+    assert [(g["role"], g["granted_by"]) for g in mine] == [("writer", "ann-admin")]
+
+    # Spent: a second open of the link admits nobody, and it is no longer listed.
+    other = _person_token(org=org, subject="someone", namespaces=[f"x-{ns}"], roles=["viewer"])
+    again = _post(control_plane_url, other, "grants.accept_invite", body)
+    assert again.status_code == 404, again.text
+    listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
+    assert listed.json()["rows"] == []
+
+
+def test_a_handle_no_account_holds_is_refused(control_plane_url: str) -> None:
+    org = unique_org("invite")
+    ns = f"ns-{uuid.uuid4().hex[:8]}"
+    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    _register(control_plane_url, admin, org, ns, "ann-admin")
+    r = _post(
+        control_plane_url,
+        admin,
+        "grants.invite",
+        {"org": org, "namespace": ns, "to": "no-such-handle", "role": "viewer"},
+    )
+    assert r.status_code == 404, r.text
+    grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
+    assert all(g["subject"] != "no-such-handle" for g in grants.json()["rows"])
+
+
+def test_a_handle_an_account_signs_in_as_is_granted_at_once(control_plane_url: str) -> None:
+    org = unique_org("invite")
+    ns = f"ns-{uuid.uuid4().hex[:8]}"
+    home = f"home-{ns}"
+    person = _person_token(org=org, subject="mlex", namespaces=[home], roles=["admin"])
+    _register(control_plane_url, person, org, home, "mlex")
+    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    _register(control_plane_url, admin, org, ns, "ann-admin")
+    r = _post(
+        control_plane_url,
+        admin,
+        "grants.invite",
+        {"org": org, "namespace": ns, "to": "MLex", "role": "viewer"},
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["outcome"], r.json()["link_path"]) == ("granted", "")

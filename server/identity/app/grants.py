@@ -190,14 +190,19 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
 
 
 async def create_grant(
-    input: GrantsCreateInput, may_replace: Callable[[GrantState], None] | None = None
+    input: GrantsCreateInput,
+    may_replace: Callable[[GrantState], None] | None = None,
+    *,
+    issuer: str | None = None,
 ) -> GrantsCreateOutput:
     """`grants.create`; `may_replace` raises for a live row this caller must
-    not write over, checked on the row read under the grant's claim."""
+    not write over, checked on the row read under the grant's claim. `issuer`
+    is stamped as `granted_by` in place of the caller: the maker of an
+    invitation the caller accepts."""
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     _enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
-        now = await _create_grant(input, may_replace)
+        now = await _create_grant(input, may_replace, issuer)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
@@ -208,7 +213,9 @@ async def create_grant(
 
 
 async def _create_grant(
-    input: GrantsCreateInput, may_replace: Callable[[GrantState], None] | None
+    input: GrantsCreateInput,
+    may_replace: Callable[[GrantState], None] | None,
+    issuer: str | None = None,
 ) -> datetime:
     """`grants.create`'s write and what follows it; returns when it was granted."""
     # A grant to a verified email is written under its account's login handle, so the
@@ -217,7 +224,7 @@ async def _create_grant(
     from server.auth.aliases import canonical_subject
 
     subject = await canonical_subject(input.org, input.subject)
-    now = await _write_or_lower(input, subject, may_replace)
+    now = await _write_or_lower(input, subject, may_replace, issuer)
     if input.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to
         # all of them, from a page-added branch to standard page-added ones.
@@ -228,21 +235,24 @@ async def _create_grant(
 
 
 async def _write_or_lower(
-    input: GrantsCreateInput, subject: str, may_replace: Callable[[GrantState], None] | None
+    input: GrantsCreateInput,
+    subject: str,
+    may_replace: Callable[[GrantState], None] | None,
+    issuer: str | None = None,
 ) -> datetime:
     """Write the grant under its own claim, unless it lowers an active admin:
     only `replace=true` lowers a grant (else 409), and that goes through
     `_taking_admin`."""
 
     async def _write(_row: GrantState | None) -> datetime:
-        return await _write_grant(input, subject, may_replace)
+        return await _write_grant(input, subject, may_replace, issuer)
 
     async with grant_change(input.org, input.namespace, subject):
         row = None
         if input.replace and input.role != "admin":
             row = await grants_repo.find_any_grant(input.org, input.namespace, subject)
         if row is None or not _active_admin(row):
-            return await _write_grant(input, subject, may_replace)
+            return await _write_grant(input, subject, may_replace, issuer)
     return await _taking_admin(input, subject, _write, lowered_to=input.role)
 
 
@@ -250,6 +260,7 @@ async def _write_grant(
     input: GrantsCreateInput,
     subject: str,
     may_replace: Callable[[GrantState], None] | None = None,
+    issuer: str | None = None,
 ) -> datetime:
     """`grants.create`'s read of the current grant and its write, under the
     grant's claim."""
@@ -267,7 +278,9 @@ async def _write_grant(
     from server.auth.context import current_auth
 
     auth = current_auth()
-    granted_by = auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
+    granted_by = issuer or (
+        auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
+    )
     await grants_repo.insert_row(
         {
             "org": input.org,

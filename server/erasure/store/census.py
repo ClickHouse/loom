@@ -747,6 +747,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.oauth_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.grant_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.service_accounts": "auth plane: service-account definitions.",
+    "loom.namespace_invites": (
+        "auth plane: invitations to a namespace (the address invited, a role, who made and "
+        "who accepted it; the link's secret only as a SHA-256), dropped a week after the "
+        "link expires; no memory content."
+    ),
     "loom.user_state": "per-subject UI state (default namespace).",
     # -- ledgers of the erasure itself, kept by design ----------
     "loom.erasure_requests": "the erasure ledger; scope_value names the scope, 90-day TTL.",

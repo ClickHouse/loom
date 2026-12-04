@@ -17,7 +17,8 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot or a grant (several sorted by namespace).
+admins, or the trusts; then an invitation (`invite_change`); then a bot or a grant
+(several sorted by namespace).
 Taken the other way round, two changes wait each other out and both answer
 503.
 """
@@ -53,6 +54,14 @@ def grant_change(org: str, namespace: str, subject: str) -> AbstractAsyncContext
     """Hold the grant row of (org, namespace, subject) from a read to its write."""
     return _claimed(
         "grant:" + json.dumps([org, namespace, subject]), f"{subject!r} on {org}/{namespace}"
+    )
+
+
+def invite_change(org: str, namespace: str, invite_id: str) -> AbstractAsyncContextManager[None]:
+    """Hold one invitation from the read that finds it open to the write that accepts or
+    cancels it: two people opening one link at once must not both be let in."""
+    return _claimed(
+        "invite:" + json.dumps([org, namespace, invite_id]), f"an invitation to {org}/{namespace}"
     )
 
 

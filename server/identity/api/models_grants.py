@@ -210,3 +210,80 @@ class GrantsUnshareAgentOutput(BaseModel):
     revoked: bool
     # When the revoke was written (UTC); None when nothing was revoked.
     revoked_at: datetime | None = None
+
+
+class GrantsInviteInput(BaseModel):
+    org: str
+    namespace: str
+    # The person to give `role`: a login handle or an email. An account that signs in
+    # under it (by its handle or a verified email) is granted the role at once; an email
+    # no account holds gets an invitation link; a handle no account holds is refused.
+    to: str = Field(min_length=1, max_length=320)
+    # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
+    role: GrantRoleStr
+
+
+class GrantsInviteOutput(BaseModel):
+    # "granted": an account holds `to` and now has the role; "invited": no account
+    # holds the email, and `link_path` opens the invitation.
+    outcome: Literal["granted", "invited"]
+    role: GrantRoleStr
+    # On "granted", the login handle the grant is written under.
+    subject: str = ""
+    # On "invited": the invitation, for grants.cancel_invite.
+    invite_id: str = ""
+    # On "invited": the dashboard path that accepts it, its secret in the fragment. Returned
+    # this once; Loom keeps only the secret's hash.
+    link_path: str = ""
+    # `link_path` on the server's public_base_url; "" when that is unset.
+    url: str = ""
+    # On "invited": when the link stops working (UTC), seven days on.
+    expires_at: datetime | None = None
+    # On "invited": the link was emailed to `to` (the server has mail settings).
+    emailed: bool = False
+
+
+class GrantsListInvitesInput(BaseModel):
+    org: str
+    namespace: str
+
+
+class _InviteEntry(BaseModel):
+    invite_id: str
+    # The address the invitation was made for.
+    email: str
+    role: GrantRoleStr
+    created_by: str
+    created_at: datetime
+    expires_at: datetime
+
+
+class GrantsListInvitesOutput(BaseModel):
+    # The namespace's invitations not yet accepted, cancelled or expired, newest first;
+    # at most 200.
+    rows: list[_InviteEntry]
+
+
+class GrantsCancelInviteInput(BaseModel):
+    org: str
+    namespace: str
+    invite_id: str = Field(min_length=1, max_length=64)
+
+
+class GrantsCancelInviteOutput(BaseModel):
+    # True when an open invitation was cancelled; false when none was open under the id.
+    cancelled: bool
+
+
+class GrantsAcceptInviteInput(BaseModel):
+    org: str
+    # The namespace the link names.
+    namespace: str
+    # The secret from the link's fragment.
+    secret: str = Field(min_length=1, max_length=128)
+
+
+class GrantsAcceptInviteOutput(BaseModel):
+    namespace: str
+    # The caller's role on the namespace now: the invitation's, or a higher one they held.
+    role: GrantRoleStr

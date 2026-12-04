@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 from server.identity.api.models_grants import (
+    GrantsAcceptInviteInput,
+    GrantsAcceptInviteOutput,
     GrantsApproveInput,
     GrantsApproveOutput,
+    GrantsCancelInviteInput,
+    GrantsCancelInviteOutput,
     GrantsCreateInput,
     GrantsCreateOutput,
+    GrantsInviteInput,
+    GrantsInviteOutput,
     GrantsListInput,
+    GrantsListInvitesInput,
+    GrantsListInvitesOutput,
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
@@ -28,6 +36,12 @@ from server.identity.app.grants import (
     handle_grants_list,
     handle_grants_pending_for_me,
     handle_grants_revoke,
+)
+from server.identity.app.invites import (
+    handle_grants_accept_invite,
+    handle_grants_cancel_invite,
+    handle_grants_invite,
+    handle_grants_list_invites,
 )
 from server.operations.base import Operation, Role
 
@@ -116,6 +130,56 @@ grants_unshare_agent = Operation(
     audit=True,
 )
 
+grants_invite = Operation(
+    name="grants.invite",
+    maturity="experimental",
+    input_model=GrantsInviteInput,
+    output_model=GrantsInviteOutput,
+    handler=handle_grants_invite,
+    # A retry after a lost reply makes a second link; the first stays listed to cancel.
+    idempotent=False,
+    required_role=Role.ADMIN,
+    audit=True,
+)
+
+grants_list_invites = Operation(
+    name="grants.list_invites",
+    maturity="experimental",
+    input_model=GrantsListInvitesInput,
+    output_model=GrantsListInvitesOutput,
+    handler=handle_grants_list_invites,
+    idempotent=True,
+    # The addresses invited are the admins' to see, as the people to approve are.
+    required_role=Role.ADMIN,
+    audit=False,
+)
+
+grants_cancel_invite = Operation(
+    name="grants.cancel_invite",
+    maturity="experimental",
+    input_model=GrantsCancelInviteInput,
+    output_model=GrantsCancelInviteOutput,
+    handler=handle_grants_cancel_invite,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+)
+
+# The person accepting holds no grant on the namespace yet: the link's secret is what
+# admits them, and the handler checks it, the person and the org.
+grants_accept_invite = Operation(
+    name="grants.accept_invite",
+    maturity="experimental",
+    input_model=GrantsAcceptInviteInput,
+    output_model=GrantsAcceptInviteOutput,
+    handler=handle_grants_accept_invite,
+    # A second call finds the link used and answers 404.
+    idempotent=False,
+    required_role=Role.VIEWER,
+    audit=True,
+    skip_namespace_authz=True,
+)
+
 
 OPERATIONS: list[Operation] = [
     grants_create,
@@ -125,4 +189,8 @@ OPERATIONS: list[Operation] = [
     grants_approve,
     grants_share_agent,
     grants_unshare_agent,
+    grants_invite,
+    grants_list_invites,
+    grants_cancel_invite,
+    grants_accept_invite,
 ]
