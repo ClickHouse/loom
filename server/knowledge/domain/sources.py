@@ -105,7 +105,8 @@ MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's 
 
 @dataclass(frozen=True)
 class WorkerSourceHistory:
-    """Raw columns needed to rewrite worker history without reclassifying it."""
+    """Raw columns of a worker row: lifecycle rewrites them unchanged, and only the live
+    read decodes them."""
 
     legacy_kind: str
     source_kind: str
@@ -155,7 +156,8 @@ class KnowledgeSource:
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    # Lifecycle can rewrite an inactive worker row without interpreting its original payload.
+    # A worker row's raw columns: lifecycle rewrites them unchanged, and only the live
+    # read decodes them.
     worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
