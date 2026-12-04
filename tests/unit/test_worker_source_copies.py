@@ -92,6 +92,7 @@ def _sha(text: str) -> str:
 def _copies_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
 
 
 def test_only_an_active_owner_only_stored_registration_is_copied(monkeypatch) -> None:
@@ -906,7 +907,7 @@ async def test_a_lapsed_copy_is_kept_by_a_refusal_that_ends_the_turn(world, reas
 @pytest.mark.asyncio
 async def test_a_lapsed_copy_is_kept_when_the_owners_authority_is_gone(world) -> None:
     world.stored = {_uri(i) for i in _IDS}
-    world.worker.refusals["doc:one"] = "timeout"
+    world.worker.refusals["doc:one"] = "unsupported"
     original = world.worker.check_access
 
     async def check(scope, *, require_current):
@@ -919,6 +920,70 @@ async def test_a_lapsed_copy_is_kept_when_the_owners_authority_is_gone(world) ->
     world.worker.check_access = check
     await world.turn(_lapsed_detail(4000))
     assert not world.retired and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_pass_longer_than_half_the_window_retires_at_the_first_due_check(
+    world, monkeypatch
+) -> None:
+    # The copy is checked, and so retired, only once its check is due.
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 3000)
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = "unsupported"
+    await world.turn(_lapsed_detail(1700))
+    assert not world.retired
+    await world.turn(_lapsed_detail(1900))
+    assert world.retired == [_uri("doc:one")]
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_never_retires_a_copy(world) -> None:
+    # A stalled upstream answers every request with a timeout: nothing is the resource's.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {i: "timeout" for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=4000)
+    result, _ = await world.turn(_detail(old))
+    # Any listing still names the old confirmation, which the read gate refuses as stale.
+    assert not world.retired and all(listed <= old for listed in world.listings)
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert all("retry_at" not in entries[resource_digest(i)] for i in _IDS)
+
+
+@pytest.mark.asyncio
+async def test_a_lapsing_copy_stays_while_no_other_copy_was_confirmed_since(world) -> None:
+    # Every resource unsupported, as after a protocol change upstream: none is retired.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {i: "unsupported" for i in _IDS}
+    await world.turn(_detail(datetime.now(UTC) - timedelta(seconds=3000)))
+    assert not world.retired
+
+
+@pytest.mark.asyncio
+async def test_a_lapsing_copy_goes_when_another_was_confirmed_since_its_check_fell_due(
+    world,
+) -> None:
+    # The other copy is not due this turn, but was confirmed after doc:one's check fell due.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = "unsupported"
+    detail = _lapsed_detail(3000)
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    detail[source_sync_worker._COPIES][resource_digest("doc:two")]["verified_at"] = (
+        recent.isoformat()
+    )
+    await world.turn(detail)
+    assert world.worker.calls == [("check", "doc:one")]
+    assert world.retired == [_uri("doc:one")]
+
+
+@pytest.mark.asyncio
+async def test_a_resource_without_a_copy_that_times_out_waits(world) -> None:
+    world.worker.refusals["doc:one"] = "timeout"
+    result, _ = await world.turn()
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
+    assert timedelta(seconds=1700) < retry <= timedelta(seconds=1800)
+    result, _ = await world.turn({source_sync_worker._COPIES: {resource_digest("doc:one"): entry}})
+    assert ("copy", "doc:one") not in world.worker.calls[2:]
 
 
 @pytest.mark.asyncio

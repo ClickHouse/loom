@@ -13,15 +13,15 @@ A denial the worker reports as the upstream's (its 403 with reason `upstream_acc
 retires that resource's copy, once the registration and the owner's authority are read
 again and still hold; any other denial (a grant the worker refused, Loom's own check, a
 reply that failed validation) ends the turn with every copy kept. A `timeout` or
-`unsupported` answer keeps that resource's copy and the turn goes on, until the copy's
-confirmation would lapse before the next pass (and no sooner than half the stale
-window): with the owner's authority read again and still holding, it is then retired, so
-the others stay vouched for. Any other refusal keeps every copy, ends the turn and records no
-listing. A resource left without a copy is tried again after a wait: its refresh
-interval, or half the stale window. The listing the mirror read gate needs records the
-oldest confirmation of every stored copy, so a copy whose access was not confirmed
-within the stale window stops every copy of the source being served until it is
-confirmed or retired.
+`unsupported` answer keeps that resource's copy and the turn goes on. A timeout never
+retires a copy; a copy answering `unsupported` as its confirmation would lapse before
+the next pass is retired when another copy was confirmed after its own check fell due
+and the owner's authority, read again, still holds, so the others stay vouched for. Any
+other refusal keeps every copy, ends the turn and records no listing. A resource left
+without a copy is tried again after a wait: its refresh interval, or half the stale
+window. The listing the mirror read gate needs records the oldest confirmation of every
+stored copy, so a copy whose access was not confirmed within the stale window stops
+every copy of the source being served until it is confirmed or retired.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -173,10 +173,9 @@ def _stale() -> timedelta:
 
 def _lapsing() -> timedelta:
     """The age at which an unconfirmable copy goes: its confirmation would lapse before the
-    next pass could confirm it, and no sooner than half the stale window, when its check
-    falls due."""
-    interval = timedelta(seconds=settings.knowledge_source_sync_interval_seconds)
-    return max(_stale() / 2, _stale() - interval)
+    next pass could confirm it. A copy is checked only from half the stale window on, so
+    none goes sooner."""
+    return _stale() - timedelta(seconds=settings.knowledge_source_sync_interval_seconds)
 
 
 def _at(raw: Any) -> datetime | None:
@@ -213,6 +212,21 @@ class _Copy:
         return verified is not None and now - verified < window
 
 
+def _confirmed_since_due(copy: _Copy, copies: list[_Copy]) -> bool:
+    """Whether another stored copy was confirmed after `copy`'s own check fell due."""
+    verified = _at(copy.entry.get("verified_at"))
+    if verified is None:
+        return False
+    due = verified + _stale() / 2
+    return any(
+        other is not copy
+        and other.stored
+        and (at := _at(other.entry.get("verified_at")))
+        and at > due
+        for other in copies
+    )
+
+
 def _oldest_confirmation(copies: list[_Copy]) -> datetime | None:
     """The oldest confirmation among the stored copies; None when one has none or no copy
     is stored, so no listing vouches for them."""
@@ -235,6 +249,9 @@ class _Turn:
         self.run = run
         self.result = result
         self.config, self.selected = decode_worker_source(src)
+        # Stored copies whose resource answered `unsupported` as their confirmation was
+        # about to lapse.
+        self.lapsing: list[_Copy] = []
 
     def _wait(self) -> timedelta:
         """How long a resource left without a copy waits before it is tried again."""
@@ -336,6 +353,26 @@ class _Turn:
                 return False
         return await owner_standing(self.src) and await account_current(self.src, self.directory)
 
+    async def retire_lapsing(self, copies: list[_Copy]) -> None:
+        """Retire the copies whose resource the worker could not serve as their confirmation
+        was about to lapse, so they do not hold back the listing of the others, while the
+        owner's authority, read again, still holds. A copy goes only when another copy was
+        confirmed after its own check fell due: it has failed every check since, so the
+        failure is the resource's, not the upstream's or the worker's. The retired copy
+        waits as a resource without a copy does."""
+        failing = [c for c in self.lapsing if _confirmed_since_due(c, copies)]
+        if not failing or self.run.budget.exhausted() or not await self._authority_holds():
+            return
+        asked = datetime.now(UTC)
+        for copy in failing:
+            pass_context.check_stop()
+            if await sync.retire(self.src, copy.uri):
+                self.result.removed += 1
+            copy.stored = False
+            copy.entry.clear()
+            copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+            self.result.note = "copy_unconfirmable"
+
     async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
         reason, result = refusal.reason, self.result
         if reason == "denied":
@@ -361,25 +398,17 @@ class _Turn:
             copy.entry["retry_at"] = (asked + self._wait()).isoformat()
             result.note = reason
             return True
-        # A timeout or unsupported answer keeps that copy unconfirmed and the others go on,
-        # until its confirmation is about to lapse; any other refusal ends the turn.
+        # A timeout or unsupported answer keeps that copy unconfirmed and the others go on;
+        # any other refusal ends the turn. A timeout may be the upstream's or the worker's,
+        # not the resource's, so it never retires a copy.
         if reason in ("timeout", "unsupported"):
-            if (
-                copy.stored
-                and not copy.confirmed_within(_lapsing(), asked)
-                and await self._authority_holds()
-            ):
-                # Its confirmation lapses before the next pass, and with it the listing of
-                # every other copy: it goes before that, and waits.
-                if await sync.retire(self.src, copy.uri):
-                    result.removed += 1
-                copy.stored = False
-                copy.entry.clear()
-                copy.entry["retry_at"] = (asked + self._wait()).isoformat()
-                result.note = "copy_unconfirmable"
-                return True
             result.complete = False
             result.note = reason
+            if not copy.stored:
+                # Nothing to keep, and it must not come first on every pass.
+                copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
+            elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
+                self.lapsing.append(copy)
             return True
         result.fail(reason, reason)
         return False
@@ -449,7 +478,9 @@ async def _sync_copies(
     if held != "current" or not await owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
-    await _visit_due(_Turn(src, directory, run, result), due, now)
+    work = _Turn(src, directory, run, result)
+    await _visit_due(work, due, now)
+    await work.retire_lapsing(copies)
     _keep(result, copies)
     await _vouch(src, directory, copies, run, result)
 

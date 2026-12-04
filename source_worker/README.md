@@ -369,10 +369,9 @@ upstream answers the resource request itself with HTTP 403 (the `resources/read`
 the mapped read's `tools/call`, inside an opened session), the worker answers `403`
 with `{"status": "denied", "reason": "upstream_access"}`, the upstream's word that the
 account cannot read the resource. Of the worker's answers, only that body retires a
-stored copy. An
-upstream 403 to `initialize`, to tool discovery (`tools/list`), to the GET stream or to
-the closing `DELETE` may come from a network policy in front of the upstream, so it
-stays a plain `denied`, as does every refusal the worker makes itself (a grant that
+stored copy at once. An upstream 403 to `initialize`, to tool discovery (`tools/list`),
+to the GET stream or to the closing `DELETE` may come from a network policy in front of
+the upstream, so it stays a plain `denied`, as does every refusal the worker makes itself (a grant that
 fails to verify, an issuer, lifetime or operation it refuses, a missing bearer, a record
 or binding that no longer matches, a document naming another resource, an upstream
 redirect). A worker build without the reason never sends it, so Loom never retires a
