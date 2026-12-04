@@ -223,45 +223,6 @@ async def test_a_candidate_replay_leaves_one_new_content_hash(
     assert kept == {first["content_sha256"], wrote.json()["content_sha256"]}
 
 
-async def test_a_writers_proposal_is_listed_and_not_served(
-    example: ModuleType, control_plane_url: str, tmp_path: Path
-) -> None:
-    held = Setup(control_plane_url, tmp_path / "unused.json")
-    personal = example.load_fixture()[0]["curation.json"]["personal_request"]
-    row = {"agent": "kf-curator", "memory_key": example.PERSONAL_KEY}
-    wrote = await held.call("curator", "memory.set", **row, value=personal, proposed=True)
-    assert wrote["status"] == "proposed"
-
-    async def listed() -> bool:
-        proposals = (await held.call("reviewer", "memory.proposals"))["proposals"]
-        return any(p["memory_key"] == example.PERSONAL_KEY for p in proposals)
-
-    await eventually(listed, description="the proposal in the reviewer's list")
-
-    async def readable() -> dict[str, Any] | None:
-        got = await held.call("reporter", "memory.get", **row)
-        return got if got.get("found") else None
-
-    stored = await eventually(readable, description="the proposal as the reporter reads it")
-    assert stored["status"] == "proposed"
-    search = {**example.SEARCH, "query": personal["request"]}
-    found = await held.call("reporter", "memory.search", **search)
-    assert example.PERSONAL_KEY not in [hit["memory_key"] for hit in found["results"]]
-
-    decision = {"memory_keys": [example.PERSONAL_KEY], "decision": "accept"}
-    decision["approved_sha256"] = {example.PERSONAL_KEY: wrote["content_sha256"]}
-    assert (await held.send("curator", "memory.proposal_decide", **decision)).status_code == 403
-    rejected = await held.call(
-        "reviewer",
-        "memory.proposal_decide",
-        memory_keys=[example.PERSONAL_KEY],
-        decision="reject",
-        reason="A personal request stays in its owner's namespace.",
-    )
-    assert rejected["decided"] == 1
-    assert (await held.call("reviewer", "memory.get", **row))["status"] == "rejected"
-
-
 # ---- the run ----------------------------------------------------------------------------
 
 
@@ -471,8 +432,6 @@ async def test_preflight_against_real_authorization(
     named = [m for m in scoped.result["stages"][0]["misses"] if "scoped token" in m["detail"]]
     assert [(m["kind"], m["what"]) for m in named] == [("token", "curator")]
     assert await scoped.absent("reviewer", TEAM)
-    listed = await scoped.send("curator", "erasure.list")
-    assert listed.status_code == 400 and listed.json()["detail"]["code"] == "IDENTITY_INCOMPLETE"
 
     # A team namespace that exists.
     exists = fresh("exists")

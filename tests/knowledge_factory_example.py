@@ -11,13 +11,14 @@ from typing import Any
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "sdk/python/examples/knowledge_factory.py"
 
-# The values that differ between two runs: ids, names, hashes, versions and waits. The
-# hits of the review window are an observation of the ordinary legs, which depend on
-# the embedder.
+# The values that differ between two runs: ids, names, the address, hashes, versions and
+# waits. The hits of the review window are an observation of the ordinary legs, which
+# depend on the embedder.
 VOLATILE = frozenset(
     {
         "id",
         "marker",
+        "base_url",
         "org",
         "team_namespace",
         "reporter_namespace",

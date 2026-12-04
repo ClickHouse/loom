@@ -63,6 +63,9 @@ GOAL = "Prepare the weekly account report"
 GRADER = "fixture-grader"
 OWNER = "kf-example@loom.test"
 MARKER = "kf-example-run:"
+# The check a run records once the server accepted `role`'s registration: `cleanup`
+# reads from it which namespaces the run made.
+REGISTERED = "{role}_namespace_registered_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # Every search: this namespace only, no reranker and no model call, the whole value of
@@ -194,8 +197,43 @@ def classify(status: int, detail: dict[str, Any]) -> str:
     return "failed"
 
 
+@dataclass
+class Held:
+    """What a later stage needs from an earlier one."""
+
+    # Setup: the hash and the promotion of revision 1, and the source document.
+    first_sha256: str = ""
+    first_event: str = ""
+    doc_id: Any = None
+    # Investigation: the candidate's hash and the revision of the document it names.
+    candidate_sha256: str = ""
+    document_revision: Any = None
+    # Review: the definition's list entry while the candidate waits, the amended hash.
+    waiting: dict[str, Any] = field(default_factory=dict)
+    amended_sha256: str = ""
+    # Publication: the promotion, its request, the published revision and who it names.
+    event: str = ""
+    promote_request_id: str = ""
+    published: dict[str, Any] = field(default_factory=dict)
+    author: Any = None
+    promoted_by: Any = None
+    # Each run's grader, as the audit row names it.
+    graders: dict[str, Any] = field(default_factory=dict)
+
+
 def miss(kind: str, what: str, detail: str) -> dict[str, str]:
     return {"kind": kind, "what": what, "detail": detail}
+
+
+def unset(args: argparse.Namespace, names: tuple[str, ...]) -> list[dict[str, str]]:
+    """A miss for each input of `names` that is empty. The SDK fills an empty base URL
+    or key from its own environment, which may name another server or a stored session."""
+    out = []
+    for name in names:
+        if not getattr(args, name):
+            flag = "--" + name.replace("_", "-")
+            out.append(miss("input", flag, f"not set; LOOM_{name.upper()} also sets it"))
+    return out
 
 
 def load_fixture() -> tuple[dict[str, Any], list[dict[str, str]]]:
@@ -276,13 +314,14 @@ def evidence_shown(got: dict[str, Any], grade: str) -> bool:
     return graded and int(got.get("recalled", -1)) != 0
 
 
-def revision(row: dict[str, Any], namespace: str, read: str) -> dict[str, Any]:
-    """A memory row's revision as one `memory.get` served it. The version is the decimal
-    text: as a number it is above 2^53, which a reader holding doubles would round."""
+def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[str, Any]:
+    """The revision of the row `key` as one `memory.get` served it; the answer does not
+    repeat the key. The version is the decimal text: as a number it is above 2^53, which
+    a reader holding doubles would round."""
     return {
         "kind": "memory",
         "namespace": namespace,
-        "key": row.get("memory_key") or DEFINITION_KEY,
+        "key": key,
         "version": str(row.get("version_text") or ""),
         "sha256": str(row.get("content_sha256") or ""),
         "read": read,
@@ -328,6 +367,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
         "run": {
             "id": run_id,
             "marker": MARKER + run_id,
+            "base_url": args.base_url,
             "org": args.org,
             "team_namespace": args.team_namespace,
             "reporter_namespace": args.reporter_namespace,
@@ -363,7 +403,8 @@ def read_result(path: str) -> dict[str, Any] | None:
     try:
         record = json.loads(Path(path).read_text())
         run = record["run"]
-        names = (run["marker"], run["org"], run["team_namespace"], run["reporter_namespace"])
+        names = [run[name] for name in ("marker", "base_url", "org")]
+        names += [run["team_namespace"], run["reporter_namespace"]]
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return dict(record) if all(isinstance(name, str) for name in names) else None
@@ -408,8 +449,9 @@ class Factory:
         self.team, self.own = args.team_namespace, args.reporter_namespace
         self.agents: dict[str, Agent] = {}
         self.subjects: dict[str, str] = self.result["run"]["subjects"]
+        self.claims: dict[str, Any] = {}
         self.stage = STAGES[0]
-        self.held: dict[str, Any] = {}
+        self.held = Held()
         self.leaks: list[str] = []
         self.figures = fixture_numbers(fixture) if not misses else set()
         self.result_taken = holds_a_run(args.result)
@@ -445,11 +487,17 @@ class Factory:
         """One request as `role`, with the client's identity under the fields given.
         `label_run` labels a read with a run without filtering it."""
         agent = self.agents[role]
-        body = {**agent.identity(), **fields}
         self.note_numbers(op, "sent", fields)
-        headers = {RUN_HEADER: label_run} if label_run else None
         try:
-            got = await agent.transport.post_with_meta(f"/v1/{op}", body, extra_headers=headers)
+            if label_run:
+                # `call_with_meta` takes no header, and the SDK labels a read only for a
+                # run it begins and closes itself. This run ends with one explicit
+                # `run.complete`, so the transport sends the label.
+                body = {**agent.identity(), **fields}
+                label = {RUN_HEADER: label_run}
+                got = await agent.transport.post_with_meta(f"/v1/{op}", body, extra_headers=label)
+            else:
+                got = await agent.call_with_meta(op, **fields)
         except LoomError as error:
             # The server's own code: the SDK names a class for a status that carries none.
             code = str(error.detail.get("code") or ("" if error.status else error.code))
@@ -503,6 +551,13 @@ class Factory:
         """A check that passes when the server refused the call with `status`."""
         return self.check(name, answer.status == status, answer.text, answer.request_id)
 
+    def superseded(self, name: str, answer: Answer, current: str) -> bool:
+        """A check that passes when the server refused a call that names a hash the row
+        no longer holds, and named the hash it holds."""
+        named = answer.detail.get("current_sha256") == current
+        refused = answer.status == 409 and answer.code == "PRECONDITION_FAILED" and named
+        return self.check(name, refused, answer.text, answer.request_id)
+
     # ---- reads several stages share ------------------------------------------------
 
     async def definition(self, role: str) -> dict[str, Any]:
@@ -529,10 +584,13 @@ class Factory:
             REVIEWER, "memory.lineage", agent="-", memory_key=DEFINITION_KEY, scope="shared"
         )
 
-    async def search(self, query: str = QUESTION, label_run: str = "") -> dict[str, Any]:
-        return await self.call(
+    async def search(self, query: str = QUESTION, label_run: str = "") -> Answer:
+        """One search as the reporter, which must succeed."""
+        answer = await self.send(
             REPORTER, "memory.search", label_run=label_run, query=query, **SEARCH
         )
+        self.accepted(answer, "memory.search as reporter")
+        return answer
 
     async def audit_actor(self, event_type: str, request_id: str) -> Any:
         """Who Loom recorded as the caller of the audited call `request_id`, read from
@@ -577,12 +635,9 @@ class Factory:
     # ---- stage 0: preflight ----------------------------------------------------------
 
     def input_misses(self) -> list[dict[str, str]]:
-        args, out = self.args, []
+        args = self.args
         names = ("base_url", "org", "team_namespace", "reporter_namespace")
-        for name in (*names, *(f"{role}_api_key" for role in ROLES)):
-            if not getattr(args, name):
-                flag = "--" + name.replace("_", "-")
-                out.append(miss("input", flag, f"not set; LOOM_{name.upper()} also sets it"))
+        out = unset(args, (*names, *(f"{role}_api_key" for role in ROLES)))
         for name in (self.team, self.own):
             if name and (not NAMESPACE_NAME.fullmatch(name) or name.startswith("personal-")):
                 detail = "use lowercase letters, digits and dashes, and not the personal- prefix"
@@ -601,6 +656,7 @@ class Factory:
         out = []
         for role, agent in self.agents.items():
             try:
+                # A route, not an op: `call` cannot reach it, so the transport does.
                 who = await agent.transport.request_json("GET", "/v1/whoami")
             except LoomError as error:
                 out.append(miss("token", role, f"whoami: {error.status} {error.code}"))
@@ -619,10 +675,21 @@ class Factory:
         return out
 
     async def capability_misses(self) -> list[dict[str, str]]:
-        """The ops and request fields the stages need that the deployment lacks."""
+        """The ops and request fields the stages need that the deployment lacks, and a
+        token the deployment did not answer about them."""
         out: dict[tuple[str, str], dict[str, str]] = {}
-        for agent in self.agents.values():
-            probe = await agent.probe(ops=list(NEEDS), fields=NEEDS)
+        for role, agent in self.agents.items():
+            try:
+                probe = await agent.probe(ops=list(NEEDS), fields=NEEDS)
+                # The answer `probe` fetched, which carries the token's claims.
+                self.claims[role] = (await agent.capabilities()).claims
+            except LoomError as error:
+                detail = f"ops.capabilities: {error.status} {error.code}"
+                if classify(error.status, error.detail) == "unavailable":
+                    out[("op", "ops.capabilities")] = miss("op", "ops.capabilities", detail)
+                else:
+                    out[("token", role)] = miss("token", role, detail)
+                continue
             for op in probe["missing_ops"]:
                 out[("op", op)] = miss("op", op, "the deployment does not serve the op")
             for op, names in probe["missing_fields"].items():
@@ -632,10 +699,10 @@ class Factory:
 
     def claim_misses(self) -> list[dict[str, str]]:
         """A right a token must hold is read from its claims, which is valid only while
-        the namespace is absent: a grant could add to them."""
+        the namespace is absent: a grant could add to them. A token the deployment did
+        not answer about its ops is named there, not here."""
         out = []
-        for role, agent in self.agents.items():
-            claims = agent.transport.token_claims()
+        for role, claims in self.claims.items():
             if claims is None:
                 out.append(miss("token", role, "not a token whose claims can be read"))
                 continue
@@ -730,7 +797,7 @@ class Factory:
     async def marked(self, role: str, namespace: str) -> None:
         got = await self.call(role, "namespace.get", namespace=namespace)
         marked = got.get("found") is True and self.result["run"]["marker"] in got.get("tags", [])
-        self.check(f"{role}_namespace_registered_with_the_marker", marked)
+        self.check(REGISTERED.format(role=role), marked)
 
     async def register_namespaces(self) -> None:
         """The reporter registers its own namespace first, which makes it the admin
@@ -779,8 +846,10 @@ class Factory:
             REPORTER, "memory.set", namespace=self.own, memory_key=PERSONAL_KEY, value=personal
         )
         self.check("personal_request_written", wrote.get("status") == "active")
-        self.entry()["revision"] = revision(row, self.team, "memory.get before the first promotion")
-        self.held.update(sha_1=row["content_sha256"], event_1=event, doc_id=published.get("doc_id"))
+        read = "memory.get before the first promotion"
+        self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)
+        self.held.first_sha256, self.held.first_event = row["content_sha256"], event
+        self.held.doc_id = published.get("doc_id")
         self.result["ids"].update(doc_id=published.get("doc_id"), promotion_events=[event])
 
     # ---- stages 2 and 7: the two reporting runs ---------------------------------------
@@ -838,10 +907,11 @@ class Factory:
         """Search until the first result is the governed definition with the approved
         text: the promotion was another token's write. Returns what the read carried
         and the definition the reporter may use."""
-        got, waited, equal = await self.until(
+        answer, waited, equal = await self.until(
             lambda: self.search(label_run=run_id),
-            lambda got: governed_definition(got) == approved,
+            lambda answer: governed_definition(answer.data) == approved,
         )
+        got = answer.data
         definition = governed_definition(got)
         served = {
             "governed": definition is not None,
@@ -868,9 +938,7 @@ class Factory:
         return {
             "question": expected["control"]["question"],
             "revision": revision(
-                {**procedure, "memory_key": PROCEDURE_KEY},
-                self.team,
-                "memory.get labelled with the run",
+                procedure, self.team, PROCEDURE_KEY, "memory.get labelled with the run"
             ),
             "grade": "pass" if got == want else "fail",
         }
@@ -899,7 +967,7 @@ class Factory:
         grader = await self.audit_actor("run.grade", answer.request_id)
         recorded = grader != "not_recorded" and grader["actor"] == self.subjects[REVIEWER]
         self.check(f"{name}_grader_is_the_reviewer", recorded)
-        self.held[f"grader_{name}"] = grader
+        self.held.graders[name] = grader
 
     async def run_1(self) -> None:
         await self.reporting_run(1, self.fixture["definition.json"])
@@ -922,34 +990,41 @@ class Factory:
     async def investigation(self) -> None:
         """The curator reads the definition and the source document, then writes the
         candidate against the revision it read, naming the document. This direct write
-        stands in for a curation pass."""
-        read = await self.definition_until(CURATOR, self.held["sha_1"])
+        stands in for a curation pass. Sent a second time, the write names a revision
+        the row no longer holds, and the server refuses it."""
+        held = self.held
+        read = await self.definition_until(CURATOR, held.first_sha256)
         document, _, found = await self.until(
             lambda: self.call(CURATOR, "knowledge.get", source_uri=SOURCE_URI),
             lambda got: bool(got.get("found")),
         )
         curation = self.fixture["curation.json"]
         supports = found and curation["supporting_sentence"] in (document.get("content") or "")
-        same_document = document.get("doc_id") == self.held["doc_id"]
-        self.check("source_document_supports_the_correction", supports and same_document)
-        wrote = await self.call(
-            CURATOR,
-            "memory.set",
-            agent="-",
-            memory_key=DEFINITION_KEY,
-            memory_type="definition",
-            value=curation["candidate"],
-            if_match_sha256=read["content_sha256"],
-            source_resource_id=document.get("doc_id"),
+        self.check(
+            "source_document_supports_the_correction",
+            supports and document.get("doc_id") == held.doc_id,
         )
+        candidate = {
+            "agent": "-",
+            "memory_key": DEFINITION_KEY,
+            "memory_type": "definition",
+            "value": curation["candidate"],
+            "if_match_sha256": read["content_sha256"],
+            "source_resource_id": document.get("doc_id"),
+        }
+        wrote = await self.call(CURATOR, "memory.set", **candidate)
+        held.candidate_sha256 = wrote["content_sha256"]
+        held.document_revision = document.get("revision")
         row = await self.definition(CURATOR)
-        written = row.get("value") == curation["candidate"]
-        self.check("candidate_written_against_the_revision_read", written)
+        self.check("candidate_written", row.get("value") == curation["candidate"])
         sourced = row.get("source_resource_id") == document.get("doc_id")
         authored = row.get("actor") == f"process:{self.subjects[CURATOR]}"
         self.check("candidate_names_its_source_and_author", sourced and authored)
-        self.entry()["revision"] = revision(row, self.team, "memory.get after the candidate write")
-        self.held.update(sha_a=wrote["content_sha256"], revision=document.get("revision"))
+        # The hash this write names is the one the candidate replaced.
+        again = await self.send(CURATOR, "memory.set", **candidate)
+        self.superseded("stale_write_refused_with_the_current_hash", again, held.candidate_sha256)
+        read_after = "memory.get after the candidate write"
+        self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read_after)
 
     # ---- stage 5: review ---------------------------------------------------------------
 
@@ -961,14 +1036,15 @@ class Factory:
     async def review_window(self) -> None:
         """What a reader is served while the candidate awaits review. Nothing unreviewed
         is served as governed; the two observations record today's path."""
-        await self.definition_until(REVIEWER, self.held["sha_a"])
+        await self.definition_until(REVIEWER, self.held.candidate_sha256)
         entry = await self.listed()
         lapsed = (entry.get("verdict"), entry.get("lapse_reason")) == ("lapsed", "changed")
         detail = f"{entry.get('verdict')} {entry.get('lapse_reason')}"
         self.check("window_definition_lapsed_changed", lapsed, detail)
         # The reporter's keyed read shows the candidate before the absence is asserted.
-        candidate = await self.definition_until(REPORTER, self.held["sha_a"])
-        found = await self.search()
+        candidate = await self.definition_until(REPORTER, self.held.candidate_sha256)
+        answer = await self.search()
+        found = answer.data
         hits = [
             {"key": hit.get("memory_key"), "governed": hit.get("governed") is True}
             for hit in found.get("results") or []
@@ -980,7 +1056,7 @@ class Factory:
             candidate_readable_by_ordinary_read=readable,
             window_hits=hits,
         )
-        self.check("window_no_hit_governed", not governed)
+        self.check("window_no_hit_governed", not governed, request_id=answer.request_id)
         self.check("window_term_leg_complete", found.get("term_leg") == "complete")
         known = all(hit["key"] in (DEFINITION_KEY, PROCEDURE_KEY) for hit in hits)
         self.check("window_hits_are_the_definition_or_the_procedure", known)
@@ -991,18 +1067,22 @@ class Factory:
             self.fixture["numbers/week-2.json"],
         )
         self.check("window_reporter_blocked", blocked == {"status": "blocked", "report": None})
-        self.held["listed"] = entry
+        self.held.waiting = entry
 
     async def review_approvals(self) -> None:
         """Only an admin publishes, and an approval names the text it approved: two
         writers are refused, the curator amends the candidate, and the approval of the
         hash read before the amendment is refused with the current hash."""
+        held = self.held
         fields = {"agent": "-", "memory_key": DEFINITION_KEY}
-        approval = {"approved_sha256": self.held["sha_a"], "rationale": "Approves the candidate."}
+        approval = {
+            "approved_sha256": held.candidate_sha256,
+            "rationale": "Approves the candidate.",
+        }
         for role in (CURATOR, REPORTER):
             answer = await self.send(role, "memory.promote", **fields, **approval)
             self.refusal(f"{role}_promote_refused", answer)
-        unchanged = await self.listed() == self.held["listed"]
+        unchanged = await self.listed() == held.waiting
         self.check("definitions_list_unchanged_by_refused_promotions", unchanged)
         curation = self.fixture["curation.json"]
         amended = await self.call(
@@ -1011,14 +1091,12 @@ class Factory:
             **fields,
             memory_type="definition",
             value=curation["amended"],
-            if_match_sha256=self.held["sha_a"],
-            source_resource_id=self.held["doc_id"],
+            if_match_sha256=held.candidate_sha256,
+            source_resource_id=held.doc_id,
         )
-        self.held["sha_b"] = amended["content_sha256"]
+        held.amended_sha256 = amended["content_sha256"]
         stale = await self.send(REVIEWER, "memory.promote", **fields, **approval)
-        named = stale.detail.get("current_sha256") == self.held["sha_b"]
-        refused = stale.status == 409 and stale.code == "PRECONDITION_FAILED" and named
-        self.check("stale_approval_refused_with_the_current_hash", refused, stale.text)
+        self.superseded("stale_approval_refused_with_the_current_hash", stale, held.amended_sha256)
 
     async def review_proposal(self) -> None:
         """A personal request must stay personal. The curator cannot read the reporter's
@@ -1041,7 +1119,7 @@ class Factory:
         row, _, visible = await self.until(
             lambda: self.call(REPORTER, "memory.get", **fields), lambda got: bool(got.get("found"))
         )
-        found = await self.search(query=personal["request"])
+        found = (await self.search(query=personal["request"])).data
         served = any(hit.get("memory_key") == PERSONAL_KEY for hit in found.get("results") or [])
         waiting = visible and row.get("status") == "proposed"
         self.check("proposal_not_served", waiting and not served)
@@ -1060,7 +1138,7 @@ class Factory:
         after = await self.call(REVIEWER, "memory.get", **fields)
         rejected = decided.get("decided") == 1 and after.get("status") == "rejected"
         self.check("proposal_rejected_by_the_reviewer", rejected, str(after.get("status")))
-        published = (await self.lineage()).get("promotion_event") == self.held["event_1"]
+        published = (await self.lineage()).get("promotion_event") == self.held.first_event
         self.check("published_definition_unchanged_by_the_review_checks", published)
 
     # ---- stage 6: publication ------------------------------------------------------------
@@ -1077,7 +1155,7 @@ class Factory:
         rationale = f"Corrects the column the definition names; run {run_1} failed on it."
         event, request_id = await self.publish(row["content_sha256"], rationale)
         after = await self.definition(REVIEWER)
-        same = after.get("content_sha256") == row["content_sha256"] == self.held["sha_b"]
+        same = after.get("content_sha256") == row["content_sha256"] == self.held.amended_sha256
         self.check("published_hash_is_the_amended_hash", same)
         authored = after.get("actor") == f"process:{self.subjects[CURATOR]}"
         self.check("author_is_the_curator", authored)
@@ -1091,10 +1169,11 @@ class Factory:
         approver = await self.audit_actor("memory.promote", request_id)
         audited = approver != "not_recorded" and approver["actor"] == self.subjects[REVIEWER]
         self.check("promotion_audited_to_the_reviewer", audited, request_id=request_id)
-        published = revision(after, self.team, "memory.get after the promotion")
+        published = revision(after, self.team, DEFINITION_KEY, "memory.get after the promotion")
         self.entry()["revision"] = published
-        self.held.update(event_2=event, promote_request=request_id, published=published)
-        self.held.update(author=after.get("actor"), promoted_by=lineage.get("promoted_by"))
+        held = self.held
+        held.event, held.promote_request_id, held.published = event, request_id, published
+        held.author, held.promoted_by = after.get("actor"), lineage.get("promoted_by")
         self.result["ids"]["promotion_events"].append(event)
 
     # ---- stage 8: evidence ---------------------------------------------------------------
@@ -1109,7 +1188,7 @@ class Factory:
                 lambda run=run: self.call(REPORTER, "run.get", run_id=run["run_id"]),
                 lambda got, grade=grade: evidence_shown(got, grade),
             )
-            run.update(evidence_of(got, self.held[f"grader_{name}"]))
+            run.update(evidence_of(got, self.held.graders[name]))
             reported = run["client_reported"].get("keys") == want
             read = run["graded"].get("grade") == grade and reported
             self.check(f"{name}_evidence_read", read)
@@ -1121,7 +1200,7 @@ class Factory:
         provenance = await self.call(
             REPORTER, "memory.provenance", agent="-", memory_key=DEFINITION_KEY
         )
-        linked = provenance.get("source_resource_id") == self.held["doc_id"]
+        linked = provenance.get("source_resource_id") == self.held.doc_id
         self.check("correction_names_the_source_document", linked)
         self.check("no_fixture_number_in_loom_text", not self.leaks, "; ".join(self.leaks[:5]))
         self.result["links"] = self.links()
@@ -1130,15 +1209,15 @@ class Factory:
         """Each link between the stages, with who holds it and the read that shows it."""
         held, runs = self.held, self.result["runs"]
         run_1, run_2 = runs["run_1"]["run_id"], runs["run_2"]["run_id"]
-        document = {"kind": "document", "source_uri": SOURCE_URI, "doc_id": held["doc_id"]}
-        review = {"kind": "promotion", "promotion_event": held["event_2"]}
-        review.update(promoted_by=held["promoted_by"], audit_request_id=held["promote_request"])
-        published = {name: value for name, value in held["published"].items() if name != "read"}
+        document = {"kind": "document", "source_uri": SOURCE_URI, "doc_id": held.doc_id}
+        review = {"kind": "promotion", "promotion_event": held.event}
+        review.update(promoted_by=held.promoted_by, audit_request_id=held.promote_request_id)
+        published = {name: value for name, value in held.published.items() if name != "read"}
         rows = [
             ("problem", {"kind": "run", "run_id": run_1}, "loom"),
             ("problem_to_correction", {"kind": "text", "field": "rationale"}, "client"),
-            ("source_evidence", {**document, "revision": held["revision"]}, "loom"),
-            ("correction", {**published, "author": held["author"]}, "loom"),
+            ("source_evidence", {**document, "revision": held.document_revision}, "loom"),
+            ("correction", {**published, "author": held.author}, "loom"),
             ("review", review, "loom"),
             ("published_revision", {**published, "verdict": "governed"}, "loom"),
             ("published_to_later_run", {"kind": "run", "run_id": run_2}, "client"),
@@ -1189,15 +1268,12 @@ class Factory:
             if stop.request_id:
                 entry["request_id"] = stop.request_id
         else:
-            failed = [c["name"] for c in self.result["checks"] if c["stage"] == name]
-            failed = [n for n in failed if not self.passed(n)]
+            checks = [check for check in self.result["checks"] if check["stage"] == name]
+            failed = [check["name"] for check in checks if not check["passed"]]
             entry["status"] = "failed" if failed else "passed"
             if failed:
                 entry["detail"] = "failed checks: " + ", ".join(failed)
         say(f"{name}: {entry['status']}" + (f" ({entry['detail']})" if "detail" in entry else ""))
-
-    def passed(self, check: str) -> bool:
-        return all(c["passed"] for c in self.result["checks"] if c["name"] == check)
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -1223,39 +1299,44 @@ async def run(args: argparse.Namespace) -> int:
 # ---- cleanup ---------------------------------------------------------------------------------
 
 
-async def erase(agent: Agent, namespace: str, erasure_id: str, requester: str) -> dict[str, Any]:
-    """Erase `namespace`, or read the erasure `erasure_id` a first cleanup started, and
-    wait until it stops running. Raises LoomError when a call is refused."""
-    if not erasure_id:
-        body = {"scope_type": "namespace", "scope_value": namespace, "requester": requester}
-        receipt = await agent.call(
-            "erasure.request", body, namespace=namespace, timeout_s=ERASURE_REQUEST_S
-        )
-        erasure_id = str(receipt["erasure_id"])
+async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
+    """Erase the namespace of `agent`, or read the erasure the file records for it, and
+    wait until it stops running. Returns whether it completed with no residue. Raises
+    LoomError when a call is refused."""
+    name, erasures = agent.namespace, record["erasures"]
+    entry = next((found for found in erasures if found["namespace"] == name), None)
+    if entry is None:
+        body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
+        receipt = await agent.call("erasure.request", body, timeout_s=ERASURE_REQUEST_S)
+        entry = {"namespace": name, "erasure_id": str(receipt["erasure_id"])}
+        entry.update(status=receipt.get("status"), residue_count=receipt.get("residue_count"))
+        erasures.append(entry)
+        # Before any status read: a pass that fails from here on leaves the id in the
+        # file, and the next pass reads that erasure and asks for no second one.
+        write_result(path, record)
     status: dict[str, Any] = {}
     for attempt in range(ERASURE_READS):
-        status = await agent.call("erasure.status", {"erasure_id": erasure_id})
+        status = await agent.call("erasure.status", {"erasure_id": entry["erasure_id"]})
         if status.get("status") != "in_progress":
             break
         if attempt + 1 < ERASURE_READS:
             await asyncio.sleep(ERASURE_POLL_S)
-    return {
-        "namespace": namespace,
-        "erasure_id": erasure_id,
-        "status": status.get("status"),
-        "residue_count": status.get("residue_count"),
-    }
+    entry.update(status=status.get("status"), residue_count=status.get("residue_count"))
+    write_result(path, record)
+    say(f"{name}: erasure {entry['erasure_id']} {entry['status']}")
+    return (entry["status"], entry["residue_count"]) == ("completed", 0)
 
 
-async def marked(agent: Agent, namespace: str, marker: str) -> bool | None:
-    """Whether `namespace` carries this run's marker; None when it does not exist."""
-    got = await agent.call("namespace.get", namespace=namespace)
+async def marked(agent: Agent, marker: str) -> bool | None:
+    """Whether the namespace of `agent` carries this run's marker; None when it does
+    not exist."""
+    got = await agent.call("namespace.get")
     if not got.get("found"):
         return None
     return marker in (got.get("tags") or [])
 
 
-def remains(record: dict[str, Any], erased: list[dict[str, Any]]) -> list[str]:
+def remains(erased: list[dict[str, Any]]) -> list[str]:
     """What an erasure keeps, so a reader does not take the cleanup for a full delete."""
     if not erased:
         return []
@@ -1270,60 +1351,81 @@ def remains(record: dict[str, Any], erased: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+def cleanup_misses(args: argparse.Namespace, run: dict[str, Any]) -> list[dict[str, str]]:
+    """What `cleanup` lacks to reach the run's own deployment with the two tokens that
+    hold `admin` on its namespaces."""
+    out = unset(args, ("base_url", f"{REVIEWER}_api_key", f"{REPORTER}_api_key"))
+    if args.base_url and args.base_url.rstrip("/") != run["base_url"].rstrip("/"):
+        out.append(miss("input", "--base-url", f"the run used {run['base_url']}"))
+    return out
+
+
+async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
+    """Erase each namespace of the run with the token that holds `admin` there. Returns
+    `completed`, `failed`, or `refused` when a namespace lacks the run's marker. An
+    erasure the file records is read and never asked for again."""
+    run = record["run"]
+    owners = [(REVIEWER, run["team_namespace"]), (REPORTER, run["reporter_namespace"])]
+    recorded = {entry["namespace"] for entry in record["erasures"]}
+    checked = {check.get("name") for check in record.get("checks") or []}
+    outcome = "completed"
+    async with contextlib.AsyncExitStack() as stack:
+        clients = {}
+        for role, name in owners:
+            key, base = getattr(args, f"{role}_api_key"), args.base_url
+            agent = Agent(run["org"], name, AGENTS[role], base_url=base, api_key=key, **OPTIONS)
+            clients[role] = await stack.enter_async_context(agent)
+        try:
+            states = {
+                role: True if name in recorded else await marked(clients[role], run["marker"])
+                for role, name in owners
+            }
+            unmarked = ", ".join(name for role, name in owners if states[role] is False)
+            if unmarked:
+                say(f"cleanup: refused: {unmarked} does not carry the marker {run['marker']}")
+                return "refused"
+            for role, name in owners:
+                if states[role]:
+                    requester = (run.get("subjects") or {}).get(role) or OWNER
+                    if not await erase(clients[role], args.result, record, requester):
+                        outcome = "failed"
+                elif REGISTERED.format(role=role) in checked:
+                    # `completed` would say the run's rows are gone, and no read shows it.
+                    say(f"{name}: absent, though the run registered it: not erased")
+                    outcome = "failed"
+                else:
+                    say(f"{name}: absent, nothing to erase")
+        except LoomError as error:
+            say(f"cleanup: a call was refused: {error.status} {error.code}")
+            outcome = "failed"
+    return outcome
+
+
 async def cleanup(args: argparse.Namespace) -> int:
     """Erase the namespaces this run registered, and only those: each must carry the
-    marker the result file holds. Sends nothing without the operator's consent."""
+    marker the result file holds. Sends nothing without the operator's consent, to
+    another deployment than the run's, or with a credential the operator did not name."""
     record = read_result(args.result)
     if record is None:
         say(f"cleanup: refused: {args.result} is not a result file")
         return EXIT["refused"]
-    run = record["run"]
-    marker, org = run["marker"], run["org"]
-    owners = [(REVIEWER, run["team_namespace"]), (REPORTER, run["reporter_namespace"])]
     say("An erasure also deletes this org's replay cache and its cached query vectors.")
     if not args.accept_org_cache_loss:
         say("cleanup: refused: pass --accept-org-cache-loss to accept that")
         return EXIT["refused"]
+    record.setdefault("erasures", [])
     if wrote_nothing(record):
         # No request either: a read that names the reporter's namespace can spend the name.
         say("cleanup: the run stopped before its first write; nothing to erase")
-        owners = []
-    known = {e["namespace"]: e["erasure_id"] for e in record.get("erasures") or []}
-    erased: list[dict[str, Any]] = []
-    outcome = "completed"
-    async with contextlib.AsyncExitStack() as stack:
-        clients = {}
-        for role, namespace in owners:
-            key = getattr(args, f"{role}_api_key")
-            agent = Agent(
-                org, namespace, AGENTS[role], base_url=args.base_url, api_key=key, **OPTIONS
-            )
-            clients[namespace] = await stack.enter_async_context(agent)
-        try:
-            states = {
-                name: True if name in known else await marked(agent, name, marker)
-                for name, agent in clients.items()
-            }
-            if False in states.values():
-                unmarked = ", ".join(name for name, state in states.items() if state is False)
-                say(f"cleanup: refused: {unmarked} does not carry the marker {marker}")
-                return EXIT["refused"]
-            for (role, name), agent in zip(owners, clients.values(), strict=True):
-                if states[name] is None:
-                    say(f"{name}: absent, nothing to erase")
-                    continue
-                requester = (run.get("subjects") or {}).get(role) or OWNER
-                done = await erase(agent, name, known.get(name, ""), requester)
-                erased.append(done)
-                record["erasures"] = erased
-                write_result(args.result, record)
-                say(f"{name}: erasure {done['erasure_id']} {done['status']}")
-                if done["status"] != "completed" or done["residue_count"] != 0:
-                    outcome = "failed"
-        except LoomError as error:
-            say(f"cleanup: a call was refused: {error.status} {error.code}")
-            outcome = "failed"
-    record.update(cleanup=outcome, erasures=erased, remains=remains(record, erased))
+        outcome = "completed"
+    else:
+        lacking = cleanup_misses(args, record["run"])
+        for found in lacking:
+            say(f"cleanup: refused: {found['what']}: {found['detail']}")
+        outcome = "refused" if lacking else await erase_marked(args, record)
+    if outcome == "refused":
+        return EXIT["refused"]
+    record.update(cleanup=outcome, remains=remains(record["erasures"]))
     write_result(args.result, record)
     print(json.dumps({k: record[k] for k in ("cleanup", "erasures", "remains")}, indent=2))
     return EXIT[outcome]

@@ -44,6 +44,7 @@
     "run": {
       "id": "<id>",
       "marker": "<marker>",
+      "base_url": "<base_url>",
       "org": "<org>",
       "team_namespace": "<team_namespace>",
       "reporter_namespace": "<reporter_namespace>",
@@ -533,7 +534,7 @@
         "request_id": ""
       },
       {
-        "name": "candidate_written_against_the_revision_read",
+        "name": "candidate_written",
         "stage": "investigation",
         "passed": true,
         "detail": "",
@@ -547,6 +548,13 @@
         "request_id": ""
       },
       {
+        "name": "stale_write_refused_with_the_current_hash",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "409 PRECONDITION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
         "name": "window_definition_lapsed_changed",
         "stage": "review",
         "passed": true,
@@ -558,7 +566,7 @@
         "stage": "review",
         "passed": true,
         "detail": "",
-        "request_id": ""
+        "request_id": "<request_id>"
       },
       {
         "name": "window_term_leg_complete",
@@ -607,7 +615,7 @@
         "stage": "review",
         "passed": true,
         "detail": "409 PRECONDITION_FAILED",
-        "request_id": ""
+        "request_id": "<request_id>"
       },
       {
         "name": "curator_read_of_reporter_namespace_refused",

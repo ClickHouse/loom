@@ -79,7 +79,8 @@ namespace is absent and holds no grant.
 Three things to know before running:
 
 - **Names are spent after a run.** A namespace's registry row and its grants outlive
-  the cleanup. Choose a new suffix and mint the tokens again.
+  the cleanup. For another run, choose a new suffix, mint the tokens again and name a
+  new `--result` path: a run does not replace a result file that holds a run.
 - **Send no request that names the reporter's namespace before the run.** Loom lets a
   `writer` register a name only while nothing is recorded under it, and a read that
   runs over its latency budget is recorded under the namespace it names. The reporter's
@@ -98,7 +99,7 @@ Three things to know before running:
 | `setup`         | all three          | `namespace.register` for both names with the run's marker, and the curator's refused read of the reporter's namespace; the definition (`memory.set`, `memory.promote`), the data dictionary (`knowledge.upsert`), the procedure (`procedure.add`), a personal request |
 | `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail                                                                                                                         |
 | `report`        |                    | Not exercised                                                                                                                                                                                                                                                         |
-| `investigation` | curator            | `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`                                                                                                                                              |
+| `investigation` | curator            | `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`; the same write sent a second time answers 409                                                                                               |
 | `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected                                                                                             |
 | `publication`   | reviewer           | `memory.get` of the amended text, `memory.promote` of that read's hash, `memory.lineage`, `audit.list`                                                                                                                                                                |
 | `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes                                                                                                                                              |
@@ -109,20 +110,21 @@ knowledge: no text the example sends, and no text Loom returns, holds one of the
 
 ## What Loom enforces and what the example arranges
 
-| Property                                                   | Loom                                                                                        | The example                                                                 |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Publication needs `admin` on the namespace                 | Enforced: `memory.promote` answers 403 to a `writer`                                        |                                                                             |
-| An approval names the exact text                           | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`           | Reads the text again after a 409                                            |
-| The approver of a definition is a person                   | Not enforced: a service account with `admin` can promote                                    | Preflight requires a person's token for the reviewer                        |
-| The approver is not the author                             | Not enforced for a promotion                                                                | By tokens: the curator holds `writer`; the result shows author and approver |
-| A person other than the proposer accepts a proposal        | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) |                                                                             |
-| A proposal is not served                                   | Enforced: a `proposed` row is in no search result                                           |                                                                             |
-| A `writer` cannot change an active team row without review | Not enforced                                                                                | A limit, below                                                              |
-| The approved definition stays served during review         | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
-| The link from the problem to the correction                | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
-| The revision a run was served                              | Not recorded for a governed hit                                                             | Prints `not_recorded`                                                       |
-| An independent grader                                      | Not enforced: `run.grade` takes any `writer`                                                | The reviewer's token grades; the audit row shows who called                 |
-| No duplicate publication                                   | Not enforced: `memory.promote` is not idempotent                                            | One call; a lost response is settled by a read                              |
+| Property                                                    | Loom                                                                                        | The example                                                                 |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` answers 403 to a `writer`                                        |                                                                             |
+| An approval names the exact text                            | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`           | Reads the text again after a 409                                            |
+| A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash      | Both of the curator's writes send it                                        |
+| The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                    | Preflight requires a person's token for the reviewer                        |
+| The approver is not the author                              | Not enforced for a promotion                                                                | By tokens: the curator holds `writer`; the result shows author and approver |
+| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) |                                                                             |
+| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                           |                                                                             |
+| A `writer` cannot change an active team row without review  | Not enforced                                                                                | A limit, below                                                              |
+| The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
+| The link from the problem to the correction                 | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
+| The revision a run was served                               | Not recorded for a governed hit                                                             | Prints `not_recorded`                                                       |
+| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                | The reviewer's token grades; the audit row shows who called                 |
+| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                            | One call; a lost response is settled by a read                              |
 
 [Governed definitions in search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 explains when a definition is governed and how a query matches its term.
@@ -137,8 +139,9 @@ explains when a definition is governed and how a query matches its term.
    before the curator amended the candidate answers 409 with the current hash. The
    reviewer reads the row again, compares it with the text it accepts and approves the
    hash of that read.
-3. A candidate write names the revision it read: both of the curator's writes carry
-   `if_match_sha256`.
+3. A candidate write names the revision it read. Both of the curator's writes send
+   `if_match_sha256`, and the candidate write sent a second time answers 409 with the
+   current hash, because the revision it names is gone.
 4. Nothing unreviewed is served as governed. While the candidate awaits review the
    definition is `lapsed` with reason `changed`, no search hit is governed, and the
    reporter, given that search, produces no report.
@@ -182,18 +185,20 @@ With the names and ids of the result file, each read as the token named:
 
 ## The result document
 
-| Field          | Holds                                                                                                                                 |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`       | `passed`, `failed`, `not_ready` or `unavailable`                                                                                      |
-| `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                 |
-| `run`          | The run's id and marker, the org, the two namespaces and the three subjects                                                           |
-| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; `served` for the two runs                                 |
-| `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                    |
-| `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it |
-| `observations` | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                  |
-| `coverage`     | What this version exercises, and the capability each entry that is not exercised needs                                                |
-| `checks`       | Every check, with its stage, a detail and a request id where one call decides it                                                      |
-| `cleanup`      | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                     |
+| Field          | Holds                                                                                                                                  |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`         | `deterministic`: every role is scripted                                                                                                |
+| `status`       | `passed`, `failed`, `not_ready` or `unavailable`                                                                                       |
+| `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                  |
+| `run`          | The run's id and marker, the base URL, the org, the two namespaces and the three subjects                                              |
+| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; `served` for the two runs                                  |
+| `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                     |
+| `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it  |
+| `observations` | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                   |
+| `coverage`     | What this version exercises, and the capability each entry that is not exercised needs                                                 |
+| `checks`       | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited promotion name their request id |
+| `ids`          | The source document's `doc_id` and the two promotion events                                                                            |
+| `cleanup`      | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                      |
 
 A revision is the source row's `version_text` and `content_sha256` from one
 `memory.get`, with `read` saying which. The version is a decimal string: as a number it
@@ -227,16 +232,24 @@ python sdk/python/examples/knowledge_factory.py cleanup --result kf-result.json 
   --accept-org-cache-loss
 ```
 
-`cleanup` needs the result file and the same tokens. It erases the two namespaces of
-the run with `erasure.request`, each with the token that holds `admin` there, and
-waits for `erasure.status` to read `completed` with no residue
-([erasure](../features/memory/retention-and-erasure.md#erasure)). It refuses, with no
-erasure request sent, a namespace whose tags lack the marker in the result file, and a
-call without `--accept-org-cache-loss`: an erasure also deletes the org's replay cache
-and its cached query vectors, which is why the org must be disposable. A second
-`cleanup` reads the status of the erasures the first one recorded and sends none. It
-exits 0 when every erasure completed with no residue, 1 when one did not and 3 when it
-refused.
+`cleanup` needs the result file, the run's base URL and the reviewer's and the
+reporter's tokens. It erases the two namespaces of the run with `erasure.request`,
+each with the token that holds `admin` there, and waits for `erasure.status` to read
+`completed` with no residue
+([erasure](../features/memory/retention-and-erasure.md#erasure)).
+
+It refuses, with no erasure request sent:
+
+- a call without `--accept-org-cache-loss`: an erasure also deletes the org's replay
+  cache and its cached query vectors, which is why the org must be disposable
+- a base URL or one of the two tokens that is not set, and a base URL other than the
+  one the result file records
+- a namespace whose tags lack the marker in the result file
+
+An erasure's id is written to the result file as soon as its request answers. A later
+`cleanup` reads the status of the erasures the file records and sends none, also after
+a pass that failed. It exits 0 when every erasure completed with no residue, 1 when one
+did not or a namespace the run registered is absent, and 3 when it refused.
 
 What remains, as the result's `remains` lists it: the registry rows of both
 namespaces, the admin grants their registration wrote, the reviewer's provisioned
