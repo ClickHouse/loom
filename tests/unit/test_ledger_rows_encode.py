@@ -19,7 +19,7 @@ from server.observability import events
 from server.observability import events_stream as es
 from server.observability.events import AgentEvent, EventEmitter
 from server.settings import settings
-from tests.unit.insert_encoding import EncodingClient, encode_insert
+from tests.unit.insert_encoding import EncodingClient, encode_insert, encode_otel_insert
 
 TEXT = "x-\ud800"
 
@@ -86,6 +86,17 @@ def test_encodable_row_puts_a_question_mark_where_utf8_has_no_encoding() -> None
     assert row == given
     assert out["map"] is not row["map"]
     assert out["array"] is not row["array"]
+
+
+def test_each_insert_stand_in_raises_on_a_string_utf8_cannot_encode() -> None:
+    # The tests that expect an insert to be written, here and for the exporters, show it
+    # only while the stand-ins raise on the string left as it is.
+    row = {**_event().to_row(), "agent": TEXT}
+
+    with pytest.raises(UnicodeEncodeError):
+        encode_insert("loom.agent_events", [row])
+    with pytest.raises(UnicodeEncodeError):
+        encode_otel_insert("default.otel_logs", ["Body"], [[TEXT]])
 
 
 def test_every_string_column_of_an_op_ledger_row_encodes() -> None:
