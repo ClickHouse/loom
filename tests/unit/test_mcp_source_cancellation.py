@@ -1963,3 +1963,32 @@ async def test_catalog_change_during_transport_access_prevents_tool_dispatch(
         with pytest.raises(source.MCPSourceError, match="schema"):
             await operation
     assert fixture.reads == 0
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_spent_its_request_budget_still_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The closing DELETE is outside max_requests, so a read that used every request
+    # still ends its remote session and reports no failure.
+    monkeypatch.setattr(source, "pinned_target", pin)
+
+    async def session(max_requests: int) -> tuple[StateRaceFixture, Any]:
+        fixture = StateRaceFixture(
+            "resources", block=False, phase="sse", background_status=405, delete_status=200
+        )
+        config = fixture.config()
+        config = replace(config, limits=replace(config.limits, max_requests=max_requests))
+        async with source.MCPSourceClient(
+            config, None, validate_access=fixture.authority, _transport=FixtureTransport(fixture)
+        ) as remote:
+            fixture.checking.set()
+            await asyncio.wait_for(fixture.denied.wait(), 1)
+            assert (await remote.read(IDENTITY)).text == TEXT
+            used = remote._transport.requests
+        return fixture, (remote, used)
+
+    _, (_, used) = await session(64)
+    fixture, (remote, _) = await session(used)
+    assert fixture.deletes == 1
+    assert remote._transport.failure is None

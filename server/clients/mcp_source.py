@@ -507,9 +507,12 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                 self._check_state()
                 if request.url != self.endpoint or request.method not in {"POST", "GET", "DELETE"}:
                     raise MCPSourceError("denied")
-                self.requests += 1
-                if self.requests > self.limits.max_requests:
-                    raise MCPSourceError("limit")
+                # The closing DELETE ends the session, so it is outside the request
+                # budget; the session deadline still bounds it.
+                if request.method != "DELETE":
+                    self.requests += 1
+                    if self.requests > self.limits.max_requests:
+                        raise MCPSourceError("limit")
                 await self._authorize()
                 if self.target is None:
                     async with self.pin_lock:
