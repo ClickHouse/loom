@@ -135,6 +135,15 @@ _VALUE_PARENTS = frozenset(
         "block_argument",
         "method",
         "singleton_method",
+        "if_guard",
+        "unless_guard",
+        "expression_reference_pattern",
+        "exceptions",
+        "superclass",
+        "scope_resolution",
+        "singleton_class",
+        "begin_block",
+        "end_block",
     }
 )
 # Methods of the language and of the libraries every Ruby program uses, and the
@@ -444,13 +453,15 @@ class _Sites:
 
     def _collect(self, node: Any, scope: int) -> None:
         """Every identifier under `node` is a local variable of the scope, and so is the key
-        of a pattern's `key:` with no pattern of its own."""
+        of a pattern's `key:` with no pattern of its own; a pinned `^(expr)` is read."""
         if node is None:
             return
         names = self.locals.setdefault(scope, set())
         stack = [node]
         while stack:
             n = stack.pop()
+            if n.type == "expression_reference_pattern":
+                continue
             key = n.child_by_field_name("key") if n.type == "keyword_pattern" else None
             if n.type == "identifier":
                 names.add(node_text(n, self.source))

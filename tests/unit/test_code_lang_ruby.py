@@ -414,6 +414,45 @@ end
     ]
 
 
+def test_a_bare_word_after_a_jump_in_a_guard_or_in_a_rescue_list_is_a_site() -> None:
+    src = b"""class Job < base_job
+  def run(v)
+    jobs.each do
+      break halted if v
+      next queued
+      yield ready
+    end
+    return pending
+    case v
+    in Integer if allowed then 1
+    in String unless blocked then 2
+    in ^(limit) then 3
+    end
+    lookup::Entry
+    class << target; end
+  rescue retryable => e
+    e
+  end
+end
+END { flush }
+"""
+    assert reference_sites(parse_ruby("job.rb", src)) == [
+        (1, "base_job", "bare"),
+        (3, "jobs", "bare"),
+        (4, "halted", "bare"),
+        (5, "queued", "bare"),
+        (6, "ready", "bare"),
+        (8, "pending", "bare"),
+        (10, "allowed", "bare"),
+        (11, "blocked", "bare"),
+        (12, "limit", "bare"),
+        (14, "lookup", "bare"),
+        (15, "target", "bare"),
+        (16, "retryable", "bare"),
+        (20, "flush", "bare"),
+    ]
+
+
 def test_a_class_reopened_in_its_own_file_is_one_target() -> None:
     src = b"""module Walk; end
 module Walk
