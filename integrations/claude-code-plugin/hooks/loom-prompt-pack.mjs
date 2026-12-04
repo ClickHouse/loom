@@ -43,14 +43,15 @@
 // the line is the test gate's.
 //
 // Below those goes one test cost line, for a bug report (as the next paragraph
-// reads one) in a session that has the test report, where the memory plane
-// runs and an earlier session stored what a whole run of a slow test file
-// costs in this repository (lib/test-cost.mjs): the file, its case count and
-// seconds, the seconds of a run filtered with -k, and to check a change with
-// -k selections. The row is read by its key once a session and checkout,
-// beside the search and inside the prompt's bound, and the line is sent only
-// when that read has answered by the time the search has: it never holds the
-// pointers back. A row whose file the checkout does not hold prints nothing.
+// reads one) in a session that has the test report (LOOM_TEST_REPORT=off
+// stops the line), where the memory plane runs and an earlier session stored
+// what a whole run of a slow test file costs in this repository
+// (lib/test-cost.mjs): the file, its case count and seconds, the seconds of a
+// run filtered with -k, and to check a change with -k selections. The row is
+// read by its key once a session and checkout, beside the search and inside
+// the prompt's bound, and the line is sent only when that read has answered
+// by the time the search has: it never holds the pointers back. A row whose
+// file the checkout does not hold prints nothing.
 //
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model
@@ -133,7 +134,9 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
-// The test cost line is read from memory: only where that plane runs too.
+// The test cost line is read from memory: only where that plane runs too. The
+// test report's switch is read with the line (`costLine`), in the library a
+// bug report loads.
 const COST_LINE = planeEnabled("memory");
 
 const CONSUMER = "claude-code-prompt-pack";

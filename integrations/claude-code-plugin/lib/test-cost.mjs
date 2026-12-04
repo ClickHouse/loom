@@ -11,7 +11,9 @@
 // filtered with -k. A run that outlives its shell call writes the file after
 // that call's hook ran: a report read later is its when pytest began the run
 // that wrote it before that call returned, and the launcher reads the file
-// once more before it removes it at the session's end (`settleRun`).
+// once more before it removes it at the session's end (`settleRun`). The
+// file is one a session: a pytest run that ends before a hook read it
+// replaces it, and the run that outlived its call is then not counted.
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
@@ -28,13 +30,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { gitToplevel, hookClient, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
 import { fileRun } from "./test-gate.mjs";
-import { newReport, runCost, seenReport } from "./test-report.mjs";
+import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 // A whole run shorter than this is not worth a line in a prompt.
 const MIN_WHOLE_SECONDS = 60;
 // The default timeout of one shell call under Claude Code.
 const CALL_TIMEOUT_SECONDS = 120;
+// A whole run that skipped a larger share of its cases did not run the file.
+const MAX_SKIPPED_SHARE = 0.1;
 const MAX_PATH = 160;
 // The files whose runs a session's state holds, and the filtered runs of each.
 const MAX_FILES = 8;
@@ -76,13 +80,15 @@ function located(run, cwd) {
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
  *  report it wrote. A report whose first case is in another file is another
  *  run's (pytest names the file from its root, a folder at or above the
- *  file's). A whole run counts when no case failed: one that stopped at a
- *  failure took less. The file is put last, so the bound drops the one least
- *  recently run. */
+ *  file's). A whole run counts when no case failed and no more than
+ *  `MAX_SKIPPED_SHARE` of them were skipped: one that stopped at a failure,
+ *  or ran where its cases skip, took less. The file is put last, so the
+ *  bound drops the one least recently run. */
 function add(state, run, cost) {
   if (!cost.file || !run.file.split(path.sep).join("/").endsWith(`/${cost.file}`)) return;
   const { [run.file]: seen = {}, ...files } = state.files || {};
-  const whole = run.whole && !cost.failed && cost.seconds > (seen.whole?.seconds ?? -1);
+  const ran = !cost.failed && cost.skipped <= cost.tests * MAX_SKIPPED_SHARE;
+  const whole = run.whole && ran && cost.seconds > (seen.whole?.seconds ?? -1);
   const next = {
     ...seen,
     ...(whole ? { whole: { tests: cost.tests, seconds: cost.seconds } } : {}),
@@ -207,19 +213,20 @@ const identity = (scope, agent) => ({
 });
 
 /**
- * The line for a prompt of a session that has the test report, in the
- * checkout at `root`, or "": the repository's row, read once a session and
- * checkout (`memory.get` by key, bounded by `options.timeoutMs`) and kept in
- * the session's state, a miss too, with the agent that wrote it and the
- * checkout it was read in: a session whose folder moved to another checkout
- * reads that one's row. `scopeOf()` is asked only for that read. An answer
- * that does not come and an error give no line, and a later prompt asks
- * again. A row gives none whose value is not `claim`'s text, whose whole run
- * is under `MIN_WHOLE_SECONDS`, or whose file the checkout does not hold.
+ * The line for a prompt of a session that has the test report and has not
+ * switched it off, in the checkout at `root`, or "": the repository's row,
+ * read once a session and checkout (`memory.get` by key, bounded by
+ * `options.timeoutMs`) and kept in the session's state, a miss too, with the
+ * agent that wrote it and the checkout it was read in: a session whose
+ * folder moved to another checkout reads that one's row. `scopeOf()` is
+ * asked only for that read. An answer that does not come and an error give
+ * no line, and a later prompt asks again. A row gives none whose value is
+ * not `claim`'s text, whose whole run is under `MIN_WHOLE_SECONDS`, or whose
+ * file the checkout does not hold.
  */
 export async function costLine(sessionId, root, scopeOf, options) {
   try {
-    if (!seenReport(sessionId)) return "";
+    if (!testReportOn() || !seenReport(sessionId)) return "";
     let held = readSessionState(ROW, sessionId);
     if (!held.read || held.root !== root) {
       const scope = scopeOf();

@@ -1339,7 +1339,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`runCost`, read from the file's first 4,096 bytes, also for a file
     over the 2 MB bound). The session's private state keeps, for each of
     the eight files it ran last, the costliest whole run in which no case
-    failed and the case count and seconds of each run filtered with `-k`.
+    failed and no more than a tenth of the cases were skipped, and the case
+    count and seconds of each run filtered with `-k`.
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as
@@ -1365,6 +1366,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     reading a token. A run of another kind left open while one is pending
     drops both, since one would be counted as the other. A run put in the
     background at once returns before pytest began, and is not counted.
+    The session has one result file, and no hook runs between two
+    commands: where the session's next pytest run ends before a hook has
+    read the file, that run's report replaces the pending run's, which is
+    then not counted.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
     flusher, with the session's turns, where a prompt of the session read
     the row, a miss included, and its runs say something the row does not

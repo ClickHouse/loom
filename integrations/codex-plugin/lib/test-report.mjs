@@ -292,10 +292,11 @@ function scan(xml) {
 
 /** What the run that wrote a result file cost, from the file's `head`: the
  *  first testsuite's case count, its seconds to the nearest one and as
- *  written (`time`), how many cases failed or ended in an error, and the file
- *  of its first testcase, which pytest names in the family the option sets
- *  ("" where the head holds none). null for a head with no whole testsuite
- *  tag, no case or no time. */
+ *  written (`time`), how many cases failed or ended in an error, how many
+ *  were skipped (pytest counts them as cases), and the file of its first
+ *  testcase, which pytest names in the family the option sets ("" where the
+ *  head holds none). null for a head with no whole testsuite tag, no case or
+ *  no time. */
 export function runCost(head) {
   const first = (text, name) => {
     try {
@@ -317,6 +318,7 @@ export function runCost(head) {
     seconds: Math.round(seconds),
     time: seconds,
     failed: (Number(has.failures) || 0) + (Number(has.errors) || 0),
+    skipped: Number(has.skipped) || 0,
     file: testcase ? attributes(testcase.attrs).file || "" : "",
   };
 }

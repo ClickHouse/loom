@@ -1382,8 +1382,9 @@ const PYTHON_FILE = /\.py(?:::|$)/;
  * path (`BARE`); a short flag written with its value (`-rf`, `-kparse`,
  * `-n4`) takes none after it. A long flag may take none (`--no-header`), and
  * the word after it is then a second path: a run with such a word that names
- * a Python file is none, and the others are `values`, for a reader that can
- * tell a folder (`--cov src` from `--no-header tests`).
+ * a Python file is none, and the others are `values`. The caller drops a run
+ * where one of them names a folder (`--no-header tests`, and `--cov src`
+ * too): the flag may take no value.
  */
 export function fileRun(command, output = "") {
   const text = String(command || "").replace(/\\\n/g, "");

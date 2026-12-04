@@ -1656,7 +1656,9 @@ checkout, that names one test file and nothing else to run, the hook reads the n
 cases and the seconds pytest writes at the head of the result file, and keeps them in the
 session's private state, by the file:
 
-- a whole run counts when no case failed, and the costliest one of each file is kept;
+- a whole run counts when no case failed and no more than a tenth of its cases were
+  skipped (a run on a machine where the cases skip takes less), and the costliest one of
+  each file is kept;
 - a run filtered with `-k` counts as filtered, and a file's filtered time is the middle
   of the session's filtered runs of it that ran fewer cases than the whole file;
 - a run of another part of the file (a node id, `-m`, `--lf`, `--sw`, `--deselect`), a
@@ -1672,7 +1674,9 @@ writes the file after the hook ran: it is read after the next shell command that
 test runner, or when the session ends. That file is the run's when pytest began the run
 that wrote it before the run's own command returned (the time the file was written, less
 the seconds it holds): a run that any later command started began after that, and its
-file counts for no run.
+file counts for no run. The session has one result file, so the next pytest run that
+ends replaces it: where that run ends before a hook has read the file, the run that
+outlived its call is not counted.
 
 **What is stored.** When the session ends, what it measured goes to the repository's one
 memory row, written with the session's turns (`memory.set`, key
@@ -1725,6 +1729,12 @@ What it does not do:
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not, and neither is one
   that was open together with a run of another kind of the same file;
+- a run that outlives its shell call is not counted when the session's next test command
+  is a pytest run: that run writes the same result file before any hook reads it. So a
+  whole run that went to the background is counted where it is the session's last pytest
+  run, or where a command that names a test runner and starts no pytest, such as
+  `pgrep -f pytest`, comes before the next one, and not where a `-k` run follows it at
+  once;
 - a row whose file was removed stays, unprinted, until a session measures a slow whole
   run of another file;
 - the row is an ordinary memory row, so recall can serve its sentence, and two

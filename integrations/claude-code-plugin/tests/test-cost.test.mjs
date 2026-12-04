@@ -31,10 +31,10 @@ const KEY = `repo:${REPO}/test-cost/pytest`;
 
 /** A result file as pytest writes it in the family the option sets, which
  *  names each case's file: one suite of `tests` cases that took `time`. */
-function report({ tests, time, file = FILE, failures = 0 }) {
+function report({ tests, time, file = FILE, failures = 0, skipped = 0 }) {
   return (
     `<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" ` +
-    `failures="${failures}" skipped="0" tests="${tests}" time="${time}" timestamp="2000-01-01T00:00:00" hostname="h">` +
+    `failures="${failures}" skipped="${skipped}" tests="${tests}" time="${time}" timestamp="2000-01-01T00:00:00" hostname="h">` +
     `<testcase classname="tests.test_big" name="test_case[0]" file="${file}" line="3" time="0.001" />` +
     `</testsuite></testsuites>`
   );
@@ -51,13 +51,14 @@ const BOTH = `In the repository tagged repo:${REPO}, a whole run of ${FILE} coll
 // --- the parts ----------------------------------------------------------------
 
 test("the head of a report gives the run's case count and its seconds", () => {
-  const whole = { tests: 8000, seconds: 140, time: 140.2, failed: 0, file: FILE };
+  const whole = { tests: 8000, seconds: 140, time: 140.2, failed: 0, skipped: 0, file: FILE };
   assert.deepEqual(runCost(WHOLE.slice(0, 4096)), whole);
-  assert.deepEqual(runCost(report({ tests: 3, time: "0.4", failures: 2 })), {
+  assert.deepEqual(runCost(report({ tests: 3, time: "0.4", failures: 2, skipped: 1 })), {
     tests: 3,
     seconds: 0,
     time: 0.4,
     failed: 2,
+    skipped: 1,
     file: FILE,
   });
   // A head cut inside the first case still holds the suite's totals.
@@ -85,7 +86,14 @@ test("a report over the read bound is read for its head", { skip: WINDOWS }, (t)
     assert.equal(read.xml, "");
     assert.equal(read.head.length, 4096);
     assert.equal(read.mtimeMs, fs.statSync(reportPath(SESSION)).mtimeMs);
-    assert.deepEqual(runCost(read.head), { tests: 8000, seconds: 140, time: 140.2, failed: 0, file: FILE });
+    assert.deepEqual(runCost(read.head), {
+      tests: 8000,
+      seconds: 140,
+      time: 140.2,
+      failed: 0,
+      skipped: 0,
+      file: FILE,
+    });
   });
 });
 
@@ -356,11 +364,16 @@ test("a report is the command's whose output shows the summary with the report's
     assert.deepEqual(runs().files[file].whole, whole(160));
     note(WHOLE_COMMAND, "9000 passed in 900.00s", report({ tests: 9000, time: "900.0", file: "tests/test_other.py" }));
     assert.deepEqual(runs().files[file].whole, whole(160));
+    // A run that skipped more than a tenth of its cases did not run the file; a tenth still counts.
+    note(WHOLE_COMMAND, "7199 passed, 801 skipped in 400.00s", report({ tests: 8000, time: "400.0", skipped: 801 }));
+    assert.deepEqual(runs().files[file].whole, whole(160));
+    note(WHOLE_COMMAND, "7200 passed, 800 skipped in 170.00s", report({ tests: 8000, time: "170.0", skipped: 800 }));
+    assert.deepEqual(runs().files[file].whole, whole(170));
     // A run the option did not reach wrote no report: the one read after it is an
     // earlier run's, and its seconds are not the summary's.
     note(`PYTEST_ADDOPTS=-q pytest ${FILE} -k parse`, FILTERED_OUTPUT, report({ tests: 8000, time: "600.0" }));
     note(WHOLE_COMMAND, "8000 passed in 2.31s", report({ tests: 8000, time: "600.0" }));
-    assert.deepEqual(runs(), { files: { [file]: { whole: whole(160), filtered } } });
+    assert.deepEqual(runs(), { files: { [file]: { whole: whole(170), filtered } } });
   });
 });
 
@@ -699,6 +712,8 @@ test("a session whose prompts read no row stores nothing", { skip: WINDOWS }, as
   const server = await loom(t);
   const box = sandbox(t, server);
   await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
+  // The session measured a run that makes a first row.
+  assert.deepEqual(readJsonFile(box.runs, null), { files: { [box.file]: { whole: { tests: 8000, seconds: 140 } } } });
   // A question is no bug report: it reads no row.
   assert.equal(context(await ask(box, { prompt: "How are nested record prefixes combined?" })), BLOCK);
   await endSession(box);
@@ -771,28 +786,91 @@ test("the launcher at an agent's SessionEnd reads the pending run's report and e
   );
 });
 
-test("nothing is stored for a whole run under 60 s, a command of two runs or two paths, or with a switch off", {
+test("nothing is stored for a whole run under 60 s, a command of two runs or two paths, or with session memory off", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t);
+  const whole = (seconds) => ({ whole: { tests: 8000, seconds } });
   const cases = [
-    // Under 60 s.
-    [`python -m pytest ${FILE} -q`, "8000 passed in 59.40s", report({ tests: 8000, time: "59.4" }), {}],
+    // Under 60 s: noted, and no first row.
+    [`python -m pytest ${FILE} -q`, "8000 passed in 59.40s", report({ tests: 8000, time: "59.4" }), {}, whole(59)],
     // Two runs, two paths, and a selection that is not by name: nothing is noted.
-    [`pytest ${FILE} -q; pytest ${FILE} -k parse -q`, WHOLE_OUTPUT, WHOLE, {}],
-    [`pytest ${FILE} tests/test_small.py -q`, WHOLE_OUTPUT, WHOLE, {}],
-    [`pytest ${FILE} --lf -q`, WHOLE_OUTPUT, WHOLE, {}],
-    // The session hands nothing to memory, or has no test report.
-    [WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, { LOOM_SESSION_MEMORY: "off" }],
-    [WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, { LOOM_TEST_REPORT: "off" }],
+    [`pytest ${FILE} -q; pytest ${FILE} -k parse -q`, WHOLE_OUTPUT, WHOLE, {}, null],
+    [`pytest ${FILE} tests/test_small.py -q`, WHOLE_OUTPUT, WHOLE, {}, null],
+    [`pytest ${FILE} --lf -q`, WHOLE_OUTPUT, WHOLE, {}, null],
+    // The session hands nothing to memory.
+    [WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, { LOOM_SESSION_MEMORY: "off" }, whole(140)],
   ];
-  for (const [command, output, xml, extra] of cases) {
+  for (const [at, [command, output, xml, extra, seen]] of cases.entries()) {
     const box = sandbox(t, server);
     await ask(box, { extra });
+    // The session's prompt read the row, a miss: its end may store a first one.
+    assert.equal(server.sent("memory.get").length, at + 1, command);
     await afterCommand(box, command, output, xml, extra);
+    assert.deepEqual(readJsonFile(box.runs, null), seen && { files: { [box.file]: seen } }, command);
     await endSession(box, extra);
     await settled(box);
   }
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("a session's end with the test report switched off reads no report and stores nothing", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  assert.equal(server.sent("memory.get").length, 1);
+  // A whole run that makes a first row, and one that outlived its call and wrote its report since.
+  await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
+  await afterCommand(box, `python -m pytest ${FILE} -q`, STARTED);
+  fs.writeFileSync(box.report, report({ tests: 8000, time: "200.0" }));
+  const held = noted(box.runs);
+  assert.deepEqual(held, {
+    pending: { file: box.file, whole: true },
+    files: { [box.file]: { whole: { tests: 8000, seconds: 140 } } },
+  });
+  await endSession(box, { LOOM_TEST_REPORT: "off" });
+  await settled(box);
+  // The launcher did not read the pending run's report, and nothing was handed to memory.
+  assert.deepEqual(noted(box.runs), held);
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("a pytest run that ends before a hook read the pending run's report replaces it", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  await afterCommand(box, `python -m pytest ${FILE} -q`, STARTED);
+  // The whole run ends and writes the session's result file. No hook runs before
+  // the session's next pytest run, which writes the same file.
+  fs.writeFileSync(box.report, WHOLE);
+  await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED);
+  assert.deepEqual(noted(box.runs), {
+    pending: { file: box.file, whole: true },
+    files: { [box.file]: { filtered: [[12, 2]] } },
+  });
+  await endSession(box);
+  await settled(box);
+  // The whole run is not counted, and a filtered time alone makes no row.
+  assert.equal(server.sent("memory.get").length, 1);
+  assert.deepEqual(server.sent("memory.set"), []);
+  assert.equal(fs.existsSync(box.runs), false);
+});
+
+test("a whole run that skipped most of its cases does not lower the row", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  // The cases need a service this machine does not run.
+  const xml = report({ tests: 8000, time: "2.3", skipped: 7988 });
+  await afterCommand(box, WHOLE_COMMAND, "12 passed, 7988 skipped in 2.31s", xml);
+  // The report was the command's, and counted for nothing.
+  assert.deepEqual(readJsonFile(box.runs, null), { files: {} });
+  await endSession(box);
+  await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
@@ -800,12 +878,18 @@ test("code-only mode notes nothing, stores nothing and prints no line", { skip: 
   const server = await loom(t, { get: row() });
   const box = sandbox(t, server);
   const code = { LOOM_MODE: "code" };
-  await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, code);
-  assert.equal(fs.existsSync(box.runs), false);
+  // In the default mode the session has the line, and a whole run that revises the row.
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  await afterCommand(box, WHOLE_COMMAND, "8000 passed in 200.00s", report({ tests: 8000, time: "200.0" }));
+  const held = { files: { [box.file]: { whole: { tests: 8000, seconds: 200 } } } };
+  assert.deepEqual(readJsonFile(box.runs, null), held);
+  // In code-only mode a costlier run is not noted, the prompt has no line, and the end stores nothing.
+  await afterCommand(box, WHOLE_COMMAND, "8000 passed in 300.00s", report({ tests: 8000, time: "300.0" }), code);
+  assert.deepEqual(readJsonFile(box.runs, null), held);
   assert.equal(context(await ask(box, { extra: code })), BLOCK);
   await endSession(box, code);
   await settled(box);
-  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(server.sent("memory.get").length, 1);
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
@@ -953,12 +1037,22 @@ test("a miss is kept for the session, and a row that is not the claim's text pri
   assert.deepEqual(other.sent("memory.set"), []);
 });
 
-test("a session without the test report reads no row", { skip: WINDOWS }, async (t) => {
+test("a session without the test report, or with it switched off, reads no row", {
+  skip: WINDOWS,
+}, async (t) => {
   const server = await loom(t, { get: row() });
   const box = sandbox(t, server);
-  fs.rmSync(sessionStatePath("test-report", SESSION, { tmp: box.tmp }));
+  const seen = sessionStatePath("test-report", SESSION, { tmp: box.tmp });
+  // Switched off in a session that was set up for the report.
+  assert.equal(context(await ask(box, { extra: { LOOM_TEST_REPORT: "off" } })), BLOCK);
+  // Not set up for the report.
+  fs.rmSync(seen);
   assert.equal(context(await ask(box)), BLOCK);
   assert.deepEqual(server.sent("memory.get"), []);
+  // Set up and on, the same prompt reads the row.
+  writeJsonFile(seen, { mtimeMs: 1, size: 0 });
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  assert.equal(server.sent("memory.get").length, 1);
 });
 
 test("a read that fails or is slow leaves the pointer block as it is, and does not hold it back", {
